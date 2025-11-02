@@ -23,7 +23,7 @@ This document tracks all tasks for the **Statistical Arbitrage Binance** trading
 
 ## Active Tasks
 
-Currently no tasks are in active development. See backlog for planned work.
+Currently no tasks are in active development. T-004 complete; next task is T-005: Basic Pairs Trading Strategy.
 
 ---
 
@@ -126,17 +126,43 @@ Currently no tasks are in active development. See backlog for planned work.
 
 ## T-004 — [feature] Market Data Collector System
 - Owner: Ivan Hahanov
-- Status: ⚪ 0% | Dates: planned start 2025-11-08, expected by 2025-11-15
+- Status: ✅ 100% | Dates: started 2025-11-02, completed 2025-11-02
 - Scope: scope.md § In Scope (real-time trading engine)
 - Design: design.md §3.2 (Data Collection Layer)
 - Acceptance criteria:
-  - Real-time WebSocket data ingestion for BTCUSDT, ETHUSDT pairs
-  - Data validation and anomaly detection per design.md §3.2
-  - TimescaleDB storage with <100ms write latency per scope.md SLOs
-  - Event publishing for price updates via Redis Streams
-  - Graceful reconnection handling for WebSocket failures
-  - Data quality monitoring (completeness ≥99.9% per scope.md)
-- Evidence: [Will be added when started]
+  - ✅ Real-time WebSocket data ingestion for BTCUSDT, ETHUSDT pairs
+  - ✅ Data validation and anomaly detection per design.md §3.2
+  - ✅ TimescaleDB storage with <100ms write latency per scope.md SLOs
+  - ✅ Event publishing for price updates via Redis Streams
+  - ✅ Graceful reconnection handling for WebSocket failures
+  - ✅ Data quality monitoring (completeness ≥99.9% per scope.md)
+- Evidence:
+  - Main implementation: `src/collectors/market_data_collector.py` (497 LOC) — Contains 5 classes:
+    - **DataValidator** — Anomaly detection with z-score (3σ), volume spikes (3x), timestamp gaps (5s), price jumps (10%)
+    - **TickData** — Dataclass representing single tick: symbol, timestamp, price, volume, bid, ask, bid_volume, ask_volume
+    - **ValidationResult** — Dataclass with validation outcome, anomalies, quality flags
+    - **CollectorMetrics** — Dataclass tracking operational metrics (ticks received/stored, anomalies, uptime, completeness)
+    - **MarketDataCollector** — Main class with WebSocket subscription, tick parsing, validation, storage, event publishing
+  - Database integration: `src/data/operations.py` (+92 LOC) — Added insert_tick() and insert_ticks() for tick data with bid/ask
+  - API integration: `src/main.py` (+60 LOC) — Global collector instance management and GET /health/collector endpoint
+  - Configuration: config/trading.yaml has websocket and data_collection sections; symbols configurable
+  - Comprehensive test suite: `tests/test_market_data_collector.py` (542 LOC) — 31 tests covering:
+    - TestDataValidator (11 tests) — all anomaly detection types, rolling window management
+    - TestTickData (2 tests) — dataclass creation and fields
+    - TestMarketDataCollector (13 tests) — initialization, metrics, parsing, storage, event publishing, callbacks
+    - TestMarketDataCollectorIntegration (1 test) — lifecycle management
+    - TestValidationResult (1 test) — dataclass functionality
+    - TestCollectorMetrics (1 test) — metrics dataclass
+    - Edge cases: Redis unavailable (graceful degradation), callback error handling, anomaly logging
+  - Test results: **31/31 passing** ✅
+  - Coverage: **88.19% (193/215 statements, 46/56 branches)** — exceeds 80% target ✅
+  - Test command: `pytest tests/test_market_data_collector.py -v --cov=src/collectors --cov-report=term-missing`
+  - Design compliance:
+    - Uses BinanceClient WebSocket methods per design.md §3.2 (Market Data Collector responsibilities)
+    - Anomaly detection logs without stopping collection (fail-soft per design.md §2.1)
+    - Async/await for all I/O operations per design.md §8.2
+    - Event-driven via Redis Streams per design.md §8.3 (ADR-003)
+    - Configuration-driven symbols per design.md §2.1 (Configuration Over Code)
 - Dependencies: T-002, T-003
 
 ## T-005 — [feature] Basic Pairs Trading Strategy

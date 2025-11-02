@@ -102,6 +102,94 @@ class MarketDataCRUD:
         return count
 
     @staticmethod
+    async def insert_tick(
+        symbol: str,
+        timestamp: datetime,
+        price: float,
+        volume: float,
+        bid: float = 0.0,
+        ask: float = 0.0,
+    ) -> bool:
+        """Insert a single tick of market data.
+
+        Args:
+            symbol: Trading symbol (e.g., 'BTCUSDT')
+            timestamp: Tick timestamp
+            price: Last trade price
+            volume: Trade volume
+            bid: Bid price
+            ask: Ask price
+
+        Returns:
+            True if successful
+
+        Raises:
+            Exception: If database operation fails
+        """
+        pool = await get_db_pool()
+        query = """
+            INSERT INTO trading.market_data (timestamp, symbol, open, high, low, close, volume, bid, ask)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        """
+        await pool.execute(
+            query,
+            timestamp,
+            symbol,
+            price,
+            price,  # Using price for OHLC when storing tick data
+            price,
+            price,
+            volume,
+            bid,
+            ask,
+        )
+        return True
+
+    @staticmethod
+    async def insert_ticks(
+        ticks: List[dict],
+    ) -> int:
+        """Insert multiple ticks of market data in batch.
+
+        Args:
+            ticks: List of tick dicts with keys:
+                   symbol, timestamp, price, volume, bid, ask
+
+        Returns:
+            Number of rows inserted
+
+        Raises:
+            Exception: If database operation fails
+        """
+        if not ticks:
+            return 0
+
+        pool = await get_db_pool()
+        query = """
+            INSERT INTO trading.market_data (timestamp, symbol, open, high, low, close, volume, bid, ask)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        """
+
+        count = 0
+        async with pool.acquire() as conn:
+            for tick in ticks:
+                await conn.execute(
+                    query,
+                    tick["timestamp"],
+                    tick["symbol"],
+                    tick["price"],
+                    tick["price"],
+                    tick["price"],
+                    tick["price"],
+                    tick["volume"],
+                    tick.get("bid", 0.0),
+                    tick.get("ask", 0.0),
+                )
+                count += 1
+
+        return count
+
+    @staticmethod
     async def get_candles(
         symbol: str,
         start_time: Optional[datetime] = None,
