@@ -1,0 +1,50 @@
+# Core Framework and API
+fastapi
+uvicorn[standard]
+ccxt
+
+# Data Processing and Analysis
+pandas
+numpy
+scipy
+
+# Database and Storage
+asyncpg
+psycopg2-binary
+alembic
+redis
+
+# Backtesting
+backtrader
+
+# Monitoring and Metrics
+prometheus-client
+
+# Logging
+loguru
+
+# Configuration and Environment
+python-dotenv
+pydantic
+pydantic-settings
+pyyaml
+
+# HTTP Client
+httpx
+aiohttp>=3.8.6
+
+# Testing (dev dependencies)
+pytest
+pytest-asyncio
+pytest-cov
+pytest-mock
+
+# Development Tools
+black
+flake8>=6.0.0
+mypy>=1.6.0
+pre-commit>=3.4.0
+
+# Type Stubs
+types-redis>=4.6.0
+types-pyyaml>=6.0.0

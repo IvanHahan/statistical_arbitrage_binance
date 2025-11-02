@@ -1,0 +1,652 @@
+"""Binance API client with async support, rate limiting, and error handling.
+
+Provides a wrapper around CCXT exchange for Binance interactions including:
+- REST API calls for market data and order management
+- WebSocket connections for real-time price feeds
+- Rate limiting (1200 req/min per Binance limits)
+- Circuit breaker pattern for API resilience
+- Error handling and retry logic with exponential backoff
+"""
+
+import asyncio
+import logging
+import time
+from datetime import datetime
+from typing import Any, Dict, List, Optional, Tuple
+
+import ccxt
+import ccxt.async_support as ccxt_async
+from pydantic import BaseModel, Field
+
+logger = logging.getLogger(__name__)
+
+
+class RateLimitConfig(BaseModel):
+    """Configuration for rate limiting."""
+
+    limit_per_minute: int = Field(
+        default=1200, description="API rate limit per minute (Binance default)"
+    )
+    window_size_seconds: int = Field(
+        default=60, description="Time window for rate limiting"
+    )
+    retry_after_ms: int = Field(
+        default=100, description="Milliseconds to wait before retry when rate limited"
+    )
+
+
+class RetryConfig(BaseModel):
+    """Configuration for retry logic."""
+
+    max_retries: int = Field(default=3, description="Maximum number of retries")
+    base_backoff_ms: int = Field(
+        default=100, description="Base backoff in milliseconds for exponential backoff"
+    )
+    max_backoff_ms: int = Field(
+        default=5000, description="Maximum backoff in milliseconds"
+    )
+
+    def get_backoff_ms(self, attempt: int) -> int:
+        """Calculate backoff time for exponential backoff with jitter."""
+        backoff = self.base_backoff_ms * (2**attempt)
+        # Cap at max_backoff and add jitter (±10%)
+        backoff = min(backoff, self.max_backoff_ms)
+        import random
+
+        jitter = backoff * random.uniform(-0.1, 0.1)
+        return int(backoff + jitter)
+
+
+class CircuitBreakerConfig(BaseModel):
+    """Configuration for circuit breaker pattern."""
+
+    failure_threshold: int = Field(
+        default=5, description="Number of failures before circuit opens"
+    )
+    recovery_timeout_seconds: int = Field(
+        default=60, description="Seconds before attempting to close circuit"
+    )
+    success_threshold: int = Field(
+        default=3, description="Successes needed to close circuit after half-open"
+    )
+
+
+class APIRequest(BaseModel):
+    """Metadata for an API request."""
+
+    method: str
+    params: Dict[str, Any]
+    timestamp: datetime = Field(default_factory=datetime.utcnow)
+
+
+class APIResponse(BaseModel):
+    """Standardized API response format."""
+
+    success: bool
+    data: Optional[Any] = None  # Can be dict, list, or other types
+    error: Optional[Dict[str, Any]] = None
+    latency_ms: float
+    timestamp: datetime = Field(default_factory=datetime.utcnow)
+
+
+class RateLimiter:
+    """Token bucket rate limiter with async support."""
+
+    def __init__(self, config: RateLimitConfig):
+        """Initialize rate limiter.
+
+        Args:
+            config: RateLimitConfig with rate limit settings
+        """
+        self.config = config
+        self.tokens = float(config.limit_per_minute)
+        self.max_tokens = float(config.limit_per_minute)
+        self.last_refill = time.time()
+        self._lock = asyncio.Lock()
+
+    def _refill_tokens(self) -> None:
+        """Refill tokens based on time passed (not async)."""
+        now = time.time()
+        time_passed = now - self.last_refill
+
+        # Refill tokens based on time passed
+        refill_rate = self.max_tokens / self.config.window_size_seconds
+        tokens_to_add = time_passed * refill_rate
+        self.tokens = min(self.max_tokens, self.tokens + tokens_to_add)
+        self.last_refill = now
+
+    def try_acquire(self, tokens: int = 1) -> bool:
+        """Try to acquire tokens from the bucket (synchronous check).
+
+        Args:
+            tokens: Number of tokens to acquire (default 1)
+
+        Returns:
+            True if tokens acquired, False if rate limited
+        """
+        self._refill_tokens()
+
+        if self.tokens >= tokens:
+            self.tokens -= tokens
+            return True
+        return False
+
+    async def acquire(self, tokens: int = 1) -> float:
+        """Wait until tokens are available (async).
+
+        Args:
+            tokens: Number of tokens to acquire (default 1)
+
+        Returns:
+            Time waited in milliseconds
+        """
+        async with self._lock:
+            start = time.time()
+            while not self.try_acquire(tokens):
+                wait_time = self.config.retry_after_ms / 1000.0
+                await asyncio.sleep(wait_time)
+            return (time.time() - start) * 1000
+
+    def get_current_rate(self) -> float:
+        """Get current rate percentage (0-100).
+
+        Returns:
+            Current token count as percentage of max
+        """
+        self._refill_tokens()
+        return (self.tokens / self.max_tokens) * 100
+
+
+class CircuitBreaker:
+    """Circuit breaker for handling repeated failures."""
+
+    def __init__(self, config: CircuitBreakerConfig):
+        """Initialize circuit breaker.
+
+        Args:
+            config: CircuitBreakerConfig with circuit breaker settings
+        """
+        self.config = config
+        self.failure_count = 0
+        self.success_count = 0
+        self.state = "closed"  # closed, open, half-open
+        self.last_failure_time = None
+
+    def record_success(self) -> None:
+        """Record a successful operation."""
+        self.failure_count = 0
+
+        if self.state == "half-open":
+            self.success_count += 1
+            if self.success_count >= self.config.success_threshold:
+                self.state = "closed"
+                logger.info("Circuit breaker closed after successful recovery")
+
+    def record_failure(self) -> None:
+        """Record a failed operation."""
+        self.failure_count += 1
+        self.last_failure_time = time.time()
+
+        if self.failure_count >= self.config.failure_threshold:
+            self.state = "open"
+            logger.warning(
+                f"Circuit breaker opened after {self.failure_count} failures"
+            )
+
+    def allow_request(self) -> bool:
+        """Check if request should be allowed.
+
+        Returns:
+            True if request allowed, False if circuit is open
+        """
+        if self.state == "closed":
+            return True
+
+        if self.state == "open":
+            now = time.time()
+            if now - self.last_failure_time >= self.config.recovery_timeout_seconds:
+                self.state = "half-open"
+                self.success_count = 0
+                logger.info("Circuit breaker half-open, attempting recovery")
+                return True
+            return False
+
+        if self.state == "half-open":
+            return True
+
+        return False
+
+
+class BinanceClient:
+    """Async Binance API client with rate limiting and error handling.
+
+    Features:
+    - CCXT-based Binance exchange integration
+    - Token bucket rate limiting (1200 req/min)
+    - Circuit breaker pattern for resilience
+    - Exponential backoff with jitter for retries
+    - Comprehensive error handling and logging
+    - WebSocket support for real-time price feeds
+    """
+
+    def __init__(
+        self,
+        api_key: str,
+        secret_key: str,
+        testnet: bool = False,
+        rate_limit_config: Optional[RateLimitConfig] = None,
+        retry_config: Optional[RetryConfig] = None,
+        circuit_breaker_config: Optional[CircuitBreakerConfig] = None,
+    ):
+        """Initialize Binance client.
+
+        Args:
+            api_key: Binance API key
+            secret_key: Binance secret key
+            testnet: Whether to use testnet (default False for mainnet)
+            rate_limit_config: Rate limiting configuration
+            retry_config: Retry configuration
+            circuit_breaker_config: Circuit breaker configuration
+
+        Raises:
+            ValueError: If API credentials are invalid
+        """
+        if not api_key or not secret_key:
+            raise ValueError("API key and secret key are required")
+
+        self.api_key = api_key
+        self.secret_key = secret_key
+        self.testnet = testnet
+
+        # Initialize configurations
+        self.rate_limit_config = rate_limit_config or RateLimitConfig()
+        self.retry_config = retry_config or RetryConfig()
+        self.circuit_breaker_config = circuit_breaker_config or CircuitBreakerConfig()
+
+        # Initialize components
+        self.rate_limiter = RateLimiter(self.rate_limit_config)
+        self.circuit_breaker = CircuitBreaker(self.circuit_breaker_config)
+
+        # Initialize CCXT exchange
+        exchange_class = getattr(ccxt_async, "binance")
+        self.exchange = exchange_class(
+            {
+                "apiKey": api_key,
+                "secret": secret_key,
+                "enableRateLimit": False,  # We manage rate limiting
+                "defaultType": "spot",
+            }
+        )
+
+        # Use testnet if specified
+        if testnet:
+            self.exchange.urls["api"] = self.exchange.urls["test"]
+
+        # Session management
+        self._session = None
+        self._reconnect_attempts = 0
+        self._ws_active = False
+
+        logger.info(f"BinanceClient initialized (testnet={testnet})")
+
+    async def _apply_rate_limit(self) -> None:
+        """Apply rate limiting before making API calls."""
+        await self.rate_limiter.acquire(tokens=1)
+
+    async def _make_request_with_retry(
+        self, method: str, params: Dict[str, Any]
+    ) -> Tuple[bool, Dict[str, Any], Optional[str]]:
+        """Make API request with retry logic.
+
+        Args:
+            method: CCXT method name (e.g., 'fetch_ticker', 'create_order')
+            params: Method parameters
+
+        Returns:
+            Tuple of (success, data, error_message)
+        """
+        if not self.circuit_breaker.allow_request():
+            error_msg = "Circuit breaker is open, rejecting request"
+            logger.error(error_msg)
+            return False, {}, error_msg
+
+        for attempt in range(self.retry_config.max_retries):
+            try:
+                await self._apply_rate_limit()
+
+                start_time = time.time()
+                ccxt_method = getattr(self.exchange, method)
+                result = await ccxt_method(**params)
+                latency_ms = (time.time() - start_time) * 1000
+
+                self.circuit_breaker.record_success()
+
+                logger.debug(
+                    f"{method} succeeded (latency: {latency_ms:.2f}ms, attempt {attempt + 1})"
+                )
+
+                return True, result, None
+
+            except ccxt.RateLimitExceeded as e:
+                # Rate limit error - retry with backoff
+                wait_time = self.rate_limit_config.retry_after_ms / 1000.0
+                logger.warning(f"Rate limited, waiting {wait_time}s before retry")
+                await asyncio.sleep(wait_time)
+
+            except ccxt.ExchangeError as e:
+                # Exchange error (network, order error, etc)
+                self.circuit_breaker.record_failure()
+
+                if attempt < self.retry_config.max_retries - 1:
+                    backoff_ms = self.retry_config.get_backoff_ms(attempt)
+                    wait_time = backoff_ms / 1000.0
+                    logger.warning(
+                        f"{method} failed (attempt {attempt + 1}): {str(e)}, "
+                        f"retrying in {wait_time:.2f}s"
+                    )
+                    await asyncio.sleep(wait_time)
+                else:
+                    error_msg = f"{method} failed after {self.retry_config.max_retries} attempts: {str(e)}"
+                    logger.error(error_msg)
+                    return False, {}, error_msg
+
+            except Exception as e:
+                # Unexpected error
+                self.circuit_breaker.record_failure()
+                error_msg = f"{method} failed with unexpected error: {str(e)}"
+                logger.error(error_msg, exc_info=True)
+                return False, {}, error_msg
+
+        return (
+            False,
+            {},
+            f"{method} failed after {self.retry_config.max_retries} attempts",
+        )
+
+    async def fetch_ticker(self, symbol: str) -> APIResponse:
+        """Fetch ticker information for a symbol.
+
+        Args:
+            symbol: Trading pair symbol (e.g., 'BTCUSDT')
+
+        Returns:
+            APIResponse with ticker data or error information
+        """
+        start_time = time.time()
+
+        success, data, error = await self._make_request_with_retry(
+            "fetch_ticker", {"symbol": symbol}
+        )
+
+        latency_ms = (time.time() - start_time) * 1000
+
+        return APIResponse(
+            success=success,
+            data=data if success else None,
+            error={"code": "API_ERROR", "message": error} if error else None,
+            latency_ms=latency_ms,
+        )
+
+    async def fetch_order_book(self, symbol: str, limit: int = 20) -> APIResponse:
+        """Fetch order book for a symbol.
+
+        Args:
+            symbol: Trading pair symbol (e.g., 'BTCUSDT')
+            limit: Number of orders to return (default 20)
+
+        Returns:
+            APIResponse with order book data or error information
+        """
+        start_time = time.time()
+
+        success, data, error = await self._make_request_with_retry(
+            "fetch_order_book", {"symbol": symbol, "limit": limit}
+        )
+
+        latency_ms = (time.time() - start_time) * 1000
+
+        return APIResponse(
+            success=success,
+            data=data if success else None,
+            error={"code": "API_ERROR", "message": error} if error else None,
+            latency_ms=latency_ms,
+        )
+
+    async def fetch_ohlcv(
+        self, symbol: str, timeframe: str = "1m", limit: int = 100
+    ) -> APIResponse:
+        """Fetch OHLCV (candlestick) data for a symbol.
+
+        Args:
+            symbol: Trading pair symbol (e.g., 'BTCUSDT')
+            timeframe: Timeframe (default '1m')
+            limit: Number of candles to return (default 100)
+
+        Returns:
+            APIResponse with OHLCV data or error information
+        """
+        start_time = time.time()
+
+        success, data, error = await self._make_request_with_retry(
+            "fetch_ohlcv", {"symbol": symbol, "timeframe": timeframe, "limit": limit}
+        )
+
+        latency_ms = (time.time() - start_time) * 1000
+
+        return APIResponse(
+            success=success,
+            data=data if success else None,
+            error={"code": "API_ERROR", "message": error} if error else None,
+            latency_ms=latency_ms,
+        )
+
+    async def create_order(
+        self,
+        symbol: str,
+        order_type: str,
+        side: str,
+        amount: float,
+        price: Optional[float] = None,
+        params: Optional[Dict[str, Any]] = None,
+    ) -> APIResponse:
+        """Create a new order.
+
+        Args:
+            symbol: Trading pair symbol (e.g., 'BTCUSDT')
+            order_type: Order type ('limit', 'market', etc.)
+            side: Order side ('buy' or 'sell')
+            amount: Order amount
+            price: Order price (required for limit orders)
+            params: Additional parameters
+
+        Returns:
+            APIResponse with order information or error details
+        """
+        start_time = time.time()
+
+        request_params = {
+            "symbol": symbol,
+            "type": order_type,
+            "side": side,
+            "amount": amount,
+        }
+        if price is not None:
+            request_params["price"] = price
+        if params:
+            request_params.update(params)
+
+        success, data, error = await self._make_request_with_retry(
+            "create_order", request_params
+        )
+
+        latency_ms = (time.time() - start_time) * 1000
+
+        logger.info(
+            f"Order created: {symbol} {side} {amount} {order_type} "
+            f"(success={success}, latency={latency_ms:.2f}ms)"
+        )
+
+        return APIResponse(
+            success=success,
+            data=data if success else None,
+            error={"code": "ORDER_ERROR", "message": error} if error else None,
+            latency_ms=latency_ms,
+        )
+
+    async def cancel_order(self, symbol: str, order_id: str) -> APIResponse:
+        """Cancel an existing order.
+
+        Args:
+            symbol: Trading pair symbol
+            order_id: Order ID to cancel
+
+        Returns:
+            APIResponse with cancellation result or error details
+        """
+        start_time = time.time()
+
+        success, data, error = await self._make_request_with_retry(
+            "cancel_order", {"symbol": symbol, "id": order_id}
+        )
+
+        latency_ms = (time.time() - start_time) * 1000
+
+        logger.info(f"Order cancelled: {symbol} {order_id} (success={success})")
+
+        return APIResponse(
+            success=success,
+            data=data if success else None,
+            error={"code": "CANCEL_ERROR", "message": error} if error else None,
+            latency_ms=latency_ms,
+        )
+
+    async def fetch_balance(self) -> APIResponse:
+        """Fetch account balance.
+
+        Returns:
+            APIResponse with account balance or error details
+        """
+        start_time = time.time()
+
+        success, data, error = await self._make_request_with_retry("fetch_balance", {})
+
+        latency_ms = (time.time() - start_time) * 1000
+
+        return APIResponse(
+            success=success,
+            data=data if success else None,
+            error={"code": "BALANCE_ERROR", "message": error} if error else None,
+            latency_ms=latency_ms,
+        )
+
+    async def close(self) -> None:
+        """Close the exchange connection."""
+        if self.exchange:
+            await self.exchange.close()
+            self._ws_active = False
+            logger.info("BinanceClient closed")
+
+    async def watch_ticker(
+        self, symbol: str, callback: Optional[callable] = None
+    ) -> None:
+        """Watch ticker updates for a symbol via WebSocket.
+
+        Args:
+            symbol: Trading pair symbol (e.g., 'BTCUSDT')
+            callback: Optional async callback function to receive ticker updates
+                     Signature: async def callback(symbol: str, ticker: Dict)
+        """
+        self._reconnect_attempts = 0
+        while self._ws_active or True:  # Loop for reconnection handling
+            try:
+                logger.info(f"Connecting to WebSocket for {symbol}")
+
+                if not hasattr(self.exchange, "watch_ticker"):
+                    logger.error(
+                        "Exchange does not support watch_ticker (use REST API instead)"
+                    )
+                    break
+
+                ticker = await self.exchange.watch_ticker(symbol)
+
+                # Reset reconnect attempts on successful connection
+                self._reconnect_attempts = 0
+
+                if callback:
+                    try:
+                        await callback(symbol, ticker)
+                    except Exception as e:
+                        logger.error(f"Callback error: {str(e)}", exc_info=True)
+
+            except ccxt.NetworkError as e:
+                self._reconnect_attempts += 1
+                backoff_ms = self.retry_config.get_backoff_ms(
+                    min(self._reconnect_attempts - 1, 5)
+                )
+                wait_time = backoff_ms / 1000.0
+
+                logger.warning(
+                    f"WebSocket network error for {symbol} "
+                    f"(attempt {self._reconnect_attempts}), "
+                    f"reconnecting in {wait_time:.2f}s: {str(e)}"
+                )
+                await asyncio.sleep(wait_time)
+
+            except Exception as e:
+                logger.error(f"WebSocket error for {symbol}: {str(e)}", exc_info=True)
+                break
+
+    async def subscribe_ticker_updates(
+        self, symbols: List[str], callback: Optional[callable] = None
+    ) -> None:
+        """Subscribe to ticker updates for multiple symbols.
+
+        Creates concurrent WebSocket connections for each symbol.
+
+        Args:
+            symbols: List of symbols to subscribe to
+            callback: Optional async callback function to receive ticker updates
+        """
+        self._ws_active = True
+
+        try:
+            tasks = [self.watch_ticker(symbol, callback) for symbol in symbols]
+            await asyncio.gather(*tasks)
+        except Exception as e:
+            logger.error(f"Error in subscribe_ticker_updates: {str(e)}", exc_info=True)
+        finally:
+            self._ws_active = False
+            logger.info("Unsubscribed from ticker updates")
+
+    def get_status(self) -> Dict[str, Any]:
+        """Get client status information.
+
+        Returns:
+            Dictionary with status information
+        """
+        return {
+            "testnet": self.testnet,
+            "ws_active": self._ws_active,
+            "circuit_breaker_state": self.circuit_breaker.state,
+            "rate_limit_usage": self.rate_limiter.get_current_rate(),
+        }
+
+    async def __aenter__(self):
+        """Async context manager entry."""
+        return self
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb):
+        """Async context manager exit."""
+        await self.close()
+
+
+__all__ = [
+    "BinanceClient",
+    "RateLimitConfig",
+    "RetryConfig",
+    "CircuitBreakerConfig",
+    "APIRequest",
+    "APIResponse",
+    "RateLimiter",
+    "CircuitBreaker",
+]

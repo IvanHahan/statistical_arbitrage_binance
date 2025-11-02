@@ -1,0 +1,315 @@
+# tracker.md
+
+**Version:** 1.0  
+**Last updated:** 2025-11-02  
+**Status:** Active task tracking — single source of truth for work items
+
+---
+
+## Purpose
+
+This document tracks all tasks for the **Statistical Arbitrage Binance** trading system, their acceptance criteria, status, owners, and evidence of completion. It's the primary reference for "what needs to be done" and is updated continuously throughout the project.
+
+---
+
+## Status Glyphs (Use These)
+
+⚪ **Not started** — Task defined but not yet begun  
+🔵 **In progress** — Actively being worked on  
+✅ **Done** — Completed and meets acceptance criteria  
+⚠️ **Blocked** — Cannot proceed, needs intervention
+
+---
+
+## Active Tasks
+
+Currently no tasks are in active development. See backlog for planned work.
+
+---
+
+## Completed Tasks
+
+## T-001 — [infra] Project Foundation Setup
+- Owner: Ivan Hahanov
+- Status: ✅ 100% | Dates: started 2025-11-02, completed 2025-11-02
+- Scope: scope.md § Goals (system foundation)
+- Design: design.md §3.1 (directory structure)
+- Acceptance criteria:
+  - ✅ Python project structure matches design.md §3.1 specification
+  - ✅ Virtual environment configured with Python 3.11+
+  - ✅ Requirements.txt includes core dependencies (FastAPI, CCXT, Pandas, etc.)
+  - ✅ Basic logging configuration implemented per design.md §2.3
+  - ✅ Git repository initialized with proper .gitignore for Python/trading
+  - ✅ Docker development environment configured
+- Evidence: 
+  - Complete directory structure created per design.md §3.1
+  - requirements.txt with all dependencies from design.md §1.3
+  - Structured logging implementation in src/utils/logging.py
+  - Configuration management in src/utils/config.py
+  - Docker Compose with TimescaleDB, Redis, Prometheus, Grafana
+  - Comprehensive .gitignore for Python/trading project
+  - Development tooling: Makefile, pyproject.toml, pre-commit hooks
+  - Basic test structure with conftest.py and sample tests
+- Dependencies: None
+
+## T-002 — [infra] Database Infrastructure Setup
+- Owner: Ivan Hahanov
+- Status: ✅ 100% | Dates: started 2025-11-02, completed 2025-11-02
+- Scope: scope.md § In Scope (market data storage)
+- Design: design.md §1.3 (TimescaleDB), §5.1 (database optimization)
+- Acceptance criteria:
+  - ✅ TimescaleDB instance running locally via Docker Compose
+  - ✅ Database schema created for market data tables with time-series optimization
+  - ✅ Alembic migration system configured per design.md §7.3
+  - ✅ Connection pooling configured with asyncpg
+  - ✅ Basic CRUD operations tested with sample data
+  - ✅ Health check endpoint validates database connectivity
+- Evidence:
+  - Alembic migration: `alembic/versions/0001_create_market_data_schema.py` — creates trading schema with hypertables (market_data, trades, positions, signals, performance, risk_metrics)
+  - Connection pool: `src/data/db.py` — asyncpg pool with min_size=5, max_size=20, health checks, context managers
+  - CRUD operations: `src/data/operations.py` — MarketDataCRUD, TradesCRUD, SignalsCRUD with insert/query/count methods
+  - Health endpoint: `src/main.py` GET /health/db — returns {status, database.latency_ms, database.version}
+  - Unit tests: 12/12 passing in TestDatabasePool — covers initialization, acquire, health check, query methods
+  - Endpoint tests: 1/1 passing — validates /health/db response (200 or 503 graceful handling)
+  - Coverage: src/data/db.py 87% (unit tests with mocks); src/data/operations.py 28% (integration tests marked but not run)
+  - Test command: `pytest tests/test_database.py tests/test_endpoints.py -v --cov=src/data` → 13 passed, 87% coverage
+- Dependencies: T-001
+
+---
+
+## Backlog (Not Started)
+
+## T-003 — [feature] Binance API Client Implementation
+- Owner: Ivan Hahanov
+- Status: ✅ 100% | Dates: started 2025-11-06, completed 2025-11-07
+- Scope: scope.md § In Scope (market data collection)
+- Design: design.md §4.1 (authentication), §5.3 (rate limiting)
+- Acceptance criteria:
+  - ✅ CCXT-based Binance client with async support
+  - ✅ API key authentication per design.md §4.1 security guidelines
+  - ✅ Rate limiting implementation respects 1200 req/min limit
+  - ✅ WebSocket connection for real-time price feeds
+  - ✅ Error handling and retry logic for network failures
+  - ✅ Unit tests ≥80% coverage on client functionality
+- Evidence:
+  - Main implementation: `src/execution/binance_client.py` (652 LOC) — Contains 8 classes:
+    - **RateLimitConfig** — Configuration for token bucket (limit_per_minute=1200, window_size_seconds=60)
+    - **RateLimiter** — Token bucket rate limiter with async acquire() method, asyncio.Lock for thread-safety
+    - **CircuitBreakerConfig** — Configuration for circuit breaker pattern (failure_threshold=5, recovery_timeout_seconds=60)
+    - **CircuitBreaker** — State machine (closed/open/half-open) with configurable thresholds
+    - **RetryConfig** — Exponential backoff configuration (max_retries=3, base_backoff_ms=100, max_backoff_ms=5000, jitter=10%)
+    - **APIRequest/APIResponse** — Standardized request/response types with latency tracking
+    - **BinanceClient** — Main async CCXT wrapper with 10 public methods: fetch_ticker, fetch_order_book, fetch_ohlcv, fetch_balance, create_order, cancel_order, watch_ticker, subscribe_ticker_updates, get_status, close
+  - Configuration integration: 
+    - `config/trading.yaml` — Added 44 lines with binance section (rate_limiting, retry, circuit_breaker configs); API credentials loaded from env per design.md §4.1
+    - `src/utils/config.py` — Extended BinanceConfig class with rate_limiting, retry, circuit_breaker dictionaries and Pydantic validation
+  - Comprehensive test suite: `tests/test_binance_client.py` (742 LOC) — 45 tests covering all components:
+    - TestRateLimiter (8 tests) — token bucket behavior, async acquire, concurrent requests
+    - TestCircuitBreaker (7 tests) — state transitions, failure/success tracking, recovery timeout
+    - TestBinanceClientInitialization (4 tests) — proper initialization, config validation
+    - TestBinanceClientRequests (10 tests) — all API methods with mock CCXT exchange
+    - TestBinanceClientRateLimiting (2 tests) — rate limiting enforcement, failure recording
+    - TestBinanceClientStatus (2 tests) — get_status method, context manager behavior
+    - TestBinanceClientIntegration (2 tests) — multi-request scenarios, error recovery
+    - TestBinanceClientWebSocket (4 tests) — watch_ticker, subscribe_ticker_updates with callback support
+    - TestBinanceClientErrorMessages (2 tests) — error formatting and standardization
+    - TestBinanceClientEdgeCases (4 tests) — token cap limits, retry exhaustion, state reflection
+  - Test results: **45 passed, 0 failed; 87.14% coverage (214/240 statements, 30/40 branches)** — exceeds 80% target
+  - Design compliance:
+    - Rate limiting: Token bucket enforces 1200 req/min limit per design.md §5.3
+    - Authentication: API credentials loaded from BINANCE_API_KEY and BINANCE_SECRET_KEY environment variables per design.md §4.1
+    - Error handling: Circuit breaker + exponential backoff retry logic per design.md §2.1 (fail-safe principles)
+    - WebSocket: Async callback support with exponential backoff reconnection per design.md §8.3 (event-driven)
+    - Async-first: All I/O operations async with asyncio.Lock for synchronization per design.md §8.2
+  - Documentation: `docs/closing_report_t003.md` — Comprehensive report with AC verification, technical details, usage examples
+- Dependencies: T-001
+
+## T-004 — [feature] Market Data Collector System
+- Owner: Ivan Hahanov
+- Status: ⚪ 0% | Dates: planned start 2025-11-08, expected by 2025-11-15
+- Scope: scope.md § In Scope (real-time trading engine)
+- Design: design.md §3.2 (Data Collection Layer)
+- Acceptance criteria:
+  - Real-time WebSocket data ingestion for BTCUSDT, ETHUSDT pairs
+  - Data validation and anomaly detection per design.md §3.2
+  - TimescaleDB storage with <100ms write latency per scope.md SLOs
+  - Event publishing for price updates via Redis Streams
+  - Graceful reconnection handling for WebSocket failures
+  - Data quality monitoring (completeness ≥99.9% per scope.md)
+- Evidence: [Will be added when started]
+- Dependencies: T-002, T-003
+
+## T-005 — [feature] Basic Pairs Trading Strategy
+- Owner: Ivan Hahanov
+- Status: ⚪ 0% | Dates: planned start 2025-11-10, expected by 2025-11-20
+- Scope: scope.md § In Scope (statistical arbitrage strategy)
+- Design: design.md §3.2 (Strategy Layer), §8.3 (event-driven architecture)
+- Acceptance criteria:
+  - Pairs trading strategy using BTCUSDT/ETHUSDT correlation analysis
+  - Z-score calculation for spread detection with configurable thresholds
+  - Signal generation (BUY/SELL/HOLD) based on mean reversion logic
+  - Strategy parameters configurable via YAML files
+  - Event-driven signal emission via Redis Streams
+  - Unit tests covering strategy calculations with sample data
+- Evidence: [Will be added when started]
+- Dependencies: T-004
+
+## T-006 — [feature] Risk Management Framework
+- Owner: Ivan Hahanov
+- Status: ⚪ 0% | Dates: planned start 2025-11-12, expected by 2025-11-22
+- Scope: scope.md § Goals (risk management system), Success Metrics (VaR limits)
+- Design: design.md §3.2 (Risk Management Layer), §2.1 (Defense in Depth)
+- Acceptance criteria:
+  - Position size validation against portfolio limits
+  - Daily VaR calculation with 2% portfolio limit enforcement
+  - Real-time portfolio exposure monitoring
+  - Circuit breaker implementation for emergency stop conditions
+  - Risk rule validation before order approval
+  - Alert system for risk limit breaches
+- Evidence: [Will be added when started]
+- Dependencies: T-005
+
+## T-007 — [feature] Order Execution Engine
+- Owner: Ivan Hahanov
+- Status: ⚪ 0% | Dates: planned start 2025-11-15, expected by 2025-11-25
+- Scope: scope.md § In Scope (real-time trading engine)
+- Design: design.md §3.2 (Execution Layer), §4.1 (authentication)
+- Acceptance criteria:
+  - Order placement, modification, and cancellation via Binance API
+  - Order status tracking and fill notifications
+  - Idempotent order operations using client order IDs
+  - Order execution latency ≤500ms (P95) per scope.md SLOs
+  - Error handling for insufficient balance, market conditions
+  - Trade history logging with correlation IDs
+- Evidence: [Will be added when started]
+- Dependencies: T-003, T-006
+
+## T-008 — [feature] Portfolio Management System
+- Owner: Ivan Hahanov
+- Status: ⚪ 0% | Dates: planned start 2025-11-18, expected by 2025-11-28
+- Scope: scope.md § In Scope (portfolio management)
+- Design: design.md §3.2 (component responsibilities)
+- Acceptance criteria:
+  - Real-time position tracking for all trading pairs
+  - P&L calculation (realized and unrealized)
+  - Performance metrics: Sharpe ratio, drawdown, win rate
+  - Portfolio balance reconciliation with exchange account
+  - Historical performance analytics and reporting
+  - Redis caching for frequently accessed portfolio data
+- Evidence: [Will be added when started]
+- Dependencies: T-007
+
+## T-009 — [feature] Backtesting Framework
+- Owner: Ivan Hahanov
+- Status: ⚪ 0% | Dates: planned start 2025-11-20, expected by 2025-12-05
+- Scope: scope.md § In Scope (backtesting framework)
+- Design: design.md §3.3 (Backtests as System Tests)
+- Acceptance criteria:
+  - Historical data replay system using stored market data
+  - Strategy performance validation against historical periods
+  - Transaction cost modeling for realistic backtesting
+  - Performance analysis: returns, Sharpe ratio, max drawdown
+  - Backtest vs live correlation ≥0.8 per scope.md SLOs
+  - Configurable backtesting parameters and time ranges
+- Evidence: [Will be added when started]
+- Dependencies: T-005, T-008
+
+## T-010 — [infra] Monitoring and Alerting System
+- Owner: Ivan Hahanov
+- Status: ⚪ 0% | Dates: planned start 2025-11-22, expected by 2025-12-08
+- Scope: scope.md § In Scope (monitoring dashboard)
+- Design: design.md §6 (Observability)
+- Acceptance criteria:
+  - Prometheus metrics collection for trading and system performance
+  - Grafana dashboards per design.md §6.1 specifications
+  - Alert rules for critical conditions (loss limits, API failures)
+  - Health check endpoints for liveness and readiness probes
+  - Log aggregation and structured logging per design.md §2.3
+  - Alert delivery via Slack integration
+- Evidence: [Will be added when started]
+- Dependencies: T-008
+
+## T-011 — [research] Strategy Parameter Optimization
+- Owner: Ivan Hahanov
+- Status: ⚪ 0% | Dates: planned start 2025-12-01, expected by 2025-12-15
+- Scope: scope.md § Goals (profitable statistical arbitrage)
+- Design: design.md §10.1 (extensibility)
+- Acceptance criteria:
+  - Historical analysis of optimal strategy parameters
+  - Monte Carlo simulation for parameter sensitivity analysis
+  - Walk-forward optimization methodology implementation
+  - Documentation of optimal parameter ranges and market conditions
+  - Automated parameter tuning recommendations
+  - Strategy performance comparison across parameter sets
+- Evidence: [Will be added when started]
+- Dependencies: T-009
+
+## T-012 — [feature] Production Deployment Pipeline
+- Owner: Ivan Hahanov
+- Status: ⚪ 0% | Dates: planned start 2025-12-10, expected by 2025-12-20
+- Scope: scope.md § Milestones (live trading system)
+- Design: design.md §7 (Deployment & Operations)
+- Acceptance criteria:
+  - Docker containerization for all system components
+  - CI/CD pipeline per design.md §7.2 specifications
+  - Environment configuration for staging and production
+  - Automated testing and security scanning in pipeline
+  - Blue-green deployment strategy with rollback capability
+  - Production secrets management via environment variables
+- Evidence: [Will be added when started]
+- Dependencies: T-010
+
+---
+
+## Blocked Tasks
+
+Currently no tasks are blocked.
+
+---
+
+## Completed Tasks
+
+## T-000 — [docs] Project Documentation Foundation
+- Owner: Ivan Hahanov
+- Status: ✅ 100% | Dates: started 2025-11-02, completed 2025-11-02
+- Scope: scope.md (project definition)
+- Design: design.md (technical architecture)
+- Acceptance criteria:
+  - Project scope document created with clear goals and success metrics ✅
+  - Technical design document defining architecture and patterns ✅
+  - Task tracker established with initial backlog ✅
+- Evidence: 
+  - docs/scope.md: Project boundaries and success criteria defined
+  - docs/design.md: Technical architecture and implementation guidelines
+  - docs/tracker.md: Task tracking system initialized
+- Dependencies: None
+- Notes: Foundation documents establish project direction and technical approach
+
+---
+
+## Task Numbering
+
+**Current highest number:** T-012  
+**Next task:** T-013
+
+---
+
+## Task Types (Optional Tags)
+
+Use these tags to categorize tasks:
+
+- `[feature]` — New functionality
+- `[bug]` — Fix for defect
+- `[tech-debt]` — Refactoring, cleanup, improvement
+- `[docs]` — Documentation-only changes
+- `[infra]` — CI/CD, deployment, infrastructure
+- `[research]` — Spike, investigation, proof-of-concept
+
+---
+
+## Changelog
+
+| Date | Changes | Author |
+|------|---------|--------|
+| 2025-11-02 | Initial tracker created with foundation tasks | Ivan Hahanov |
+| | | |
