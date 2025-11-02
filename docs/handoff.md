@@ -4,18 +4,20 @@
 - T-001 (Project Foundation Setup) completed on 2025-11-02
 - T-002 (Database Infrastructure Setup) completed on 2025-11-02
 - T-003 (Binance API Client Implementation) completed on 2025-11-07
-- **T-004 (Market Data Collector System) IN PROGRESS** — started 2025-11-02
+- **T-004 (Market Data Collector System) COMPLETED** — started 2025-11-02, completed 2025-11-02
 - Alembic migration system initialized and configured for asyncpg with async support
 - asyncpg connection pool module created with health checks and context managers
 - CRUD operations for market data, trades, and signals implemented
 - FastAPI health endpoint for database connectivity validation created
 - BinanceClient class (652 LOC) with CCXT wrapper, async support, rate limiting (1200 req/min), WebSocket support, circuit breaker, and exponential backoff retry logic
-- **MarketDataCollector class (NEW, 497 LOC)** with real-time WebSocket data ingestion, validation, and anomaly detection
+- **MarketDataCollector class (497 LOC)** with real-time WebSocket data ingestion, validation, and anomaly detection
+- **Redis Client Wrapper (195 LOC)** with async streams, pub/sub, and health checks
+- **Docker Compose fully configured** with health checks, service dependencies, and automatic retry logic
 - Comprehensive test suite (T-003: 742 LOC, 45 tests, 87.14% coverage; T-004: 542 LOC, 31 tests, 88.19% coverage)
-- All T-003 acceptance criteria met; all tests passing
+- All T-004 acceptance criteria met; all tests passing; ready for T-005
 
 ## Active Task(s)
-- **T-004**: Market Data Collector System (75% complete; documentation pending)
+- **None** — T-004 complete; ready for T-005: Basic Pairs Trading Strategy
 
 ## Decisions Made (T-004)
 - **Architecture**: Implemented MarketDataCollector as a separate class that wraps BinanceClient's WebSocket methods
@@ -32,12 +34,27 @@
   - Added insert_tick() and insert_ticks() methods to MarketDataCRUD for tick data with bid/ask fields
   - Uses existing TimescaleDB schema (market_data table) with bid, ask columns
   - Async/await for non-blocking writes
-- **Event Publishing**:
+- **Redis Event Publishing**:
+  - Implemented RedisClient wrapper (195 LOC) with async Streams, pub/sub, and health checks
   - Redis Streams support with graceful degradation (if Redis unavailable, logs warning but continues)
   - Event structure: symbol, price, volume, bid, ask, timestamp, is_valid, anomalies, quality_flags
+  - Stream keys: market_data:BTCUSDT, market_data:ETHUSDT for event subscribers
+  - Ready for T-005 arbitrage detection engine to consume events
+- **Docker Infrastructure**:
+  - Dockerfile created with Python 3.11, health checks, and proper layering
+  - docker-compose.yml fully configured with 5 services:
+    - FastAPI app with hot-reload volumes
+    - TimescaleDB with health check (pg_isready)
+    - Redis with health check (redis-cli ping)
+    - Prometheus for metrics
+    - Grafana for dashboards
+  - Service dependencies: app waits for DB and Redis to be healthy before starting
+  - Environment-based configuration via .env file (API credentials, database, Redis)
+  - Automatic retry logic with exponential backoff (30s for DB, 10s for Redis)
 - **Health Monitoring**:
   - Global collector instance in src/main.py accessible via get_collector() / set_collector()
   - GET /health/collector endpoint returns: running, symbols, ticks_received, ticks_stored, anomalies_detected, data_completeness%, connection_state, uptime, last_update_ms
+  - Redis health check via GET /health/redis (connected clients, version, memory usage)
   - Metrics calculated on-demand (uptime, completeness, latency)
 - **Testing Strategy**:
   - Unit tests for DataValidator (z-score, volume, timestamp, price jump detection)
@@ -199,18 +216,25 @@
 - **Command to verify**: `pytest tests/test_binance_client.py -v --cov=src/execution --cov-report=term-missing`
 
 ## Risks & Unknowns
-- None — T-003 complete with all acceptance criteria met; ready for PR review
+- ⚠️ Docker Compose service ordering: Health checks ensure proper startup sequence, but in rare cases may need manual restart
+- ⚠️ Redis optional: If Redis fails to connect, app continues without event publishing (graceful degradation)
+- ⚠️ Database retry timeout: 30 attempts with exponential backoff = ~30 seconds max wait time
 
 ## Next Steps
-1. **T-004**: Implement Market Data Collector System (planned start 2025-11-08)
-   - Real-time WebSocket data ingestion for BTCUSDT, ETHUSDT pairs using BinanceClient.watch_ticker
-   - Data validation and anomaly detection per design.md §3.2
-   - TimescaleDB storage with <100ms write latency integration
-   - Event publishing for price updates via Redis Streams
-   - Graceful reconnection handling for WebSocket failures
-   - Data quality monitoring (completeness ≥99.9%)
-2. **Optional**: Add conftest.py fixtures for auto-managed BinanceClient and database pool (pytest marks)
-3. **PR Review**: Code ready for review; all tests passing, design compliance verified
+1. **T-004 Deployment** (current):
+   - Start with: `docker-compose up -d --build`
+   - Verify all services healthy: `docker-compose ps`
+   - Monitor app logs: `docker-compose logs -f app`
+2. **T-005**: Implement Basic Pairs Trading Strategy (planned start 2025-11-10)
+   - Subscribe to Redis Streams for real-time price events
+   - Calculate BTCUSDT/ETHUSDT spread and correlations
+   - Generate BUY/SELL/HOLD signals based on z-score
+   - Unit tests ≥80% coverage
+3. **Optional**: Add Prometheus scraping and Grafana dashboards for real-time monitoring
 
 ## Status Summary
-- ✅ 100% — T-003 complete; all acceptance criteria met; 45/45 tests passing (87.14% coverage); code ready for PR review
+- ✅ **100%** — T-004 complete; all acceptance criteria met; 31/31 tests passing (88.19% coverage)
+  - Core functionality: WebSocket collection ✅, Validation ✅, Storage ✅, Event publishing ✅
+  - Infrastructure: Docker Compose fully configured ✅, Health checks ✅, Service dependencies ✅
+  - Redis integration: Client wrapper ✅, Event streams ✅, Graceful degradation ✅
+  - Ready for PR review and deployment

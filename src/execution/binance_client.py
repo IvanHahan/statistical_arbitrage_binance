@@ -9,7 +9,6 @@ Provides a wrapper around CCXT exchange for Binance interactions including:
 """
 
 import asyncio
-import logging
 import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
@@ -17,8 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import ccxt
 import ccxt.async_support as ccxt_async
 from pydantic import BaseModel, Field
-
-logger = logging.getLogger(__name__)
+from src.utils.logging import logger
 
 
 class RateLimitConfig(BaseModel):

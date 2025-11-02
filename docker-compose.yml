@@ -22,8 +22,10 @@ services:
       - REDIS_HOST=redis
       - REDIS_PORT=6379
     depends_on:
-      - timescaledb
-      - redis
+      timescaledb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     volumes:
       - ./src:/app/src
       - ./config:/app/config
@@ -47,6 +49,12 @@ services:
     networks:
       - trading_network
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d trading_db"]
+      interval: 5s
+      timeout: 10s
+      retries: 5
+      start_period: 10s
 
   # Redis for caching and pub/sub
   redis:
@@ -60,6 +68,12 @@ services:
       - trading_network
     restart: unless-stopped
     command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 10s
+      retries: 5
+      start_period: 5s
 
   # Prometheus for metrics collection
   prometheus:
