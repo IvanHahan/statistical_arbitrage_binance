@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 import pytest_asyncio
 
-from src.data.db import DatabasePool, close_db, get_db_pool, init_db
+from src.data.db import DatabasePool, close_db, init_db
 from src.data.operations import MarketDataCRUD, SignalsCRUD, TradesCRUD
 from src.utils.config import DatabaseConfig
 
@@ -222,19 +222,28 @@ async def db_pool(db_config: DatabaseConfig):
 class TestMarketDataCRUD:
     """Integration tests for market data CRUD operations."""
 
-    @pytest.fixture
+    @pytest_asyncio.fixture
     async def setup_teardown(self, db_pool):
         """Setup and teardown for each test."""
         # Clear existing data before test
-        pool = await get_db_pool()
         try:
-            await pool.execute("DELETE FROM trading.market_data")
+            await db_pool.execute(
+                "DELETE FROM trading.market_data WHERE symbol = 'BTCUSDT'"
+            )
+            await db_pool.execute(
+                "DELETE FROM trading.market_data WHERE symbol = 'ETHUSDT'"
+            )
         except Exception:
             pass  # Table might not exist yet
         yield
         # Cleanup after test
         try:
-            await pool.execute("DELETE FROM trading.market_data")
+            await db_pool.execute(
+                "DELETE FROM trading.market_data WHERE symbol = 'BTCUSDT'"
+            )
+            await db_pool.execute(
+                "DELETE FROM trading.market_data WHERE symbol = 'ETHUSDT'"
+            )
         except Exception:
             pass
 
@@ -336,17 +345,18 @@ class TestMarketDataCRUD:
 class TestTradesCRUD:
     """Integration tests for trades CRUD operations."""
 
-    @pytest.fixture
+    @pytest_asyncio.fixture
     async def setup_teardown(self, db_pool):
         """Setup and teardown for each test."""
-        pool = await get_db_pool()
         try:
-            await pool.execute("DELETE FROM trading.trades")
+            await db_pool.execute("DELETE FROM trading.trades WHERE symbol = 'BTCUSDT'")
+            await db_pool.execute("DELETE FROM trading.trades WHERE symbol = 'ETHUSDT'")
         except Exception:
             pass
         yield
         try:
-            await pool.execute("DELETE FROM trading.trades")
+            await db_pool.execute("DELETE FROM trading.trades WHERE symbol = 'BTCUSDT'")
+            await db_pool.execute("DELETE FROM trading.trades WHERE symbol = 'ETHUSDT'")
         except Exception:
             pass
 
@@ -423,17 +433,26 @@ class TestTradesCRUD:
 class TestSignalsCRUD:
     """Integration tests for signals CRUD operations."""
 
-    @pytest.fixture
+    @pytest_asyncio.fixture
     async def setup_teardown(self, db_pool):
         """Setup and teardown for each test."""
-        pool = await get_db_pool()
         try:
-            await pool.execute("DELETE FROM trading.signals")
+            await db_pool.execute(
+                "DELETE FROM trading.signals WHERE symbol = 'BTCUSDT'"
+            )
+            await db_pool.execute(
+                "DELETE FROM trading.signals WHERE symbol = 'ETHUSDT'"
+            )
         except Exception:
             pass
         yield
         try:
-            await pool.execute("DELETE FROM trading.signals")
+            await db_pool.execute(
+                "DELETE FROM trading.signals WHERE symbol = 'BTCUSDT'"
+            )
+            await db_pool.execute(
+                "DELETE FROM trading.signals WHERE symbol = 'ETHUSDT'"
+            )
         except Exception:
             pass
 
