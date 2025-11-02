@@ -137,7 +137,7 @@ secrets/
 .env.production
 
 # Trading data
-data/
+# data/
 logs/
 *.csv
 *.json
