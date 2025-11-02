@@ -67,6 +67,7 @@ Component responsibilities:
 | API Client | CCXT | 4.1+ | Standardized exchange API interface |
 | Backtesting | Backtrader | 1.9+ | Comprehensive backtesting framework |
 | Monitoring | Prometheus | 2.47+ | Metrics collection and alerting |
+| logging | loguru | top | local logging |
 | Testing | Pytest | 7.4+ | Comprehensive testing with fixtures |
 
 Constraints:
