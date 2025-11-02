@@ -1,0 +1,844 @@
+# design.md
+
+**Version:** 1.0  
+**Last updated:** 2025-11-02  
+**Status:** Living document — updated as architecture evolves  
+**Authority:** Technical decisions source of truth; must align with `scope.md`
+
+---
+
+## Purpose
+
+This document defines the technical architecture, design patterns, and implementation guidelines for the **Statistical Arbitrage Binance** trading system. It answers "how are we building this?" and serves as the reference for all code decisions during implementation and PR reviews.
+
+---
+
+## 1. Architecture Overview
+
+### 1.1 System Context
+
+- Automated statistical arbitrage trading system for cryptocurrency pairs on Binance
+- Integrates with: Binance REST API, WebSocket streams, local database, monitoring systems
+- Serves: Automated trading strategies, risk management, performance analytics
+- Does not handle: Manual trading interfaces, multi-exchange operations, regulatory reporting
+
+### 1.2 High-Level Architecture
+
+Architecture style: Event-driven microservices with real-time data processing
+
+Diagram:
+```
+┌─────────────────┐    ┌──────────────────┐    ┌─────────────────┐
+│   Market Data   │    │   Strategy       │    │   Risk Manager  │
+│   Collector     │───▶│   Engine         │───▶│                 │
+└─────────────────┘    └──────────────────┘    └─────────────────┘
+         │                       │                       │
+         ▼                       ▼                       ▼
+┌─────────────────┐    ┌──────────────────┐    ┌─────────────────┐
+│   Database      │    │   Order Manager  │    │   Portfolio     │
+│   (TimeSeries)  │    │                  │    │   Manager       │
+└─────────────────┘    └──────────────────┘    └─────────────────┘
+         │                       │                       │
+         └───────────────────────┼───────────────────────┘
+                                 ▼
+                    ┌──────────────────┐
+                    │   Binance API    │
+                    │   Interface      │
+                    └──────────────────┘
+```
+
+Component responsibilities:
+- **Market Data Collector**: Ingests real-time price feeds, manages WebSocket connections
+- **Strategy Engine**: Implements statistical arbitrage algorithms, generates signals
+- **Risk Manager**: Enforces position limits, stop-losses, portfolio constraints
+- **Order Manager**: Executes trades, handles order lifecycle, manages fills
+- **Portfolio Manager**: Tracks positions, P&L, performance metrics
+- **Database**: Stores historical data, trades, performance analytics
+
+### 1.3 Technology Stack
+
+| Layer | Technology | Version | Rationale |
+|-------|-----------|---------|-----------|
+| Runtime | Python | 3.11+ | Rich ecosystem for quantitative finance, NumPy/Pandas |
+| Framework | FastAPI | 0.104+ | Async support, automatic OpenAPI, type hints |
+| Database | TimescaleDB | 2.11+ | Time-series optimization for market data |
+| Cache | Redis | 7.2+ | Real-time data caching, pub/sub for events |
+| Message Queue | Redis Streams | 7.2+ | Event streaming for trade signals |
+| API Client | CCXT | 4.1+ | Standardized exchange API interface |
+| Backtesting | Backtrader | 1.9+ | Comprehensive backtesting framework |
+| Monitoring | Prometheus | 2.47+ | Metrics collection and alerting |
+| Testing | Pytest | 7.4+ | Comprehensive testing with fixtures |
+
+Constraints:
+- ✅ Must respect Binance API rate limits (1200 req/min for spot trading)
+- ✅ Use async/await for all I/O operations
+- ✅ Implement circuit breakers for external API calls
+- ❌ Avoid synchronous database operations in hot paths
+- ❌ No hardcoded trading parameters (all configurable)
+
+---
+
+## 2. Design Principles
+
+### 2.1 Core Principles
+
+**1. Fail Safe**
+- What it means: System failures should never result in uncontrolled risk exposure
+- How we apply it: All trading operations have timeouts, position limits, and emergency stops
+- Example: If risk manager becomes unavailable, trading halts immediately
+
+**2. Event-Driven Architecture**
+- What it means: Components communicate through well-defined events, not direct calls
+- How we apply it: Market data triggers strategy signals, signals trigger risk checks, approvals trigger orders
+- Example: Price update → strategy evaluation → risk validation → order placement
+
+**3. Idempotency**
+- What it means: Repeated operations produce the same result without side effects
+- How we apply it: All order operations use client order IDs, state transitions are atomic
+- Example: Retrying a failed order placement doesn't create duplicate positions
+
+**4. Configuration Over Code**
+- What it means: Trading parameters, thresholds, and strategies are configurable without code changes
+- How we apply it: Strategy parameters, risk limits, and API settings in configuration files
+- Example: Changing position size limits requires only config update, not deployment
+
+**5. Defense in Depth**
+- What it means: Multiple layers of risk protection, not relying on single safeguards
+- How we apply it: Strategy-level stops + portfolio-level limits + account-level monitoring
+- Example: Individual trade stop-loss + daily VaR limit + emergency circuit breaker
+
+### 2.2 Error Handling Strategy
+
+**Error types:**
+- **Operational**: Network failures, API rate limits, market data gaps → Strategy: Retry with exponential backoff, degrade gracefully
+- **Business Logic**: Invalid signals, risk violations, insufficient balance → Strategy: Log and skip, alert operator
+- **Critical**: Database connection loss, exchange connectivity → Strategy: Halt trading, emergency alerts
+
+**Error response format:**
+```json
+{
+  "error": {
+    "code": "RISK_VIOLATION",
+    "message": "Position size exceeds portfolio limit",
+    "details": {
+      "requested_size": 1000,
+      "max_allowed": 500,
+      "current_exposure": 300
+    },
+    "timestamp": "2025-11-02T10:30:00Z",
+    "correlation_id": "req_123456"
+  }
+}
+```
+
+**Never expose:**
+- API keys or authentication details
+- Internal system architecture details
+- Account balances in external logs
+
+### 2.3 Logging Strategy
+
+**Format:** Structured JSON for programmatic analysis
+
+**Log levels:**
+- **ERROR**: System failures, trading halts, risk violations - Example: "Risk manager failed to validate trade"
+- **WARN**: Degraded performance, retry attempts, threshold approaches - Example: "API rate limit at 80%"
+- **INFO**: Trading activities, strategy signals, configuration changes - Example: "Strategy generated BUY signal for BTCUSDT"
+- **DEBUG**: Market data updates, internal calculations - Example: "Calculated spread: 0.025%"
+
+**Always log:**
+- ✅ All trading decisions and order placements
+- ✅ Risk management actions and violations
+- ✅ API calls with request/response details
+- ✅ Strategy signals and calculations
+
+**Never log:**
+- ❌ API keys, secrets, authentication tokens (per methodology.md §8)
+- ❌ Complete market data feeds (too verbose, use sampling)
+- ❌ Personal account details in production logs
+
+**Correlation:** Each trading session gets unique session_id, each API request gets request_id
+
+---
+
+## 3. Module Design
+
+### 3.1 Directory Structure
+
+```
+statistical_arbitrage_binance/
+├── src/
+│   ├── collectors/          # Market data collection modules
+│   │   ├── __init__.py
+│   │   ├── binance_collector.py
+│   │   └── data_validator.py
+│   ├── strategies/          # Trading strategy implementations
+│   │   ├── __init__.py
+│   │   ├── pairs_trading.py
+│   │   ├── mean_reversion.py
+│   │   └── base_strategy.py
+│   ├── risk/               # Risk management system
+│   │   ├── __init__.py
+│   │   ├── position_sizer.py
+│   │   ├── risk_manager.py
+│   │   └── portfolio_limits.py
+│   ├── execution/          # Order management and execution
+│   │   ├── __init__.py
+│   │   ├── order_manager.py
+│   │   ├── binance_client.py
+│   │   └── execution_engine.py
+│   ├── data/               # Data models and storage
+│   │   ├── __init__.py
+│   │   ├── models.py
+│   │   ├── database.py
+│   │   └── repositories.py
+│   ├── monitoring/         # System monitoring and alerts
+│   │   ├── __init__.py
+│   │   ├── metrics.py
+│   │   ├── health_checks.py
+│   │   └── alerting.py
+│   ├── backtest/          # Backtesting framework
+│   │   ├── __init__.py
+│   │   ├── engine.py
+│   │   └── analysis.py
+│   └── utils/             # Shared utilities
+│       ├── __init__.py
+│       ├── config.py
+│       ├── logging.py
+│       └── exceptions.py
+├── tests/                 # Test files mirror src structure
+├── config/               # Configuration files
+│   ├── trading.yaml
+│   ├── risk.yaml
+│   └── database.yaml
+├── scripts/              # Utility scripts
+├── docs/                # Documentation
+└── requirements.txt     # Dependencies
+```
+
+**Conventions:**
+- Test files located alongside source files with `test_` prefix
+- Each module has `__init__.py` exporting public API only
+- Configuration files use YAML for readability and comments
+- All classes use PascalCase, functions use snake_case
+
+### 3.2 Layer Responsibilities
+
+**Data Collection Layer (collectors/):**
+
+Purpose: Ingests and validates real-time market data from Binance
+
+Responsibilities:
+- ✅ Maintain WebSocket connections for real-time price feeds
+- ✅ Handle reconnection and error recovery
+- ✅ Validate data integrity and detect anomalies
+- ✅ Store tick data in time-series database
+- ❌ Should NOT make trading decisions
+- ❌ Should NOT directly communicate with strategy layer
+
+Code pattern:
+```python
+class BinanceCollector:
+    async def start_collection(self, symbols: List[str]):
+        """Start collecting data for specified symbols."""
+        
+    async def on_price_update(self, symbol: str, price_data: Dict):
+        """Handle incoming price update."""
+        await self.validate_data(price_data)
+        await self.store_data(symbol, price_data)
+        await self.publish_event("price_update", price_data)
+```
+
+**Strategy Layer (strategies/):**
+
+Purpose: Implements trading algorithms and generates buy/sell signals
+
+Responsibilities:
+- ✅ Analyze market data and generate trading signals
+- ✅ Calculate position sizes and entry/exit prices
+- ✅ Maintain strategy state and parameters
+- ✅ Emit trading signals through event system
+- ❌ Should NOT directly place orders
+- ❌ Should NOT access raw market data (use processed data only)
+
+**Risk Management Layer (risk/):**
+
+Purpose: Enforces portfolio limits and validates all trading decisions
+
+Responsibilities:
+- ✅ Validate proposed trades against risk limits
+- ✅ Calculate portfolio exposure and VaR
+- ✅ Implement circuit breakers and emergency stops
+- ✅ Monitor real-time portfolio metrics
+- ❌ Should NOT generate trading signals
+- ❌ Should NOT execute orders directly
+
+**Execution Layer (execution/):**
+
+Purpose: Manages order lifecycle and communicates with Binance API
+
+Responsibilities:
+- ✅ Place, modify, and cancel orders on Binance
+- ✅ Handle order fills and partial fills
+- ✅ Maintain order status and trade history
+- ✅ Implement retry logic and error handling
+- ❌ Should NOT make risk decisions
+- ❌ Should NOT generate signals
+
+### 3.3 Testing Strategy
+
+**Unit Tests:**
+- Purpose: Test individual functions and classes in isolation
+- Scope: Single class or function with mocked dependencies
+- Mocking: External APIs, database connections, time-dependent operations
+- Coverage target: ≥80% per methodology.md §7
+- Run: `pytest tests/unit/ -v --cov=src --cov-report=html`
+
+**Integration Tests:**
+- Purpose: Test component interactions and data flow
+- Scope: Multiple layers working together (e.g., strategy + risk manager)
+- Environment: Test database with sample data, mock Binance API
+- When to run: Before every commit, in CI/CD pipeline
+- Run: `pytest tests/integration/ -v --tb=short`
+
+**Backtests (System Tests):**
+- Purpose: Validate strategies against historical market data
+- Scope: Complete trading system with historical data replay
+- Environment: Full system stack with historical Binance data
+- When to run: Weekly, before strategy deployments
+- Run: `python scripts/run_backtest.py --config config/backtest.yaml`
+
+---
+
+## 4. Security Guidelines
+
+### 4.1 Authentication & Authorization
+
+**Authentication:**
+- Mechanism: Binance API keys with signature-based authentication
+- Key storage: Environment variables locally, AWS Secrets Manager in production
+- Rotation: Monthly API key rotation, automated through deployment pipeline
+- Scope: Read market data + trade execution permissions only
+
+**Authorization:**
+- Model: API key permissions managed through Binance account settings
+- Roles: Trading bot (spot trading only), monitoring (read-only)
+- Permission checks: Validate API permissions on startup
+- IP restrictions: Whitelist deployment server IPs in Binance settings
+
+**Implementation:** See `src/execution/binance_client.py` for authentication handling.
+
+### 4.2 Input Validation
+
+**Validation library:** Pydantic for data models with type checking
+
+**Where:** API boundary and internal component interfaces
+
+**Validate:**
+- ✅ All trading parameters (symbols, quantities, prices)
+- ✅ Market data feeds for completeness and format
+- ✅ Configuration files on startup
+- ✅ User inputs to backtesting and monitoring systems
+
+**Sanitize:**
+- Strip whitespace from symbol names
+- Normalize decimal precision for prices and quantities
+- Validate symbol names against Binance exchange info
+
+**Example:**
+```python
+from pydantic import BaseModel, validator
+
+class TradeSignal(BaseModel):
+    symbol: str
+    side: Literal["BUY", "SELL"]
+    quantity: Decimal
+    price: Optional[Decimal]
+    
+    @validator('symbol')
+    def validate_symbol(cls, v):
+        if not re.match(r'^[A-Z]{2,10}USDT?$', v):
+            raise ValueError('Invalid symbol format')
+        return v
+```
+
+### 4.3 Data Protection
+
+**Secrets:**
+- Storage: Environment variables for local dev, AWS Secrets Manager for production
+- Access: Retrieved once at startup, never logged or exposed
+- Rotation: Automated monthly rotation with zero-downtime deployment
+- Per methodology.md §8: Never commit secrets to repository
+
+**Sensitive data:**
+- API keys: Never logged, stored in memory only during execution
+- Account balances: Encrypted at rest, hashed in logs for debugging
+- Trade history: Anonymized symbols in non-production logs
+
+**Database:**
+- Use parameterized queries (SQLAlchemy ORM prevents SQL injection)
+- Principle of least privilege (separate read/write database users)
+- SSL/TLS connections: Yes, required for all database connections
+
+### 4.4 Security Headers
+
+**Required headers:**
+- `X-Content-Type-Options: nosniff`: Prevents MIME type sniffing
+- `X-Frame-Options: DENY`: Prevents clickjacking attacks
+- `X-XSS-Protection: 1; mode=block`: Enables XSS filtering
+
+**Implementation:**
+```python
+from fastapi import FastAPI
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
+
+app = FastAPI()
+
+@app.middleware("http")
+async def add_security_headers(request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["X-XSS-Protection"] = "1; mode=block"
+    return response
+```
+
+---
+
+## 5. Performance Guidelines
+
+### 5.1 Database Optimization
+
+**Query patterns:**
+- ✅ Use time-based indexes on all market data tables
+- ✅ Implement proper LIMIT clauses for historical data queries
+- ✅ Use prepared statements for repeated queries
+- ✅ Batch insert market data in 1000-record chunks
+- ❌ Avoid SELECT * queries, specify needed columns only
+- ❌ Avoid N+1 queries when loading related trade data
+
+**Connection management:**
+- AsyncIO connection pool with max 20 connections
+- Connection timeout: 30 seconds
+- Query timeout: 10 seconds for strategy calculations
+
+**Example:**
+```python
+# Good: Efficient time-range query with index
+SELECT price, volume FROM market_data 
+WHERE symbol = 'BTCUSDT' 
+  AND timestamp BETWEEN '2025-11-01' AND '2025-11-02'
+ORDER BY timestamp DESC 
+LIMIT 1000;
+
+# Bad: Full table scan without time bounds
+SELECT * FROM market_data WHERE symbol = 'BTCUSDT';
+```
+
+### 5.2 Caching Strategy
+
+**What to cache:**
+- ✅ Exchange info (symbol lists, trading rules) - changes infrequently
+- ✅ Strategy parameters and configuration - read-heavy, change-light
+- ✅ Recent price data for strategy calculations - high-frequency access
+- ❌ Real-time order book data - changes too rapidly
+- ❌ Account balances - security risk if cached
+
+**Cache layers:**
+1. **In-memory (Redis)**: Recent price data, strategy states (TTL: 60 seconds)
+2. **Application cache**: Exchange info, trading rules (TTL: 1 hour)
+3. **Database query cache**: Historical analysis results (TTL: 24 hours)
+
+**TTL strategy:**
+- Market data: 60 seconds (balance freshness vs. performance)
+- Exchange info: 1 hour (updated infrequently by Binance)
+- Strategy calculations: 5 minutes (recalculated regularly)
+
+**Invalidation:**
+- Time-based expiration for most cached data
+- Event-based invalidation for configuration changes
+
+### 5.3 Rate Limiting
+
+**Limits:**
+- Binance API: 1200 requests per minute for spot trading
+- Market data WebSocket: No explicit limit, but connection-based
+- Internal APIs: 100 requests per minute per strategy instance
+
+**Algorithm:** Token bucket with Redis-backed counters
+
+**Response when exceeded:**
+```http
+HTTP/1.1 429 Too Many Requests
+Retry-After: 60
+X-RateLimit-Limit: 1200
+X-RateLimit-Remaining: 0
+X-RateLimit-Reset: 1699000800
+```
+
+**Implementation:** See `src/execution/binance_client.py` rate limiting middleware
+
+---
+
+## 6. Observability
+
+### 6.1 Monitoring Metrics
+
+**Key metrics:**
+- **Trading Performance**: P&L, Sharpe ratio, win rate, maximum drawdown
+- **System Performance**: Order execution latency (P50, P95, P99)
+- **API Health**: Binance API response time, error rate by endpoint
+- **Data Quality**: Market data gaps, WebSocket disconnections
+- **Risk Metrics**: Portfolio VaR, position exposure, daily loss
+
+**Tools:** Prometheus for metrics collection, Grafana for visualization
+
+**Dashboards:** 
+- Trading Performance: Real-time P&L, position tracking, trade history
+- System Health: API latencies, error rates, connection status
+- Risk Management: Portfolio exposure, VaR breaches, limit utilization
+
+### 6.2 Alerting
+
+**Alert on:**
+- 🚨 Daily loss exceeds 2% of portfolio value
+- 🚨 Strategy Sharpe ratio drops below 0.5 over 7 days
+- 🚨 Binance API error rate >5% over 5 minutes
+- 🚨 WebSocket connection down for >30 seconds
+- 🚨 Risk limit breach (position size, exposure)
+
+**Channels:** Slack for operational alerts, email for daily summaries
+
+**Escalation:**
+- Step 1: Alert trading operator immediately
+- Step 2: Escalate to system administrator after 15 minutes
+- Step 3: Initiate emergency trading halt after 30 minutes
+
+**Don't alert on:**
+- Single failed API request (handled by retries)
+- Minor price data gaps (<5 seconds)
+- Planned maintenance notifications
+
+### 6.3 Health Checks
+
+**Liveness probe:**
+- Endpoint: `GET /health/live`
+- Checks: Process is running, basic memory allocation
+- Response: `{"status": "alive", "timestamp": "2025-11-02T10:30:00Z"}`
+
+**Readiness probe:**
+- Endpoint: `GET /health/ready`
+- Checks: Database connectivity, Binance API reachable, Redis cache available
+- Response: `200 OK` if all systems ready, `503 Service Unavailable` if not
+
+**Example response:**
+```json
+{
+  "status": "ready",
+  "checks": {
+    "database": "healthy",
+    "binance_api": "healthy", 
+    "redis_cache": "healthy"
+  },
+  "timestamp": "2025-11-02T10:30:00Z"
+}
+```
+
+**Used by:** Docker health checks, Kubernetes readiness probes
+
+---
+
+## 7. Deployment & Operations
+
+### 7.1 Environment Strategy
+
+| Environment | Purpose | Deploy Trigger | Data |
+|-------------|---------|----------------|------|
+| **Local** | Development and unit testing | Manual | Mock data, test symbols |
+| **Staging** | Integration testing with paper trading | PR merge to main | Historical data replay |
+| **Production** | Live trading with real funds | Manual release after staging validation | Real market data |
+
+**Config differences:**
+- Local: SQLite database, mock Binance API, debug logging
+- Staging: PostgreSQL database, Binance testnet, info logging  
+- Production: TimescaleDB cluster, Binance mainnet, warn logging
+
+### 7.2 Deployment Process
+
+**Pipeline steps (per methodology.md §9):**
+1. **Lint**: Black code formatting, flake8 style checks
+2. **Unit tests**: Pytest with >80% coverage requirement
+3. **Security scan**: Bandit for security issues, safety for dependency vulnerabilities
+4. **Build**: Docker image with multi-stage build
+5. **Integration tests**: Full system test with paper trading
+6. **Deploy to staging**: Kubernetes deployment with health checks
+7. **Paper trading validation**: Run strategies for 1 hour minimum
+8. **Deploy to production**: Blue-green deployment with gradual traffic shift
+9. **Monitor**: 15-minute observation period with automated rollback
+
+**Rollback:** Kubernetes rollout undo, <2 minute RTO target
+
+**Artifacts:** Docker images stored in ECR with semantic versioning
+
+### 7.3 Database Migrations
+
+**Tool:** Alembic (SQLAlchemy migrations)
+
+**Versioning:** Sequential numbering with descriptive names (001_create_market_data_table.py)
+
+**Location:** `migrations/` directory in project root
+
+**Process:**
+1. Generate migration file: `alembic revision --autogenerate -m "description"`
+2. Review and test migration on local database
+3. Apply to staging: `alembic upgrade head`
+4. Verify staging data integrity and application functionality
+5. Apply to production during maintenance window
+
+**Rollback:** `alembic downgrade -1` for single step, backup restore for major changes
+
+**Rules:**
+- ✅ Always create backward-compatible migrations
+- ✅ Test migrations on copy of production data
+- ❌ Never drop columns directly, deprecate and remove in subsequent release
+
+---
+
+## 8. Decision Log (ADRs)
+
+### 8.1 ADR-001: Choice of Python for Trading System
+
+**Date:** 2025-11-02  
+**Status:** Accepted
+
+**Context:**
+Need to select primary language for statistical arbitrage trading system. Requirements include quantitative analysis libraries, async I/O for real-time data, and extensive exchange API support.
+
+**Decision:**
+Use Python 3.11+ as the primary development language.
+
+**Consequences:**
+- ✅ Rich ecosystem for quantitative finance (NumPy, Pandas, SciPy)
+- ✅ Excellent async/await support for concurrent operations
+- ✅ Mature trading libraries (CCXT, Backtrader) 
+- ✅ Strong community and documentation
+- ❌ Slower execution than compiled languages (C++, Rust)
+- ❌ GIL limitations for CPU-intensive parallel processing
+
+**Alternatives Considered:**
+- **C++**: Better performance but longer development time, harder to maintain
+- **JavaScript/Node.js**: Good async support but weaker quantitative libraries
+- **Go**: Good concurrency but limited quantitative analysis ecosystem
+
+### 8.2 ADR-002: TimescaleDB for Market Data Storage
+
+**Date:** 2025-11-02  
+**Status:** Accepted
+
+**Context:**
+Need efficient storage for high-frequency market data with time-series queries, fast inserts, and analytical capabilities. Data volume expected to be 100GB+ annually.
+
+**Decision:**
+Use TimescaleDB (PostgreSQL extension) for market data storage.
+
+**Consequences:**
+- ✅ Optimized for time-series data with automatic partitioning
+- ✅ SQL compatibility for complex analytical queries
+- ✅ Built-in compression reduces storage costs
+- ✅ Excellent Python integration with asyncpg
+- ❌ More complex setup than simple PostgreSQL
+- ❌ Learning curve for time-series specific features
+
+**Alternatives Considered:**
+- **InfluxDB**: Purpose-built for time-series but limited SQL support
+- **PostgreSQL**: Familiar but suboptimal for large time-series datasets
+- **MongoDB**: Flexible schema but poor performance for analytical queries
+
+### 8.3 ADR-003: Event-Driven Architecture with Redis Streams
+
+**Date:** 2025-11-02  
+**Status:** Accepted
+
+**Context:**
+System components need to communicate efficiently with low latency. Trading decisions must flow from market data → strategy → risk management → execution with proper decoupling.
+
+**Decision:**
+Implement event-driven architecture using Redis Streams for inter-component communication.
+
+**Consequences:**
+- ✅ Low-latency message passing suitable for trading
+- ✅ Natural decoupling between system components
+- ✅ Built-in persistence and replay capabilities
+- ✅ Simple pub/sub semantics with consumer groups
+- ❌ Additional complexity compared to direct function calls
+- ❌ Redis becomes critical system dependency
+
+**Alternatives Considered:**
+- **Direct function calls**: Simpler but creates tight coupling
+- **RabbitMQ**: More features but higher latency and complexity
+- **Apache Kafka**: Excellent for high throughput but overkill for single-node system
+
+---
+
+## 9. Coding Standards
+
+### 9.1 Language-Specific Conventions
+
+**Naming:**
+- Classes: PascalCase (`StrategyEngine`, `RiskManager`)
+- Functions/methods: snake_case (`calculate_position_size`, `place_order`)
+- Variables: snake_case (`current_price`, `portfolio_balance`)
+- Constants: UPPER_SNAKE_CASE (`MAX_POSITION_SIZE`, `API_TIMEOUT`)
+- Private fields: Leading underscore (`_internal_state`, `_api_client`)
+
+**Language features:**
+- ✅ Use: Type hints for all function signatures and class attributes
+- ✅ Use: Async/await for all I/O operations
+- ✅ Use: Dataclasses or Pydantic models for data structures
+- ✅ Use: Context managers for resource management
+- ❌ Avoid: `from module import *` (explicit imports only)
+- ❌ Avoid: Bare except clauses (`except Exception:` minimum)
+
+**Formatting:**
+- Black code formatter with line length 88 characters
+- isort for import sorting with black compatibility
+- flake8 linting with E203, W503 disabled for black compatibility
+
+### 9.2 Comments & Documentation
+
+**Comment when:**
+- ✅ Complex trading algorithms and mathematical formulas
+- ✅ Risk management logic and threshold explanations
+- ✅ API rate limiting and retry strategies
+- ✅ Business logic that isn't obvious from code
+- ❌ Self-explanatory variable assignments or simple operations
+
+**Documentation format:**
+- Public APIs: Google-style docstrings with type information
+- Inline: Brief comments explaining rationale for non-obvious decisions
+
+**Example:**
+```python
+async def calculate_pairs_signal(
+    self, symbol1: str, symbol2: str, lookback_period: int = 20
+) -> Optional[TradeSignal]:
+    """Calculate pairs trading signal based on price spread deviation.
+    
+    Args:
+        symbol1: Primary symbol in the pair (e.g., 'BTCUSDT')
+        symbol2: Secondary symbol for spread calculation (e.g., 'ETHUSDT')
+        lookback_period: Number of periods for spread statistics
+        
+    Returns:
+        TradeSignal if spread exceeds threshold, None otherwise
+        
+    Raises:
+        InsufficientDataError: If less than lookback_period data available
+    """
+```
+
+### 9.3 Git Commit Messages
+
+**Format:** Conventional Commits
+
+```
+<type>(<scope>): <subject>
+
+<body>
+
+<footer>
+```
+
+**Types:**
+- `feat`: New trading features or strategy implementations
+- `fix`: Bug fixes in trading logic or system components
+- `docs`: Documentation updates
+- `refactor`: Code improvements without functionality changes
+- `test`: Adding or updating tests
+- `perf`: Performance optimizations
+
+**Examples:**
+```
+feat(strategy): implement mean reversion strategy for crypto pairs
+
+Add statistical arbitrage strategy based on Bollinger Bands and z-score
+analysis. Includes position sizing and stop-loss mechanisms.
+
+Closes #123
+
+fix(risk): prevent position size exceeding portfolio limit
+
+Risk manager now validates total exposure before approving new trades.
+Previously could exceed limits during rapid signal generation.
+
+Fixes #456
+```
+
+---
+
+## 10. Extensibility & Future Work
+
+### 10.1 Extension Points
+
+**Designed for extension:**
+- **Strategy plugins**: Abstract base class allows new strategies without core changes
+- **Risk rules**: Configurable risk validators can be added via plugin system  
+- **Data sources**: Support multiple exchanges through standardized collector interface
+- **Notification channels**: Alert system supports pluggable notification providers
+
+**How to extend:**
+- Inherit from `BaseStrategy` class and implement required methods
+- Add new risk validators by implementing `RiskRule` interface
+- Create exchange-specific collectors implementing `DataCollector` protocol
+
+**Planned extensions:**
+- Multi-exchange arbitrage strategies
+- Machine learning-based signal generation
+- Options strategies for advanced hedging
+- Real-time portfolio optimization
+
+### 10.2 Tech Debt Tracking
+
+**Document debt:**
+- In code: `# TODO(T-XXX): Description of technical debt`
+- In tracker.md: Tasks with type "tech-debt" and priority assignment
+- In handoff.md: If debt blocks future development (per methodology.md §4)
+
+**Review cadence:** Weekly tech debt review during team planning
+
+**Priority criteria:**
+- High: Blocks new feature development or creates security risk
+- Medium: Impacts performance or maintainability
+- Low: Code quality improvements, documentation gaps
+
+---
+
+## 11. Changelog
+
+| Date | Version | Changes | Author |
+|------|---------|---------|--------|
+| 2025-11-02 | 1.0 | Initial design document | Ivan Hahanov |
+| | | | |
+
+---
+
+## Appendix A: Useful References
+
+**Official Documentation:**
+- Binance API: https://binance-docs.github.io/apidocs/spot/en/
+- TimescaleDB: https://docs.timescale.com/
+- FastAPI: https://fastapi.tiangolo.com/
+- Redis Streams: https://redis.io/docs/data-types/streams/
+
+**Security:**
+- OWASP API Security Top 10: https://owasp.org/www-project-api-security/
+- Cryptocurrency Security Best Practices: https://blog.trailofbits.com/
+
+**Trading and Finance:**
+- Quantitative Trading Strategies: Ernest Chan
+- Algorithmic Trading: Jeffrey Bacidore
+- Statistical Arbitrage: Andrew Pole
+
+**Internal:**
+- Project scope: docs/scope.md
+- Methodology: methodology_prompt.md

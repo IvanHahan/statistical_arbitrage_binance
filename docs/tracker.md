@@ -1,0 +1,265 @@
+# tracker.md
+
+**Version:** 1.0  
+**Last updated:** 2025-11-02  
+**Status:** Active task tracking — single source of truth for work items
+
+---
+
+## Purpose
+
+This document tracks all tasks for the **Statistical Arbitrage Binance** trading system, their acceptance criteria, status, owners, and evidence of completion. It's the primary reference for "what needs to be done" and is updated continuously throughout the project.
+
+---
+
+## Status Glyphs (Use These)
+
+⚪ **Not started** — Task defined but not yet begun  
+🔵 **In progress** — Actively being worked on  
+✅ **Done** — Completed and meets acceptance criteria  
+⚠️ **Blocked** — Cannot proceed, needs intervention
+
+---
+
+## Active Tasks
+
+Currently no tasks are in active development. See backlog for planned work.
+
+---
+
+## Backlog (Not Started)
+
+## T-001 — [infra] Project Foundation Setup
+- Owner: Ivan Hahanov
+- Status: ⚪ 0% | Dates: planned start 2025-11-04, expected by 2025-11-08
+- Scope: scope.md § Goals (system foundation)
+- Design: design.md §3.1 (directory structure)
+- Acceptance criteria:
+  - Python project structure matches design.md §3.1 specification
+  - Virtual environment configured with Python 3.11+
+  - Requirements.txt includes core dependencies (FastAPI, CCXT, Pandas, etc.)
+  - Basic logging configuration implemented per design.md §2.3
+  - Git repository initialized with proper .gitignore for Python/trading
+  - Docker development environment configured
+- Evidence: [Will be added when started]
+- Dependencies: None
+
+## T-002 — [infra] Database Infrastructure Setup
+- Owner: Ivan Hahanov
+- Status: ⚪ 0% | Dates: planned start 2025-11-05, expected by 2025-11-10
+- Scope: scope.md § In Scope (market data storage)
+- Design: design.md §1.3 (TimescaleDB), §5.1 (database optimization)
+- Acceptance criteria:
+  - TimescaleDB instance running locally via Docker Compose
+  - Database schema created for market data tables with time-series optimization
+  - Alembic migration system configured per design.md §7.3
+  - Connection pooling configured with asyncpg
+  - Basic CRUD operations tested with sample data
+  - Health check endpoint validates database connectivity
+- Evidence: [Will be added when started]
+- Dependencies: T-001
+
+## T-003 — [feature] Binance API Client Implementation
+- Owner: Ivan Hahanov
+- Status: ⚪ 0% | Dates: planned start 2025-11-06, expected by 2025-11-12
+- Scope: scope.md § In Scope (market data collection)
+- Design: design.md §4.1 (authentication), §5.3 (rate limiting)
+- Acceptance criteria:
+  - CCXT-based Binance client with async support
+  - API key authentication per design.md §4.1 security guidelines
+  - Rate limiting implementation respects 1200 req/min limit
+  - WebSocket connection for real-time price feeds
+  - Error handling and retry logic for network failures
+  - Unit tests ≥80% coverage on client functionality
+- Evidence: [Will be added when started]
+- Dependencies: T-001
+
+## T-004 — [feature] Market Data Collector System
+- Owner: Ivan Hahanov
+- Status: ⚪ 0% | Dates: planned start 2025-11-08, expected by 2025-11-15
+- Scope: scope.md § In Scope (real-time trading engine)
+- Design: design.md §3.2 (Data Collection Layer)
+- Acceptance criteria:
+  - Real-time WebSocket data ingestion for BTCUSDT, ETHUSDT pairs
+  - Data validation and anomaly detection per design.md §3.2
+  - TimescaleDB storage with <100ms write latency per scope.md SLOs
+  - Event publishing for price updates via Redis Streams
+  - Graceful reconnection handling for WebSocket failures
+  - Data quality monitoring (completeness ≥99.9% per scope.md)
+- Evidence: [Will be added when started]
+- Dependencies: T-002, T-003
+
+## T-005 — [feature] Basic Pairs Trading Strategy
+- Owner: Ivan Hahanov
+- Status: ⚪ 0% | Dates: planned start 2025-11-10, expected by 2025-11-20
+- Scope: scope.md § In Scope (statistical arbitrage strategy)
+- Design: design.md §3.2 (Strategy Layer), §8.3 (event-driven architecture)
+- Acceptance criteria:
+  - Pairs trading strategy using BTCUSDT/ETHUSDT correlation analysis
+  - Z-score calculation for spread detection with configurable thresholds
+  - Signal generation (BUY/SELL/HOLD) based on mean reversion logic
+  - Strategy parameters configurable via YAML files
+  - Event-driven signal emission via Redis Streams
+  - Unit tests covering strategy calculations with sample data
+- Evidence: [Will be added when started]
+- Dependencies: T-004
+
+## T-006 — [feature] Risk Management Framework
+- Owner: Ivan Hahanov
+- Status: ⚪ 0% | Dates: planned start 2025-11-12, expected by 2025-11-22
+- Scope: scope.md § Goals (risk management system), Success Metrics (VaR limits)
+- Design: design.md §3.2 (Risk Management Layer), §2.1 (Defense in Depth)
+- Acceptance criteria:
+  - Position size validation against portfolio limits
+  - Daily VaR calculation with 2% portfolio limit enforcement
+  - Real-time portfolio exposure monitoring
+  - Circuit breaker implementation for emergency stop conditions
+  - Risk rule validation before order approval
+  - Alert system for risk limit breaches
+- Evidence: [Will be added when started]
+- Dependencies: T-005
+
+## T-007 — [feature] Order Execution Engine
+- Owner: Ivan Hahanov
+- Status: ⚪ 0% | Dates: planned start 2025-11-15, expected by 2025-11-25
+- Scope: scope.md § In Scope (real-time trading engine)
+- Design: design.md §3.2 (Execution Layer), §4.1 (authentication)
+- Acceptance criteria:
+  - Order placement, modification, and cancellation via Binance API
+  - Order status tracking and fill notifications
+  - Idempotent order operations using client order IDs
+  - Order execution latency ≤500ms (P95) per scope.md SLOs
+  - Error handling for insufficient balance, market conditions
+  - Trade history logging with correlation IDs
+- Evidence: [Will be added when started]
+- Dependencies: T-003, T-006
+
+## T-008 — [feature] Portfolio Management System
+- Owner: Ivan Hahanov
+- Status: ⚪ 0% | Dates: planned start 2025-11-18, expected by 2025-11-28
+- Scope: scope.md § In Scope (portfolio management)
+- Design: design.md §3.2 (component responsibilities)
+- Acceptance criteria:
+  - Real-time position tracking for all trading pairs
+  - P&L calculation (realized and unrealized)
+  - Performance metrics: Sharpe ratio, drawdown, win rate
+  - Portfolio balance reconciliation with exchange account
+  - Historical performance analytics and reporting
+  - Redis caching for frequently accessed portfolio data
+- Evidence: [Will be added when started]
+- Dependencies: T-007
+
+## T-009 — [feature] Backtesting Framework
+- Owner: Ivan Hahanov
+- Status: ⚪ 0% | Dates: planned start 2025-11-20, expected by 2025-12-05
+- Scope: scope.md § In Scope (backtesting framework)
+- Design: design.md §3.3 (Backtests as System Tests)
+- Acceptance criteria:
+  - Historical data replay system using stored market data
+  - Strategy performance validation against historical periods
+  - Transaction cost modeling for realistic backtesting
+  - Performance analysis: returns, Sharpe ratio, max drawdown
+  - Backtest vs live correlation ≥0.8 per scope.md SLOs
+  - Configurable backtesting parameters and time ranges
+- Evidence: [Will be added when started]
+- Dependencies: T-005, T-008
+
+## T-010 — [infra] Monitoring and Alerting System
+- Owner: Ivan Hahanov
+- Status: ⚪ 0% | Dates: planned start 2025-11-22, expected by 2025-12-08
+- Scope: scope.md § In Scope (monitoring dashboard)
+- Design: design.md §6 (Observability)
+- Acceptance criteria:
+  - Prometheus metrics collection for trading and system performance
+  - Grafana dashboards per design.md §6.1 specifications
+  - Alert rules for critical conditions (loss limits, API failures)
+  - Health check endpoints for liveness and readiness probes
+  - Log aggregation and structured logging per design.md §2.3
+  - Alert delivery via Slack integration
+- Evidence: [Will be added when started]
+- Dependencies: T-008
+
+## T-011 — [research] Strategy Parameter Optimization
+- Owner: Ivan Hahanov
+- Status: ⚪ 0% | Dates: planned start 2025-12-01, expected by 2025-12-15
+- Scope: scope.md § Goals (profitable statistical arbitrage)
+- Design: design.md §10.1 (extensibility)
+- Acceptance criteria:
+  - Historical analysis of optimal strategy parameters
+  - Monte Carlo simulation for parameter sensitivity analysis
+  - Walk-forward optimization methodology implementation
+  - Documentation of optimal parameter ranges and market conditions
+  - Automated parameter tuning recommendations
+  - Strategy performance comparison across parameter sets
+- Evidence: [Will be added when started]
+- Dependencies: T-009
+
+## T-012 — [feature] Production Deployment Pipeline
+- Owner: Ivan Hahanov
+- Status: ⚪ 0% | Dates: planned start 2025-12-10, expected by 2025-12-20
+- Scope: scope.md § Milestones (live trading system)
+- Design: design.md §7 (Deployment & Operations)
+- Acceptance criteria:
+  - Docker containerization for all system components
+  - CI/CD pipeline per design.md §7.2 specifications
+  - Environment configuration for staging and production
+  - Automated testing and security scanning in pipeline
+  - Blue-green deployment strategy with rollback capability
+  - Production secrets management via environment variables
+- Evidence: [Will be added when started]
+- Dependencies: T-010
+
+---
+
+## Blocked Tasks
+
+Currently no tasks are blocked.
+
+---
+
+## Completed Tasks
+
+## T-000 — [docs] Project Documentation Foundation
+- Owner: Ivan Hahanov
+- Status: ✅ 100% | Dates: started 2025-11-02, completed 2025-11-02
+- Scope: scope.md (project definition)
+- Design: design.md (technical architecture)
+- Acceptance criteria:
+  - Project scope document created with clear goals and success metrics ✅
+  - Technical design document defining architecture and patterns ✅
+  - Task tracker established with initial backlog ✅
+- Evidence: 
+  - docs/scope.md: Project boundaries and success criteria defined
+  - docs/design.md: Technical architecture and implementation guidelines
+  - docs/tracker.md: Task tracking system initialized
+- Dependencies: None
+- Notes: Foundation documents establish project direction and technical approach
+
+---
+
+## Task Numbering
+
+**Current highest number:** T-012  
+**Next task:** T-013
+
+---
+
+## Task Types (Optional Tags)
+
+Use these tags to categorize tasks:
+
+- `[feature]` — New functionality
+- `[bug]` — Fix for defect
+- `[tech-debt]` — Refactoring, cleanup, improvement
+- `[docs]` — Documentation-only changes
+- `[infra]` — CI/CD, deployment, infrastructure
+- `[research]` — Spike, investigation, proof-of-concept
+
+---
+
+## Changelog
+
+| Date | Changes | Author |
+|------|---------|--------|
+| 2025-11-02 | Initial tracker created with foundation tasks | Ivan Hahanov |
+| | | |
