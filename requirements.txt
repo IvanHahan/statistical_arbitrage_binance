@@ -2,7 +2,6 @@
 fastapi
 uvicorn[standard]
 ccxt
-python-binance
 
 # Data Processing and Analysis
 pandas
@@ -25,23 +24,23 @@ prometheus-client
 loguru
 
 # Configuration and Environment
-python-dotenv>=1.0.0
-pydantic>=2.4.0
-pydantic-settings>=2.0.0
-pyyaml>=6.0.1
+python-dotenv
+pydantic
+pydantic-settings
+pyyaml
 
 # HTTP Client
-httpx>=0.25.0
+httpx
 aiohttp>=3.8.6
 
 # Testing (dev dependencies)
-pytest>=7.4.0
-pytest-asyncio>=0.21.0
-pytest-cov>=4.1.0
-pytest-mock>=3.11.0
+pytest
+pytest-asyncio
+pytest-cov
+pytest-mock
 
 # Development Tools
-black>=23.9.0
+black
 flake8>=6.0.0
 mypy>=1.6.0
 pre-commit>=3.4.0
