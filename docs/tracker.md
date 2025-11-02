@@ -27,22 +27,34 @@ Currently no tasks are in active development. See backlog for planned work.
 
 ---
 
-## Backlog (Not Started)
+## Completed Tasks
 
 ## T-001 — [infra] Project Foundation Setup
 - Owner: Ivan Hahanov
-- Status: ⚪ 0% | Dates: planned start 2025-11-04, expected by 2025-11-08
+- Status: ✅ 100% | Dates: started 2025-11-02, completed 2025-11-02
 - Scope: scope.md § Goals (system foundation)
 - Design: design.md §3.1 (directory structure)
 - Acceptance criteria:
-  - Python project structure matches design.md §3.1 specification
-  - Virtual environment configured with Python 3.11+
-  - Requirements.txt includes core dependencies (FastAPI, CCXT, Pandas, etc.)
-  - Basic logging configuration implemented per design.md §2.3
-  - Git repository initialized with proper .gitignore for Python/trading
-  - Docker development environment configured
-- Evidence: [Will be added when started]
+  - ✅ Python project structure matches design.md §3.1 specification
+  - ✅ Virtual environment configured with Python 3.11+
+  - ✅ Requirements.txt includes core dependencies (FastAPI, CCXT, Pandas, etc.)
+  - ✅ Basic logging configuration implemented per design.md §2.3
+  - ✅ Git repository initialized with proper .gitignore for Python/trading
+  - ✅ Docker development environment configured
+- Evidence: 
+  - Complete directory structure created per design.md §3.1
+  - requirements.txt with all dependencies from design.md §1.3
+  - Structured logging implementation in src/utils/logging.py
+  - Configuration management in src/utils/config.py
+  - Docker Compose with TimescaleDB, Redis, Prometheus, Grafana
+  - Comprehensive .gitignore for Python/trading project
+  - Development tooling: Makefile, pyproject.toml, pre-commit hooks
+  - Basic test structure with conftest.py and sample tests
 - Dependencies: None
+
+---
+
+## Backlog (Not Started)
 
 ## T-002 — [infra] Database Infrastructure Setup
 - Owner: Ivan Hahanov

@@ -1,0 +1,19 @@
+# Trading system configuration
+trading:
+  max_position_size: 0.1          # Maximum position size as fraction of portfolio
+  max_daily_loss: 0.02            # Maximum daily loss as fraction of portfolio
+  stop_loss_threshold: 0.05       # Stop loss threshold
+  
+  # Strategy parameters
+  pairs_trading_lookback: 50      # Lookback period for pairs trading analysis
+  zscore_entry: 2.0              # Z-score threshold for trade entry
+  zscore_exit: 0.5               # Z-score threshold for trade exit
+  
+  # Symbols to trade
+  symbols:
+    - "BTCUSDT"
+    - "ETHUSDT"
+  
+  # Trading pairs for statistical arbitrage
+  pairs:
+    - ["BTCUSDT", "ETHUSDT"]

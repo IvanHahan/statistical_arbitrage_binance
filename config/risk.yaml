@@ -1,0 +1,19 @@
+# Risk management configuration
+risk:
+  # Position limits
+  max_portfolio_exposure: 0.8     # Maximum total portfolio exposure
+  max_single_position: 0.2        # Maximum single position size
+  max_correlation_exposure: 0.5   # Maximum exposure to correlated positions
+  
+  # Loss limits
+  max_daily_var: 0.02            # Daily Value at Risk limit
+  max_drawdown: 0.1              # Maximum portfolio drawdown
+  stop_loss_multiplier: 2.0      # Stop loss as multiple of average true range
+  
+  # Risk monitoring
+  var_confidence: 0.95           # VaR confidence level
+  lookback_days: 252             # Days for risk calculations
+  
+  # Emergency stops
+  circuit_breaker_loss: 0.05     # Emergency stop at 5% loss
+  max_consecutive_losses: 5      # Max consecutive losing trades

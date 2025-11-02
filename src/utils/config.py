@@ -1,0 +1,130 @@
+"""Configuration management for the trading system.
+
+Handles loading and validation of configuration from environment variables,
+YAML files, and default values.
+"""
+
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+import yaml
+from pydantic import Field
+from pydantic_settings import BaseSettings as PydanticBaseSettings
+
+
+class DatabaseConfig(PydanticBaseSettings):
+    """Database configuration settings."""
+
+    host: str = Field(default="localhost", description="Database host")
+    port: int = Field(default=5432, description="Database port")
+    name: str = Field(default="trading_db", description="Database name")
+    user: str = Field(default="postgres", description="Database user")
+    password: str = Field(default="", description="Database password")
+
+    @property
+    def url(self) -> str:
+        """Get PostgreSQL connection URL."""
+        return f"postgresql://{self.user}:{self.password}@{self.host}:{self.port}/{self.name}"
+
+    @property
+    def async_url(self) -> str:
+        """Get asyncpg connection URL."""
+        return f"postgresql+asyncpg://{self.user}:{self.password}@{self.host}:{self.port}/{self.name}"
+
+
+class RedisConfig(PydanticBaseSettings):
+    """Redis configuration settings."""
+
+    host: str = Field(default="localhost", description="Redis host")
+    port: int = Field(default=6379, description="Redis port")
+    db: int = Field(default=0, description="Redis database number")
+    password: Optional[str] = Field(default=None, description="Redis password")
+
+    @property
+    def url(self) -> str:
+        """Get Redis connection URL."""
+        auth = f":{self.password}@" if self.password else ""
+        return f"redis://{auth}{self.host}:{self.port}/{self.db}"
+
+
+class BinanceConfig(PydanticBaseSettings):
+    """Binance API configuration settings."""
+
+    api_key: str = Field(description="Binance API key")
+    secret_key: str = Field(description="Binance secret key")
+    testnet: bool = Field(default=True, description="Use testnet environment")
+    rate_limit: int = Field(default=1200, description="API rate limit per minute")
+
+    class Config:
+        env_prefix = "BINANCE_"
+
+
+class TradingConfig(PydanticBaseSettings):
+    """Trading system configuration settings."""
+
+    max_position_size: float = Field(
+        default=0.1, description="Maximum position size as fraction of portfolio"
+    )
+    max_daily_loss: float = Field(
+        default=0.02, description="Maximum daily loss as fraction of portfolio"
+    )
+    stop_loss_threshold: float = Field(default=0.05, description="Stop loss threshold")
+
+    # Strategy parameters
+    pairs_trading_lookback: int = Field(
+        default=50, description="Lookback period for pairs trading"
+    )
+    zscore_entry: float = Field(default=2.0, description="Z-score threshold for entry")
+    zscore_exit: float = Field(default=0.5, description="Z-score threshold for exit")
+
+
+class SystemConfig(PydanticBaseSettings):
+    """System-wide configuration settings."""
+
+    environment: str = Field(
+        default="development",
+        description="Environment (development/staging/production)",
+    )
+    log_level: str = Field(default="DEBUG", description="Logging level")
+    debug: bool = Field(default=True, description="Enable debug mode")
+
+    # Database and Redis configs
+    database: DatabaseConfig = DatabaseConfig()
+    redis: RedisConfig = RedisConfig()
+
+    # API configs
+    binance: BinanceConfig
+
+    # Trading configs
+    trading: TradingConfig = TradingConfig()
+
+    class Config:
+        env_file = ".env"
+        env_file_encoding = "utf-8"
+
+
+def load_config_from_yaml(config_path: Path) -> Dict[str, Any]:
+    """Load configuration from YAML file."""
+    if not config_path.exists():
+        return {}
+
+    with open(config_path, "r") as f:
+        return yaml.safe_load(f) or {}
+
+
+def get_config(config_dir: Optional[Path] = None) -> SystemConfig:
+    """Get system configuration from environment and config files."""
+    if config_dir is None:
+        config_dir = Path(__file__).parent.parent.parent / "config"
+
+    # Load base configuration
+    config_data = {}
+
+    # Load YAML configs if they exist
+    for config_file in ["trading.yaml", "database.yaml"]:
+        config_path = config_dir / config_file
+        if config_path.exists():
+            config_data.update(load_config_from_yaml(config_path))
+
+    # Create configuration with environment variable overrides
+    return SystemConfig(**config_data)
