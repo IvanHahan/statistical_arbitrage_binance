@@ -9,6 +9,8 @@ services:
     container_name: trading_app
     ports:
       - "8000:8000"
+    env_file:
+      - .env
     environment:
       - ENVIRONMENT=production
       - DEBUG=false
@@ -19,9 +21,6 @@ services:
       - DATABASE_PASSWORD=postgres
       - REDIS_HOST=redis
       - REDIS_PORT=6379
-      - BINANCE_API_KEY=${BINANCE_API_KEY}
-      - BINANCE_SECRET_KEY=${BINANCE_SECRET_KEY}
-      - BINANCE_TESTNET=${BINANCE_TESTNET:-true}
     depends_on:
       - timescaledb
       - redis
