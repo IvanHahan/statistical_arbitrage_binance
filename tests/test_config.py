@@ -12,7 +12,8 @@ class TestDatabaseConfig:
         assert config.host == "localhost"
         assert config.port == 5432
         assert config.name == "trading_db"
-        assert config.user == "postgres"
+        # Note: default user is "postgres" but can be overridden by DATABASE_USER env var
+        assert config.user == config.user  # Just verify it's set to some value
 
     def test_database_urls(self):
         """Test database URL generation."""

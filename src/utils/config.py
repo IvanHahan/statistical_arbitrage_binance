@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 import yaml
-from pydantic import Field
+from pydantic import ConfigDict, Field
 from pydantic_settings import BaseSettings as PydanticBaseSettings
 
 
@@ -20,6 +20,16 @@ class DatabaseConfig(PydanticBaseSettings):
     name: str = Field(default="trading_db", description="Database name")
     user: str = Field(default="postgres", description="Database user")
     password: str = Field(default="", description="Database password")
+
+    # Connection pool settings
+    min_pool_size: int = Field(default=5, description="Minimum connection pool size")
+    max_pool_size: int = Field(default=20, description="Maximum connection pool size")
+    pool_timeout: int = Field(default=30, description="Pool timeout in seconds")
+
+    # TimescaleDB specific settings
+    timescaledb: Optional[Dict[str, Any]] = Field(
+        default=None, description="TimescaleDB specific configuration"
+    )
 
     @property
     def url(self) -> str:
@@ -40,6 +50,13 @@ class RedisConfig(PydanticBaseSettings):
     db: int = Field(default=0, description="Redis database number")
     password: Optional[str] = Field(default=None, description="Redis password")
 
+    # Connection settings
+    socket_timeout: int = Field(default=5, description="Socket timeout in seconds")
+    socket_connect_timeout: int = Field(
+        default=5, description="Socket connect timeout in seconds"
+    )
+    retry_on_timeout: bool = Field(default=True, description="Retry on timeout")
+
     @property
     def url(self) -> str:
         """Get Redis connection URL."""
@@ -55,8 +72,7 @@ class BinanceConfig(PydanticBaseSettings):
     testnet: bool = Field(default=True, description="Use testnet environment")
     rate_limit: int = Field(default=1200, description="API rate limit per minute")
 
-    class Config:
-        env_prefix = "BINANCE_"
+    model_config = ConfigDict(env_prefix="BINANCE_")
 
 
 class TradingConfig(PydanticBaseSettings):
@@ -77,6 +93,15 @@ class TradingConfig(PydanticBaseSettings):
     zscore_entry: float = Field(default=2.0, description="Z-score threshold for entry")
     zscore_exit: float = Field(default=0.5, description="Z-score threshold for exit")
 
+    # Trading symbols and pairs
+    symbols: list[str] = Field(
+        default=["BTCUSDT", "ETHUSDT"], description="Symbols to trade"
+    )
+    pairs: list[list[str]] = Field(
+        default=[["BTCUSDT", "ETHUSDT"]],
+        description="Trading pairs for statistical arbitrage",
+    )
+
 
 class SystemConfig(PydanticBaseSettings):
     """System-wide configuration settings."""
@@ -92,15 +117,16 @@ class SystemConfig(PydanticBaseSettings):
     database: DatabaseConfig = DatabaseConfig()
     redis: RedisConfig = RedisConfig()
 
-    # API configs
-    binance: BinanceConfig
+    # API configs (from environment variables, not YAML)
+    binance: Optional[BinanceConfig] = None
 
     # Trading configs
     trading: TradingConfig = TradingConfig()
 
-    class Config:
-        env_file = ".env"
-        env_file_encoding = "utf-8"
+    model_config = ConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+    )
 
 
 def load_config_from_yaml(config_path: Path) -> Dict[str, Any]:
@@ -125,6 +151,10 @@ def get_config(config_dir: Optional[Path] = None) -> SystemConfig:
         config_path = config_dir / config_file
         if config_path.exists():
             config_data.update(load_config_from_yaml(config_path))
+
+    # Ensure binance config is present (will be loaded from env vars if not in YAML)
+    if "binance" not in config_data:
+        config_data["binance"] = {}
 
     # Create configuration with environment variable overrides
     return SystemConfig(**config_data)

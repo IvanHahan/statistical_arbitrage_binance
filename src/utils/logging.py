@@ -25,15 +25,23 @@ class StructuredLogger:
         # Remove default logger
         logger.remove()
 
-        # Add structured JSON logger
+        # Add structured JSON logger using a sink function
+        # This gives us full control over the output
         logger.add(
-            sys.stdout,
-            format=self._json_formatter,
+            self._log_sink,
             level="DEBUG",
             enqueue=True,
             backtrace=True,
             diagnose=True,
         )
+
+    def _log_sink(self, message: str) -> None:
+        """Sink function to write formatted log records to stdout."""
+        # Extract the record from loguru's message
+        # Loguru passes a Message object with the record attribute
+        record = message.record
+        formatted = self._json_formatter(record)
+        sys.stdout.write(formatted + "\n")
 
     def _json_formatter(self, record: Dict[str, Any]) -> str:
         """Format log record as structured JSON."""
