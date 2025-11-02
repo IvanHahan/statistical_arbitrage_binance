@@ -1,9 +1,10 @@
 """CRUD operations for market data (OHLCV candles).
 
-Provides high-level operations for inserting and querying market data
+Providing high-level operations for inserting and querying market data
 stored in TimescaleDB hypertables.
 """
 
+import json
 from datetime import datetime
 from decimal import Decimal
 from typing import List, Optional
@@ -351,13 +352,15 @@ class SignalsCRUD:
             VALUES ($1, $2, $3, $4, $5)
             RETURNING id
         """
+        # Convert metadata dict to JSON string for JSONB column
+        metadata_json = json.dumps(metadata) if metadata else None
         signal_id = await pool.fetchval(
             query,
             strategy,
             symbol,
             signal,
             strength,
-            metadata,
+            metadata_json,
         )
         return signal_id
 
