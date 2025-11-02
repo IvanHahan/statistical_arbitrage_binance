@@ -1,6 +1,37 @@
 version: '3.8'
 
 services:
+  # FastAPI Application
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: trading_app
+    ports:
+      - "8000:8000"
+    environment:
+      - ENVIRONMENT=production
+      - DEBUG=false
+      - DATABASE_HOST=timescaledb
+      - DATABASE_PORT=5432
+      - DATABASE_NAME=trading_db
+      - DATABASE_USER=postgres
+      - DATABASE_PASSWORD=postgres
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - BINANCE_API_KEY=${BINANCE_API_KEY}
+      - BINANCE_SECRET_KEY=${BINANCE_SECRET_KEY}
+      - BINANCE_TESTNET=${BINANCE_TESTNET:-true}
+    depends_on:
+      - timescaledb
+      - redis
+    volumes:
+      - ./src:/app/src
+      - ./config:/app/config
+    networks:
+      - trading_network
+    restart: unless-stopped
+
   # TimescaleDB for market data storage
   timescaledb:
     image: timescale/timescaledb:2.11.2-pg15

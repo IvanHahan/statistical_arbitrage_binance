@@ -31,14 +31,6 @@ def set_collector(collector: MarketDataCollector) -> None:
     _collector = collector
 
 
-# Initialize FastAPI app
-app = FastAPI(
-    title="Statistical Arbitrage Trading System",
-    description="Automated trading system for Binance statistical arbitrage",
-    version="0.1.0",
-)
-
-
 @app.on_event("startup")
 async def startup_event():
     """Initialize database pool on startup."""
