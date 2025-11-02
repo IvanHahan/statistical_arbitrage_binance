@@ -67,10 +67,40 @@ class RedisConfig(PydanticBaseSettings):
 class BinanceConfig(PydanticBaseSettings):
     """Binance API configuration settings."""
 
-    api_key: str = Field(description="Binance API key")
-    secret_key: str = Field(description="Binance secret key")
+    api_key: str = Field(default="", description="Binance API key")
+    secret_key: str = Field(default="", description="Binance secret key")
     testnet: bool = Field(default=True, description="Use testnet environment")
     rate_limit: int = Field(default=1200, description="API rate limit per minute")
+
+    # Rate limiting configuration
+    rate_limiting: Dict[str, Any] = Field(
+        default={
+            "limit_per_minute": 1200,
+            "window_size_seconds": 60,
+            "retry_after_ms": 100,
+        },
+        description="Rate limiting configuration",
+    )
+
+    # Retry configuration
+    retry: Dict[str, Any] = Field(
+        default={
+            "max_retries": 3,
+            "base_backoff_ms": 100,
+            "max_backoff_ms": 5000,
+        },
+        description="Retry configuration with exponential backoff",
+    )
+
+    # Circuit breaker configuration
+    circuit_breaker: Dict[str, Any] = Field(
+        default={
+            "failure_threshold": 5,
+            "recovery_timeout_seconds": 60,
+            "success_threshold": 3,
+        },
+        description="Circuit breaker configuration",
+    )
 
     model_config = ConfigDict(env_prefix="BINANCE_")
 

@@ -17,3 +17,44 @@ trading:
   # Trading pairs for statistical arbitrage
   pairs:
     - ["BTCUSDT", "ETHUSDT"]
+
+# Binance API Configuration
+binance:
+  # API credentials (loaded from environment variables, not here)
+  # BINANCE_API_KEY and BINANCE_SECRET_KEY
+  testnet: false                  # Set to true for paper trading on testnet
+  rate_limit: 1200               # Requests per minute limit
+  
+  # Rate limiting configuration
+  rate_limiting:
+    limit_per_minute: 1200        # Binance spot trading limit
+    window_size_seconds: 60       # Rate limit window
+    retry_after_ms: 100           # Wait time before retry when rate limited
+  
+  # Retry configuration for failed requests
+  retry:
+    max_retries: 3                # Maximum retry attempts
+    base_backoff_ms: 100          # Base exponential backoff in ms
+    max_backoff_ms: 5000          # Maximum backoff cap in ms
+  
+  # Circuit breaker configuration for API resilience
+  circuit_breaker:
+    failure_threshold: 5          # Failures before circuit opens
+    recovery_timeout_seconds: 60  # Seconds before attempting recovery
+    success_threshold: 3          # Successes needed to close after half-open
+
+# Data Collection Configuration
+data_collection:
+  # WebSocket settings for real-time data
+  websocket:
+    enabled: true
+    # Symbols to subscribe to (subset of main symbols)
+    subscribe_symbols:
+      - "BTCUSDT"
+      - "ETHUSDT"
+  
+  # REST API settings for fallback
+  rest_api:
+    enabled: true
+    # Fetch interval for historical candles (seconds)
+    fetch_interval_seconds: 60

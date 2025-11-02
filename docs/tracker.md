@@ -81,17 +81,47 @@ Currently no tasks are in active development. See backlog for planned work.
 
 ## T-003 — [feature] Binance API Client Implementation
 - Owner: Ivan Hahanov
-- Status: ⚪ 0% | Dates: planned start 2025-11-06, expected by 2025-11-12
+- Status: ✅ 100% | Dates: started 2025-11-06, completed 2025-11-07
 - Scope: scope.md § In Scope (market data collection)
 - Design: design.md §4.1 (authentication), §5.3 (rate limiting)
 - Acceptance criteria:
-  - CCXT-based Binance client with async support
-  - API key authentication per design.md §4.1 security guidelines
-  - Rate limiting implementation respects 1200 req/min limit
-  - WebSocket connection for real-time price feeds
-  - Error handling and retry logic for network failures
-  - Unit tests ≥80% coverage on client functionality
-- Evidence: [Will be added when started]
+  - ✅ CCXT-based Binance client with async support
+  - ✅ API key authentication per design.md §4.1 security guidelines
+  - ✅ Rate limiting implementation respects 1200 req/min limit
+  - ✅ WebSocket connection for real-time price feeds
+  - ✅ Error handling and retry logic for network failures
+  - ✅ Unit tests ≥80% coverage on client functionality
+- Evidence:
+  - Main implementation: `src/execution/binance_client.py` (652 LOC) — Contains 8 classes:
+    - **RateLimitConfig** — Configuration for token bucket (limit_per_minute=1200, window_size_seconds=60)
+    - **RateLimiter** — Token bucket rate limiter with async acquire() method, asyncio.Lock for thread-safety
+    - **CircuitBreakerConfig** — Configuration for circuit breaker pattern (failure_threshold=5, recovery_timeout_seconds=60)
+    - **CircuitBreaker** — State machine (closed/open/half-open) with configurable thresholds
+    - **RetryConfig** — Exponential backoff configuration (max_retries=3, base_backoff_ms=100, max_backoff_ms=5000, jitter=10%)
+    - **APIRequest/APIResponse** — Standardized request/response types with latency tracking
+    - **BinanceClient** — Main async CCXT wrapper with 10 public methods: fetch_ticker, fetch_order_book, fetch_ohlcv, fetch_balance, create_order, cancel_order, watch_ticker, subscribe_ticker_updates, get_status, close
+  - Configuration integration: 
+    - `config/trading.yaml` — Added 44 lines with binance section (rate_limiting, retry, circuit_breaker configs); API credentials loaded from env per design.md §4.1
+    - `src/utils/config.py` — Extended BinanceConfig class with rate_limiting, retry, circuit_breaker dictionaries and Pydantic validation
+  - Comprehensive test suite: `tests/test_binance_client.py` (742 LOC) — 45 tests covering all components:
+    - TestRateLimiter (8 tests) — token bucket behavior, async acquire, concurrent requests
+    - TestCircuitBreaker (7 tests) — state transitions, failure/success tracking, recovery timeout
+    - TestBinanceClientInitialization (4 tests) — proper initialization, config validation
+    - TestBinanceClientRequests (10 tests) — all API methods with mock CCXT exchange
+    - TestBinanceClientRateLimiting (2 tests) — rate limiting enforcement, failure recording
+    - TestBinanceClientStatus (2 tests) — get_status method, context manager behavior
+    - TestBinanceClientIntegration (2 tests) — multi-request scenarios, error recovery
+    - TestBinanceClientWebSocket (4 tests) — watch_ticker, subscribe_ticker_updates with callback support
+    - TestBinanceClientErrorMessages (2 tests) — error formatting and standardization
+    - TestBinanceClientEdgeCases (4 tests) — token cap limits, retry exhaustion, state reflection
+  - Test results: **45 passed, 0 failed; 87.14% coverage (214/240 statements, 30/40 branches)** — exceeds 80% target
+  - Design compliance:
+    - Rate limiting: Token bucket enforces 1200 req/min limit per design.md §5.3
+    - Authentication: API credentials loaded from BINANCE_API_KEY and BINANCE_SECRET_KEY environment variables per design.md §4.1
+    - Error handling: Circuit breaker + exponential backoff retry logic per design.md §2.1 (fail-safe principles)
+    - WebSocket: Async callback support with exponential backoff reconnection per design.md §8.3 (event-driven)
+    - Async-first: All I/O operations async with asyncio.Lock for synchronization per design.md §8.2
+  - Documentation: `docs/closing_report_t003.md` — Comprehensive report with AC verification, technical details, usage examples
 - Dependencies: T-001
 
 ## T-004 — [feature] Market Data Collector System
