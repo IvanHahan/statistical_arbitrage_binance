@@ -18,6 +18,30 @@ trading:
   pairs:
     - ["BTCUSDT", "ETHUSDT"]
 
+# Strategy Configuration
+strategies:
+  pairs_trading:
+    enabled: true
+    # Pair to trade
+    pair: ["BTCUSDT", "ETHUSDT"]
+    
+    # Lookback period for rolling correlation/z-score (number of ticks)
+    lookback_period: 50
+    
+    # Z-score thresholds for signal generation
+    zscore_entry: 2.0            # Trigger entry signal when |z-score| > threshold
+    zscore_exit: 0.5             # Exit signal when |z-score| < threshold (mean reversion)
+    
+    # Minimum correlation to generate signals (0-1)
+    # Requires pair to be sufficiently correlated before trading
+    min_correlation: 0.7
+    
+    # Maximum acceptable spread (standard deviations from mean)
+    max_spread: 3.0
+    
+    # Position sizing
+    position_size_multiplier: 1.0  # Multiply by correlation for dynamic sizing
+
 # Binance API Configuration
 binance:
   # API credentials (loaded from environment variables, not here)
@@ -58,3 +82,4 @@ data_collection:
     enabled: true
     # Fetch interval for historical candles (seconds)
     fetch_interval_seconds: 60
+

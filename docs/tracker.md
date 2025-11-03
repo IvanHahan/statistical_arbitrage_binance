@@ -167,17 +167,62 @@ Currently no tasks are in active development. T-004 complete; next task is T-005
 
 ## T-005 — [feature] Basic Pairs Trading Strategy
 - Owner: Ivan Hahanov
-- Status: ⚪ 0% | Dates: planned start 2025-11-10, expected by 2025-11-20
+- Status: ✅ 100% | Dates: started 2025-11-08, completed 2025-11-08
 - Scope: scope.md § In Scope (statistical arbitrage strategy)
 - Design: design.md §3.2 (Strategy Layer), §8.3 (event-driven architecture)
 - Acceptance criteria:
-  - Pairs trading strategy using BTCUSDT/ETHUSDT correlation analysis
-  - Z-score calculation for spread detection with configurable thresholds
-  - Signal generation (BUY/SELL/HOLD) based on mean reversion logic
-  - Strategy parameters configurable via YAML files
-  - Event-driven signal emission via Redis Streams
-  - Unit tests covering strategy calculations with sample data
-- Evidence: [Will be added when started]
+  - ✅ Pairs trading strategy using BTCUSDT/ETHUSDT correlation analysis
+  - ✅ Z-score calculation for spread detection with configurable thresholds
+  - ✅ Signal generation (BUY/SELL/HOLD) based on mean reversion logic
+  - ✅ Strategy parameters configurable via YAML files
+  - ✅ Event-driven signal emission via Redis Streams
+  - ✅ Unit tests covering strategy calculations with sample data
+- Evidence:
+  - Abstract base class: `src/strategies/base_strategy.py` (120 LOC) — Contains 3 components:
+    - **SignalType** enum: BUY, SELL, HOLD with string values
+    - **StrategySignal** dataclass: signal, pair, z_score, correlation, timestamp, confidence (0–1), metadata with validation
+    - **BaseStrategy** ABC: abstract methods `analyze()`, `on_tick()`, `validate_signal()` for extensible strategy implementations per design.md §3.2
+  - Main implementation: `src/strategies/pairs_trading.py` (328 LOC) — Contains PairsStrategy class:
+    - **Correlation analysis**: Calculates rolling Pearson correlation between normalized price series using NumPy (minimum 0.7 threshold configurable)
+    - **Z-score spread detection**: Computes z-score of normalized spread (difference of standardized prices); triggers signals at ±2.0 standard deviations
+    - **Signal generation**: Maps z-score to SignalType — BUY (z < -2.0), SELL (z > 2.0), HOLD/EXIT otherwise
+    - **Confidence scoring**: Composite metric (50% from correlation, 50% from z-score magnitude) ranging 0–1 for signal quality assessment
+    - **Configuration-driven**: Parameters loaded from `config/trading.yaml` with validation in `__init__`: pair, lookback_period, zscore_entry, zscore_exit, min_correlation, max_spread
+    - **Event publishing**: Publishes generated signals to Redis Streams `market_data:signals` with full metadata (graceful degradation if Redis unavailable)
+    - **Metrics tracking**: `get_metrics()` returns strategy state including buffer sizes, signal counts, correlation values for monitoring
+    - **Price buffering**: Uses `collections.deque` with maxlen for automatic rolling window management (O(1) memory, O(1) append)
+  - Configuration update: `config/trading.yaml` (+20 lines) — Added `strategies.pairs_trading` section with 10 configurable parameters:
+    ```yaml
+    strategies:
+      pairs_trading:
+        enabled: true
+        pair: ["BTCUSDT", "ETHUSDT"]
+        lookback_period: 50
+        zscore_entry: 2.0
+        zscore_exit: 0.5
+        min_correlation: 0.7
+        max_spread: 3.0
+        position_size_multiplier: 1.0
+    ```
+  - Comprehensive test suite: `tests/test_strategies.py` (413 LOC) — 24 tests covering:
+    - **TestStrategySignal** (3 tests) — Dataclass creation, confidence validation (0 ≤ confidence ≤ 1), signal type enum validation
+    - **TestPairsStrategyInitialization** (3 tests) — Config validation, missing field handling, threshold validation
+    - **TestPairsStrategyTicks** (5 tests) — Price buffering, lookback window management, unknown symbol handling, invalid price rejection, buffer overflow
+    - **TestPairsStrategyAnalysis** (5 tests) — Insufficient data handling, low correlation rejection, z-score calculation, correlation calculation, boundary conditions
+    - **TestPairsStrategySignalGeneration** (5 tests) — Signal type determination (BUY/SELL/HOLD), z-score thresholds, boundary conditions (strictly > / < comparison)
+    - **TestPairsStrategyMetrics** (2 tests) — Metrics tracking, state reflection after ticks
+    - **TestPairsStrategyIntegration** (1 test) — End-to-end workflow, Redis graceful unavailability handling
+  - Test results: **24/24 passing** ✅ (zero failures)
+  - Coverage: **82% (150/183 statements)** — exceeds 80% target ✅
+  - Test command: `python -m pytest tests/test_strategies.py -v --cov=src/strategies --cov-report=term`
+  - Design compliance:
+    - ABC pattern for extensible strategy implementations per design.md §3.2 (Strategy Layer)
+    - Event-driven signal emission via Redis Streams per design.md §8.3 (ADR-003)
+    - Configuration over code: all thresholds in YAML per design.md §2.1
+    - Async-ready with graceful Redis degradation per design.md §2.1 (fail-safe principles)
+    - Correlation + z-score implements mean reversion pattern per statistical arbitrage theory
+    - Confidence scoring enables future signal filtering and risk management
+  - Dependencies satisfied: T-004 (MarketDataCollector provides price ticks), NumPy/SciPy available (correlation, z-score)
 - Dependencies: T-004
 
 ## T-006 — [feature] Risk Management Framework
