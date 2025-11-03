@@ -48,6 +48,8 @@ class DatabaseConfig(PydanticBaseSettings):
 class RedisConfig(PydanticBaseSettings):
     """Redis configuration settings."""
 
+    model_config = SettingsConfigDict(env_prefix="redis_")
+
     host: str = Field(default="localhost", description="Redis host")
     port: int = Field(default=6379, description="Redis port")
     db: int = Field(default=0, description="Redis database number")
