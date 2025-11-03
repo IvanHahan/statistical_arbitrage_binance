@@ -72,6 +72,8 @@ class RedisConfig(PydanticBaseSettings):
 class BinanceConfig(PydanticBaseSettings):
     """Binance API configuration settings."""
 
+    model_config = SettingsConfigDict(env_prefix="binance_")
+
     api_key: str = Field(default="", description="Binance API key")
     secret_key: str = Field(default="", description="Binance secret key")
     testnet: bool = Field(default=True, description="Use testnet environment")
