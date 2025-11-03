@@ -10,16 +10,19 @@ from typing import Any, Dict, Optional
 import yaml
 from pydantic import ConfigDict, Field
 from pydantic_settings import BaseSettings as PydanticBaseSettings
+from pydantic_settings import SettingsConfigDict
 
 
 class DatabaseConfig(PydanticBaseSettings):
     """Database configuration settings."""
 
+    model_config = SettingsConfigDict(env_prefix="database_")
+
     host: str = Field(default="localhost", description="Database host")
     port: int = Field(default=5432, description="Database port")
     name: str = Field(default="trading_db", description="Database name")
     user: str = Field(default="postgres", description="Database user")
-    password: str = Field(default="", description="Database password")
+    password: str = Field(default="postgres", description="Database password")
 
     # Connection pool settings
     min_pool_size: int = Field(default=5, description="Minimum connection pool size")
