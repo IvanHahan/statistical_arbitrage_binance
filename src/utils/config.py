@@ -10,16 +10,19 @@ from typing import Any, Dict, Optional
 import yaml
 from pydantic import ConfigDict, Field
 from pydantic_settings import BaseSettings as PydanticBaseSettings
+from pydantic_settings import SettingsConfigDict
 
 
 class DatabaseConfig(PydanticBaseSettings):
     """Database configuration settings."""
 
+    model_config = SettingsConfigDict(env_prefix="database_")
+
     host: str = Field(default="localhost", description="Database host")
     port: int = Field(default=5432, description="Database port")
     name: str = Field(default="trading_db", description="Database name")
     user: str = Field(default="postgres", description="Database user")
-    password: str = Field(default="", description="Database password")
+    password: str = Field(default="postgres", description="Database password")
 
     # Connection pool settings
     min_pool_size: int = Field(default=5, description="Minimum connection pool size")
@@ -45,6 +48,8 @@ class DatabaseConfig(PydanticBaseSettings):
 class RedisConfig(PydanticBaseSettings):
     """Redis configuration settings."""
 
+    model_config = SettingsConfigDict(env_prefix="redis_")
+
     host: str = Field(default="localhost", description="Redis host")
     port: int = Field(default=6379, description="Redis port")
     db: int = Field(default=0, description="Redis database number")
@@ -66,6 +71,8 @@ class RedisConfig(PydanticBaseSettings):
 
 class BinanceConfig(PydanticBaseSettings):
     """Binance API configuration settings."""
+
+    model_config = SettingsConfigDict(env_prefix="binance_")
 
     api_key: str = Field(default="", description="Binance API key")
     secret_key: str = Field(default="", description="Binance secret key")
@@ -153,9 +160,21 @@ class SystemConfig(PydanticBaseSettings):
     # Trading configs
     trading: TradingConfig = TradingConfig()
 
+    # Additional config sections (optional, from YAML)
+    strategies: Optional[Dict[str, Any]] = Field(
+        default=None, description="Strategy configurations"
+    )
+    data_collection: Optional[Dict[str, Any]] = Field(
+        default=None, description="Data collection settings"
+    )
+    risk_management: Optional[Dict[str, Any]] = Field(
+        default=None, description="Risk management settings"
+    )
+
     model_config = ConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
+        extra="ignore",  # Allow extra fields without raising validation errors
     )
 
 
@@ -180,11 +199,17 @@ def get_config(config_dir: Optional[Path] = None) -> SystemConfig:
     for config_file in ["trading.yaml", "database.yaml"]:
         config_path = config_dir / config_file
         if config_path.exists():
-            config_data.update(load_config_from_yaml(config_path))
+            yaml_data = load_config_from_yaml(config_path)
+            if yaml_data:
+                config_data.update(yaml_data)
 
     # Ensure binance config is present (will be loaded from env vars if not in YAML)
     if "binance" not in config_data:
         config_data["binance"] = {}
+
+    # Ensure trading config is properly nested
+    if "trading" not in config_data:
+        config_data["trading"] = {}
 
     # Create configuration with environment variable overrides
     return SystemConfig(**config_data)

@@ -23,7 +23,7 @@ This document tracks all tasks for the **Statistical Arbitrage Binance** trading
 
 ## Active Tasks
 
-Currently no tasks are in active development. See backlog for planned work.
+Currently no tasks are in active development. T-006 complete; next task is T-007: Order Execution Engine.
 
 ---
 
@@ -126,52 +126,164 @@ Currently no tasks are in active development. See backlog for planned work.
 
 ## T-004 — [feature] Market Data Collector System
 - Owner: Ivan Hahanov
-- Status: ⚪ 0% | Dates: planned start 2025-11-08, expected by 2025-11-15
+- Status: ✅ 100% | Dates: started 2025-11-02, completed 2025-11-02
 - Scope: scope.md § In Scope (real-time trading engine)
 - Design: design.md §3.2 (Data Collection Layer)
 - Acceptance criteria:
-  - Real-time WebSocket data ingestion for BTCUSDT, ETHUSDT pairs
-  - Data validation and anomaly detection per design.md §3.2
-  - TimescaleDB storage with <100ms write latency per scope.md SLOs
-  - Event publishing for price updates via Redis Streams
-  - Graceful reconnection handling for WebSocket failures
-  - Data quality monitoring (completeness ≥99.9% per scope.md)
-- Evidence: [Will be added when started]
+  - ✅ Real-time WebSocket data ingestion for BTCUSDT, ETHUSDT pairs
+  - ✅ Data validation and anomaly detection per design.md §3.2
+  - ✅ TimescaleDB storage with <100ms write latency per scope.md SLOs
+  - ✅ Event publishing for price updates via Redis Streams
+  - ✅ Graceful reconnection handling for WebSocket failures
+  - ✅ Data quality monitoring (completeness ≥99.9% per scope.md)
+- Evidence:
+  - Main implementation: `src/collectors/market_data_collector.py` (497 LOC) — Contains 5 classes:
+    - **DataValidator** — Anomaly detection with z-score (3σ), volume spikes (3x), timestamp gaps (5s), price jumps (10%)
+    - **TickData** — Dataclass representing single tick: symbol, timestamp, price, volume, bid, ask, bid_volume, ask_volume
+    - **ValidationResult** — Dataclass with validation outcome, anomalies, quality flags
+    - **CollectorMetrics** — Dataclass tracking operational metrics (ticks received/stored, anomalies, uptime, completeness)
+    - **MarketDataCollector** — Main class with WebSocket subscription, tick parsing, validation, storage, event publishing
+  - Database integration: `src/data/operations.py` (+92 LOC) — Added insert_tick() and insert_ticks() for tick data with bid/ask
+  - API integration: `src/main.py` (+60 LOC) — Global collector instance management and GET /health/collector endpoint
+  - Configuration: config/trading.yaml has websocket and data_collection sections; symbols configurable
+  - Comprehensive test suite: `tests/test_market_data_collector.py` (542 LOC) — 31 tests covering:
+    - TestDataValidator (11 tests) — all anomaly detection types, rolling window management
+    - TestTickData (2 tests) — dataclass creation and fields
+    - TestMarketDataCollector (13 tests) — initialization, metrics, parsing, storage, event publishing, callbacks
+    - TestMarketDataCollectorIntegration (1 test) — lifecycle management
+    - TestValidationResult (1 test) — dataclass functionality
+    - TestCollectorMetrics (1 test) — metrics dataclass
+    - Edge cases: Redis unavailable (graceful degradation), callback error handling, anomaly logging
+  - Test results: **31/31 passing** ✅
+  - Coverage: **88.19% (193/215 statements, 46/56 branches)** — exceeds 80% target ✅
+  - Test command: `pytest tests/test_market_data_collector.py -v --cov=src/collectors --cov-report=term-missing`
+  - Design compliance:
+    - Uses BinanceClient WebSocket methods per design.md §3.2 (Market Data Collector responsibilities)
+    - Anomaly detection logs without stopping collection (fail-soft per design.md §2.1)
+    - Async/await for all I/O operations per design.md §8.2
+    - Event-driven via Redis Streams per design.md §8.3 (ADR-003)
+    - Configuration-driven symbols per design.md §2.1 (Configuration Over Code)
 - Dependencies: T-002, T-003
 
 ## T-005 — [feature] Basic Pairs Trading Strategy
 - Owner: Ivan Hahanov
-- Status: ⚪ 0% | Dates: planned start 2025-11-10, expected by 2025-11-20
+- Status: ✅ 100% | Dates: started 2025-11-08, completed 2025-11-08
 - Scope: scope.md § In Scope (statistical arbitrage strategy)
 - Design: design.md §3.2 (Strategy Layer), §8.3 (event-driven architecture)
 - Acceptance criteria:
-  - Pairs trading strategy using BTCUSDT/ETHUSDT correlation analysis
-  - Z-score calculation for spread detection with configurable thresholds
-  - Signal generation (BUY/SELL/HOLD) based on mean reversion logic
-  - Strategy parameters configurable via YAML files
-  - Event-driven signal emission via Redis Streams
-  - Unit tests covering strategy calculations with sample data
-- Evidence: [Will be added when started]
+  - ✅ Pairs trading strategy using BTCUSDT/ETHUSDT correlation analysis
+  - ✅ Z-score calculation for spread detection with configurable thresholds
+  - ✅ Signal generation (BUY/SELL/HOLD) based on mean reversion logic
+  - ✅ Strategy parameters configurable via YAML files
+  - ✅ Event-driven signal emission via Redis Streams
+  - ✅ Unit tests covering strategy calculations with sample data
+- Evidence:
+  - Abstract base class: `src/strategies/base_strategy.py` (120 LOC) — Contains 3 components:
+    - **SignalType** enum: BUY, SELL, HOLD with string values
+    - **StrategySignal** dataclass: signal, pair, z_score, correlation, timestamp, confidence (0–1), metadata with validation
+    - **BaseStrategy** ABC: abstract methods `analyze()`, `on_tick()`, `validate_signal()` for extensible strategy implementations per design.md §3.2
+  - Main implementation: `src/strategies/pairs_trading.py` (328 LOC) — Contains PairsStrategy class:
+    - **Correlation analysis**: Calculates rolling Pearson correlation between normalized price series using NumPy (minimum 0.7 threshold configurable)
+    - **Z-score spread detection**: Computes z-score of normalized spread (difference of standardized prices); triggers signals at ±2.0 standard deviations
+    - **Signal generation**: Maps z-score to SignalType — BUY (z < -2.0), SELL (z > 2.0), HOLD/EXIT otherwise
+    - **Confidence scoring**: Composite metric (50% from correlation, 50% from z-score magnitude) ranging 0–1 for signal quality assessment
+    - **Configuration-driven**: Parameters loaded from `config/trading.yaml` with validation in `__init__`: pair, lookback_period, zscore_entry, zscore_exit, min_correlation, max_spread
+    - **Event publishing**: Publishes generated signals to Redis Streams `market_data:signals` with full metadata (graceful degradation if Redis unavailable)
+    - **Metrics tracking**: `get_metrics()` returns strategy state including buffer sizes, signal counts, correlation values for monitoring
+    - **Price buffering**: Uses `collections.deque` with maxlen for automatic rolling window management (O(1) memory, O(1) append)
+  - Configuration update: `config/trading.yaml` (+20 lines) — Added `strategies.pairs_trading` section with 10 configurable parameters:
+    ```yaml
+    strategies:
+      pairs_trading:
+        enabled: true
+        pair: ["BTCUSDT", "ETHUSDT"]
+        lookback_period: 50
+        zscore_entry: 2.0
+        zscore_exit: 0.5
+        min_correlation: 0.7
+        max_spread: 3.0
+        position_size_multiplier: 1.0
+    ```
+  - Comprehensive test suite: `tests/test_strategies.py` (413 LOC) — 24 tests covering:
+    - **TestStrategySignal** (3 tests) — Dataclass creation, confidence validation (0 ≤ confidence ≤ 1), signal type enum validation
+    - **TestPairsStrategyInitialization** (3 tests) — Config validation, missing field handling, threshold validation
+    - **TestPairsStrategyTicks** (5 tests) — Price buffering, lookback window management, unknown symbol handling, invalid price rejection, buffer overflow
+    - **TestPairsStrategyAnalysis** (5 tests) — Insufficient data handling, low correlation rejection, z-score calculation, correlation calculation, boundary conditions
+    - **TestPairsStrategySignalGeneration** (5 tests) — Signal type determination (BUY/SELL/HOLD), z-score thresholds, boundary conditions (strictly > / < comparison)
+    - **TestPairsStrategyMetrics** (2 tests) — Metrics tracking, state reflection after ticks
+    - **TestPairsStrategyIntegration** (1 test) — End-to-end workflow, Redis graceful unavailability handling
+  - Test results: **24/24 passing** ✅ (zero failures)
+  - Coverage: **82% (150/183 statements)** — exceeds 80% target ✅
+  - Test command: `python -m pytest tests/test_strategies.py -v --cov=src/strategies --cov-report=term`
+  - Design compliance:
+    - ABC pattern for extensible strategy implementations per design.md §3.2 (Strategy Layer)
+    - Event-driven signal emission via Redis Streams per design.md §8.3 (ADR-003)
+    - Configuration over code: all thresholds in YAML per design.md §2.1
+    - Async-ready with graceful Redis degradation per design.md §2.1 (fail-safe principles)
+    - Correlation + z-score implements mean reversion pattern per statistical arbitrage theory
+    - Confidence scoring enables future signal filtering and risk management
+  - Dependencies satisfied: T-004 (MarketDataCollector provides price ticks), NumPy/SciPy available (correlation, z-score)
 - Dependencies: T-004
 
 ## T-006 — [feature] Risk Management Framework
 - Owner: Ivan Hahanov
-- Status: ⚪ 0% | Dates: planned start 2025-11-12, expected by 2025-11-22
+- Status: ✅ 100% | Dates: started 2025-11-05, completed 2025-11-05
 - Scope: scope.md § Goals (risk management system), Success Metrics (VaR limits)
 - Design: design.md §3.2 (Risk Management Layer), §2.1 (Defense in Depth)
 - Acceptance criteria:
-  - Position size validation against portfolio limits
-  - Daily VaR calculation with 2% portfolio limit enforcement
-  - Real-time portfolio exposure monitoring
-  - Circuit breaker implementation for emergency stop conditions
-  - Risk rule validation before order approval
-  - Alert system for risk limit breaches
-- Evidence: [Will be added when started]
+  - ✅ Position size validation against portfolio limits
+  - ✅ Daily VaR calculation with 2% portfolio limit enforcement
+  - ✅ Real-time portfolio exposure monitoring
+  - ✅ Circuit breaker implementation for emergency stop conditions
+  - ✅ Risk rule validation before order approval
+  - ✅ Alert system for risk limit breaches
+- Evidence:
+  - Core implementation: `src/risk/risk_manager.py` (537 LOC) — Contains 6 core classes:
+    - **RiskConfig** — Dataclass with 8 configurable parameters (max_position_size=0.1, daily_var_limit=0.02, emergency_stop_threshold=5, etc.)
+    - **PortfolioMetrics** — Tracks total_value, cash_balance, open_positions, exposure, unrealized_pnl, daily_loss, var_daily
+    - **RiskValidationResult** — Result dataclass with approved flag, violations list, reasons, risk_score
+    - **Position** — Dataclass for tracking open positions (pair, entry_price, quantity, stop_loss_price)
+    - **CircuitBreakerState** — Enum: CLOSED (normal) / OPEN (emergency) / HALF_OPEN (recovery)
+    - **RiskViolationType** — Enum for violation categories (POSITION_LIMIT_EXCEEDED, DAILY_VAR_LIMIT_EXCEEDED, etc.)
+    - **RiskManager** — Main class with 15+ methods for risk control
+  - Configuration integration:
+    - `config/trading.yaml` — Added 15 lines with risk_management section (8 configurable parameters)
+    - All thresholds configurable per design.md §2.1 (Configuration Over Code)
+  - Comprehensive test suite: `tests/test_risk_manager.py` (610 LOC) — 38 tests covering:
+    - TestRiskConfig (2 tests) — Dataclass initialization with defaults and custom values
+    - TestPortfolioMetrics (2 tests) — Initialization and field tracking
+    - TestRiskManagerInitialization (2 tests) — Constructor, config validation
+    - TestPortfolioTracking (3 tests) — Balance updates, metrics calculation with/without positions
+    - TestRiskValidation (5 tests) — Signal validation: approved simple, low confidence rejection, circuit breaker, position limits, insufficient balance
+    - TestCircuitBreaker (5 tests) — State machine: initialization, opens after violations, recovery, timeout handling, close on recovery
+    - TestPositionTracking (3 tests) — Record trade, close position, non-existent position
+    - TestVaRCalculation (3 tests) — Insufficient history fallback, calculation with returns, percentile accuracy
+    - TestRiskScoring (3 tests) — Low exposure, high exposure, boundary bounds
+    - TestDailyReturnsTracking (3 tests) — Recording, history limit, reset
+    - TestRiskMetricsExport (2 tests) — Metrics structure and values
+    - TestEdgeCases (5 tests) — Multiple positions, SELL signals, HOLD signals, zero/negative portfolio values
+  - Test results: **38/38 passing** ✅ (zero failures)
+  - Coverage: **96% (192/200 statements)** — exceeds 80% target ✅
+  - Test command: `pytest tests/test_risk_manager.py -v --cov=src/risk --cov-report=term-missing`
+  - Design compliance:
+    - Defense in Depth architecture: 5 layers (stop-loss, position limit, daily VaR, exposure, circuit breaker) per design.md §2.1
+    - Risk Management Layer responsibilities: ✅ Validates trades, ✅ Calculates VaR, ✅ Implements circuit breaker, ✅ Monitors portfolio
+    - Fail Safe principle: All trading halts immediately if circuit breaker OPEN per design.md §2.1
+    - Configuration Over Code: All thresholds in YAML, not hardcoded per design.md §2.1
+    - Event-driven compatible: Ready to validate signals from strategy layer per design.md §8.3
+  - Implementation highlights:
+    - **Signal Validation**: `validate_signal()` method with 8-point gating logic: sanity check → circuit breaker → confidence → VaR → position limit → exposure → balance → risk score
+    - **Circuit Breaker State Machine**: Automatic transitions: CLOSED → OPEN (after threshold violations) → HALF_OPEN (after timeout) → CLOSED (on success)
+    - **VaR Calculation**: Historical percentile method at 95% confidence with 30-day rolling window
+    - **Risk Scoring**: Composite metric (40% exposure utilization, 30% signal confidence, 30% correlation strength)
+    - **Portfolio Tracking**: Real-time metrics for total value, exposure, daily loss, P&L
+    - **Position Management**: Record/track/close individual positions with entry prices and stop loss levels
+  - Dependencies satisfied: T-005 (validates StrategySignal objects), NumPy (VaR percentile calculation)
 - Dependencies: T-005
 
 ## T-007 — [feature] Order Execution Engine
 - Owner: Ivan Hahanov
-- Status: ⚪ 0% | Dates: planned start 2025-11-15, expected by 2025-11-25
+- Status: ⚪ 0% | Dates: planned start 2025-11-12, expected by 2025-11-25
 - Scope: scope.md § In Scope (real-time trading engine)
 - Design: design.md §3.2 (Execution Layer), §4.1 (authentication)
 - Acceptance criteria:

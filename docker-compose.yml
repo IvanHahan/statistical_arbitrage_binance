@@ -1,6 +1,38 @@
 version: '3.8'
 
 services:
+  # FastAPI Application
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: trading_app
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      - ENVIRONMENT=production
+      - DEBUG=false
+      - DATABASE_HOST=timescaledb
+      - DATABASE_PORT=5432
+      - DATABASE_NAME=trading_db
+      - DATABASE_USER=postgres
+      - DATABASE_PASSWORD=postgres
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./src:/app/src
+      - ./config:/app/config
+    networks:
+      - trading_network
+    restart: unless-stopped
+
   # TimescaleDB for market data storage
   timescaledb:
     image: timescale/timescaledb:2.11.2-pg15
@@ -17,6 +49,12 @@ services:
     networks:
       - trading_network
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d trading_db"]
+      interval: 5s
+      timeout: 10s
+      retries: 5
+      start_period: 10s
 
   # Redis for caching and pub/sub
   redis:
@@ -30,6 +68,12 @@ services:
       - trading_network
     restart: unless-stopped
     command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 10s
+      retries: 5
+      start_period: 5s
 
   # Prometheus for metrics collection
   prometheus:
