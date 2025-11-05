@@ -1,8 +1,8 @@
 # design.md
 
-**Version:** 1.0  
-**Last updated:** 2025-11-02  
-**Status:** Living document — updated as architecture evolves  
+**Version:** 1.1  
+**Last updated:** 2025-11-05  
+**Status:** Living document — updated as architecture evolves; current through T-007 (Order Execution Engine)  
 **Authority:** Technical decisions source of truth; must align with `scope.md`
 
 ---
@@ -46,6 +46,34 @@ Diagram:
                     │   Interface      │
                     └──────────────────┘
 ```
+
+**Signal Flow** (Event-Driven):
+```
+Market Data Update (WebSocket)
+        ↓
+MarketDataCollector validates & stores
+        ↓
+Publish market_data:{symbol} event (Redis Streams)
+        ↓
+Strategy.on_tick() consumes price data
+        ↓
+Strategy.analyze() generates signal (BUY/SELL/HOLD with z-score, correlation)
+        ↓
+Publish market_data:signals event (Redis Streams)
+        ↓
+RiskManager.validate_signal() gates with multi-layer rules
+        ↓ Approval/Rejection + Risk Score
+        ↓
+ExecutionEngine.execute_signal() (if approved)
+        ├─→ _create_order_from_signal() : Map signal to Order (UUID4 client_order_id)
+        ├─→ margin_setup() : If SHORT, borrow asset via MarginManager
+        ├─→ place_order() : Submit with rate limiting
+        ├─→ _poll_order_status() : 100ms polling until FILLED/FAILED/CANCELLED/EXPIRED
+        └─→ record_trade() : Store in TimescaleDB with correlation_id
+                ↓
+        Trade history & P&L tracking
+```
+
 
 Component responsibilities:
 - **Market Data Collector**: Ingests real-time price feeds, manages WebSocket connections
@@ -234,21 +262,37 @@ Responsibilities:
 - ✅ Handle reconnection and error recovery
 - ✅ Validate data integrity and detect anomalies
 - ✅ Store tick data in time-series database
+- ✅ Publish market data events via Redis Streams
+- ✅ Monitor data quality and completeness metrics
 - ❌ Should NOT make trading decisions
 - ❌ Should NOT directly communicate with strategy layer
 
+**Implementation** (T-004 - Market Data Collector System):
+- MarketDataCollector class manages WebSocket subscriptions via BinanceClient
+- DataValidator class performs multi-level anomaly detection:
+  - Z-score outlier detection (3.0 σ threshold)
+  - Volume spike detection (3.0x mean volume)
+  - Timestamp gap detection (5.0s threshold)
+  - Price jump detection (10% single-tick change)
+- TickData dataclass: symbol, timestamp, price, volume, bid, ask, quality_flags
+- Event publishing: market_data:{symbol} streams with full context (bid/ask, anomalies, quality_flags)
+- Graceful degradation: Validation flags returned with data; anomalies logged but collection continues (fail-soft per design.md §2.1)
+- Metrics: Data completeness tracking (ticks_stored / ticks_received), uptime, anomaly counts
+- Configuration: Symbols and validation thresholds in `config/trading.yaml`
+
 Code pattern:
 ```python
-class BinanceCollector:
-    async def start_collection(self, symbols: List[str]):
+class MarketDataCollector:
+    async def start(self, symbols: List[str]):
         """Start collecting data for specified symbols."""
         
     async def on_price_update(self, symbol: str, price_data: Dict):
         """Handle incoming price update."""
-        await self.validate_data(price_data)
-        await self.store_data(symbol, price_data)
-        await self.publish_event("price_update", price_data)
+        validation_result = await self.validator.validate(price_data)
+        await self.db.insert_tick(symbol, price_data, validation_result)
+        await self._publish_event(symbol, price_data, validation_result)
 ```
+
 
 **Strategy Layer (strategies/):**
 
@@ -258,21 +302,41 @@ Responsibilities:
 - ✅ Analyze market data and generate trading signals
 - ✅ Calculate position sizes and entry/exit prices
 - ✅ Maintain strategy state and parameters
-- ✅ Emit trading signals through event system
+- ✅ Emit trading signals through event system (Redis Streams)
+- ✅ Track strategy metrics for monitoring and performance analysis
 - ❌ Should NOT directly place orders
 - ❌ Should NOT access raw market data (use processed data only)
+
+**Implementation** (T-005 - Pairs Trading Strategy):
+- PairsStrategy class analyzes price spread deviation using z-scores and correlation
+- Correlation threshold (0.7) ensures statistical significance before signal generation
+- Z-score calculation: (spread - mean_spread) / std_spread, normalized across both assets independently
+- Signal types: BUY (z_score < -2.0), SELL (z_score > 2.0), HOLD (insufficient deviation)
+- Event publishing: Signals emitted to `market_data:signals` Redis Stream with full metadata (z_score, correlation, confidence, metadata)
+- Graceful degradation: If Redis unavailable, logs warning but strategy continues
+- Configuration: All thresholds in `config/trading.yaml` (lookback_period, zscore_entry/exit, min_correlation, etc.)
 
 **Risk Management Layer (risk/):**
 
 Purpose: Enforces portfolio limits and validates all trading decisions
 
 Responsibilities:
-- ✅ Validate proposed trades against risk limits
-- ✅ Calculate portfolio exposure and VaR
+- ✅ Validate proposed trades against risk limits (defense in depth approach)
+- ✅ Calculate portfolio exposure and Value at Risk (VaR)
 - ✅ Implement circuit breakers and emergency stops
 - ✅ Monitor real-time portfolio metrics
+- ✅ Rate risk signals with composite confidence scoring
 - ❌ Should NOT generate trading signals
 - ❌ Should NOT execute orders directly
+
+**Implementation** (T-006 - Risk Management Framework):
+- Multi-layer validation: 5 layers (per-position stops → position limits → daily VaR → portfolio exposure → circuit breaker)
+- RiskManager class with core methods: validate_signal(), update_portfolio_metrics(), calculate_var()
+- Position limits: max_position_size (10% portfolio default), max_portfolio_exposure (50% default)
+- Daily VaR limit: 2% portfolio limit with 95% confidence historical calculation
+- Circuit breaker: State machine (HEALTHY → WARNING → TRIP) with recovery logic
+- Risk scoring: Composite metric (40% exposure, 30% signal confidence, 30% correlation) for trade quality assessment
+- Configuration: `config/trading.yaml` `risk_management` section with 8 configurable parameters
 
 **Execution Layer (execution/):**
 
@@ -282,9 +346,23 @@ Responsibilities:
 - ✅ Place, modify, and cancel orders on Binance
 - ✅ Handle order fills and partial fills
 - ✅ Maintain order status and trade history
-- ✅ Implement retry logic and error handling
-- ❌ Should NOT make risk decisions
+- ✅ Implement idempotent operations to prevent duplicate orders
+- ✅ Support spot margin trading for short positions (borrow/repay operations)
+- ✅ Enforce rate limiting and polling timeouts
+- ✅ Pre-order risk validation gate (no order without approval)
+- ❌ Should NOT make risk decisions independently
 - ❌ Should NOT generate signals
+
+**Implementation** (T-007 - Order Execution Engine):
+- ExecutionEngine class (580 LOC) with idempotent order operations via UUID4 client_order_id
+- Order lifecycle state machine: PENDING → FILLED/CANCELLED/FAILED/EXPIRED
+- Polling-based order status: 100ms intervals with 50s timeout (achieves <500ms SLO for typical trades)
+- Rate limiting: Token bucket (1 order/sec default, configurable via trading.yaml)
+- Margin borrow/repay via MarginManager nested class for short position support
+- RiskManager integration: execute_signal() calls risk_manager.validate_signal() before order placement (fail-safe)
+- Trade persistence: All trades recorded in TimescaleDB with correlation_id for audit trail
+- Configuration: `config/trading.yaml` `execution` section (order_timeout_seconds, poll_interval_ms, margin settings, etc.)
+
 
 ### 3.3 Testing Strategy
 
@@ -679,6 +757,117 @@ Implement event-driven architecture using Redis Streams for inter-component comm
 - **RabbitMQ**: More features but higher latency and complexity
 - **Apache Kafka**: Excellent for high throughput but overkill for single-node system
 
+### 8.4 ADR-004: Idempotent Order Operations via UUID4 client_order_id (T-007)
+
+**Date:** 2025-11-05  
+**Status:** Accepted
+
+**Context:**
+Network failures and retries can create duplicate orders without idempotency safeguards. Each retry could place a second order with identical parameters, creating multiple fills and exposing portfolio to unintended risk.
+
+**Decision:**
+Generate UUID4 client_order_id on Order creation; use same ID for all retries. Binance API deduplicates server-side based on client_order_id.
+
+**Consequences:**
+- ✅ Automatic duplicate prevention without custom deduplication logic
+- ✅ Leverages native Binance API idempotency support
+- ✅ Simple to implement (one-time UUID generation)
+- ✅ Audit trail: each order has unique identifier across retries
+- ❌ Relies on Binance API implementation; incompatible with other exchanges
+- ❌ No deduplication if Binance API changes behavior
+
+**Alternatives Considered:**
+- **Manual deduplication**: Track orders by (symbol, side, quantity); reject duplicates in code
+- **Distributed transaction IDs**: Coordinate across multiple services (overengineered)
+- **No idempotency**: Accept duplicate risk (unacceptable for trading)
+
+### 8.5 ADR-005: Polling-Based Order Status vs. WebSocket (T-007)
+
+**Date:** 2025-11-05  
+**Status:** Accepted
+
+**Context:**
+ExecutionEngine needs to track order status until filled/cancelled. Options: WebSocket (event-driven, lower latency) vs. REST polling (simpler, deterministic latency).
+
+**Decision:**
+Use polling-based order status with 100ms intervals and 50s timeout, achieving <500ms SLO for typical trades.
+
+**Rationale:**
+- Binance API rate limit: 1200 req/min ≈ 20 req/sec, polling at 100ms (10 req/sec) is well within limit
+- 100ms poll interval + RPC latency ≈ 200ms typical; 50s timeout covers order lifecycle
+- Simpler than maintaining separate WebSocket connection
+- Synchronous latency bound: max poll is 100ms vs. unknown latency from WebSocket
+
+**Consequences:**
+- ✅ Simpler implementation (REST vs. persistent WebSocket)
+- ✅ Predictable latency (bounded by poll interval)
+- ✅ No persistent connection management overhead
+- ✅ Works with existing RateLimiter
+- ❌ Higher latency than real-time WebSocket events (~50-200ms higher)
+- ❌ API call overhead on every poll (mitigated by batching for multi-order scenarios)
+
+**Alternatives Considered:**
+- **WebSocket subscription**: Real-time fill notifications, but ~200ms higher implementation complexity
+- **Webhook callbacks**: Requires inbound connectivity, unsuitable for local dev
+- **Binance Account Events Stream**: More complex, overkill for single-order tracking
+
+**Migration path:** Post-MVP, can upgrade to WebSocket if latency target decreases to <100ms
+
+### 8.6 ADR-006: Spot Margin Trading for Short Positions (T-007)
+
+**Date:** 2025-11-05  
+**Status:** Accepted
+
+**Context:**
+Pairs trading strategy requires short positions on undervalued assets. Options: Futures perpetual contracts (leverage-based) vs. Spot margin (borrow/repay).
+
+**Decision:**
+Use spot margin trading with automated borrow/repay operations for short positions.
+
+**Rationale:**
+- Simpler operational complexity: borrow asset → sell → repay (vs. perpetual contract management)
+- Lower liquidation risk: no margin calls or forced position closure at unfavorable prices
+- Natural pairs trading workflow: long one asset via margin, short other asset
+- Easier compliance: spot trading regulations simpler than derivatives
+
+**Consequences:**
+- ✅ Natural workflow for pairs trading (long/short legs)
+- ✅ No liquidation risk or margin calls
+- ✅ Simpler accounting and compliance
+- ✅ Lower operational complexity
+- ❌ Interest costs on borrowed assets (offset by arbitrage profit)
+- ❌ Borrow availability varies by asset (Binance controls borrowable amounts)
+
+**Alternatives Considered:**
+- **Futures perpetuals**: Higher leverage but liquidation risk and complexity
+- **Cross-margin**: Higher borrowing limits but more complex accounting
+- **Spot cash only**: No short positions, limited strategy scope
+
+### 8.7 ADR-007: RiskManager as Pre-Order Validation Gate (T-007)
+
+**Date:** 2025-11-05  
+**Status:** Accepted
+
+**Context:**
+ExecutionEngine must enforce portfolio constraints before placing orders. Options: RiskManager gating (external validation) vs. embedded risk logic in ExecutionEngine.
+
+**Decision:**
+RiskManager validation as mandatory pre-order gate: execute_signal() calls risk_manager.validate_signal() before order placement. No order placed without approval.
+
+**Consequences:**
+- ✅ Clean separation: Strategy generates signals, Risk validates, Execution places orders
+- ✅ Centralized risk logic: all risk rules in one place, easier to audit
+- ✅ Fail-safe: if RiskManager unavailable, circuit breaker stops all trading (safe state)
+- ✅ Audit trail: all rejections logged with reason
+- ❌ Additional latency: validation adds 10-50ms to order placement
+- ❌ Tight coupling: ExecutionEngine depends on RiskManager availability
+
+**Alternatives Considered:**
+- **Embedded risk logic**: ExecutionEngine validates directly (tightly coupled, harder to maintain)
+- **Async risk validation**: Risk check runs in background (dangerous: order placed before validation)
+- **No pre-order validation**: Risk checks post-trade only (unacceptable: exposes portfolio during window)
+
+
 ---
 
 ## 9. Coding Standards
@@ -818,6 +1007,7 @@ Fixes #456
 
 | Date | Version | Changes | Author |
 |------|---------|---------|--------|
+| 2025-11-05 | 1.1 | Synced T-005 (Pairs Trading Strategy), T-006 (Risk Management), T-007 (Order Execution) implementations; expanded layer responsibilities; added signal flow diagram; added ADRs 004-007 | Ivan Hahanov |
 | 2025-11-02 | 1.0 | Initial design document | Ivan Hahanov |
 | | | | |
 

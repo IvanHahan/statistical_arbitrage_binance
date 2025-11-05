@@ -104,3 +104,26 @@ risk_management:
   emergency_stop_threshold: 5               # Open circuit after 5 violations
   recovery_timeout_seconds: 300             # 5 minute recovery window before attempting restart
 
+# Order Execution Configuration
+# Per design.md §3.2 (Execution Layer) and T-007 requirements
+# Implements spot margin trading for pairs trading strategy
+execution:
+  # Order timing and timeouts
+  order_timeout_seconds: 50                 # Max time to wait for order fill
+  poll_interval_ms: 100                     # Order status poll interval in milliseconds
+  max_order_retries: 3                      # Max retries for failed order placements
+  
+  # Order type configuration
+  use_market_orders: false                  # Use limit orders (safer for backtesting)
+  default_order_type: limit                 # 'limit' or 'market'
+  
+  # Margin trading configuration (for short positions)
+  margin:
+    enabled: true                           # Enable margin trading for short positions
+    auto_borrow: true                       # Auto-borrow assets for SELL orders
+    auto_repay: true                        # Auto-repay when closing short positions
+  
+  # Performance targets
+  latency_target_ms: 500                    # Target P95 order execution latency
+  max_orders_per_second: 1                  # Rate limiting (conservative: 1 order/sec)
+

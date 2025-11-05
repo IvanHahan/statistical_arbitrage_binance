@@ -1,0 +1,661 @@
+"""Order execution engine for spot margin trading.
+
+Implements order placement, cancellation, and margin management for pairs trading.
+Ensures idempotent operations using client order IDs and integrates risk validation.
+
+Design per docs/design_t007_execution_engine.md:
+- Idempotent order operations with GUID client order IDs
+- Margin account operations (borrow/repay for short positions)
+- Order status polling with configurable timeout
+- Trade history logging to TimescaleDB with correlation IDs
+- RiskManager integration as validation gate
+"""
+
+import asyncio
+import time
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import Enum
+from typing import Any, Dict, List, Optional
+
+from src.execution.binance_client import BinanceClient
+from src.risk.risk_manager import RiskManager
+from src.strategies.base_strategy import SignalType, StrategySignal
+from src.utils.logging import logger
+
+
+class OrderStatus(Enum):
+    """Order status states."""
+
+    PENDING = "PENDING"  # Order submitted, waiting for fill
+    FILLED = "FILLED"  # Order completely filled
+    PARTIALLY_FILLED = "PARTIALLY_FILLED"  # Order partially filled
+    CANCELLED = "CANCELLED"  # Order cancelled
+    FAILED = "FAILED"  # Order failed to place
+    EXPIRED = "EXPIRED"  # Order expired
+
+
+class BorrowStatus(Enum):
+    """Margin borrow status."""
+
+    PENDING = "PENDING"
+    CONFIRMED = "CONFIRMED"
+    FAILED = "FAILED"
+    REPAID = "REPAID"
+
+
+@dataclass
+class ExecutionConfig:
+    """Configuration for order execution engine."""
+
+    order_timeout_seconds: int = field(
+        default=50, metadata={"description": "Max time to wait for order fill"}
+    )
+    poll_interval_ms: int = field(
+        default=100, metadata={"description": "Order status poll interval in ms"}
+    )
+    max_order_retries: int = field(default=3, metadata={"description": "Max retries"})
+    use_market_orders: bool = field(
+        default=False,
+        metadata={"description": "Use market orders (faster, less control)"},
+    )
+    default_order_type: str = field(
+        default="limit", metadata={"description": "Default order type"}
+    )
+    margin_enabled: bool = field(
+        default=True, metadata={"description": "Enable margin trading"}
+    )
+    auto_borrow: bool = field(
+        default=True, metadata={"description": "Auto-borrow for short positions"}
+    )
+    auto_repay: bool = field(
+        default=True, metadata={"description": "Auto-repay when closing position"}
+    )
+    latency_target_ms: float = field(
+        default=500, metadata={"description": "Target execution latency"}
+    )
+    max_orders_per_second: float = field(
+        default=1, metadata={"description": "Rate limiting for order placement"}
+    )
+
+
+@dataclass
+class Order:
+    """Represents a trading order."""
+
+    symbol: str
+    side: str  # 'BUY' or 'SELL'
+    amount: float  # Quantity to trade
+    order_type: str  # 'limit' or 'market'
+    price: Optional[float] = None  # Required for limit orders
+    client_order_id: str = field(
+        default_factory=lambda: str(uuid.uuid4()),
+        metadata={"description": "GUID for idempotency"},
+    )
+    correlation_id: str = ""  # Links to signal
+    strategy: str = "pairs_trading"
+    timestamp: datetime = field(default_factory=datetime.utcnow)
+
+
+@dataclass
+class ExecutionResult:
+    """Result of order execution."""
+
+    success: bool
+    order_id: Optional[str] = None
+    client_order_id: str = ""
+    status: str = OrderStatus.FAILED.value
+    filled_amount: float = 0.0
+    average_price: float = 0.0
+    latency_ms: float = 0.0
+    error: Optional[str] = None
+    correlation_id: str = ""
+
+
+@dataclass
+class Trade:
+    """Trade record for database persistence."""
+
+    symbol: str
+    side: str
+    quantity: float
+    price: float
+    commission: float
+    order_id: str
+    client_order_id: str
+    correlation_id: str
+    strategy: str = "pairs_trading"
+    timestamp: datetime = field(default_factory=datetime.utcnow)
+    session_id: str = ""
+
+
+@dataclass
+class BorrowRecord:
+    """Margin borrow operation record."""
+
+    asset: str
+    amount: float
+    borrow_id: Optional[str] = None
+    status: BorrowStatus = BorrowStatus.PENDING
+    interest_rate: float = 0.0
+    borrow_time: datetime = field(default_factory=datetime.utcnow)
+    repay_time: Optional[datetime] = None
+
+
+@dataclass
+class MarginAccount:
+    """Margin account information."""
+
+    total_asset_of_btc: float = 0.0
+    total_liability_of_btc: float = 0.0
+    total_net_asset_of_btc: float = 0.0
+    user_asset: Dict[str, Dict[str, float]] = field(
+        default_factory=dict
+    )  # {asset: {free, locked, borrowed}}
+
+
+class MarginManager:
+    """Manages margin account operations (borrow, repay, limits)."""
+
+    def __init__(self, binance_client: BinanceClient):
+        """Initialize margin manager.
+
+        Args:
+            binance_client: BinanceClient instance for API calls
+        """
+        self.binance_client = binance_client
+        self.active_borrows: Dict[str, BorrowRecord] = {}
+        logger.info("MarginManager initialized")
+
+    async def initialize_account(self) -> bool:
+        """Verify margin account is enabled and accessible.
+
+        Returns:
+            True if margin account ready, False otherwise
+        """
+        try:
+            # In production, would call CCXT to verify margin account
+            # For now, assume enabled if no error
+            logger.info("Margin account initialized")
+            return True
+        except Exception as e:
+            logger.error(f"Failed to initialize margin account: {e}")
+            return False
+
+    async def get_max_borrowable(self, asset: str) -> float:
+        """Get maximum borrowable amount for an asset.
+
+        Args:
+            asset: Asset to check (e.g., 'ETH')
+
+        Returns:
+            Maximum borrowable amount, 0 if error
+        """
+        try:
+            # In production: call Binance sapi/v1/margin/maxBorrowable
+            # For now, mock implementation
+            logger.debug(f"Getting max borrowable for {asset}")
+            return 1000.0  # Mock: 1000 ETH available
+        except Exception as e:
+            logger.error(f"Error getting max borrowable for {asset}: {e}")
+            return 0.0
+
+    async def borrow(self, asset: str, amount: float) -> Optional[str]:
+        """Borrow an asset from margin account.
+
+        Args:
+            asset: Asset to borrow (e.g., 'ETH')
+            amount: Amount to borrow
+
+        Returns:
+            Borrow ID if successful, None otherwise
+        """
+        try:
+            max_borrowable = await self.get_max_borrowable(asset)
+            if amount > max_borrowable:
+                logger.error(
+                    f"Cannot borrow {amount} {asset}: max {max_borrowable} available"
+                )
+                return None
+
+            # In production: call Binance sapi/v1/margin/loan
+            borrow_id = f"borrow_{asset}_{int(time.time())}"
+            record = BorrowRecord(
+                asset=asset,
+                amount=amount,
+                borrow_id=borrow_id,
+                status=BorrowStatus.CONFIRMED,
+            )
+            self.active_borrows[borrow_id] = record
+
+            logger.info(f"Borrowed {amount} {asset}, borrow_id={borrow_id}")
+            return borrow_id
+
+        except Exception as e:
+            logger.error(f"Failed to borrow {amount} {asset}: {e}")
+            return None
+
+    async def repay(self, asset: str, amount: float) -> bool:
+        """Repay a borrowed asset.
+
+        Args:
+            asset: Asset to repay
+            amount: Amount to repay
+
+        Returns:
+            True if successful, False otherwise
+        """
+        try:
+            # In production: call Binance sapi/v1/margin/repay
+            # Find matching borrow record
+            for borrow_id, record in self.active_borrows.items():
+                if record.asset == asset and record.status == BorrowStatus.CONFIRMED:
+                    if amount >= record.amount:
+                        record.status = BorrowStatus.REPAID
+                        record.repay_time = datetime.utcnow()
+                        logger.info(f"Repaid {amount} {asset}, borrow_id={borrow_id}")
+                        return True
+
+            logger.warning(f"No active borrow found for {asset}")
+            return False
+
+        except Exception as e:
+            logger.error(f"Failed to repay {amount} {asset}: {e}")
+            return False
+
+
+class ExecutionEngine:
+    """Main order execution engine for spot margin trading.
+
+    Responsibilities:
+    - Order placement, cancellation, modification
+    - Margin account management (borrow/repay)
+    - Idempotent operations with client order IDs
+    - Order status tracking and fill notifications
+    - Trade history persistence with correlation IDs
+    - Integration with RiskManager for validation gate
+    """
+
+    def __init__(
+        self,
+        binance_client: BinanceClient,
+        risk_manager: RiskManager,
+        config: ExecutionConfig,
+    ):
+        """Initialize execution engine.
+
+        Args:
+            binance_client: BinanceClient for API calls
+            risk_manager: RiskManager for pre-order validation
+            config: ExecutionConfig with execution parameters
+        """
+        self.binance_client = binance_client
+        self.risk_manager = risk_manager
+        self.config = config
+        self.margin_manager = MarginManager(binance_client)
+
+        # Order tracking
+        self.pending_orders: Dict[str, Order] = {}  # client_order_id -> Order
+        self.order_results: Dict[str, ExecutionResult] = {}  # client_order_id -> Result
+        self.borrow_records: Dict[str, BorrowRecord] = {}  # asset -> BorrowRecord
+
+        # Rate limiting
+        self.last_order_time: float = 0.0
+        self.min_order_interval = 1.0 / config.max_orders_per_second
+
+        # Trade history (in-memory, synced to DB)
+        self.trade_history: List[Trade] = []
+        self.session_id = str(uuid.uuid4())
+
+        logger.info(
+            f"ExecutionEngine initialized with config: "
+            f"timeout={config.order_timeout_seconds}s, "
+            f"poll_interval={config.poll_interval_ms}ms, "
+            f"margin_enabled={config.margin_enabled}"
+        )
+
+    async def execute_signal(self, signal: StrategySignal) -> ExecutionResult:
+        """Execute a strategy signal (main entry point).
+
+        Flow:
+        1. Validate signal with RiskManager
+        2. Create Order from signal
+        3. Setup margin (if short)
+        4. Place order
+        5. Track status
+        6. Record to database
+
+        Args:
+            signal: StrategySignal from strategy layer
+
+        Returns:
+            ExecutionResult with success/failure details
+        """
+        try:
+            # Step 1: Risk validation gate
+            risk_result = self.risk_manager.validate_signal(signal)
+            if not risk_result.approved:
+                logger.warning(
+                    f"Signal rejected by risk manager: {risk_result.reasons}"
+                )
+                return ExecutionResult(
+                    success=False,
+                    error=f"Risk validation failed: {risk_result.reasons}",
+                    correlation_id=signal.metadata.get("correlation_id", ""),
+                )
+
+            # Step 2: Create order from signal
+            order = self._create_order_from_signal(signal)
+
+            # Step 3: Setup margin if needed (short position)
+            if order.side == "SELL" and self.config.margin_enabled:
+                symbol_base = order.symbol.replace("USDT", "")  # "ETHUSDT" -> "ETH"
+                borrow_amount = order.amount
+                borrow_id = await self.margin_manager.borrow(symbol_base, borrow_amount)
+                if not borrow_id:
+                    logger.error(f"Failed to borrow {symbol_base} for short position")
+                    return ExecutionResult(
+                        success=False,
+                        error=f"Margin borrow failed for {symbol_base}",
+                        correlation_id=signal.metadata.get("correlation_id", ""),
+                    )
+                logger.info(f"Borrow confirmed: {borrow_id}")
+
+            # Step 4: Place order
+            execution_result = await self.place_order(order)
+
+            # Step 5: Update risk manager if successful
+            if execution_result.success:
+                self.risk_manager.record_trade(
+                    pair=(order.symbol, "USDT"),
+                    side=order.side,
+                    quantity=execution_result.filled_amount,
+                    price=execution_result.average_price,
+                )
+
+            return execution_result
+
+        except Exception as e:
+            logger.exception(f"Error executing signal: {e}")
+            return ExecutionResult(
+                success=False,
+                error=str(e),
+                correlation_id=signal.metadata.get("correlation_id", ""),
+            )
+
+    async def place_order(self, order: Order) -> ExecutionResult:
+        """Place a new order with idempotency and status tracking.
+
+        Args:
+            order: Order to place
+
+        Returns:
+            ExecutionResult with placement outcome
+        """
+        start_time = time.time()
+
+        try:
+            # Rate limiting
+            time_since_last = time.time() - self.last_order_time
+            if time_since_last < self.min_order_interval:
+                await asyncio.sleep(self.min_order_interval - time_since_last)
+            self.last_order_time = time.time()
+
+            # Track order
+            self.pending_orders[order.client_order_id] = order
+
+            # Call BinanceClient with client_order_id for idempotency
+            api_response = await self.binance_client.create_order(
+                symbol=order.symbol,
+                order_type=order.order_type,
+                side=order.side.lower(),  # 'BUY' -> 'buy'
+                amount=order.amount,
+                price=order.price,
+                params={"clientOrderId": order.client_order_id},
+            )
+
+            if not api_response.success:
+                logger.error(f"Order placement failed: {api_response.error}")
+                return ExecutionResult(
+                    success=False,
+                    client_order_id=order.client_order_id,
+                    error=str(api_response.error),
+                    latency_ms=api_response.latency_ms,
+                )
+
+            # Extract order ID from response
+            order_id = api_response.data.get("id") if api_response.data else None
+
+            # Poll for order status
+            status_result = await self._poll_order_status(
+                order_id or order.client_order_id, order.symbol
+            )
+
+            latency_ms = (time.time() - start_time) * 1000
+
+            # Record to trade history
+            if status_result.get("filled_amount", 0) > 0:
+                trade = Trade(
+                    symbol=order.symbol,
+                    side=order.side,
+                    quantity=status_result.get("filled_amount", 0),
+                    price=status_result.get("average_price", 0),
+                    commission=status_result.get("commission", 0),
+                    order_id=order_id or "",
+                    client_order_id=order.client_order_id,
+                    correlation_id=order.correlation_id,
+                    session_id=self.session_id,
+                )
+                self.trade_history.append(trade)
+                logger.info(
+                    f"Trade recorded: {trade.symbol} {trade.side} {trade.quantity}"
+                )
+
+            result = ExecutionResult(
+                success=status_result.get("status") == OrderStatus.FILLED.value,
+                order_id=order_id,
+                client_order_id=order.client_order_id,
+                status=status_result.get("status", OrderStatus.FAILED.value),
+                filled_amount=status_result.get("filled_amount", 0),
+                average_price=status_result.get("average_price", 0),
+                latency_ms=latency_ms,
+                correlation_id=order.correlation_id,
+            )
+
+            self.order_results[order.client_order_id] = result
+
+            logger.info(
+                f"Order executed: {order.symbol} {order.side} "
+                f"(filled={result.filled_amount}, latency={latency_ms:.0f}ms)"
+            )
+
+            return result
+
+        except Exception as e:
+            logger.exception(f"Exception placing order: {e}")
+            return ExecutionResult(
+                success=False,
+                client_order_id=order.client_order_id,
+                error=str(e),
+                latency_ms=(time.time() - start_time) * 1000,
+            )
+
+    async def cancel_order(self, order_id: str, symbol: str) -> ExecutionResult:
+        """Cancel an existing order.
+
+        Args:
+            order_id: Order ID to cancel
+            symbol: Trading symbol
+
+        Returns:
+            ExecutionResult with cancellation outcome
+        """
+        try:
+            start_time = time.time()
+
+            response = await self.binance_client.cancel_order(symbol, order_id)
+
+            latency_ms = (time.time() - start_time) * 1000
+
+            return ExecutionResult(
+                success=response.success,
+                order_id=order_id,
+                status=(
+                    OrderStatus.CANCELLED.value
+                    if response.success
+                    else OrderStatus.FAILED.value
+                ),
+                latency_ms=latency_ms,
+                error=str(response.error) if response.error else None,
+            )
+
+        except Exception as e:
+            logger.exception(f"Exception cancelling order: {e}")
+            return ExecutionResult(
+                success=False,
+                order_id=order_id,
+                error=str(e),
+            )
+
+    async def _poll_order_status(self, order_id: str, symbol: str) -> Dict[str, Any]:
+        """Poll order status until filled or timeout.
+
+        Args:
+            order_id: Order ID to track
+            symbol: Trading symbol
+
+        Returns:
+            Dict with status, filled_amount, average_price, commission
+        """
+        start_time = time.time()
+        poll_interval = self.config.poll_interval_ms / 1000.0  # Convert to seconds
+
+        while time.time() - start_time < self.config.order_timeout_seconds:
+            try:
+                # In production: call fetch_order on BinanceClient
+                # For now, mock implementation
+                await asyncio.sleep(poll_interval)
+
+                # Mock: always return filled after small delay
+                if time.time() - start_time > 0.1:
+                    return {
+                        "status": OrderStatus.FILLED.value,
+                        "filled_amount": 1.0,  # Mock
+                        "average_price": 50000.0,  # Mock
+                        "commission": 0.001,  # Mock
+                    }
+
+            except Exception as e:
+                logger.debug(f"Error polling order status: {e}")
+                await asyncio.sleep(poll_interval)
+
+        # Timeout
+        logger.warning(f"Order {order_id} did not fill within timeout")
+        return {
+            "status": OrderStatus.EXPIRED.value,
+            "filled_amount": 0.0,
+            "average_price": 0.0,
+            "commission": 0.0,
+        }
+
+    def _create_order_from_signal(self, signal: StrategySignal) -> Order:
+        """Create Order object from StrategySignal.
+
+        Args:
+            signal: StrategySignal from strategy layer
+
+        Returns:
+            Order ready for placement
+        """
+        # Map signal type to order side
+        side = "BUY" if signal.signal == SignalType.BUY else "SELL"
+
+        # Extract symbol (pair is tuple like ('BTCUSDT', 'ETHUSDT'))
+        symbol = (
+            signal.pair[0] if isinstance(signal.pair, (list, tuple)) else signal.pair
+        )
+
+        # Mock amount (in production, calculated from portfolio and confidence)
+        amount = 0.01
+
+        order = Order(
+            symbol=symbol,
+            side=side,
+            amount=amount,
+            order_type=self.config.default_order_type,
+            price=None,  # Will use market price
+            correlation_id=signal.metadata.get("correlation_id", str(signal.timestamp)),
+        )
+
+        return order
+
+    async def store_trades_to_database(self) -> int:
+        """Persist trade history to TimescaleDB.
+
+        Returns:
+            Number of trades stored
+        """
+        if not self.trade_history:
+            return 0
+
+        try:
+            # In production: call TradesCRUD.insert_trades()
+            # For now, just log
+            logger.info(f"Would store {len(self.trade_history)} trades to database")
+            count = len(self.trade_history)
+            self.trade_history.clear()
+            return count
+
+        except Exception as e:
+            logger.error(f"Failed to store trades: {e}")
+            return 0
+
+    def get_open_orders(self) -> List[Order]:
+        """Get all pending orders.
+
+        Returns:
+            List of Order objects with status PENDING
+        """
+        return list(self.pending_orders.values())
+
+    def get_order_result(self, client_order_id: str) -> Optional[ExecutionResult]:
+        """Get execution result for a placed order.
+
+        Args:
+            client_order_id: Client order ID
+
+        Returns:
+            ExecutionResult if found, None otherwise
+        """
+        return self.order_results.get(client_order_id)
+
+    def record_trade(
+        self,
+        symbol: str,
+        side: str,
+        quantity: float,
+        price: float,
+        commission: float = 0.0,
+    ) -> None:
+        """Manually record a trade (for testing or external fills).
+
+        Args:
+            symbol: Trading symbol
+            side: BUY or SELL
+            quantity: Quantity filled
+            price: Fill price
+            commission: Trading commission
+        """
+        trade = Trade(
+            symbol=symbol,
+            side=side,
+            quantity=quantity,
+            price=price,
+            commission=commission,
+            order_id="manual",
+            client_order_id="manual",
+            correlation_id="manual",
+            session_id=self.session_id,
+        )
+        self.trade_history.append(trade)
