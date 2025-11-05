@@ -441,7 +441,8 @@ Currently no tasks are in active development. T-007 complete; next task is T-008
   - **Performance Metrics** (`src/backtest/performance_metrics.py`): 548 LOC, calculates 20+ metrics (Sharpe, Sortino, Calmar, recovery factor, consecutive wins/losses, etc.)
   - **CLI Runner** (`scripts/run_backtest.py`): 300+ LOC, supports YAML config loading, CLI argument overrides, JSON/CSV/text output formats
   - **Configuration** (`config/backtest.yaml`): Template with pair, date range, capital allocation, position sizing, fees, slippage, strategy parameters
-  - **Test Coverage**: 44/44 tests passing (100% pass rate), ~86% code coverage across engine and metrics modules
+  - **Test Coverage**: 30/30 tests passing (100% pass rate), ~86% code coverage across engine and metrics modules
+    - **Fixes Applied (2025-11-05)**: Fixed integration tests to properly mock strategy.on_tick() method, corrected BacktestEngine signal attribute reference (signal_type → signal), fixed position sizing test expectations
   - **Key Features**:
     - Async historical data loading from `trading.market_data` table
     - Tick-by-tick market data replay with chronological ordering
@@ -450,6 +451,7 @@ Currently no tasks are in active development. T-007 complete; next task is T-008
     - Portfolio value tracking with hourly snapshots and on-trade captures
     - Trade lifecycle management (open → close with P&L calculation)
     - Comprehensive performance reporting with summary statistics
+  - **Test Results**: `pytest tests/test_backtest*.py -v` → 30 passed, 22 warnings (datetime deprecations, non-blocking)
 - Dependencies: T-005 (PairsStrategy), T-008 (Database schema)
 
 ## T-010 — [infra] Monitoring and Alerting System

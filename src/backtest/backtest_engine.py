@@ -23,7 +23,6 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Tuple
 
-
 from src.data.db import get_db_pool
 from src.strategies.base_strategy import SignalType, StrategySignal
 from src.strategies.pairs_trading import PairsStrategy
@@ -304,7 +303,7 @@ class BacktestEngine:
         signal = await self.strategy.on_tick(tick)
 
         # Execute signal if generated
-        if signal and signal.signal_type != SignalType.HOLD:
+        if signal and signal.signal != SignalType.HOLD:
             await self._execute_signal(signal, tick)
 
         # Update portfolio value based on current prices
@@ -333,7 +332,7 @@ class BacktestEngine:
             tick: Tick that triggered signal
         """
         try:
-            if signal.signal_type == SignalType.BUY:
+            if signal.signal == SignalType.BUY:
                 # Entry: create new position pair
                 qty = self._calculate_position_size(
                     self.current_snapshot.cash_balance, tick.close
@@ -375,7 +374,7 @@ class BacktestEngine:
                     f"@ {tick.close} (cash_remaining={self.current_snapshot.cash_balance})"
                 )
 
-            elif signal.signal_type == SignalType.SELL:
+            elif signal.signal == SignalType.SELL:
                 # Exit: close existing positions
                 for trade_id, trade in list(self.current_snapshot.open_trades.items()):
                     if trade.status == "OPEN":
