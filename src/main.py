@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from src.collectors import MarketDataCollector
 from src.data.db import close_db, get_db_pool, init_db
 from src.data.redis_client import close_redis, init_redis
+from src.portfolio.portfolio_manager import PortfolioManager
 from src.utils.config import DatabaseConfig
 from src.utils.logging import logger
 
@@ -20,8 +21,9 @@ app = FastAPI(
     version="0.1.0",
 )
 
-# Global collector instance
+# Global instances
 _collector: Optional[MarketDataCollector] = None
+_portfolio_manager: Optional[PortfolioManager] = None
 
 
 def get_collector() -> Optional[MarketDataCollector]:
@@ -33,6 +35,17 @@ def set_collector(collector: MarketDataCollector) -> None:
     """Set the global market data collector instance."""
     global _collector
     _collector = collector
+
+
+def get_portfolio_manager() -> Optional[PortfolioManager]:
+    """Get the global portfolio manager instance."""
+    return _portfolio_manager
+
+
+def set_portfolio_manager(pm: PortfolioManager) -> None:
+    """Set the global portfolio manager instance."""
+    global _portfolio_manager
+    _portfolio_manager = pm
 
 
 async def _init_db_with_retry(
@@ -109,7 +122,7 @@ async def _init_redis_with_retry(max_retries: int = 10, delay: int = 1):
 
 @app.on_event("startup")
 async def startup_event():
-    """Initialize database pool on startup."""
+    """Initialize database pool and portfolio manager on startup."""
     config = DatabaseConfig()
     try:
         await _init_db_with_retry(config)
@@ -119,6 +132,22 @@ async def startup_event():
 
     # Initialize Redis (optional)
     await _init_redis_with_retry()
+
+    # Initialize portfolio manager with $100,000 starting capital
+    # In production, this would come from account balance or config
+    try:
+        db_pool = await get_db_pool()
+        redis_client = None  # Optional: get from redis init if needed
+        pm = PortfolioManager(
+            initial_balance=100000.0,
+            redis_client=redis_client,
+            db_pool=db_pool,
+        )
+        set_portfolio_manager(pm)
+        logger.info("Portfolio manager initialized with $100,000 starting capital")
+    except Exception as e:
+        logger.error(f"Failed to initialize portfolio manager: {e}")
+        # Don't fail startup, portfolio manager is optional
 
 
 @app.on_event("shutdown")
@@ -227,11 +256,235 @@ async def health_check_collector():
         )
 
 
-# Optional: Add more endpoints later
-# @app.post("/trades")
-# async def create_trade():
-#     ...
-#
-# @app.get("/market-data/{symbol}")
-# async def get_market_data(symbol: str):
-#     ...
+@app.get("/portfolio/metrics")
+async def get_portfolio_metrics():
+    """Get current portfolio metrics (balance, P&L, positions, returns).
+
+    Returns:
+        {
+            "status": "ok" | "error",
+            "portfolio": {
+                "total_balance": float,
+                "cash_balance": float,
+                "equity_value": float,
+                "total_exposure": float,
+                "unrealized_pnl": float,
+                "realized_pnl": float,
+                "total_pnl": float,
+                "num_open_positions": int,
+                "num_closed_trades": int,
+                "portfolio_return": float,
+                "daily_loss": float
+            }
+        }
+    """
+    try:
+        pm = get_portfolio_manager()
+        if not pm:
+            return JSONResponse(
+                {
+                    "status": "error",
+                    "message": "Portfolio manager not initialized",
+                },
+                status_code=503,
+            )
+
+        metrics = pm.get_portfolio_metrics()
+        return JSONResponse(
+            {
+                "status": "ok",
+                "portfolio": {
+                    "total_balance": metrics.total_balance,
+                    "cash_balance": metrics.cash_balance,
+                    "equity_value": metrics.equity_value,
+                    "total_exposure": metrics.total_exposure,
+                    "unrealized_pnl": metrics.unrealized_pnl,
+                    "realized_pnl": metrics.realized_pnl,
+                    "total_pnl": metrics.total_pnl,
+                    "num_open_positions": metrics.num_open_positions,
+                    "num_closed_trades": metrics.num_closed_trades,
+                    "portfolio_return": metrics.portfolio_return,
+                    "daily_loss": metrics.daily_loss,
+                },
+            }
+        )
+    except Exception as e:
+        return JSONResponse(
+            {
+                "status": "error",
+                "message": str(e),
+            },
+            status_code=500,
+        )
+
+
+@app.get("/portfolio/positions")
+async def get_portfolio_positions():
+    """Get all open positions.
+
+    Returns:
+        {
+            "status": "ok" | "error",
+            "positions": {
+                "SYMBOL": {
+                    "symbol": str,
+                    "side": str,
+                    "quantity": float,
+                    "entry_price": float,
+                    "entry_time": str,
+                    "days_open": int
+                },
+                ...
+            },
+            "count": int
+        }
+    """
+    try:
+        pm = get_portfolio_manager()
+        if not pm:
+            return JSONResponse(
+                {
+                    "status": "error",
+                    "message": "Portfolio manager not initialized",
+                },
+                status_code=503,
+            )
+
+        positions = pm.get_position_summary()
+        return JSONResponse(
+            {
+                "status": "ok",
+                "positions": positions,
+                "count": len(positions),
+            }
+        )
+    except Exception as e:
+        return JSONResponse(
+            {
+                "status": "error",
+                "message": str(e),
+            },
+            status_code=500,
+        )
+
+
+@app.get("/portfolio/performance")
+async def get_portfolio_performance(period_days: int = 1):
+    """Get performance metrics for a period.
+
+    Args:
+        period_days: Number of days to calculate (default: 1 = today)
+
+    Returns:
+        {
+            "status": "ok" | "error",
+            "performance": {
+                "total_trades": int,
+                "winning_trades": int,
+                "losing_trades": int,
+                "win_rate": float,
+                "sharpe_ratio": float,
+                "max_drawdown": float,
+                "profit_factor": float,
+                "realized_pnl": float,
+                "avg_win": float,
+                "avg_loss": float
+            },
+            "period_days": int
+        }
+    """
+    try:
+        pm = get_portfolio_manager()
+        if not pm:
+            return JSONResponse(
+                {
+                    "status": "error",
+                    "message": "Portfolio manager not initialized",
+                },
+                status_code=503,
+            )
+
+        perf = pm.get_performance_metrics(period_days=period_days)
+        return JSONResponse(
+            {
+                "status": "ok",
+                "performance": {
+                    "total_trades": perf.total_trades,
+                    "winning_trades": perf.winning_trades,
+                    "losing_trades": perf.losing_trades,
+                    "win_rate": perf.win_rate,
+                    "sharpe_ratio": perf.sharpe_ratio,
+                    "max_drawdown": perf.max_drawdown,
+                    "profit_factor": perf.profit_factor,
+                    "realized_pnl": perf.realized_pnl,
+                    "avg_win": perf.avg_win,
+                    "avg_loss": perf.avg_loss,
+                },
+                "period_days": period_days,
+            }
+        )
+    except Exception as e:
+        return JSONResponse(
+            {
+                "status": "error",
+                "message": str(e),
+            },
+            status_code=500,
+        )
+
+
+@app.get("/portfolio/trades")
+async def get_portfolio_trades(limit: int = 50, symbol: Optional[str] = None):
+    """Get closed trade history.
+
+    Args:
+        limit: Maximum number of trades to return (default: 50)
+        symbol: Optional symbol to filter trades
+
+    Returns:
+        {
+            "status": "ok" | "error",
+            "trades": [
+                {
+                    "symbol": str,
+                    "side": str,
+                    "entry_price": float,
+                    "exit_price": float,
+                    "quantity": float,
+                    "realized_pnl": float,
+                    "entry_time": str,
+                    "exit_time": str,
+                    "commission": float
+                },
+                ...
+            ],
+            "count": int
+        }
+    """
+    try:
+        pm = get_portfolio_manager()
+        if not pm:
+            return JSONResponse(
+                {
+                    "status": "error",
+                    "message": "Portfolio manager not initialized",
+                },
+                status_code=503,
+            )
+
+        trades = pm.get_trade_history(limit=limit, symbol=symbol)
+        return JSONResponse(
+            {
+                "status": "ok",
+                "trades": trades,
+                "count": len(trades),
+            }
+        )
+    except Exception as e:
+        return JSONResponse(
+            {
+                "status": "error",
+                "message": str(e),
+            },
+            status_code=500,
+        )

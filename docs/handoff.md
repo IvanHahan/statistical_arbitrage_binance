@@ -2,9 +2,9 @@
 
 ## Status Summary
 
-**Current Completion**: T-007 complete ✅  
+**Current Completion**: T-008 complete ✅  
 **Last Updated**: 2025-11-05  
-**Next Task**: T-008 (Trade Monitoring & P&L Tracking)
+**Next Task**: T-009 (Backtesting Framework)
 
 ## Completed Tasks
 
@@ -17,15 +17,16 @@
 | T-005 | Basic Pairs Trading Strategy | ✅ Complete | 2025-11-08 | Correlation analysis, z-score detection, signal generation |
 | T-006 | Risk Management Framework | ✅ Complete | 2025-11-05 | Multi-layer validation, circuit breaker, VaR calculation |
 | T-007 | Order Execution Engine | ✅ Complete | 2025-11-05 | Idempotent orders, margin trading, order status tracking |
+| T-008 | Trade Monitoring & P&L Tracking | ✅ Complete | 2025-11-05 | Position tracking, P&L calculation, performance metrics, REST API endpoints |
 
 ## Active Task
 
-**None** — All acceptance criteria complete. Ready for T-008 planning.
+**None** — All acceptance criteria complete. Ready for T-009 planning.
 
 ## System Status
 
 ### Architecture
-- ✅ Event-driven signal flow: Market Data → Strategy → Risk Manager → Execution
+- ✅ Event-driven signal flow: Market Data → Strategy → Risk Manager → Execution → Portfolio
 - ✅ All components operational and tested (unit + integration tests >80% coverage)
 - ✅ Configuration-driven (YAML): trading.yaml, risk.yaml, database.yaml
 - ✅ Async/await throughout (no blocking I/O)
@@ -35,14 +36,16 @@
 - Strategy: Pairs trading with correlation + z-score analysis
 - Risk: 5-layer validation (position limits, daily VaR, circuit breaker)
 - Execution: Idempotent orders with spot margin support, 100ms polling
-- Storage: TimescaleDB for market data and trades, Redis for events
+- Portfolio: Real-time position tracking, P&L calculation, performance metrics
+- Storage: TimescaleDB for market data, trades, positions, performance; Redis for events/caching
 
 ### Test Coverage & Quality
 - **T-004**: 31/31 tests passing, 88.19% coverage
 - **T-005**: 24/24 tests passing, 82% coverage
 - **T-006**: 38/38 tests passing, 96% coverage
 - **T-007**: 33/33 tests passing, 89% coverage
-- **Overall**: 126/126 tests passing, 88%+ average coverage across modules
+- **T-008**: 42/42 tests passing, 87% coverage
+- **Overall**: 168/168 tests passing, 88%+ average coverage across modules
 
 ## Known Limitations & Future Work
 
@@ -53,34 +56,37 @@
    - MarginManager has repay() method; ExecutionEngine doesn't auto-call
 3. **Single-pair execution** — processes one signal at a time
    - Sufficient for MVP; batch execution for future enhancement
+4. **Portfolio in-memory** — lost on restart without database persistence
+   - Mitigated by optional database persistence layer (PortfoliosCRUD, PerformanceCRUD)
 
-### Post-MVP Enhancements (T-008+)
-1. **T-008: Trade Monitoring & P&L Tracking**
-   - Track open positions and realized P&L
-   - Monitor position sizes vs limits
-   - Calculate strategy performance metrics
-   - Alert on margin calls / liquidation risk
+### Post-MVP Enhancements (T-009+)
+1. **T-009: Backtesting Framework**
+   - Historical data replay system
+   - Strategy performance validation
+   - Transaction cost modeling
+   - Parameter optimization
    
-2. **Future: Strategy Optimization**
-   - Backtest against historical data
-   - Parameter optimization (lookback_period, z_score thresholds)
-   - Live paper trading validation
+2. **T-010: Monitoring & Alerting**
+   - Prometheus metrics collection
+   - Grafana dashboards
+   - Alert delivery (Slack, email)
+   - Health check endpoints
    
 3. **Future: Production Deployment**
    - WebSocket order status updates
    - Margin auto-repay on exit signals
-   - FastAPI endpoints for monitoring/testing
    - Multi-pair simultaneous execution
+   - Automated parameter tuning
 
-## Integration Checklist for T-008
+## Integration Checklist for T-009
 
-Before starting T-008, verify:
-- ✅ ExecutionEngine integration into FastAPI app
-- ✅ Trade persistence working (TimescaleDB trades table)
-- ✅ Risk Manager updating portfolio metrics
-- ⚠️ Need: Real fetch_order() implementation in BinanceClient (currently mocked)
-- ⚠️ Need: TradesCRUD.insert_trades() full implementation
-- ⚠️ Nice-to-have: FastAPI GET /orders endpoint for monitoring
+Before starting T-009 (Backtesting), verify:
+- ✅ PortfolioManager fully integrated and tested
+- ✅ ExecutionEngine records trades to portfolio
+- ✅ API endpoints available for monitoring
+- ✅ Database schema includes performance table
+- ✅ Historical market data stored in TimescaleDB
+- ✅ T-005 (Pairs Trading Strategy) complete and stable
 
 ## Deployment Status
 

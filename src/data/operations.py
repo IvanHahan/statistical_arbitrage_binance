@@ -542,3 +542,243 @@ class SignalsCRUD:
             )
         else:
             return await pool.fetchval("SELECT COUNT(*) FROM trading.signals")
+
+
+class PortfoliosCRUD:
+    """CRUD operations for portfolio state snapshots."""
+
+    @staticmethod
+    async def insert_portfolio_snapshot(
+        total_balance: float,
+        cash_balance: float,
+        equity_value: float,
+        total_exposure: float,
+        unrealized_pnl: float,
+        realized_pnl: float,
+        total_pnl: float,
+        num_open_positions: int,
+        num_closed_trades: int,
+        daily_loss: float = 0.0,
+        portfolio_return: float = 0.0,
+    ) -> bool:
+        """Insert a portfolio state snapshot for analytics.
+
+        Args:
+            total_balance: Current account balance
+            cash_balance: Available cash
+            equity_value: Value of open positions
+            total_exposure: Total exposure as % of balance
+            unrealized_pnl: P&L on open positions
+            realized_pnl: P&L from closed trades
+            total_pnl: Realized + unrealized P&L
+            num_open_positions: Count of open positions
+            num_closed_trades: Count of closed trades
+            daily_loss: Daily loss so far
+            portfolio_return: Return percentage
+
+        Returns:
+            True if successful
+
+        Raises:
+            Exception: If database operation fails
+        """
+        pool = await get_db_pool()
+
+        # Use existing performance table to store portfolio snapshots
+        query = """
+            INSERT INTO trading.performance
+            (portfolio_value, daily_pnl, total_trades, winning_trades)
+            VALUES ($1, $2, $3, $4)
+        """
+        await pool.execute(
+            query,
+            Decimal(str(total_balance)),
+            Decimal(str(total_pnl)),
+            num_closed_trades,
+            num_open_positions,
+        )
+        return True
+
+    @staticmethod
+    async def get_portfolio_history(days: int = 30, limit: int = 100) -> List[dict]:
+        """Get historical portfolio snapshots.
+
+        Args:
+            days: Number of past days to query
+            limit: Maximum records to return
+
+        Returns:
+            List of portfolio state records
+        """
+        pool = await get_db_pool()
+
+        query = """
+            SELECT date, portfolio_value, daily_pnl, drawdown, sharpe_ratio,
+                   total_trades, winning_trades
+            FROM trading.performance
+            WHERE date >= CURRENT_DATE - INTERVAL '%d days'
+            ORDER BY date DESC
+            LIMIT %d
+        """ % (
+            days,
+            limit,
+        )
+
+        rows = await pool.fetch(query)
+        return [dict(row) for row in rows] if rows else []
+
+    @staticmethod
+    async def get_latest_portfolio_metrics() -> Optional[dict]:
+        """Get the most recent portfolio snapshot.
+
+        Returns:
+            Latest portfolio metrics dict, or None
+        """
+        pool = await get_db_pool()
+
+        query = """
+            SELECT portfolio_value, daily_pnl, drawdown, sharpe_ratio,
+                   total_trades, winning_trades, date
+            FROM trading.performance
+            ORDER BY date DESC
+            LIMIT 1
+        """
+
+        row = await pool.fetchrow(query)
+        return dict(row) if row else None
+
+
+class PerformanceCRUD:
+    """CRUD operations for performance metrics."""
+
+    @staticmethod
+    async def insert_performance(
+        date: datetime,
+        portfolio_value: float,
+        daily_pnl: float,
+        drawdown: float,
+        sharpe_ratio: float,
+        total_trades: int,
+        winning_trades: int,
+    ) -> bool:
+        """Insert daily performance metrics.
+
+        Args:
+            date: Date for metrics
+            portfolio_value: Portfolio value at end of day
+            daily_pnl: Daily P&L
+            drawdown: Daily drawdown
+            sharpe_ratio: Sharpe ratio for period
+            total_trades: Count of trades in period
+            winning_trades: Count of winning trades
+
+        Returns:
+            True if successful
+        """
+        pool = await get_db_pool()
+
+        query = """
+            INSERT INTO trading.performance
+            (date, portfolio_value, daily_pnl, drawdown, sharpe_ratio,
+             total_trades, winning_trades)
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
+        """
+
+        await pool.execute(
+            query,
+            date.date(),
+            Decimal(str(portfolio_value)),
+            Decimal(str(daily_pnl)),
+            Decimal(str(drawdown)),
+            Decimal(str(sharpe_ratio)),
+            total_trades,
+            winning_trades,
+        )
+        return True
+
+    @staticmethod
+    async def get_performance_range(
+        start_date: datetime,
+        end_date: datetime,
+    ) -> List[dict]:
+        """Get performance metrics for a date range.
+
+        Args:
+            start_date: Start date (inclusive)
+            end_date: End date (inclusive)
+
+        Returns:
+            List of performance records
+        """
+        pool = await get_db_pool()
+
+        query = """
+            SELECT date, portfolio_value, daily_pnl, drawdown, sharpe_ratio,
+                   total_trades, winning_trades
+            FROM trading.performance
+            WHERE date >= $1 AND date <= $2
+            ORDER BY date ASC
+        """
+
+        rows = await pool.fetch(query, start_date.date(), end_date.date())
+        return [dict(row) for row in rows] if rows else []
+
+    @staticmethod
+    async def get_monthly_summary(year: int, month: int) -> Optional[dict]:
+        """Get aggregated performance for a month.
+
+        Args:
+            year: Year
+            month: Month (1-12)
+
+        Returns:
+            Monthly summary dict or None
+        """
+        pool = await get_db_pool()
+
+        query = """
+            SELECT
+                DATE_TRUNC('month', date)::date as month,
+                SUM(daily_pnl) as total_pnl,
+                AVG(sharpe_ratio) as avg_sharpe,
+                MIN(drawdown) as max_drawdown,
+                SUM(total_trades) as total_trades,
+                SUM(winning_trades) as total_wins
+            FROM trading.performance
+            WHERE EXTRACT(YEAR FROM date) = $1
+            AND EXTRACT(MONTH FROM date) = $2
+            GROUP BY DATE_TRUNC('month', date)
+        """
+
+        row = await pool.fetchrow(query, year, month)
+        return dict(row) if row else None
+
+    @staticmethod
+    async def get_avg_metrics(days: int = 30) -> Optional[dict]:
+        """Get average performance metrics over past N days.
+
+        Args:
+            days: Number of past days
+
+        Returns:
+            Average metrics dict or None
+        """
+        pool = await get_db_pool()
+
+        query = """
+            SELECT
+                AVG(daily_pnl) as avg_daily_pnl,
+                AVG(sharpe_ratio) as avg_sharpe,
+                AVG(drawdown) as avg_drawdown,
+                COUNT(*) as days_tracked,
+                SUM(total_trades) as total_trades,
+                SUM(winning_trades) as total_wins,
+                CAST(SUM(winning_trades) AS FLOAT) / NULLIF(SUM(total_trades), 0) as win_rate
+            FROM trading.performance
+            WHERE date >= CURRENT_DATE - INTERVAL '%d days'
+        """ % (
+            days,
+        )
+
+        row = await pool.fetchrow(query)
+        return dict(row) if row else None

@@ -282,6 +282,7 @@ class ExecutionEngine:
         binance_client: BinanceClient,
         risk_manager: RiskManager,
         config: ExecutionConfig,
+        portfolio_manager: Optional[Any] = None,
     ):
         """Initialize execution engine.
 
@@ -289,10 +290,12 @@ class ExecutionEngine:
             binance_client: BinanceClient for API calls
             risk_manager: RiskManager for pre-order validation
             config: ExecutionConfig with execution parameters
+            portfolio_manager: Optional PortfolioManager for position tracking
         """
         self.binance_client = binance_client
         self.risk_manager = risk_manager
         self.config = config
+        self.portfolio_manager = portfolio_manager
         self.margin_manager = MarginManager(binance_client)
 
         # Order tracking
@@ -451,6 +454,23 @@ class ExecutionEngine:
                 logger.info(
                     f"Trade recorded: {trade.symbol} {trade.side} {trade.quantity}"
                 )
+
+                # Record to portfolio manager if available
+                if self.portfolio_manager:
+                    try:
+                        await self.portfolio_manager.record_trade(
+                            symbol=trade.symbol,
+                            side=trade.side,
+                            quantity=trade.quantity,
+                            price=trade.price,
+                            commission=trade.commission,
+                            correlation_id=trade.correlation_id,
+                        )
+                        logger.debug(
+                            f"Portfolio updated: {trade.symbol} {trade.side} {trade.quantity}"
+                        )
+                    except Exception as e:
+                        logger.error(f"Failed to record trade in portfolio: {e}")
 
             result = ExecutionResult(
                 success=status_result.get("status") == OrderStatus.FILLED.value,
