@@ -1,0 +1,57 @@
+# Backtest Configuration
+#
+# Configuration for historical strategy backtesting.
+# All parameters are configurable via CLI overrides.
+#
+# Example usage:
+#   python scripts/run_backtest.py --config config/backtest.yaml
+#   python scripts/run_backtest.py --start-date 2025-01-01 --end-date 2025-06-30
+#
+
+backtest:
+  # Trading pair
+  pair:
+    - BTCUSDT
+    - ETHUSDT
+  
+  # Backtest period (YYYY-MM-DD format)
+  date_range:
+    start_date: "2025-01-01"
+    end_date: "2025-11-05"
+  
+  # Capital management
+  initial_balance: 10000.0    # Starting capital in USDT
+  
+  position_sizing:
+    size_pct: 0.5             # % of balance to allocate per leg (0.5 = 50%)
+    max_position_size: 1.0    # Max absolute size as multiple of balance
+  
+  # Transaction costs
+  transaction_costs:
+    fees_pct: 0.001           # Binance maker fee (0.1%)
+    slippage_pct: 0.0005      # Additional slippage (0.05%)
+  
+  # Strategy parameters (pairs trading configuration)
+  strategy:
+    pair:
+      - BTCUSDT
+      - ETHUSDT
+    
+    # Technical indicators
+    lookback_period: 50        # Number of ticks for rolling window
+    
+    # Entry/exit thresholds
+    zscore_entry: 2.0          # Z-score threshold for entry signal
+    zscore_exit: 0.5           # Z-score threshold for exit signal
+    
+    # Filters
+    min_correlation: 0.7       # Minimum correlation to generate signals
+    max_spread: 3.0            # Maximum price spread (e.g., 3%)
+
+# Reporting configuration
+reporting:
+  format: "text"              # Output format: text, json, csv
+  include_trades: true        # Include full trade list in report
+  include_equity_curve: true  # Include equity curve data
+  include_drawdown: true      # Include drawdown analysis
+  output_file: null           # Optional: save to file (default: stdout)
