@@ -6,6 +6,7 @@ Provides a wrapper around CCXT exchange for Binance interactions including:
 - Rate limiting (1200 req/min per Binance limits)
 - Circuit breaker pattern for API resilience
 - Error handling and retry logic with exponential backoff
+- Prometheus metrics for monitoring API health and performance
 """
 
 import asyncio
@@ -16,6 +17,14 @@ from typing import Any, Dict, List, Optional, Tuple
 import ccxt
 import ccxt.async_support as ccxt_async
 from pydantic import BaseModel, Field
+
+# Import metrics
+from src.monitoring.metrics import (
+    binance_api_errors_total,
+    binance_api_request_latency_seconds,
+    binance_api_requests_total,
+    binance_circuit_breaker_state,
+)
 from src.utils.logging import logger
 
 
@@ -179,6 +188,11 @@ class CircuitBreaker:
             if self.success_count >= self.config.success_threshold:
                 self.state = "closed"
                 logger.info("Circuit breaker closed after successful recovery")
+                # Emit metric: 0 = CLOSED
+                try:
+                    binance_circuit_breaker_state.set(0)
+                except Exception as e:
+                    logger.warning(f"Failed to update circuit breaker metric: {e}")
 
     def record_failure(self) -> None:
         """Record a failed operation."""
@@ -190,6 +204,11 @@ class CircuitBreaker:
             logger.warning(
                 f"Circuit breaker opened after {self.failure_count} failures"
             )
+            # Emit metric: 1 = OPEN
+            try:
+                binance_circuit_breaker_state.set(1)
+            except Exception as e:
+                logger.warning(f"Failed to update circuit breaker metric: {e}")
 
     def allow_request(self) -> bool:
         """Check if request should be allowed.
@@ -206,6 +225,11 @@ class CircuitBreaker:
                 self.state = "half-open"
                 self.success_count = 0
                 logger.info("Circuit breaker half-open, attempting recovery")
+                # Emit metric: 2 = HALF_OPEN
+                try:
+                    binance_circuit_breaker_state.set(2)
+                except Exception as e:
+                    logger.warning(f"Failed to update circuit breaker metric: {e}")
                 return True
             return False
 
@@ -319,6 +343,17 @@ class BinanceClient:
 
                 self.circuit_breaker.record_success()
 
+                # Emit metrics
+                try:
+                    binance_api_requests_total.labels(
+                        endpoint=method, method="GET"
+                    ).inc()
+                    binance_api_request_latency_seconds.labels(endpoint=method).observe(
+                        latency_ms / 1000.0
+                    )
+                except Exception as e:
+                    logger.warning(f"Failed to record API metrics: {e}")
+
                 logger.debug(
                     f"{method} succeeded (latency: {latency_ms:.2f}ms, attempt {attempt + 1})"
                 )
@@ -329,11 +364,26 @@ class BinanceClient:
                 # Rate limit error - retry with backoff
                 wait_time = self.rate_limit_config.retry_after_ms / 1000.0
                 logger.warning(f"Rate limited, waiting {wait_time}s before retry")
+                try:
+                    from src.monitoring.metrics import binance_api_rate_limit_hits
+
+                    binance_api_rate_limit_hits.inc()
+                except Exception as e:
+                    logger.warning(f"Failed to record rate limit metric: {e}")
                 await asyncio.sleep(wait_time)
 
             except ccxt.ExchangeError as e:
                 # Exchange error (network, order error, etc)
                 self.circuit_breaker.record_failure()
+
+                # Emit error metric
+                try:
+                    error_code = getattr(e, "code", "unknown")
+                    binance_api_errors_total.labels(
+                        endpoint=method, error_code=str(error_code)
+                    ).inc()
+                except Exception as metric_error:
+                    logger.warning(f"Failed to record error metric: {metric_error}")
 
                 if attempt < self.retry_config.max_retries - 1:
                     backoff_ms = self.retry_config.get_backoff_ms(attempt)

@@ -17,6 +17,11 @@ from typing import Callable, Dict, List, Optional
 
 from src.data.db import get_db_pool
 from src.execution.binance_client import BinanceClient
+from src.monitoring.metrics import (
+    market_data_anomalies_detected,
+    market_data_ticks_received,
+    market_data_ticks_stored,
+)
 from src.utils.logging import logger
 
 
@@ -304,6 +309,12 @@ class MarketDataCollector:
             self.metrics.last_update_timestamp = datetime.utcnow()
             self.metrics.connection_state = "connected"
 
+            # Emit Prometheus metric for tick received
+            try:
+                market_data_ticks_received.labels(symbol=symbol).inc()
+            except Exception as e:
+                logger.warning(f"Failed to record tick received metric: {e}")
+
             # Validate data
             validation_result = self.validator.validate(tick)
 
@@ -312,6 +323,11 @@ class MarketDataCollector:
                 logger.warning(
                     f"Data anomaly detected for {symbol}: {validation_result.anomalies}"
                 )
+                # Emit anomaly metric
+                try:
+                    market_data_anomalies_detected.labels(symbol=symbol).inc()
+                except Exception as e:
+                    logger.warning(f"Failed to record anomaly metric: {e}")
 
             # Store in database (regardless of anomalies)
             await self._store_tick(tick, validation_result)
@@ -394,6 +410,11 @@ class MarketDataCollector:
             )
 
             self.metrics.total_ticks_stored += 1
+            # Emit Prometheus metric for tick stored
+            try:
+                market_data_ticks_stored.labels(symbol=tick.symbol).inc()
+            except Exception as e:
+                logger.warning(f"Failed to record tick stored metric: {e}")
 
         except Exception as e:
             logger.error(f"Error storing tick data for {tick.symbol}: {str(e)}")
