@@ -160,9 +160,21 @@ class SystemConfig(PydanticBaseSettings):
     # Trading configs
     trading: TradingConfig = TradingConfig()
 
+    # Additional config sections (optional, from YAML)
+    strategies: Optional[Dict[str, Any]] = Field(
+        default=None, description="Strategy configurations"
+    )
+    data_collection: Optional[Dict[str, Any]] = Field(
+        default=None, description="Data collection settings"
+    )
+    risk_management: Optional[Dict[str, Any]] = Field(
+        default=None, description="Risk management settings"
+    )
+
     model_config = ConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
+        extra="ignore",  # Allow extra fields without raising validation errors
     )
 
 
@@ -187,11 +199,17 @@ def get_config(config_dir: Optional[Path] = None) -> SystemConfig:
     for config_file in ["trading.yaml", "database.yaml"]:
         config_path = config_dir / config_file
         if config_path.exists():
-            config_data.update(load_config_from_yaml(config_path))
+            yaml_data = load_config_from_yaml(config_path)
+            if yaml_data:
+                config_data.update(yaml_data)
 
     # Ensure binance config is present (will be loaded from env vars if not in YAML)
     if "binance" not in config_data:
         config_data["binance"] = {}
+
+    # Ensure trading config is properly nested
+    if "trading" not in config_data:
+        config_data["trading"] = {}
 
     # Create configuration with environment variable overrides
     return SystemConfig(**config_data)
