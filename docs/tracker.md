@@ -23,7 +23,7 @@ This document tracks all tasks for the **Statistical Arbitrage Binance** trading
 
 ## Active Tasks
 
-Currently no tasks are in active development. T-004 complete; next task is T-005: Basic Pairs Trading Strategy.
+Currently no tasks are in active development. T-006 complete; next task is T-007: Order Execution Engine.
 
 ---
 
@@ -227,22 +227,63 @@ Currently no tasks are in active development. T-004 complete; next task is T-005
 
 ## T-006 — [feature] Risk Management Framework
 - Owner: Ivan Hahanov
-- Status: ⚪ 0% | Dates: planned start 2025-11-12, expected by 2025-11-22
+- Status: ✅ 100% | Dates: started 2025-11-05, completed 2025-11-05
 - Scope: scope.md § Goals (risk management system), Success Metrics (VaR limits)
 - Design: design.md §3.2 (Risk Management Layer), §2.1 (Defense in Depth)
 - Acceptance criteria:
-  - Position size validation against portfolio limits
-  - Daily VaR calculation with 2% portfolio limit enforcement
-  - Real-time portfolio exposure monitoring
-  - Circuit breaker implementation for emergency stop conditions
-  - Risk rule validation before order approval
-  - Alert system for risk limit breaches
-- Evidence: [Will be added when started]
+  - ✅ Position size validation against portfolio limits
+  - ✅ Daily VaR calculation with 2% portfolio limit enforcement
+  - ✅ Real-time portfolio exposure monitoring
+  - ✅ Circuit breaker implementation for emergency stop conditions
+  - ✅ Risk rule validation before order approval
+  - ✅ Alert system for risk limit breaches
+- Evidence:
+  - Core implementation: `src/risk/risk_manager.py` (537 LOC) — Contains 6 core classes:
+    - **RiskConfig** — Dataclass with 8 configurable parameters (max_position_size=0.1, daily_var_limit=0.02, emergency_stop_threshold=5, etc.)
+    - **PortfolioMetrics** — Tracks total_value, cash_balance, open_positions, exposure, unrealized_pnl, daily_loss, var_daily
+    - **RiskValidationResult** — Result dataclass with approved flag, violations list, reasons, risk_score
+    - **Position** — Dataclass for tracking open positions (pair, entry_price, quantity, stop_loss_price)
+    - **CircuitBreakerState** — Enum: CLOSED (normal) / OPEN (emergency) / HALF_OPEN (recovery)
+    - **RiskViolationType** — Enum for violation categories (POSITION_LIMIT_EXCEEDED, DAILY_VAR_LIMIT_EXCEEDED, etc.)
+    - **RiskManager** — Main class with 15+ methods for risk control
+  - Configuration integration:
+    - `config/trading.yaml` — Added 15 lines with risk_management section (8 configurable parameters)
+    - All thresholds configurable per design.md §2.1 (Configuration Over Code)
+  - Comprehensive test suite: `tests/test_risk_manager.py` (610 LOC) — 38 tests covering:
+    - TestRiskConfig (2 tests) — Dataclass initialization with defaults and custom values
+    - TestPortfolioMetrics (2 tests) — Initialization and field tracking
+    - TestRiskManagerInitialization (2 tests) — Constructor, config validation
+    - TestPortfolioTracking (3 tests) — Balance updates, metrics calculation with/without positions
+    - TestRiskValidation (5 tests) — Signal validation: approved simple, low confidence rejection, circuit breaker, position limits, insufficient balance
+    - TestCircuitBreaker (5 tests) — State machine: initialization, opens after violations, recovery, timeout handling, close on recovery
+    - TestPositionTracking (3 tests) — Record trade, close position, non-existent position
+    - TestVaRCalculation (3 tests) — Insufficient history fallback, calculation with returns, percentile accuracy
+    - TestRiskScoring (3 tests) — Low exposure, high exposure, boundary bounds
+    - TestDailyReturnsTracking (3 tests) — Recording, history limit, reset
+    - TestRiskMetricsExport (2 tests) — Metrics structure and values
+    - TestEdgeCases (5 tests) — Multiple positions, SELL signals, HOLD signals, zero/negative portfolio values
+  - Test results: **38/38 passing** ✅ (zero failures)
+  - Coverage: **96% (192/200 statements)** — exceeds 80% target ✅
+  - Test command: `pytest tests/test_risk_manager.py -v --cov=src/risk --cov-report=term-missing`
+  - Design compliance:
+    - Defense in Depth architecture: 5 layers (stop-loss, position limit, daily VaR, exposure, circuit breaker) per design.md §2.1
+    - Risk Management Layer responsibilities: ✅ Validates trades, ✅ Calculates VaR, ✅ Implements circuit breaker, ✅ Monitors portfolio
+    - Fail Safe principle: All trading halts immediately if circuit breaker OPEN per design.md §2.1
+    - Configuration Over Code: All thresholds in YAML, not hardcoded per design.md §2.1
+    - Event-driven compatible: Ready to validate signals from strategy layer per design.md §8.3
+  - Implementation highlights:
+    - **Signal Validation**: `validate_signal()` method with 8-point gating logic: sanity check → circuit breaker → confidence → VaR → position limit → exposure → balance → risk score
+    - **Circuit Breaker State Machine**: Automatic transitions: CLOSED → OPEN (after threshold violations) → HALF_OPEN (after timeout) → CLOSED (on success)
+    - **VaR Calculation**: Historical percentile method at 95% confidence with 30-day rolling window
+    - **Risk Scoring**: Composite metric (40% exposure utilization, 30% signal confidence, 30% correlation strength)
+    - **Portfolio Tracking**: Real-time metrics for total value, exposure, daily loss, P&L
+    - **Position Management**: Record/track/close individual positions with entry prices and stop loss levels
+  - Dependencies satisfied: T-005 (validates StrategySignal objects), NumPy (VaR percentile calculation)
 - Dependencies: T-005
 
 ## T-007 — [feature] Order Execution Engine
 - Owner: Ivan Hahanov
-- Status: ⚪ 0% | Dates: planned start 2025-11-15, expected by 2025-11-25
+- Status: ⚪ 0% | Dates: planned start 2025-11-12, expected by 2025-11-25
 - Scope: scope.md § In Scope (real-time trading engine)
 - Design: design.md §3.2 (Execution Layer), §4.1 (authentication)
 - Acceptance criteria:

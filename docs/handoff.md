@@ -5,15 +5,16 @@
 - T-002 (Database Infrastructure Setup) completed on 2025-11-02
 - T-003 (Binance API Client Implementation) completed on 2025-11-07
 - T-004 (Market Data Collector System) COMPLETED on 2025-11-02
-- **T-005 (Basic Pairs Trading Strategy) COMPLETED** — implemented 2025-11-08
-- PairsStrategy class (328 LOC) with correlation analysis, z-score detection, signal generation
-- BaseStrategy ABC (120 LOC) for extensible strategy implementations
-- Redis event publishing with graceful degradation
-- Comprehensive test suite (413 LOC, 24 tests, 82% coverage)
-- All T-005 acceptance criteria met; all tests passing; ready for T-006
+- T-005 (Basic Pairs Trading Strategy) COMPLETED on 2025-11-08
+- **T-006 (Risk Management Framework) COMPLETED** — implemented 2025-11-05
+- RiskManager class (537 LOC) with Defense in Depth risk controls
+- Circuit breaker state machine for emergency stops
+- Position sizing validation and daily VaR calculation
+- Comprehensive test suite (610 LOC, 38 tests, 96% coverage)
+- All T-006 acceptance criteria met; all tests passing; ready for T-007
 
 ## Active Task(s)
-- **None** — T-005 complete; ready for T-006: Risk Management Framework
+- **None** — T-006 complete; ready for T-007: Order Execution Engine
 
 ## Decisions Made (T-005)
 - **ABC Pattern for Strategy Layer**:
@@ -393,3 +394,31 @@
    - Order status tracking and fill notifications
    - Idempotent operations using client order IDs
 3. **Optional**: Deploy to production and monitor live strategy performance
+## Decisions Made (T-006)
+- **Defense in Depth Risk Architecture** (per design.md §2.1):
+  - Layer 1: Individual trade stops → per-position stop-loss via Position tracking
+  - Layer 2: Position limits → max_position_size (10% portfolio default)
+  - Layer 3: Daily VaR limit → tracks daily loss vs 2% portfolio limit
+  - Layer 4: Portfolio exposure limit → max_portfolio_exposure (50% default)
+  - Layer 5: Circuit breaker → emergency stop after 5+ consecutive violations
+  
+- **Risk Manager Implementation**:
+  - RiskManager class (537 LOC) with core methods:
+    - `validate_signal()`: Multi-layer risk gating for strategy signals
+    - `update_portfolio_metrics()`: Real-time tracking of exposure and P&L
+    - `calculate_var()`: Historical VaR calculation at 95% confidence
+    - Circuit breaker state machine with recovery logic
+    - Risk scoring: Composite metric (40% exposure, 30% confidence, 30% correlation)
+  
+- **Configuration Integration**:
+  - New risk_management section in trading.yaml with 8 parameters
+  - All thresholds configurable: max_position_size, daily_var_limit, emergency_stop_threshold, etc.
+  - Follows design.md §2.1 (Configuration Over Code principle)
+  - Per scope.md: Daily VaR limit of 2% prevents losses exceeding design goals
+
+- **Testing & Validation**:
+  - 38 comprehensive unit tests covering all components
+  - Tests validate: signal validation, circuit breaker transitions, VaR calculation, risk scoring
+  - Edge cases: zero/negative portfolio, multiple positions, all signal types
+  - 96% coverage (192/200 statements) — exceeds 80% target
+  - No external dependencies required for testing
