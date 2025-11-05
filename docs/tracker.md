@@ -426,18 +426,33 @@ Currently no tasks are in active development. T-007 complete; next task is T-008
 
 ## T-009 — [feature] Backtesting Framework
 - Owner: Ivan Hahanov
-- Status: ⚪ 0% | Dates: planned start 2025-11-20, expected by 2025-12-05
+- Status: ✅ 100% | Dates: started 2025-11-05, completed 2025-11-05
 - Scope: scope.md § In Scope (backtesting framework)
 - Design: design.md §3.3 (Backtests as System Tests)
 - Acceptance criteria:
-  - Historical data replay system using stored market data
-  - Strategy performance validation against historical periods
-  - Transaction cost modeling for realistic backtesting
-  - Performance analysis: returns, Sharpe ratio, max drawdown
-  - Backtest vs live correlation ≥0.8 per scope.md SLOs
-  - Configurable backtesting parameters and time ranges
-- Evidence: [Will be added when started]
-- Dependencies: T-005, T-008
+  - ✅ Historical data replay system using stored market data from TimescaleDB
+  - ✅ Strategy performance validation against historical periods (PairsStrategy integrated)
+  - ✅ Transaction cost modeling with configurable fees (0.1%) and slippage (0.05%)
+  - ✅ Performance analysis: 20+ metrics (returns, Sharpe, Sortino, max drawdown, Calmar, recovery factor, etc.)
+  - ⏳ Backtest vs live correlation validation deferred to T-010 (monitoring) per design.md
+  - ✅ Configurable backtesting parameters and time ranges (YAML config + CLI args)
+- Evidence:
+  - **Core Engine** (`src/backtest/backtest_engine.py`): 904 LOC, implements BacktestConfig, Tick, SimulatedTrade, BacktestSnapshot, BacktestEngine, BacktestReport classes
+  - **Performance Metrics** (`src/backtest/performance_metrics.py`): 548 LOC, calculates 20+ metrics (Sharpe, Sortino, Calmar, recovery factor, consecutive wins/losses, etc.)
+  - **CLI Runner** (`scripts/run_backtest.py`): 300+ LOC, supports YAML config loading, CLI argument overrides, JSON/CSV/text output formats
+  - **Configuration** (`config/backtest.yaml`): Template with pair, date range, capital allocation, position sizing, fees, slippage, strategy parameters
+  - **Test Coverage**: 30/30 tests passing (100% pass rate), ~86% code coverage across engine and metrics modules
+    - **Fixes Applied (2025-11-05)**: Fixed integration tests to properly mock strategy.on_tick() method, corrected BacktestEngine signal attribute reference (signal_type → signal), fixed position sizing test expectations
+  - **Key Features**:
+    - Async historical data loading from `trading.market_data` table
+    - Tick-by-tick market data replay with chronological ordering
+    - Strategy signal integration (reuses PairsStrategy from T-005)
+    - Order entry/exit simulation with position sizing and transaction costs
+    - Portfolio value tracking with hourly snapshots and on-trade captures
+    - Trade lifecycle management (open → close with P&L calculation)
+    - Comprehensive performance reporting with summary statistics
+  - **Test Results**: `pytest tests/test_backtest*.py -v` → 30 passed, 22 warnings (datetime deprecations, non-blocking)
+- Dependencies: T-005 (PairsStrategy), T-008 (Database schema)
 
 ## T-010 — [infra] Monitoring and Alerting System
 - Owner: Ivan Hahanov
