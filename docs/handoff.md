@@ -3,8 +3,8 @@
 ## Status Summary
 
 **Current Completion**: T-010 complete ✅ (monitoring & alerting system 2025-11-05)  
-**Last Updated**: 2025-11-05  
-**Next Task**: T-011 (Strategy Parameter Optimization)
+**Last Updated**: 2025-11-06  
+**Next Task**: T-013 (Migrate to binance-connector-python) or T-011 (Strategy Parameter Optimization)
 
 ## Completed Tasks
 
@@ -23,7 +23,13 @@
 
 ## Active Task
 
-**None** — T-010 complete. Ready to start T-011 (Strategy Parameter Optimization).
+**None** — T-010 complete. 
+
+**Priority Decision Required:**
+- **T-013** (Migrate to binance-connector-python): Fix market data collection with native WebSocket support
+- **T-011** (Strategy Parameter Optimization): Continue with strategy tuning using current polling approach
+
+**Current Issue:** Market data collector is using REST API polling (1s interval) instead of WebSocket due to CCXT limitation. System functional but not optimal for real-time trading.
 
 ## System Status
 
@@ -54,17 +60,22 @@
 ## Known Limitations & Future Work
 
 ### Current Limitations
-1. **Order status polling** uses REST (100ms intervals), not WebSocket
+1. **Market data collection uses REST polling** (1s intervals), not WebSocket — **NEW 2025-11-06**
+   - CCXT Binance doesn't support `watchTicker()` method
+   - Using REST API polling as workaround (functional but adds latency)
+   - **Fix planned in T-013**: Migrate to binance-connector-python for native WebSocket support
+   - Current approach adequate for testing but not optimal for production trading
+2. **Order status polling** uses REST (100ms intervals), not WebSocket
    - Adequate for <500ms SLO but WebSocket upgrade available post-MVP
-2. **No auto-margin repay** on position exit
+3. **No auto-margin repay** on position exit
    - MarginManager has repay() method; ExecutionEngine doesn't auto-call
-3. **Single-pair execution** — processes one signal at a time
+4. **Single-pair execution** — processes one signal at a time
    - Sufficient for MVP; batch execution for future enhancement
-4. **Portfolio in-memory** — lost on restart without database persistence
+5. **Portfolio in-memory** — lost on restart without database persistence
    - Mitigated by optional database persistence layer (PortfoliosCRUD, PerformanceCRUD)
-5. **Alert delivery** (Slack) not yet implemented — Phase 2 of T-010
+6. **Alert delivery** (Slack) not yet implemented — Phase 2 of T-010
    - Prometheus/Grafana infrastructure ready; webhook integration planned
-6. **Backtest vs live correlation** validation deferred to T-011
+7. **Backtest vs live correlation** validation deferred to T-011
    - Monitoring dashboard will track live trades; correlation analysis in T-011 parameter optimization
 
 ### Post-MVP Enhancements (T-010+)
@@ -96,6 +107,48 @@ Before starting T-011 (Strategy Parameter Optimization), verify:
 - ✅ Historical market data available in TimescaleDB (`trading.market_data` table)
 - ✅ Live trading infrastructure (T-008) operational for live vs backtest correlation
 - ✅ Monitoring infrastructure in place to track live performance against backtest predictions
+
+## Session Notes (2025-11-06)
+
+**Issue Discovered**: Market data collector started but immediately failed due to CCXT limitation.
+- Logs showed: `ERROR: WebSocket error for BTCUSDT: binance watchTicker() is not supported yet`
+- Root cause: CCXT's Binance exchange doesn't support `watchTicker()` WebSocket method
+- Secondary issue: Testnet endpoint errors for `fetch_ticker()` API calls
+
+**Analysis**:
+1. CCXT Binance limitations:
+   - `watchTicker()` not implemented for Binance exchange
+   - Testnet doesn't support all SAPI endpoints (ticker fetching fails)
+   - CCXT is a generic wrapper, lacks Binance-specific WebSocket optimizations
+
+2. Alternative solutions evaluated:
+   - ✅ **binance-connector-python**: Official Binance Python SDK with native WebSocket support
+   - ❌ Direct Binance WebSocket API: Too low-level, more maintenance burden
+   - ❌ Continue with polling: Works but suboptimal latency for real-time trading
+
+**Temporary Workaround Applied** (until T-013):
+- Modified `BinanceClient.subscribe_ticker_updates()` to use REST API polling instead of WebSocket
+- Polling interval: 1 second (stays within rate limits)
+- Changed `_fetch_and_callback()` to extract `response.data` from `APIResponse` wrapper
+- Suppressed repetitive error logging (circuit breaker handles failures)
+- Added `BINANCE_TESTNET=false` to docker-compose.yml to use production API
+
+**Files Modified**:
+- `src/execution/binance_client.py`:
+  - `subscribe_ticker_updates()`: Replaced WebSocket with 1s polling loop
+  - `_fetch_and_callback()`: Extract ticker data from APIResponse, handle errors gracefully
+- `docker-compose.yml`: Added `BINANCE_TESTNET=false` environment variable
+
+**Task Created**:
+- **T-013**: Migrate to binance-connector-python for native WebSocket support
+  - Priority: High (needed for real-time trading latency <100ms)
+  - Current workaround functional but adds ~1s latency
+  - Official Binance SDK provides better performance and reliability
+
+**Next Steps**:
+1. **Immediate**: Decide priority between T-013 (fix data collection) vs T-011 (strategy optimization)
+2. **T-013 work**: Replace CCXT with binance-connector-python, maintain existing interface
+3. **Alternative**: Continue with polling for testing/development, migrate to WebSocket later
 
 ## Session Notes (2025-11-05)
 ```

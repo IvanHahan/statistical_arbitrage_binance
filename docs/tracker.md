@@ -670,6 +670,31 @@ Currently no tasks are in active development. T-010 complete; next task is T-011
 - Evidence: [Will be added when started]
 - Dependencies: T-010
 
+## T-013 — [tech-debt] Migrate to binance-connector-python for Native WebSocket Support
+- Owner: Ivan Hahanov
+- Status: ⚪ 0% | Dates: not yet started
+- Scope: scope.md § In Scope (real-time market data collection), Success Metrics (system latency ≤100ms p90)
+- Design: design.md §3.2 (Market Data Collector), §4.1 (Binance API integration)
+- Acceptance criteria:
+  - Replace CCXT with binance-connector-python (https://github.com/binance/binance-connector-python)
+  - Implement native Binance WebSocket streams for real-time ticker updates
+  - Maintain existing BinanceClient API interface for backward compatibility
+  - Support both spot and margin trading endpoints
+  - Rate limiting and circuit breaker patterns preserved
+  - WebSocket reconnection logic with exponential backoff
+  - Unit tests ≥80% coverage on new WebSocket implementation
+  - All existing tests (338/338) continue passing
+  - Performance validation: latency ≤100ms p90 for market data updates
+- Evidence: [Will be added when started]
+- Dependencies: T-010
+- Notes:
+  - Current issue: CCXT Binance doesn't support `watchTicker()` method
+  - Workaround in place: 1-second polling via REST API (works but suboptimal)
+  - binance-connector-python provides native WebSocket support for Binance-specific features
+  - Migration will enable true real-time streaming with <100ms latency
+  - Testnet support: binance-connector-python supports testnet endpoints properly
+  - Reference: https://binance-docs.github.io/apidocs/spot/en/#websocket-market-streams
+
 ---
 
 ## Blocked Tasks
@@ -700,8 +725,8 @@ Currently no tasks are blocked.
 
 ## Task Numbering
 
-**Current highest number:** T-012  
-**Next task:** T-013
+**Current highest number:** T-013  
+**Next task:** T-014
 
 ---
 
@@ -728,4 +753,5 @@ Use these tags to categorize tasks:
 | 2025-11-05 | T-008 (Trade Monitoring & P&L Tracking) completed; 42 tests, 87% coverage | Ivan Hahanov |
 | 2025-11-05 | T-009 (Backtesting Framework) completed; 30 tests, 86% coverage | Ivan Hahanov |
 | 2025-11-05 | T-010 (Monitoring & Alerting System) completed; 40+ metrics, 10-panel Grafana dashboard, 30 tests, 87% coverage; 338/338 total tests passing | Ivan Hahanov |
+| 2025-11-06 | T-013 created: Migrate to binance-connector-python for native WebSocket support (addresses CCXT watchTicker() limitation) | Ivan Hahanov |
 | | | |
