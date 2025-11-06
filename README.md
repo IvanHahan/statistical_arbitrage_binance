@@ -98,39 +98,35 @@ Once running, the app exposes the following:
 #### 1. Check System Status
 ```bash
 curl http://localhost:8000/health
-# Returns: {"status": "healthy", "timestamp": "2025-11-05T..."}
+# Returns: {"status": "ok", "service": "trading-system"}
 ```
 
-#### 2. Start Market Data Collection
+#### 2. Check Collector Health
 ```bash
-curl -X POST http://localhost:8000/collector/start
-# Begins collecting real-time price data from Binance
+curl http://localhost:8000/health/collector
+# Returns collector status, symbols monitored, data completeness
 ```
 
-#### 3. View Recent Market Data
+#### 3. Check Database Health
 ```bash
-curl "http://localhost:8000/market-data?symbol=BTCUSDT&limit=10"
-# Returns latest 10 price candles
+curl http://localhost:8000/health/db
+# Returns database connectivity and latency metrics
 ```
 
-#### 4. Get Active Trades
+#### 4. Check Readiness (Kubernetes probe)
 ```bash
-curl http://localhost:8000/trades/active
-# Shows currently open positions
+curl http://localhost:8000/health/ready
+# Returns comprehensive readiness check (database, Redis, Binance API)
 ```
 
-#### 5. Get Performance Metrics
+#### 5. Run a Backtest
 ```bash
-curl http://localhost:8000/performance/metrics
-# Returns Sharpe ratio, drawdown, win rate, etc.
-```
-
-#### 6. Trigger a Backtest
-```bash
-# Edit config/backtest.yaml, then:
+# Edit config/backtest.yaml with strategy parameters, then:
 python scripts/run_backtest.py
 # Results saved to backtest_results/
 ```
+
+**Note**: Market data collection starts automatically when the application starts. The system begins ingesting real-time price data from Binance WebSocket immediately.
 
 ### Monitoring Dashboards
 
@@ -547,6 +543,38 @@ trading_daily_loss_percent
 trading_circuit_breaker_state
 ```
 
+## Troubleshooting
+
+### "Not Found" (404) on API calls
+The system does **not** expose individual trade/market data endpoints. Instead:
+- All data is stored in TimescaleDB (accessible via raw SQL if needed)
+- All metrics are exposed via Prometheus (`/metrics`)
+- Real-time dashboards are in Grafana (http://localhost:3000)
+
+To query market data directly:
+```bash
+docker-compose exec timescaledb psql -U postgres -d trading_db -c "SELECT * FROM trading.market_data LIMIT 10;"
+```
+
+### Market data not collecting
+Check the collector health and logs:
+```bash
+# Check collector status
+curl http://localhost:8000/health/collector
+
+# View app logs
+docker-compose logs -f app
+
+# Verify Binance API connectivity
+curl http://localhost:8000/health/ready
+```
+
+### Performance issues / high latency
+- Check database connection pool: `curl http://localhost:8000/health/db`
+- Review Grafana dashboard for bottlenecks
+- Check Docker resource limits: `docker stats`
+- Verify network latency to Binance: `ping api.binance.com`
+
 ## Security & Best Practices
 
 ### Secrets Management
@@ -580,6 +608,26 @@ Before going live:
 4. ✅ Start with small position sizes (10-20% of testnet amounts)
 5. ✅ Keep circuit breaker enabled
 6. ✅ Set up alerts for critical events
+
+## How the System Works (In Production)
+
+When you start the application (`docker-compose up`), the system automatically:
+
+1. **Initializes infrastructure** — Database pools, Redis connections, configuration loading
+2. **Starts market data collection** — WebSocket subscriptions to BTCUSDT and ETHUSDT feeds (configurable in `config/trading.yaml`)
+3. **Exposes monitoring endpoints** — Health checks, Prometheus metrics, Grafana dashboard
+4. **Monitors live data** — Real-time tick collection with validation and anomaly detection
+5. **Enforces risk limits** — Position limits, daily VaR, circuit breaker all active
+
+**Data flows continuously** from market data → strategy signals → risk validation → order execution → portfolio tracking → Prometheus metrics → Grafana dashboard.
+
+To validate the system is running:
+```bash
+curl http://localhost:8000/health/collector
+# Should show: running: true, symbols: [BTCUSDT, ETHUSDT], data_completeness_percent: > 99.0
+```
+
+To trigger backtests or parameter optimization, see the scripts in `scripts/run_backtest.py`.
 
 ## Next Steps (T-011: Strategy Parameter Optimization)
 
