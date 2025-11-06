@@ -15,8 +15,9 @@ import time
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from binance.spot import Spot
 from binance.websocket.spot.websocket_stream import SpotWebsocketStreamClient
+from binance_common.configuration import ConfigurationRestAPI
+from binance_sdk_spot.spot import Spot
 from pydantic import BaseModel, Field
 
 # Import metrics
@@ -292,8 +293,9 @@ class BinanceClient:
 
         # Initialize binance-connector Spot client for REST API
         base_url = "https://testnet.binance.vision" if testnet else None
+        binance_config = ConfigurationRestAPI(api_key=api_key, api_secret=secret_key)
         self.spot_client = Spot(
-            api_key=api_key, api_secret=secret_key, base_url=base_url
+            config_rest_api=binance_config,
         )
 
         # WebSocket state
