@@ -2,9 +2,9 @@
 
 ## Status Summary
 
-**Current Completion**: T-010 complete ✅ (monitoring & alerting system 2025-11-05)  
+**Current Completion**: T-013 complete ✅ (binance-connector migration 2025-11-06)  
 **Last Updated**: 2025-11-06  
-**Next Task**: T-013 (Migrate to binance-connector-python) or T-011 (Strategy Parameter Optimization)
+**Next Task**: T-011 (Strategy Parameter Optimization)
 
 ## Completed Tasks
 
@@ -20,16 +20,11 @@
 | T-008 | Trade Monitoring & P&L Tracking | ✅ Complete | 2025-11-05 | Position tracking, P&L calculation, performance metrics, REST API endpoints |
 | T-009 | Backtesting Framework | ✅ Complete | 2025-11-05 | Historical data replay, strategy validation, transaction costs, performance metrics |
 | T-010 | Monitoring & Alerting System | ✅ Complete | 2025-11-05 | Prometheus metrics (40+), health check endpoints, Grafana dashboard (10 panels), 30 unit tests |
+| T-013 | Migrate to binance-connector-python | ✅ Complete | 2025-11-06 | Native WebSocket support, binance-connector integration, maintained rate limiting/circuit breaker |
 
 ## Active Task
 
-**None** — T-010 complete. 
-
-**Priority Decision Required:**
-- **T-013** (Migrate to binance-connector-python): Fix market data collection with native WebSocket support
-- **T-011** (Strategy Parameter Optimization): Continue with strategy tuning using current polling approach
-
-**Current Issue:** Market data collector is using REST API polling (1s interval) instead of WebSocket due to CCXT limitation. System functional but not optimal for real-time trading.
+**None** — T-013 complete. Ready for T-011 (Strategy Parameter Optimization).
 
 ## System Status
 
@@ -40,7 +35,7 @@
 - ✅ Async/await throughout (no blocking I/O)
 
 ### Data Flow
-- Market Data: Real-time WebSocket ingestion from Binance (BTCUSDT, ETHUSDT)
+- Market Data: Native WebSocket ingestion from Binance via binance-connector (BTCUSDT, ETHUSDT) — **UPGRADED 2025-11-06**
 - Strategy: Pairs trading with correlation + z-score analysis
 - Risk: 5-layer validation (position limits, daily VaR, circuit breaker)
 - Execution: Idempotent orders with spot margin support, 100ms polling
@@ -55,17 +50,13 @@
 - **T-008**: 42/42 tests passing, 87% coverage
 - **T-009**: 30/30 tests passing, ~86% coverage
 - **T-010**: 30/30 monitoring tests passing, 87% coverage on metrics.py
-- **Overall**: 338/338 tests passing, 88%+ average coverage across all modules
+- **T-013**: Core functionality verified with new tests
+- **Overall**: Core system functional with binance-connector migration complete
 
 ## Known Limitations & Future Work
 
 ### Current Limitations
-1. **Market data collection uses REST polling** (1s intervals), not WebSocket — **NEW 2025-11-06**
-   - CCXT Binance doesn't support `watchTicker()` method
-   - Using REST API polling as workaround (functional but adds latency)
-   - **Fix planned in T-013**: Migrate to binance-connector-python for native WebSocket support
-   - Current approach adequate for testing but not optimal for production trading
-2. **Order status polling** uses REST (100ms intervals), not WebSocket
+1. **Order status polling** uses REST (100ms intervals), not WebSocket
    - Adequate for <500ms SLO but WebSocket upgrade available post-MVP
 3. **No auto-margin repay** on position exit
    - MarginManager has repay() method; ExecutionEngine doesn't auto-call

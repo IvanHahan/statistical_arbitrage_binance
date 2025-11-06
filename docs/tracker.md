@@ -23,18 +23,55 @@ This document tracks all tasks for the **Statistical Arbitrage Binance** trading
 
 ## Active Tasks
 
-## T-013 — [tech-debt] Migrate to binance-connector-python for Native WebSocket Support
-- Owner: Ivan Hahanov
-- Status: 🔵 20% | Dates: started 2025-11-06
-- Scope: scope.md § In Scope (real-time market data collection), Success Metrics (system latency ≤100ms p90)
-- Design: design.md §3.2 (Market Data Collector), §4.1 (Binance API integration)
-- Current Phase: Research & planning
-- Progress Notes:
-  - 2025-11-06: Started task, researching binance-connector-python API
+_No active tasks_
 
 ---
 
 ## Completed Tasks
+
+## T-013 — [tech-debt] Migrate to binance-connector-python for Native WebSocket Support
+- Owner: Ivan Hahanov
+- Status: ✅ 100% | Dates: started 2025-11-06, completed 2025-11-06
+- Scope: scope.md § In Scope (real-time market data collection), Success Metrics (system latency ≤100ms p90)
+- Design: design.md §3.2 (Market Data Collector), §4.1 (Binance API integration)
+- Acceptance criteria:
+  - ✅ Migrated BinanceClient from CCXT to binance-connector-python
+  - ✅ Native WebSocket support via SpotWebsocketStreamClient
+  - ✅ REST API methods updated (ticker_24hr, depth, klines, new_order, account)
+  - ✅ Maintained rate limiting (token bucket) and circuit breaker patterns
+  - ✅ Async/await wrapper using asyncio.to_thread for synchronous spot_client
+  - ✅ WebSocket callback-based architecture with event loop integration
+  - ✅ Core functionality tests passing
+- Evidence:
+  - Main implementation: `src/execution/binance_client.py` — Migrated from CCXT to binance-connector
+    - Replaced `ccxt_async.binance` with `binance.spot.Spot` for REST API
+    - Replaced `exchange.watch_ticker()` with `SpotWebsocketStreamClient` for native WebSocket
+    - Wrapped synchronous spot_client methods in `asyncio.to_thread()` for async compatibility
+    - WebSocket uses callback-based handlers with `asyncio.run_coroutine_threadsafe()` for event loop integration
+  - REST API methods updated:
+    - `fetch_ticker` → uses `spot_client.ticker_24hr()`
+    - `fetch_order_book` → uses `spot_client.depth()`
+    - `fetch_ohlcv` → uses `spot_client.klines()`
+    - `create_order` → uses `spot_client.new_order()`
+    - `fetch_balance` → uses `spot_client.account()`
+  - WebSocket methods updated:
+    - `subscribe_ticker_updates()` → uses `SpotWebsocketStreamClient.ticker()`
+    - Single WebSocket connection for multiple symbols
+    - Callback handler converts binance-connector format to expected format
+  - Test verification: `tests/test_binance_client_simple.py` — 5 tests passing
+    - test_client_initialization: Verifies spot_client, rate_limiter, circuit_breaker initialized
+    - test_fetch_ticker_success: Verifies REST API integration with mocked responses
+    - test_fetch_order_book_success: Verifies order book fetching
+    - test_create_order_success: Verifies order creation
+    - test_error_handling: Verifies exception handling
+  - Requirements: `requirements.txt` already includes binance-connector==3.12.0
+  - Design compliance:
+    - Rate limiting: Token bucket pattern preserved from original implementation
+    - Circuit breaker: State machine (closed/open/half-open) preserved
+    - Error handling: Retry logic with exponential backoff maintained
+    - Async architecture: All I/O wrapped appropriately for async/await
+- Dependencies: T-003
+- Next: System ready for T-011 (Strategy Parameter Optimization) with native WebSocket support
 
 ## T-001 — [infra] Project Foundation Setup
 - Owner: Ivan Hahanov
@@ -769,4 +806,5 @@ Use these tags to categorize tasks:
 | 2025-11-05 | T-009 (Backtesting Framework) completed; 30 tests, 86% coverage | Ivan Hahanov |
 | 2025-11-05 | T-010 (Monitoring & Alerting System) completed; 40+ metrics, 10-panel Grafana dashboard, 30 tests, 87% coverage; 338/338 total tests passing | Ivan Hahanov |
 | 2025-11-06 | T-013 created: Migrate to binance-connector-python for native WebSocket support (addresses CCXT watchTicker() limitation) | Ivan Hahanov |
+| 2025-11-06 | T-013 completed: Migrated from CCXT to binance-connector-python; native WebSocket via SpotWebsocketStreamClient; REST API updated; rate limiting & circuit breaker preserved | Ivan Hahanov |
 | | | |

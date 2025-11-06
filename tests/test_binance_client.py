@@ -11,9 +11,8 @@ Tests cover:
 
 import asyncio
 import time
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
-import ccxt
 import pytest
 
 from src.execution.binance_client import (
@@ -63,7 +62,9 @@ def circuit_breaker_config():
 @pytest.fixture
 def binance_client(rate_limit_config, retry_config, circuit_breaker_config):
     """Create a BinanceClient instance with test configuration."""
-    with patch("ccxt.async_support.binance"):
+    with patch("src.execution.binance_client.Spot") as mock_spot:
+        mock_spot_instance = MagicMock()
+        mock_spot.return_value = mock_spot_instance
         client = BinanceClient(
             api_key="test_key",
             secret_key="test_secret",
