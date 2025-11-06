@@ -681,14 +681,26 @@ class BinanceClient:
 
             # Define message handler
             def message_handler(data):
-                """Handle incoming ticker message."""
+                """Handle incoming ticker message.
+
+                The data parameter is a TickerResponse Pydantic model from binance_sdk_spot.
+                We convert it to a dict for consistency with the callback interface.
+                """
                 try:
-                    if isinstance(data, dict) and callback and self._event_loop:
-                        # Extract or use provided symbol
-                        msg_symbol = data.get("s", symbol).upper()
+                    if callback and self._event_loop:
+                        # Convert Pydantic model to dict
+                        if hasattr(data, "model_dump"):
+                            data_dict = data.model_dump()
+                        elif hasattr(data, "dict"):
+                            data_dict = data.dict()
+                        else:
+                            data_dict = dict(data) if isinstance(data, dict) else {}
+
+                        # Extract symbol from data
+                        msg_symbol = data_dict.get("s", symbol).upper()
                         logger.debug(f"Received ticker message for {msg_symbol}")
                         asyncio.run_coroutine_threadsafe(
-                            callback(msg_symbol, data), self._event_loop
+                            callback(msg_symbol, data_dict), self._event_loop
                         )
                 except Exception as e:
                     logger.error(
@@ -701,9 +713,6 @@ class BinanceClient:
                 logger.info(f"Registered message handler for {symbol}")
 
             logger.info(f"Subscribed to WebSocket ticker for {symbol}")
-
-            # Give the WebSocket a moment to stabilize
-            await asyncio.sleep(0.5)
 
             # Keep connection alive while watching
             try:
@@ -720,7 +729,7 @@ class BinanceClient:
             # Clean up connection
             if connection:
                 try:
-                    await connection.close()
+                    await connection.close_connection(close_session=True)
                     logger.debug(f"Closed WebSocket connection for {symbol}")
                 except Exception as e:
                     logger.warning(f"Error closing WebSocket for {symbol}: {e}")
@@ -764,14 +773,26 @@ class BinanceClient:
 
             # Define message handler
             def message_handler(data):
-                """Handle incoming ticker message."""
+                """Handle incoming ticker message.
+
+                The data parameter is a TickerResponse Pydantic model from binance_sdk_spot.
+                We convert it to a dict for consistency with the callback interface.
+                """
                 try:
-                    if isinstance(data, dict) and callback and self._event_loop:
+                    if callback and self._event_loop:
+                        # Convert Pydantic model to dict
+                        if hasattr(data, "model_dump"):
+                            data_dict = data.model_dump()
+                        elif hasattr(data, "dict"):
+                            data_dict = data.dict()
+                        else:
+                            data_dict = dict(data) if isinstance(data, dict) else {}
+
                         # Extract symbol from message
-                        msg_symbol = data.get("s", "").upper()
+                        msg_symbol = data_dict.get("s", "").upper()
                         if msg_symbol:
                             asyncio.run_coroutine_threadsafe(
-                                callback(msg_symbol, data), self._event_loop
+                                callback(msg_symbol, data_dict), self._event_loop
                             )
                 except Exception as e:
                     logger.error(f"Error in WebSocket handler: {e}", exc_info=True)
@@ -798,7 +819,7 @@ class BinanceClient:
             self._ws_active = False
             if connection:
                 try:
-                    await connection.close()
+                    await connection.close_connection(close_session=True)
                     logger.debug("Closed WebSocket connection")
                 except Exception as e:
                     logger.warning(f"Error closing WebSocket: {e}")
