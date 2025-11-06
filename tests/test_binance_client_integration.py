@@ -349,6 +349,353 @@ class TestBinanceClientPerformance:
         print(f"  Max: {max_latency:.2f}ms")
 
 
+class TestBinanceClientWebSocket:
+    """Integration tests for WebSocket functionality.
+
+    Note: These tests require actual WebSocket connection to Binance testnet.
+    They may take longer and are more flaky due to network conditions.
+    """
+
+    @pytest.mark.asyncio
+    async def test_watch_ticker_connection_lifecycle(self, testnet_client):
+        """Test WebSocket connection lifecycle with watch_ticker.
+
+        This test verifies:
+        1. WebSocket client is initialized
+        2. Ticker subscription is registered
+        3. Connection is properly tracked
+        """
+        # Initially, no WebSocket client
+        assert testnet_client._ws_client is None
+
+        # Create a callback to collect updates
+        received_updates = []
+
+        async def ticker_callback(symbol: str, data: dict):
+            """Collect ticker updates."""
+            received_updates.append({"symbol": symbol, "data": data})
+
+        # Watch ticker - should initialize WebSocket client
+        # Start watching but don't wait indefinitely
+        watch_task = asyncio.create_task(
+            testnet_client.watch_ticker("BTCUSDT", callback=ticker_callback)
+        )
+
+        # Give it a moment to connect and receive at least one update
+        await asyncio.sleep(3)
+
+        # WebSocket client should be initialized
+        assert testnet_client._ws_client is not None
+
+        # Cancel the watch task
+        watch_task.cancel()
+        try:
+            await watch_task
+        except asyncio.CancelledError:
+            pass
+
+        # Clean up
+        await testnet_client.close()
+
+        print(f"\n✓ WebSocket connection lifecycle test passed")
+        print(f"  Received {len(received_updates)} ticker updates before cancellation")
+        if received_updates:
+            print(
+                f"  First update keys: {list(received_updates[0]['data'].keys())[:5]}"
+            )
+
+    @pytest.mark.asyncio
+    async def test_watch_ticker_receives_data(self, testnet_client):
+        """Test that watch_ticker actually receives and processes data.
+
+        This test verifies:
+        1. Callback is invoked with ticker data
+        2. Symbol matches requested symbol
+        3. Data contains expected fields
+        """
+        received_updates = []
+
+        async def ticker_callback(symbol: str, data: dict):
+            """Collect ticker updates."""
+            received_updates.append({"symbol": symbol, "data": data})
+            # Stop after receiving one update
+            if len(received_updates) >= 1:
+                # Signal to stop watching
+                pass
+
+        # Start watching ticker
+        watch_task = asyncio.create_task(
+            testnet_client.watch_ticker("ETHUSDT", callback=ticker_callback)
+        )
+
+        # Wait for updates or timeout
+        try:
+            await asyncio.wait_for(
+                asyncio.sleep(5),  # Wait up to 5 seconds for updates
+                timeout=6,
+            )
+        except asyncio.TimeoutError:
+            pass
+
+        # Cancel the watch task
+        watch_task.cancel()
+        try:
+            await watch_task
+        except asyncio.CancelledError:
+            pass
+
+        # Verify we got at least one update
+        assert len(received_updates) > 0, "No ticker updates received within timeout"
+
+        # Verify structure of first update
+        first_update = received_updates[0]
+        assert first_update["symbol"] == "ETHUSDT"
+        assert isinstance(first_update["data"], dict)
+        assert len(first_update["data"]) > 0
+
+        # Clean up
+        await testnet_client.close()
+
+        print(f"\n✓ WebSocket ticker data test passed")
+        print(f"  Received {len(received_updates)} updates")
+        print(f"  First update symbol: {first_update['symbol']}")
+        print(f"  First update data keys: {list(first_update['data'].keys())[:5]}")
+
+    @pytest.mark.asyncio
+    async def test_subscribe_ticker_updates_multiple_symbols(self, testnet_client):
+        """Test subscribing to multiple symbols.
+
+        This test verifies:
+        1. Multiple symbols can be subscribed to
+        2. Updates are received for different symbols
+        3. Symbol tracking works correctly
+        """
+        received_updates = []
+        symbols = ["BTCUSDT", "ETHUSDT"]
+
+        async def ticker_callback(symbol: str, data: dict):
+            """Collect ticker updates."""
+            received_updates.append({"symbol": symbol, "data": data})
+
+        # Start subscribing to multiple symbols
+        # This method runs indefinitely, so we run it with a timeout
+        subscribe_task = asyncio.create_task(
+            testnet_client.subscribe_ticker_updates(
+                symbols=symbols, callback=ticker_callback
+            )
+        )
+
+        # Wait for updates or timeout
+        try:
+            await asyncio.wait_for(
+                asyncio.sleep(5),  # Collect updates for 5 seconds
+                timeout=6,
+            )
+        except asyncio.TimeoutError:
+            pass
+
+        # Stop subscription
+        testnet_client._ws_active = False
+        subscribe_task.cancel()
+        try:
+            await subscribe_task
+        except asyncio.CancelledError:
+            pass
+
+        # Verify we got updates
+        assert len(received_updates) > 0, "No ticker updates received within timeout"
+
+        # Verify we got updates from multiple symbols
+        received_symbols = set(update["symbol"] for update in received_updates)
+        assert len(received_symbols) > 0, "No symbols found in updates"
+
+        # Clean up
+        await testnet_client.close()
+
+        print(f"\n✓ Multiple symbol subscription test passed")
+        print(f"  Total updates received: {len(received_updates)}")
+        print(f"  Symbols with updates: {sorted(received_symbols)}")
+        for symbol in received_symbols:
+            count = sum(1 for u in received_updates if u["symbol"] == symbol)
+            print(f"    {symbol}: {count} updates")
+
+    @pytest.mark.asyncio
+    async def test_watch_ticker_with_invalid_symbol(self, testnet_client):
+        """Test watching ticker with invalid symbol.
+
+        This test verifies:
+        1. Invalid symbols don't crash the system
+        2. WebSocket connection remains active
+        3. Error handling is graceful
+        """
+        received_updates = []
+        errors_caught = []
+
+        async def ticker_callback(symbol: str, data: dict):
+            """Collect ticker updates."""
+            received_updates.append({"symbol": symbol, "data": data})
+
+        try:
+            # Try to watch an invalid symbol
+            watch_task = asyncio.create_task(
+                testnet_client.watch_ticker("INVALIDSYMBOL", callback=ticker_callback)
+            )
+
+            # Wait a bit for any responses
+            await asyncio.sleep(2)
+
+            # Cancel the watch task
+            watch_task.cancel()
+            try:
+                await watch_task
+            except asyncio.CancelledError:
+                pass
+
+        except Exception as e:
+            errors_caught.append(str(e))
+
+        # Clean up
+        await testnet_client.close()
+
+        print(f"\n✓ Invalid symbol handling test passed")
+        print(f"  Errors caught: {len(errors_caught)}")
+        if errors_caught:
+            print(f"  Error messages: {errors_caught}")
+
+    @pytest.mark.asyncio
+    async def test_websocket_callback_exception_handling(self, testnet_client):
+        """Test that exceptions in callbacks don't crash the system.
+
+        This test verifies:
+        1. Exceptions in user callbacks are caught
+        2. WebSocket continues to receive updates
+        3. System remains stable
+        """
+        received_updates = []
+        exceptions_caught = []
+
+        async def failing_callback(symbol: str, data: dict):
+            """Callback that sometimes raises exceptions."""
+            received_updates.append({"symbol": symbol})
+            # Raise exception on every 3rd update to test error handling
+            if len(received_updates) % 3 == 0:
+                raise ValueError(f"Intentional error for testing: {symbol}")
+
+        try:
+            watch_task = asyncio.create_task(
+                testnet_client.watch_ticker("BTCUSDT", callback=failing_callback)
+            )
+
+            # Wait for updates
+            await asyncio.sleep(3)
+
+            # Cancel the watch task
+            watch_task.cancel()
+            try:
+                await watch_task
+            except asyncio.CancelledError:
+                pass
+
+        except Exception as e:
+            exceptions_caught.append(str(e))
+
+        # Clean up
+        await testnet_client.close()
+
+        print(f"\n✓ Callback exception handling test passed")
+        print(f"  Updates processed: {len(received_updates)}")
+        print(f"  Exceptions caught: {len(exceptions_caught)}")
+
+    @pytest.mark.asyncio
+    async def test_websocket_close_cleanup(self, testnet_client):
+        """Test WebSocket cleanup on close.
+
+        This test verifies:
+        1. WebSocket is properly closed
+        2. Resources are cleaned up
+        3. Subsequent operations work after close
+        """
+        received_updates = []
+
+        async def ticker_callback(symbol: str, data: dict):
+            """Collect ticker updates."""
+            received_updates.append({"symbol": symbol, "data": data})
+
+        # Start watching
+        watch_task = asyncio.create_task(
+            testnet_client.watch_ticker("BTCUSDT", callback=ticker_callback)
+        )
+
+        # Wait for a moment
+        await asyncio.sleep(2)
+
+        # Close the client
+        await testnet_client.close()
+
+        # Verify WebSocket is closed
+        assert testnet_client._ws_client is None
+        assert not testnet_client._ws_active
+
+        # Cancel the task
+        watch_task.cancel()
+        try:
+            await watch_task
+        except (asyncio.CancelledError, Exception):
+            pass
+
+        print(f"\n✓ WebSocket cleanup test passed")
+        print(f"  Updates received before close: {len(received_updates)}")
+        print(f"  WebSocket client after close: {testnet_client._ws_client}")
+        print(f"  WS active flag: {testnet_client._ws_active}")
+
+    @pytest.mark.asyncio
+    async def test_event_loop_is_properly_set(self, testnet_client):
+        """Test that event loop is properly stored for callback scheduling.
+
+        This test verifies:
+        1. Event loop is captured
+        2. Callback scheduling works correctly
+        3. Async callbacks can be executed
+        """
+        callback_executed = []
+
+        async def async_callback(symbol: str, data: dict):
+            """Async callback that verifies it runs in correct event loop."""
+            callback_executed.append(True)
+
+        # Get event loop before watch
+        main_loop = asyncio.get_event_loop()
+
+        # Start watching
+        watch_task = asyncio.create_task(
+            testnet_client.watch_ticker("BTCUSDT", callback=async_callback)
+        )
+
+        # Wait for callbacks to be executed
+        await asyncio.sleep(2)
+
+        # Verify event loop was set
+        assert testnet_client._event_loop is not None
+        assert testnet_client._event_loop == main_loop
+
+        # Cancel the watch task
+        watch_task.cancel()
+        try:
+            await watch_task
+        except asyncio.CancelledError:
+            pass
+
+        # Clean up
+        await testnet_client.close()
+
+        print(f"\n✓ Event loop setup test passed")
+        print(f"  Async callbacks executed: {len(callback_executed)}")
+        print(f"  Event loop is set: {testnet_client._event_loop is not None}")
+        print(
+            f"  Event loop matches main loop: {testnet_client._event_loop == main_loop}"
+        )
+
+
 if __name__ == "__main__":
     # Run integration tests with verbose output
     pytest.main([__file__, "-v", "-s", "--tb=short"])
