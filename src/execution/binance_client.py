@@ -295,8 +295,15 @@ class BinanceClient:
         self.circuit_breaker = CircuitBreaker(self.circuit_breaker_config)
 
         # Initialize binance-connector Spot client for REST API
-        base_url = "https://testnet.binance.vision" if testnet else None
-        binance_config = ConfigurationRestAPI(api_key=api_key, api_secret=secret_key)
+        # Configure base URL for testnet or mainnet
+        base_url = (
+            "https://testnet.binance.vision" if testnet else "https://api.binance.com"
+        )
+        binance_config = ConfigurationRestAPI(
+            api_key=api_key,
+            api_secret=secret_key,
+            base_path=base_url,
+        )
         self.spot_client = Spot(
             config_rest_api=binance_config,
         )
@@ -428,6 +435,27 @@ class BinanceClient:
             {},
             f"{method} failed after {self.retry_config.max_retries} attempts",
         )
+
+    async def test_connection(self) -> bool:
+        """Test connection to Binance API.
+
+        This is useful for verifying that API credentials are valid and the
+        connection to Binance is working correctly.
+
+        Returns:
+            bool: True if connection is successful, False otherwise
+        """
+        try:
+            response = await self.fetch_balance()
+            if response.success:
+                logger.info("Successfully connected to Binance API")
+                return True
+            else:
+                logger.error(f"Connection test failed: {response.error}")
+                return False
+        except Exception as e:
+            logger.error(f"Connection test error: {e}")
+            return False
 
     async def fetch_ticker(self, symbol: str) -> APIResponse:
         """Fetch ticker information for a symbol.
@@ -797,3 +825,40 @@ __all__ = [
     "RateLimiter",
     "CircuitBreaker",
 ]
+
+
+if __name__ == "__main__":
+    import os
+
+    async def main():
+        # Example usage
+        api_key = os.environ.get("BINANCE_API_KEY")
+        api_secret = os.environ.get("BINANCE_SECRET_KEY")
+
+        if not api_key or not api_secret:
+            print(
+                "ERROR: BINANCE_API_KEY and BINANCE_SECRET_KEY environment variables must be set"
+            )
+            return
+
+        binance_client = BinanceClient(
+            api_key,
+            api_secret,
+            testnet=True,
+        )
+
+        # Test connection first
+        print("Testing connection...")
+        connected = await binance_client.test_connection()
+        if connected:
+            print("✓ Connection successful!")
+            account_info = await binance_client.fetch_balance()
+            print("\nAccount Info:")
+            print(account_info)
+        else:
+            print("✗ Connection failed - check your API credentials and system time")
+            print("  - Ensure BINANCE_API_KEY and BINANCE_SECRET_KEY are set correctly")
+            print("  - Verify your system clock is synchronized")
+            print("  - Check that your API key has the required permissions")
+
+    asyncio.run(main())
