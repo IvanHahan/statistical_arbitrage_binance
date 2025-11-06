@@ -154,16 +154,34 @@ async def startup_event():
 
     # Initialize market data collector
     try:
-        from src.utils.config import TradingConfig
+        from src.execution.binance_client import (
+            CircuitBreakerConfig,
+            RateLimitConfig,
+            RetryConfig,
+        )
+        from src.utils.config import BinanceConfig, TradingConfig
 
         trading_config = TradingConfig()
+        binance_config = BinanceConfig()
         symbols = trading_config.symbols
-        binance_client = BinanceClient()
+
+        # Create BinanceClient with proper configuration
+        binance_client = BinanceClient(
+            api_key=binance_config.api_key,
+            secret_key=binance_config.secret_key,
+            testnet=binance_config.testnet,
+            rate_limit_config=RateLimitConfig(**binance_config.rate_limiting),
+            retry_config=RetryConfig(**binance_config.retry),
+            circuit_breaker_config=CircuitBreakerConfig(
+                **binance_config.circuit_breaker
+            ),
+        )
 
         collector = MarketDataCollector(
             symbols=symbols,
             binance_client=binance_client,
             redis_client=redis_client,
+            # validator will be created with defaults by MarketDataCollector
         )
         set_collector(collector)
 

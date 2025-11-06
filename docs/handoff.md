@@ -98,6 +98,55 @@ Before starting T-011 (Strategy Parameter Optimization), verify:
 - ✅ Monitoring infrastructure in place to track live performance against backtest predictions
 
 ## Session Notes (2025-11-05)
+```
+
+## Session Notes (2025-11-06 - Bug Fix)
+
+**Issue Discovered**: Market data collector was not being initialized on app startup. 
+- `GET /health/collector` endpoint returned `"status": "not_initialized"` 
+- Root cause: `startup_event()` in `src/main.py` never created or started the `MarketDataCollector` instance
+
+**Fixes Applied**:
+1. **`src/main.py` - startup_event()**: Added MarketDataCollector initialization
+   - Creates `BinanceClient` with credentials from `BinanceConfig` (api_key, secret_key, testnet)
+   - Passes all configuration objects: `RateLimitConfig`, `RetryConfig`, `CircuitBreakerConfig`
+   - Creates `MarketDataCollector` with symbols from `TradingConfig`
+   - Starts collector asynchronously with `asyncio.create_task(collector.start())`
+   - Logs collector initialization status
+
+2. **`src/main.py` - shutdown_event()**: Added collector cleanup
+   - Calls `collector.stop()` on app shutdown
+   - Prevents WebSocket connection leaks and BinanceClient resource leaks
+   - Graceful error handling if collector already stopped
+
+3. **`README.md`**: Updated API documentation
+   - Removed references to non-existent endpoints (`/collector/start`, `/market-data`, `/trades/active`, `/performance/metrics`)
+   - Updated "Using the API" section with actual available endpoints (`/health`, `/health/db`, `/health/collector`, `/health/ready`)
+   - Added "How the System Works (In Production)" section explaining automatic startup and data flow
+   - Added "Troubleshooting" section with debugging commands and direct database query patterns
+
+**Verification**:
+- After rebuild and restart: `curl http://localhost:8000/health/collector` should return:
+  ```json
+  {
+    "status": "ok",
+    "collector": {
+      "running": true,
+      "symbols": ["BTCUSDT", "ETHUSDT"],
+      "total_ticks_received": <count>,
+      "total_ticks_stored": <count>,
+      "data_completeness_percent": 99.9+
+    }
+  }
+  ```
+
+**Files Modified**:
+- `src/main.py` (lines ~145-185): Collector initialization in startup/shutdown events
+- `src/utils/config.py` imports: Added `BinanceConfig`
+- `src/execution/binance_client.py` imports: Added config classes
+- `README.md`: Updated API documentation and added troubleshooting section
+
+**Next Steps**: Rebuild Docker image and verify collector is running.
 
 **T-010 Completion Summary**:
 1. **Design & Architecture** (lines 1-500 of design_t010_monitoring.md):
