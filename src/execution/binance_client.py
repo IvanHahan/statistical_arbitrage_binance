@@ -338,11 +338,28 @@ class BinanceClient:
                 await self._apply_rate_limit()
 
                 start_time = time.time()
-                # Get the method from spot_client and execute in thread pool
-                spot_method = getattr(self.spot_client, method)
+                # Get the method from spot_client.rest_api and execute in thread pool
+                spot_method = getattr(self.spot_client.rest_api, method)
                 # Run synchronous binance-connector method in thread pool
-                result = await asyncio.to_thread(spot_method, **params)
+                api_response = await asyncio.to_thread(spot_method, **params)
                 latency_ms = (time.time() - start_time) * 1000
+
+                # Extract data from ApiResponse object
+                result = (
+                    api_response.data()
+                    if hasattr(api_response, "data") and callable(api_response.data)
+                    else api_response
+                )
+
+                # Convert Pydantic models to dict for consistency
+                if hasattr(result, "model_dump"):
+                    result = result.model_dump()
+                elif hasattr(result, "dict"):
+                    result = result.dict()
+
+                # binance SDK uses oneOf schema which wraps data in 'actual_instance'
+                if isinstance(result, dict) and "actual_instance" in result:
+                    result = result["actual_instance"]
 
                 self.circuit_breaker.record_success()
 
@@ -423,9 +440,9 @@ class BinanceClient:
         """
         start_time = time.time()
 
-        # binance-connector uses 'ticker_24hr' for 24hr ticker price
+        # binance-connector uses 'ticker24hr' for 24hr ticker price
         success, data, error = await self._make_request_with_retry(
-            "ticker_24hr", {"symbol": symbol}
+            "ticker24hr", {"symbol": symbol}
         )
 
         latency_ms = (time.time() - start_time) * 1000
@@ -521,10 +538,10 @@ class BinanceClient:
             "symbol": symbol,
             "side": side.upper(),
             "type": order_type.upper(),
-            "quantity": amount,
+            "quantity": str(amount),  # Convert to string for binance API
         }
         if price is not None:
-            request_params["price"] = price
+            request_params["price"] = str(price)  # Convert to string for binance API
         if params:
             request_params.update(params)
 
@@ -559,7 +576,7 @@ class BinanceClient:
         start_time = time.time()
 
         success, data, error = await self._make_request_with_retry(
-            "cancel_order", {"symbol": symbol, "orderId": order_id}
+            "delete_order", {"symbol": symbol, "orderId": order_id}
         )
 
         latency_ms = (time.time() - start_time) * 1000
@@ -581,8 +598,8 @@ class BinanceClient:
         """
         start_time = time.time()
 
-        # binance-connector uses 'account' to get balance info
-        success, data, error = await self._make_request_with_retry("account", {})
+        # binance-connector uses 'get_account' to get balance info
+        success, data, error = await self._make_request_with_retry("get_account", {})
 
         latency_ms = (time.time() - start_time) * 1000
 
