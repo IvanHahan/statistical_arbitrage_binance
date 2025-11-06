@@ -10,17 +10,12 @@ Provides a wrapper around binance-connector for Binance interactions including:
 """
 
 import asyncio
-import threading
 import time
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from binance_common.configuration import (
-    ConfigurationRestAPI,
-    ConfigurationWebSocketStreams,
-)
+from binance_common.configuration import ConfigurationRestAPI
 from binance_sdk_spot.spot import Spot
-from binance_sdk_spot.websocket_streams import SpotWebSocketStreams
 from pydantic import BaseModel, Field
 
 # Import metrics
@@ -309,13 +304,10 @@ class BinanceClient:
         )
 
         # WebSocket state
-        self._ws_client: Optional[SpotWebSocketStreams] = None
         self._ws_active = False
-        self._reconnect_attempts = 0
-        self._ws_callbacks: Dict[str, List[Callable]] = {}  # symbol -> callbacks
-        self._ws_lock = threading.Lock()
-        self._ws_thread: Optional[threading.Thread] = None
         self._event_loop: Optional[asyncio.AbstractEventLoop] = None
+        self._ws_connections: Dict[str, Any] = {}  # Track open connections by symbol
+        self._ws_lock = asyncio.Lock()
 
         logger.info(f"BinanceClient initialized (testnet={testnet})")
 
@@ -639,51 +631,30 @@ class BinanceClient:
         )
 
     async def close(self) -> None:
-        """Close the exchange connection and WebSocket."""
+        """Close the exchange connection and all WebSocket connections."""
         self._ws_active = False
-        if self._ws_client:
+
+        # Close all tracked WebSocket connections
+        async with self._ws_lock:
+            connections_to_close = list(self._ws_connections.values())
+            self._ws_connections.clear()
+
+        for connection in connections_to_close:
             try:
-                await self._ws_client.close_connection()
+                await connection.close_connection(close_session=True)
+                logger.debug("Closed WebSocket connection during cleanup")
             except Exception as e:
-                logger.warning(f"Error stopping WebSocket client: {e}")
-            self._ws_client = None
+                logger.warning(f"Error closing WebSocket connection: {e}")
+
         logger.info("BinanceClient closed")
-
-    def _create_ws_message_handler(
-        self, symbol: str, callback: Optional[Callable]
-    ) -> Callable:
-        """Create a message handler for WebSocket ticker updates.
-
-        Args:
-            symbol: Trading pair symbol
-            callback: Async callback to invoke with ticker data
-
-        Returns:
-            Synchronous handler function for WebSocket messages
-        """
-
-        def handler(message):
-            """Handle incoming WebSocket message."""
-            try:
-                # binance-connector sends dict messages
-                if isinstance(message, dict):
-                    # Convert binance-connector ticker format to our expected format
-                    if callback and self._event_loop:
-                        # Schedule the async callback in the event loop
-                        asyncio.run_coroutine_threadsafe(
-                            callback(symbol, message), self._event_loop
-                        )
-            except Exception as e:
-                logger.error(
-                    f"Error in WS message handler for {symbol}: {e}", exc_info=True
-                )
-
-        return handler
 
     async def watch_ticker(
         self, symbol: str, callback: Optional[Callable] = None
     ) -> None:
         """Watch ticker updates for a symbol via native WebSocket.
+
+        Uses the binance_sdk_spot WebSocket API with proper connection lifecycle.
+        Tracks the connection in _ws_connections for cleanup.
 
         Args:
             symbol: Trading pair symbol (e.g., 'BTCUSDT')
@@ -693,51 +664,70 @@ class BinanceClient:
         # Store event loop for callback scheduling
         self._event_loop = asyncio.get_event_loop()
 
-        # Initialize WebSocket client if not already done
-        if not self._ws_client:
-            # Create WebSocket streams client
-            ws_config = ConfigurationWebSocketStreams()
-            self._ws_client = SpotWebSocketStreams(configuration=ws_config)
+        # Create a fresh WebSocket connection for this symbol
+        connection = None
+        try:
+            # Create a new connection
+            connection = await self.spot_client.websocket_streams.create_connection()
+            logger.debug(f"Created WebSocket connection for {symbol}")
 
-            # Connect to WebSocket (must be awaited - it's async)
-            base_url = (
-                "wss://testnet.binance.vision/ws"
-                if self.testnet
-                else "wss://stream.binance.com:9443/ws"
-            )
-            await self._ws_client.connect(url=base_url, configuration=ws_config)
+            # Track the connection
+            async with self._ws_lock:
+                self._ws_connections[symbol] = connection
 
-        # Register callback for message events (only "message" is supported)
-        if callback:
+            # Get the ticker stream for this symbol
+            stream = await connection.ticker(symbol=symbol.lower())
+            logger.debug(f"Created ticker stream for {symbol}")
 
-            def sync_handler(data):
-                """Synchronous handler that schedules async callback."""
+            # Define message handler
+            def message_handler(data):
+                """Handle incoming ticker message."""
                 try:
-                    if isinstance(data, dict) and self._event_loop:
-                        # Extract symbol from message if present, otherwise use provided symbol
+                    if isinstance(data, dict) and callback and self._event_loop:
+                        # Extract or use provided symbol
                         msg_symbol = data.get("s", symbol).upper()
+                        logger.debug(f"Received ticker message for {msg_symbol}")
                         asyncio.run_coroutine_threadsafe(
                             callback(msg_symbol, data), self._event_loop
                         )
                 except Exception as e:
-                    logger.error(f"Error in WebSocket handler: {e}", exc_info=True)
+                    logger.error(
+                        f"Error in WebSocket handler for {symbol}: {e}", exc_info=True
+                    )
 
-            # Use "message" event (only supported event type in binance-sdk-spot)
-            self._ws_client.on("message", sync_handler, symbol.lower())
+            # Register message handler
+            if callback:
+                stream.on("message", message_handler)
+                logger.info(f"Registered message handler for {symbol}")
 
-        # Subscribe to ticker stream (ticker is async and must be awaited)
-        await self._ws_client.ticker(symbol=symbol.lower())
-        logger.info(f"Subscribed to WebSocket ticker for {symbol}")
+            logger.info(f"Subscribed to WebSocket ticker for {symbol}")
 
-        # Keep connection alive
-        try:
-            while (
-                self._ws_active or not self._ws_active
-            ):  # Run while connection is active
-                await asyncio.sleep(1)
-        except asyncio.CancelledError:
-            logger.debug(f"WebSocket watch_ticker cancelled for {symbol}")
+            # Give the WebSocket a moment to stabilize
+            await asyncio.sleep(0.5)
+
+            # Keep connection alive while watching
+            try:
+                while True:
+                    await asyncio.sleep(1)
+            except asyncio.CancelledError:
+                logger.debug(f"WebSocket watch_ticker cancelled for {symbol}")
+                raise
+
+        except Exception as e:
+            logger.error(f"Error in watch_ticker for {symbol}: {e}", exc_info=True)
             raise
+        finally:
+            # Clean up connection
+            if connection:
+                try:
+                    await connection.close()
+                    logger.debug(f"Closed WebSocket connection for {symbol}")
+                except Exception as e:
+                    logger.warning(f"Error closing WebSocket for {symbol}: {e}")
+
+            # Remove from tracking
+            async with self._ws_lock:
+                self._ws_connections.pop(symbol, None)
 
     async def subscribe_ticker_updates(
         self, symbols: List[str], callback: Optional[Callable] = None
@@ -745,6 +735,7 @@ class BinanceClient:
         """Subscribe to ticker updates for multiple symbols via native WebSocket.
 
         Creates a single WebSocket connection for all symbols.
+        Tracks the connection for cleanup.
 
         Args:
             symbols: List of symbols to subscribe to
@@ -752,47 +743,46 @@ class BinanceClient:
         """
         self._ws_active = True
         self._event_loop = asyncio.get_event_loop()
+        connection = None
+        connection_id = "_multi_symbol_" + "_".join(sorted(symbols))
 
         try:
-            # Create WebSocket streams client if not already created
-            if not self._ws_client:
-                ws_config = ConfigurationWebSocketStreams()
-                self._ws_client = SpotWebSocketStreams(configuration=ws_config)
+            # Create a new WebSocket connection
+            connection = await self.spot_client.websocket_streams.create_connection()
+            logger.debug("Created WebSocket connection for multi-symbol subscription")
 
-                # Connect to WebSocket (must be awaited - it's async)
-                base_url = (
-                    "wss://testnet.binance.vision/ws"
-                    if self.testnet
-                    else "wss://stream.binance.com:9443/ws"
-                )
-                await self._ws_client.connect(url=base_url, configuration=ws_config)
+            # Track the connection
+            async with self._ws_lock:
+                self._ws_connections[connection_id] = connection
 
-            # Register callback for message events (only "message" is supported)
-            if callback:
-
-                def sync_handler(data):
-                    """Handle incoming WebSocket messages for any symbol."""
-                    try:
-                        if isinstance(data, dict):
-                            # Extract symbol from message
-                            msg_symbol = data.get("s", "").upper()
-                            if self._event_loop and msg_symbol:
-                                asyncio.run_coroutine_threadsafe(
-                                    callback(msg_symbol, data), self._event_loop
-                                )
-                    except Exception as e:
-                        logger.error(
-                            f"Error in combined WS handler: {e}", exc_info=True
-                        )
-
-                # Register handler for each symbol using "message" event
-                for symbol in symbols:
-                    self._ws_client.on("message", sync_handler, symbol.lower())
-
-            # Subscribe to all symbols
+            # Subscribe to ticker streams for all symbols
+            streams = []
             for symbol in symbols:
-                await self._ws_client.ticker(symbol=symbol.lower())
-                logger.info(f"Subscribed to WebSocket ticker for {symbol}")
+                stream = await connection.ticker(symbol=symbol.lower())
+                streams.append(stream)
+                logger.debug(f"Created ticker stream for {symbol}")
+
+            # Define message handler
+            def message_handler(data):
+                """Handle incoming ticker message."""
+                try:
+                    if isinstance(data, dict) and callback and self._event_loop:
+                        # Extract symbol from message
+                        msg_symbol = data.get("s", "").upper()
+                        if msg_symbol:
+                            asyncio.run_coroutine_threadsafe(
+                                callback(msg_symbol, data), self._event_loop
+                            )
+                except Exception as e:
+                    logger.error(f"Error in WebSocket handler: {e}", exc_info=True)
+
+            # Register message handler on all streams
+            if callback:
+                for stream in streams:
+                    stream.on("message", message_handler)
+                logger.info(f"Registered handlers for {len(symbols)} symbols")
+
+            logger.info(f"Subscribed to WebSocket tickers for symbols: {symbols}")
 
             # Keep connection alive while active
             while self._ws_active:
@@ -806,12 +796,17 @@ class BinanceClient:
             raise
         finally:
             self._ws_active = False
-            if self._ws_client:
+            if connection:
                 try:
-                    await self._ws_client.close_connection()
+                    await connection.close()
+                    logger.debug("Closed WebSocket connection")
                 except Exception as e:
-                    logger.warning(f"Error stopping WebSocket: {e}")
-                self._ws_client = None
+                    logger.warning(f"Error closing WebSocket: {e}")
+
+            # Remove from tracking
+            async with self._ws_lock:
+                self._ws_connections.pop(connection_id, None)
+
             logger.info("Unsubscribed from ticker updates")
 
     def get_status(self) -> Dict[str, Any]:
