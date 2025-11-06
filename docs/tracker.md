@@ -23,7 +23,14 @@ This document tracks all tasks for the **Statistical Arbitrage Binance** trading
 
 ## Active Tasks
 
-Currently no tasks are in active development. T-010 complete; next task is T-011: Strategy Parameter Optimization.
+## T-013 — [tech-debt] Migrate to binance-connector-python for Native WebSocket Support
+- Owner: Ivan Hahanov
+- Status: 🔵 20% | Dates: started 2025-11-06
+- Scope: scope.md § In Scope (real-time market data collection), Success Metrics (system latency ≤100ms p90)
+- Design: design.md §3.2 (Market Data Collector), §4.1 (Binance API integration)
+- Current Phase: Research & planning
+- Progress Notes:
+  - 2025-11-06: Started task, researching binance-connector-python API
 
 ---
 
@@ -670,9 +677,17 @@ Currently no tasks are in active development. T-010 complete; next task is T-011
 - Evidence: [Will be added when started]
 - Dependencies: T-010
 
-## T-013 — [tech-debt] Migrate to binance-connector-python for Native WebSocket Support
+---
+
+## Backlog (Not Started)
+
+## T-013-MOVED-TO-ACTIVE — [tech-debt] Migrate to binance-connector-python (see Active Tasks section)
+- This task has been moved to Active Tasks section above
+- Started: 2025-11-06
+
+## T-013-OLD-PLACEHOLDER — [tech-debt] (Original placeholder - moved to active)
 - Owner: Ivan Hahanov
-- Status: ⚪ 0% | Dates: not yet started
+- Status: 🔵 In Progress | Dates: started 2025-11-06
 - Scope: scope.md § In Scope (real-time market data collection), Success Metrics (system latency ≤100ms p90)
 - Design: design.md §3.2 (Market Data Collector), §4.1 (Binance API integration)
 - Acceptance criteria:
