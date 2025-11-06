@@ -140,7 +140,7 @@ async def startup_event():
     # In production, this would come from account balance or config
     try:
         db_pool = await get_db_pool()
-        redis_client = None  # Optional: get from redis init if needed
+        redis_client = await get_redis_client()
         pm = PortfolioManager(
             initial_balance=100000.0,
             redis_client=redis_client,

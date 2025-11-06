@@ -323,9 +323,12 @@ class MarketDataCollector:
                 logger.warning(
                     f"Data anomaly detected for {symbol}: {validation_result.anomalies}"
                 )
-                # Emit anomaly metric
+                # Emit anomaly metric for each detected anomaly
                 try:
-                    market_data_anomalies_detected.labels(symbol=symbol).inc()
+                    for anomaly in validation_result.anomalies:
+                        market_data_anomalies_detected.labels(
+                            symbol=symbol, anomaly_type=anomaly
+                        ).inc()
                 except Exception as e:
                     logger.warning(f"Failed to record anomaly metric: {e}")
 
@@ -391,9 +394,9 @@ class MarketDataCollector:
             pool = await get_db_pool()
             query = """
                 INSERT INTO trading.market_data (
-                    timestamp, symbol, open, high, low, close, volume, bid, ask
+                    timestamp, symbol, open, high, low, close, volume
                 )
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                VALUES ($1, $2, $3, $4, $5, $6, $7)
             """
 
             await pool.execute(
@@ -405,8 +408,6 @@ class MarketDataCollector:
                 tick.price,
                 tick.price,
                 tick.volume,
-                tick.bid,
-                tick.ask,
             )
 
             self.metrics.total_ticks_stored += 1
