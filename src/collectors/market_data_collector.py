@@ -360,12 +360,12 @@ class MarketDataCollector:
         if not timestamp or timestamp.year < 2020:
             timestamp = datetime.utcnow()
 
-        price = float(ticker.get("last", 0))
-        volume = float(ticker.get("quoteVolume", 0))
-        bid = float(ticker.get("bid", price))
-        ask = float(ticker.get("ask", price))
-        bid_volume = float(ticker.get("bidVolume", 0))
-        ask_volume = float(ticker.get("askVolume", 0))
+        price = float(ticker.get("c", 0))  # Last trade price
+        volume = float(ticker.get("v", 0))  # Total traded base asset volume
+        bid = float(ticker.get("b", price))  # Best bid price
+        ask = float(ticker.get("a", price))  # Best ask price
+        bid_volume = float(ticker.get("B", 0))  # Best bid quantity
+        ask_volume = float(ticker.get("A", 0))  # Best ask quantity
 
         return TickData(
             symbol=symbol,
