@@ -15,9 +15,12 @@ import time
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from binance.websocket.spot.websocket_stream import SpotWebsocketStreamClient
-from binance_common.configuration import ConfigurationRestAPI
+from binance_common.configuration import (
+    ConfigurationRestAPI,
+    ConfigurationWebSocketStreams,
+)
 from binance_sdk_spot.spot import Spot
+from binance_sdk_spot.websocket_streams import SpotWebSocketStreams
 from pydantic import BaseModel, Field
 
 # Import metrics
@@ -299,7 +302,7 @@ class BinanceClient:
         )
 
         # WebSocket state
-        self._ws_client: Optional[SpotWebsocketStreamClient] = None
+        self._ws_client: Optional[SpotWebSocketStreams] = None
         self._ws_active = False
         self._reconnect_attempts = 0
         self._ws_callbacks: Dict[str, List[Callable]] = {}  # symbol -> callbacks
@@ -595,7 +598,7 @@ class BinanceClient:
         self._ws_active = False
         if self._ws_client:
             try:
-                self._ws_client.stop()
+                self._ws_client.close_connection()
             except Exception as e:
                 logger.warning(f"Error stopping WebSocket client: {e}")
             self._ws_client = None
@@ -647,12 +650,31 @@ class BinanceClient:
 
         # Initialize WebSocket client if not already done
         if not self._ws_client:
-            self._ws_client = SpotWebsocketStreamClient(
-                on_message=self._create_ws_message_handler(symbol, callback)
+            # Create WebSocket streams client
+            ws_config = ConfigurationWebSocketStreams()
+            self._ws_client = SpotWebSocketStreams(configuration=ws_config)
+
+            # Connect to WebSocket
+            base_url = (
+                "wss://testnet.binance.vision/ws"
+                if self.testnet
+                else "wss://stream.binance.com:9443/ws"
             )
+            self._ws_client.connect(url=base_url, configuration=ws_config)
+
+        # Register callback for ticker events
+        if callback:
+
+            def sync_handler(data):
+                """Synchronous handler that schedules async callback."""
+                if self._event_loop:
+                    asyncio.run_coroutine_threadsafe(
+                        callback(symbol, data), self._event_loop
+                    )
+
+            self._ws_client.on("ticker", sync_handler, symbol.lower())
 
         # Subscribe to ticker stream
-        # binance-connector uses symbol.lower() for stream names
         self._ws_client.ticker(symbol=symbol.lower())
         logger.info(f"Subscribed to WebSocket ticker for {symbol}")
 
@@ -671,21 +693,39 @@ class BinanceClient:
         self._event_loop = asyncio.get_event_loop()
 
         try:
-            # Create WebSocket client with combined message handler
-            def combined_handler(message):
-                """Handle incoming WebSocket messages for any symbol."""
-                try:
-                    if isinstance(message, dict):
-                        # Extract symbol from message
-                        msg_symbol = message.get("s", "").upper()
-                        if callback and self._event_loop and msg_symbol:
-                            asyncio.run_coroutine_threadsafe(
-                                callback(msg_symbol, message), self._event_loop
-                            )
-                except Exception as e:
-                    logger.error(f"Error in combined WS handler: {e}", exc_info=True)
+            # Create WebSocket streams client
+            ws_config = ConfigurationWebSocketStreams()
+            self._ws_client = SpotWebSocketStreams(configuration=ws_config)
 
-            self._ws_client = SpotWebsocketStreamClient(on_message=combined_handler)
+            # Connect to WebSocket
+            base_url = (
+                "wss://testnet.binance.vision/ws"
+                if self.testnet
+                else "wss://stream.binance.com:9443/ws"
+            )
+            self._ws_client.connect(url=base_url, configuration=ws_config)
+
+            # Register callback for ticker events from all symbols
+            if callback:
+
+                def sync_handler(data):
+                    """Handle incoming WebSocket messages for any symbol."""
+                    try:
+                        if isinstance(data, dict):
+                            # Extract symbol from message
+                            msg_symbol = data.get("s", "").upper()
+                            if self._event_loop and msg_symbol:
+                                asyncio.run_coroutine_threadsafe(
+                                    callback(msg_symbol, data), self._event_loop
+                                )
+                    except Exception as e:
+                        logger.error(
+                            f"Error in combined WS handler: {e}", exc_info=True
+                        )
+
+                # Register handler for each symbol
+                for symbol in symbols:
+                    self._ws_client.on("ticker", sync_handler, symbol.lower())
 
             # Subscribe to all symbols
             for symbol in symbols:
@@ -702,7 +742,7 @@ class BinanceClient:
             self._ws_active = False
             if self._ws_client:
                 try:
-                    self._ws_client.stop()
+                    self._ws_client.close_connection()
                 except Exception as e:
                     logger.warning(f"Error stopping WebSocket: {e}")
                 self._ws_client = None
