@@ -12,6 +12,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, REGISTRY, generate_latest
 from src.collectors import MarketDataCollector
 from src.data.db import close_db, get_db_pool, init_db
 from src.data.redis_client import close_redis, get_redis_client, init_redis
+from src.execution.binance_client import BinanceClient
 from src.portfolio.portfolio_manager import PortfolioManager
 from src.utils.config import DatabaseConfig
 from src.utils.logging import logger
@@ -151,10 +152,40 @@ async def startup_event():
         logger.error(f"Failed to initialize portfolio manager: {e}")
         # Don't fail startup, portfolio manager is optional
 
+    # Initialize market data collector
+    try:
+        from src.utils.config import TradingConfig
+
+        trading_config = TradingConfig()
+        symbols = trading_config.symbols
+        binance_client = BinanceClient()
+
+        collector = MarketDataCollector(
+            symbols=symbols,
+            binance_client=binance_client,
+            redis_client=redis_client,
+        )
+        set_collector(collector)
+
+        # Start collector task
+        asyncio.create_task(collector.start())
+        logger.info(f"Market data collector initialized for symbols: {symbols}")
+    except Exception as e:
+        logger.error(f"Failed to initialize market data collector: {e}")
+        # Don't fail startup, collector is optional but critical for trading
+
 
 @app.on_event("shutdown")
 async def shutdown_event():
-    """Close database pool on shutdown."""
+    """Close database pool, Redis, and collector on shutdown."""
+    collector = get_collector()
+    if collector:
+        try:
+            await collector.stop()
+            logger.info("Market data collector stopped")
+        except Exception as e:
+            logger.error(f"Error stopping collector: {e}")
+
     await close_db()
     await close_redis()
 
