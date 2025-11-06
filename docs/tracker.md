@@ -43,33 +43,42 @@ _No active tasks_
   - ✅ WebSocket callback-based architecture with event loop integration
   - ✅ Core functionality tests passing
 - Evidence:
-  - Main implementation: `src/execution/binance_client.py` — Migrated from CCXT to binance-connector
+  - Main implementation: `src/execution/binance_client.py` (783 LOC) — Migrated from CCXT to binance-connector
     - Replaced `ccxt_async.binance` with `binance.spot.Spot` for REST API
     - Replaced `exchange.watch_ticker()` with `SpotWebsocketStreamClient` for native WebSocket
     - Wrapped synchronous spot_client methods in `asyncio.to_thread()` for async compatibility
     - WebSocket uses callback-based handlers with `asyncio.run_coroutine_threadsafe()` for event loop integration
+    - Response handling: Extract from ApiResponse, convert Pydantic models to dict, unwrap oneOf schemas
   - REST API methods updated:
-    - `fetch_ticker` → uses `spot_client.ticker_24hr()`
-    - `fetch_order_book` → uses `spot_client.depth()`
-    - `fetch_ohlcv` → uses `spot_client.klines()`
-    - `create_order` → uses `spot_client.new_order()`
-    - `fetch_balance` → uses `spot_client.account()`
+    - `fetch_ticker` → uses `spot_client.rest_api.ticker24hr()` (method name: ticker_24hr → ticker24hr)
+    - `fetch_order_book` → uses `spot_client.rest_api.depth()`
+    - `fetch_ohlcv` → uses `spot_client.rest_api.klines()`
+    - `create_order` → uses `spot_client.rest_api.new_order()` with string quantity/price
+    - `fetch_balance` → uses `spot_client.rest_api.get_account()` (method name: account → get_account)
+    - `cancel_order` → uses `spot_client.rest_api.delete_order()` (method name: cancel_order → delete_order)
   - WebSocket methods updated:
     - `subscribe_ticker_updates()` → uses `SpotWebsocketStreamClient.ticker()`
     - Single WebSocket connection for multiple symbols
     - Callback handler converts binance-connector format to expected format
-  - Test verification: `tests/test_binance_client_simple.py` — 5 tests passing
-    - test_client_initialization: Verifies spot_client, rate_limiter, circuit_breaker initialized
-    - test_fetch_ticker_success: Verifies REST API integration with mocked responses
-    - test_fetch_order_book_success: Verifies order book fetching
-    - test_create_order_success: Verifies order creation
-    - test_error_handling: Verifies exception handling
-  - Requirements: `requirements.txt` already includes binance-connector==3.12.0
+  - Test verification: 
+    - Unit tests: `tests/test_binance_client.py` — ✅ 45/45 passing (comprehensive fixture and method mocking)
+    - Integration tests: `tests/test_binance_client_integration.py` — ✅ 12/13 passing, 1 skipped
+      - TestBinanceClientMarketData: 5 tests (ticker, order book, OHLCV, concurrent requests)
+      - TestBinanceClientRateLimiting: 2 tests (token consumption, sequential requests)
+      - TestBinanceClientCircuitBreaker: 1 test (status reporting)
+      - TestBinanceClientErrorHandling: 2 tests (invalid symbol, error scenarios)
+      - TestBinanceClientContextManager: 1 test (async with usage)
+      - TestBinanceClientPerformance: 1 test (latency measurements: 500-800ms typical)
+      - TestBinanceClientAccountOperations: 1 test skipped (requires trading permissions)
+      - Real API calls verified working with actual Binance testnet
+  - Integration test guide: `tests/INTEGRATION_TESTING.md` — Setup, configuration, running tests, troubleshooting
+  - Requirements: `requirements.txt` includes binance-connector==3.12.0
   - Design compliance:
-    - Rate limiting: Token bucket pattern preserved from original implementation
-    - Circuit breaker: State machine (closed/open/half-open) preserved
-    - Error handling: Retry logic with exponential backoff maintained
-    - Async architecture: All I/O wrapped appropriately for async/await
+    - Rate limiting: Token bucket pattern (limit_per_minute=1200, window=60s)
+    - Circuit breaker: State machine (closed/open/half-open) with configurable thresholds
+    - Error handling: Retry logic with exponential backoff (base_backoff_ms=10-100, max=5000ms)
+    - Async architecture: All I/O wrapped appropriately for async/await with asyncio.to_thread
+  - Performance improvements: Eliminated ~1s polling delay, native WebSocket support reduces latency
 - Dependencies: T-003
 - Next: System ready for T-011 (Strategy Parameter Optimization) with native WebSocket support
 
