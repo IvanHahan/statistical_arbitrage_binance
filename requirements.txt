@@ -2,7 +2,8 @@
 fastapi==0.120.4
 uvicorn[standard]==0.38.0
 ccxt==4.5.14
-binance-connector==3.12.0
+binance-sdk-spot==3.0.0
+binance-sdk-margin-trading==2.4.0
 
 # Data Processing and Analysis
 pandas==2.1.4

@@ -63,6 +63,8 @@ def binance_client(rate_limit_config, retry_config, circuit_breaker_config):
     """Create a BinanceClient instance with test configuration."""
     with patch("src.execution.binance_client.Spot") as mock_spot:
         mock_spot_instance = MagicMock()
+        mock_rest_api = MagicMock()
+        mock_spot_instance.rest_api = mock_rest_api
         mock_spot.return_value = mock_spot_instance
         client = BinanceClient(
             api_key="test_key",
@@ -338,7 +340,9 @@ class TestBinanceClientRequests:
             "askPrice": "42001.0",
         }
 
-        binance_client.spot_client.ticker_24hr = MagicMock(return_value=mock_ticker)
+        binance_client.spot_client.rest_api.ticker24hr = MagicMock(
+            return_value=mock_ticker
+        )
 
         response = await binance_client.fetch_ticker("BTCUSDT")
 
@@ -364,7 +368,7 @@ class TestBinanceClientRequests:
                 raise Exception(error_msg)
             return {"symbol": "BTCUSDT", "price": "42000.0"}
 
-        binance_client.spot_client.ticker_24hr = fetch_ticker_mock
+        binance_client.spot_client.rest_api.ticker24hr = fetch_ticker_mock
 
         response = await binance_client.fetch_ticker("BTCUSDT")
 
@@ -393,7 +397,9 @@ class TestBinanceClientRequests:
             "asks": [["42001.0", "1.0"]],
         }
 
-        binance_client.spot_client.depth = MagicMock(return_value=mock_orderbook)
+        binance_client.spot_client.rest_api.depth = MagicMock(
+            return_value=mock_orderbook
+        )
 
         response = await binance_client.fetch_order_book("BTCUSDT", limit=20)
 
@@ -434,7 +440,7 @@ class TestBinanceClientRequests:
             ],
         ]
 
-        binance_client.spot_client.klines = MagicMock(return_value=mock_ohlcv)
+        binance_client.spot_client.rest_api.klines = MagicMock(return_value=mock_ohlcv)
 
         response = await binance_client.fetch_ohlcv(
             "BTCUSDT", timeframe="1m", limit=100
@@ -454,7 +460,9 @@ class TestBinanceClientRequests:
             "price": "42000.0",
         }
 
-        binance_client.spot_client.new_order = MagicMock(return_value=mock_order)
+        binance_client.spot_client.rest_api.new_order = MagicMock(
+            return_value=mock_order
+        )
 
         response = await binance_client.create_order(
             symbol="BTCUSDT",
@@ -472,7 +480,9 @@ class TestBinanceClientRequests:
         """Test successful order cancellation."""
         mock_cancel = {"orderId": 12345, "status": "CANCELED"}
 
-        binance_client.spot_client.cancel_order = MagicMock(return_value=mock_cancel)
+        binance_client.spot_client.rest_api.delete_order = MagicMock(
+            return_value=mock_cancel
+        )
 
         response = await binance_client.cancel_order("BTCUSDT", 12345)
 
@@ -489,7 +499,9 @@ class TestBinanceClientRequests:
             ]
         }
 
-        binance_client.spot_client.account = MagicMock(return_value=mock_balance)
+        binance_client.spot_client.rest_api.get_account = MagicMock(
+            return_value=mock_balance
+        )
 
         response = await binance_client.fetch_balance()
 
@@ -503,7 +515,7 @@ class TestBinanceClientRateLimiting:
     @pytest.mark.asyncio
     async def test_rate_limiting_enforced(self, binance_client):
         """Test that rate limiting is enforced on requests."""
-        binance_client.spot_client.ticker_24hr = MagicMock(
+        binance_client.spot_client.rest_api.ticker24hr = MagicMock(
             return_value={"symbol": "BTCUSDT", "price": "42000.0"}
         )
 
@@ -519,7 +531,7 @@ class TestBinanceClientRateLimiting:
     async def test_circuit_breaker_records_failure(self, binance_client):
         """Test circuit breaker records failures."""
         error_msg = "API error"
-        binance_client.spot_client.ticker_24hr = MagicMock(
+        binance_client.spot_client.rest_api.ticker24hr = MagicMock(
             side_effect=Exception(error_msg)
         )
 
@@ -570,7 +582,7 @@ class TestBinanceClientIntegration:
     @pytest.mark.asyncio
     async def test_multiple_requests_respect_rate_limit(self, binance_client):
         """Test that multiple requests respect rate limiting."""
-        binance_client.spot_client.ticker_24hr = MagicMock(
+        binance_client.spot_client.rest_api.ticker24hr = MagicMock(
             return_value={"symbol": "BTCUSDT", "price": "42000.0"}
         )
 
@@ -598,7 +610,7 @@ class TestBinanceClientIntegration:
                 raise Exception("Network error")
             return {"symbol": "BTCUSDT", "price": "42000.0"}
 
-        binance_client.spot_client.ticker_24hr = mock_method
+        binance_client.spot_client.rest_api.ticker24hr = mock_method
 
         # First call should fail and retry
         response = await binance_client.fetch_ticker("BTCUSDT")
@@ -672,7 +684,7 @@ class TestBinanceClientErrorMessages:
     async def test_exchange_error_message(self, binance_client):
         """Test error message formatting for exchange errors."""
         error_text = "Insufficient balance"
-        binance_client.spot_client.account = MagicMock(
+        binance_client.spot_client.rest_api.get_account = MagicMock(
             side_effect=Exception(error_text)
         )
 
@@ -700,7 +712,7 @@ class TestBinanceClientEdgeCases:
     @pytest.mark.asyncio
     async def test_retry_with_all_failures(self, binance_client):
         """Test retry exhaustion after all attempts fail."""
-        binance_client.spot_client.ticker_24hr = MagicMock(
+        binance_client.spot_client.rest_api.ticker24hr = MagicMock(
             side_effect=Exception("API down")
         )
 
@@ -713,7 +725,7 @@ class TestBinanceClientEdgeCases:
     @pytest.mark.asyncio
     async def test_multiple_sequential_requests(self, binance_client):
         """Test multiple sequential requests all succeed."""
-        binance_client.spot_client.ticker_24hr = MagicMock(
+        binance_client.spot_client.rest_api.ticker24hr = MagicMock(
             return_value={"symbol": "BTCUSDT", "price": "42000.0"}
         )
 
@@ -721,7 +733,7 @@ class TestBinanceClientEdgeCases:
             response = await binance_client.fetch_ticker("BTCUSDT")
             assert response.success
 
-        assert binance_client.spot_client.ticker_24hr.call_count == 5
+        assert binance_client.spot_client.rest_api.ticker24hr.call_count == 5
 
     def test_status_reflects_state(self, binance_client):
         """Test that status reflects current client state."""
