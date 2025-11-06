@@ -1,50 +1,50 @@
 # Core Framework and API
-fastapi
-uvicorn[standard]
-ccxt
+fastapi==0.120.4
+uvicorn[standard]==0.38.0
+ccxt==4.5.14
 
 # Data Processing and Analysis
-pandas
-numpy
-scipy
+pandas==2.1.4
+numpy==1.26.2
+scipy==1.16.2
 
 # Database and Storage
-asyncpg
-psycopg2-binary
-alembic
-redis
+asyncpg==0.30.0
+psycopg2-binary==2.9.11
+alembic==1.17.1
+redis==7.0.1
 
 # Backtesting
-backtrader
+backtrader==1.9.78.123
 
 # Monitoring and Metrics
-prometheus-client
+prometheus-client==0.23.1
 
 # Logging
-loguru
+loguru==0.7.2
 
 # Configuration and Environment
-python-dotenv
-pydantic
-pydantic-settings
-pyyaml
+python-dotenv==1.0.0
+pydantic==2.12.3
+pydantic-settings==2.11.0
+PyYAML==6.0.3
 
 # HTTP Client
-httpx
-aiohttp>=3.8.6
+httpx==0.28.1
+aiohttp==3.13.1
 
 # Testing (dev dependencies)
-pytest
-pytest-asyncio
-pytest-cov
-pytest-mock
+pytest==7.4.3
+pytest-asyncio==0.21.1
+pytest-cov==4.1.0
+pytest-mock==3.12.0
 
 # Development Tools
-black
-flake8>=6.0.0
-mypy>=1.6.0
-pre-commit>=3.4.0
+black==25.9.0
+flake8==7.3.0
+mypy==1.18.2
+pre-commit==4.3.0
 
 # Type Stubs
-types-redis>=4.6.0
-types-pyyaml>=6.0.0
+types-redis==4.6.0.20241004
+types-PyYAML==6.0.12.20250915
