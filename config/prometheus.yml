@@ -15,7 +15,7 @@ scrape_configs:
   # Trading system metrics (will be available when app runs)
   - job_name: 'trading-system'
     static_configs:
-      - targets: ['host.docker.internal:8000']  # FastAPI metrics endpoint
+      - targets: ['app:8000']  # FastAPI metrics endpoint (using service name)
     metrics_path: '/metrics'
     scrape_interval: 5s  # More frequent for trading metrics
 

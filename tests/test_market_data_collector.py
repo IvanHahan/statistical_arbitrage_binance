@@ -440,15 +440,15 @@ class TestMarketDataCollector:
         assert collector._on_data_callbacks[0] == dummy_callback
 
     def test_parse_ticker_valid(self, collector):
-        """Test parsing a valid CCXT ticker."""
+        """Test parsing a valid Binance WebSocket ticker."""
         ticker = {
             "timestamp": int(datetime.utcnow().timestamp() * 1000),
-            "last": 43500.0,
-            "quoteVolume": 100.0,
-            "bid": 43499.0,
-            "ask": 43501.0,
-            "bidVolume": 50.0,
-            "askVolume": 50.0,
+            "c": 43500.0,  # Last trade price
+            "v": 100.0,  # Total traded base asset volume
+            "b": 43499.0,  # Best bid price
+            "a": 43501.0,  # Best ask price
+            "B": 50.0,  # Best bid quantity
+            "A": 50.0,  # Best ask quantity
         }
 
         tick = collector._parse_ticker("BTCUSDT", ticker)
@@ -481,9 +481,9 @@ class TestMarketDataCollector:
         """Test parsing ticker with missing optional fields."""
         ticker = {
             "timestamp": int(datetime.utcnow().timestamp() * 1000),
-            "last": 43500.0,
-            "quoteVolume": 100.0,
-            # Missing bid, ask, bidVolume, askVolume
+            "c": 43500.0,  # Last trade price
+            "v": 100.0,  # Total traded base asset volume
+            # Missing b, a, B, A (bid, ask, bidVolume, askVolume)
         }
 
         tick = collector._parse_ticker("BTCUSDT", ticker)

@@ -20,6 +20,12 @@ from enum import Enum
 from typing import Any, Dict, List, Optional
 
 from src.execution.binance_client import BinanceClient
+from src.monitoring.metrics import (
+    execution_order_latency_seconds,
+    execution_orders_failed,
+    execution_orders_filled,
+    execution_orders_placed,
+)
 from src.risk.risk_manager import RiskManager
 from src.strategies.base_strategy import SignalType, StrategySignal
 from src.utils.logging import logger
@@ -335,6 +341,7 @@ class ExecutionEngine:
         Returns:
             ExecutionResult with success/failure details
         """
+        start_time = time.time()
         try:
             # Step 1: Risk validation gate
             risk_result = self.risk_manager.validate_signal(signal)
@@ -367,6 +374,32 @@ class ExecutionEngine:
 
             # Step 4: Place order
             execution_result = await self.place_order(order)
+
+            # Track latency
+            latency_seconds = time.time() - start_time
+            try:
+                execution_order_latency_seconds.labels(
+                    symbol=order.symbol, order_type=order.order_type
+                ).observe(latency_seconds)
+            except Exception as e:
+                logger.warning(f"Failed to record order latency metric: {e}")
+
+            # Track order placement result
+            try:
+                if execution_result.success:
+                    execution_orders_placed.labels(
+                        symbol=order.symbol, order_type=order.order_type
+                    ).inc()
+                    if execution_result.filled_amount > 0:
+                        execution_orders_filled.labels(
+                            symbol=order.symbol, order_type=order.order_type
+                        ).inc()
+                else:
+                    execution_orders_failed.labels(
+                        symbol=order.symbol, order_type=order.order_type
+                    ).inc()
+            except Exception as e:
+                logger.warning(f"Failed to record order status metric: {e}")
 
             # Step 5: Update risk manager if successful
             if execution_result.success:

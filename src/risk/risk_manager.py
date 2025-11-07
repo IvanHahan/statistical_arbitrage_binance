@@ -16,6 +16,13 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
+from src.monitoring.metrics import (
+    risk_circuit_breaker_trips,
+    risk_daily_loss_percent,
+    risk_portfolio_exposure,
+    risk_signal_rejections,
+    risk_var_95,
+)
 from src.strategies.base_strategy import StrategySignal
 from src.utils.logging import logger
 
@@ -223,6 +230,22 @@ class RiskManager:
         self.portfolio.total_value = cash_balance + total_exposure
         self.portfolio.timestamp = datetime.utcnow()
 
+        # Emit Prometheus metrics
+        try:
+            if self.portfolio.total_value > 0:
+                daily_loss_pct = (
+                    self.portfolio.daily_loss / self.portfolio.total_value * 100
+                )
+                risk_daily_loss_percent.set(daily_loss_pct)
+                exposure_pct = (
+                    self.portfolio.total_exposure / self.portfolio.total_value * 100
+                )
+                risk_portfolio_exposure.set(exposure_pct)
+                # VaR is estimated from daily loss
+                risk_var_95.set(daily_loss_pct * 1.645)  # 95% confidence approximation
+        except Exception as e:
+            logger.warning(f"Failed to emit portfolio metrics: {e}")
+
         return self.portfolio
 
     def validate_signal(self, signal: StrategySignal) -> RiskValidationResult:
@@ -338,6 +361,14 @@ class RiskManager:
             self._record_violation()
             for reason in result.reasons:
                 logger.warning(f"Risk validation failed: {reason}")
+                # Emit rejection metric
+                try:
+                    violation_type = (
+                        result.violations[0].value if result.violations else "UNKNOWN"
+                    )
+                    risk_signal_rejections.labels(reason=violation_type).inc()
+                except Exception as e:
+                    logger.warning(f"Failed to record signal rejection metric: {e}")
 
         if result.approved:
             logger.info(
@@ -401,6 +432,11 @@ class RiskManager:
             f"🚨 CIRCUIT BREAKER OPENED: {self.violation_count} risk violations detected. "
             f"Trading halted. Recovery window: {self.config.recovery_timeout_seconds}s"
         )
+        # Emit circuit breaker trip metric
+        try:
+            risk_circuit_breaker_trips.inc()
+        except Exception as e:
+            logger.warning(f"Failed to record circuit breaker trip metric: {e}")
 
     def attempt_circuit_breaker_recovery(self) -> bool:
         """Attempt to recover circuit breaker after timeout.

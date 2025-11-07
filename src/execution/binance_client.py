@@ -1,21 +1,30 @@
 """Binance API client with async support, rate limiting, and error handling.
 
-Provides a wrapper around CCXT exchange for Binance interactions including:
+Provides a wrapper around binance-connector for Binance interactions including:
 - REST API calls for market data and order management
-- WebSocket connections for real-time price feeds
+- Native WebSocket connections for real-time price feeds
 - Rate limiting (1200 req/min per Binance limits)
 - Circuit breaker pattern for API resilience
 - Error handling and retry logic with exponential backoff
+- Prometheus metrics for monitoring API health and performance
 """
 
 import asyncio
 import time
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
-import ccxt
-import ccxt.async_support as ccxt_async
+from binance_common.configuration import ConfigurationRestAPI
+from binance_sdk_spot.spot import Spot
 from pydantic import BaseModel, Field
+
+# Import metrics
+from src.monitoring.metrics import (
+    binance_api_errors_total,
+    binance_api_request_latency_seconds,
+    binance_api_requests_total,
+    binance_circuit_breaker_state,
+)
 from src.utils.logging import logger
 
 
@@ -179,6 +188,11 @@ class CircuitBreaker:
             if self.success_count >= self.config.success_threshold:
                 self.state = "closed"
                 logger.info("Circuit breaker closed after successful recovery")
+                # Emit metric: 0 = CLOSED
+                try:
+                    binance_circuit_breaker_state.set(0)
+                except Exception as e:
+                    logger.warning(f"Failed to update circuit breaker metric: {e}")
 
     def record_failure(self) -> None:
         """Record a failed operation."""
@@ -190,6 +204,11 @@ class CircuitBreaker:
             logger.warning(
                 f"Circuit breaker opened after {self.failure_count} failures"
             )
+            # Emit metric: 1 = OPEN
+            try:
+                binance_circuit_breaker_state.set(1)
+            except Exception as e:
+                logger.warning(f"Failed to update circuit breaker metric: {e}")
 
     def allow_request(self) -> bool:
         """Check if request should be allowed.
@@ -206,6 +225,11 @@ class CircuitBreaker:
                 self.state = "half-open"
                 self.success_count = 0
                 logger.info("Circuit breaker half-open, attempting recovery")
+                # Emit metric: 2 = HALF_OPEN
+                try:
+                    binance_circuit_breaker_state.set(2)
+                except Exception as e:
+                    logger.warning(f"Failed to update circuit breaker metric: {e}")
                 return True
             return False
 
@@ -265,25 +289,25 @@ class BinanceClient:
         self.rate_limiter = RateLimiter(self.rate_limit_config)
         self.circuit_breaker = CircuitBreaker(self.circuit_breaker_config)
 
-        # Initialize CCXT exchange
-        exchange_class = getattr(ccxt_async, "binance")
-        self.exchange = exchange_class(
-            {
-                "apiKey": api_key,
-                "secret": secret_key,
-                "enableRateLimit": False,  # We manage rate limiting
-                "defaultType": "spot",
-            }
+        # Initialize binance-connector Spot client for REST API
+        # Configure base URL for testnet or mainnet
+        base_url = (
+            "https://testnet.binance.vision" if testnet else "https://api.binance.com"
+        )
+        binance_config = ConfigurationRestAPI(
+            api_key=api_key,
+            api_secret=secret_key,
+            base_path=base_url,
+        )
+        self.spot_client = Spot(
+            config_rest_api=binance_config,
         )
 
-        # Use testnet if specified
-        if testnet:
-            self.exchange.urls["api"] = self.exchange.urls["test"]
-
-        # Session management
-        self._session = None
-        self._reconnect_attempts = 0
+        # WebSocket state
         self._ws_active = False
+        self._event_loop: Optional[asyncio.AbstractEventLoop] = None
+        self._ws_connections: Dict[str, Any] = {}  # Track open connections by symbol
+        self._ws_lock = asyncio.Lock()
 
         logger.info(f"BinanceClient initialized (testnet={testnet})")
 
@@ -297,7 +321,7 @@ class BinanceClient:
         """Make API request with retry logic.
 
         Args:
-            method: CCXT method name (e.g., 'fetch_ticker', 'create_order')
+            method: Spot client method name (e.g., 'ticker', 'new_order')
             params: Method parameters
 
         Returns:
@@ -313,11 +337,41 @@ class BinanceClient:
                 await self._apply_rate_limit()
 
                 start_time = time.time()
-                ccxt_method = getattr(self.exchange, method)
-                result = await ccxt_method(**params)
+                # Get the method from spot_client.rest_api and execute in thread pool
+                spot_method = getattr(self.spot_client.rest_api, method)
+                # Run synchronous binance-connector method in thread pool
+                api_response = await asyncio.to_thread(spot_method, **params)
                 latency_ms = (time.time() - start_time) * 1000
 
+                # Extract data from ApiResponse object
+                result = (
+                    api_response.data()
+                    if hasattr(api_response, "data") and callable(api_response.data)
+                    else api_response
+                )
+
+                # Convert Pydantic models to dict for consistency
+                if hasattr(result, "model_dump"):
+                    result = result.model_dump()
+                elif hasattr(result, "dict"):
+                    result = result.dict()
+
+                # binance SDK uses oneOf schema which wraps data in 'actual_instance'
+                if isinstance(result, dict) and "actual_instance" in result:
+                    result = result["actual_instance"]
+
                 self.circuit_breaker.record_success()
+
+                # Emit metrics
+                try:
+                    binance_api_requests_total.labels(
+                        endpoint=method, method="GET"
+                    ).inc()
+                    binance_api_request_latency_seconds.labels(endpoint=method).observe(
+                        latency_ms / 1000.0
+                    )
+                except Exception as e:
+                    logger.warning(f"Failed to record API metrics: {e}")
 
                 logger.debug(
                     f"{method} succeeded (latency: {latency_ms:.2f}ms, attempt {attempt + 1})"
@@ -325,15 +379,35 @@ class BinanceClient:
 
                 return True, result, None
 
-            except ccxt.RateLimitExceeded as e:
-                # Rate limit error - retry with backoff
-                wait_time = self.rate_limit_config.retry_after_ms / 1000.0
-                logger.warning(f"Rate limited, waiting {wait_time}s before retry")
-                await asyncio.sleep(wait_time)
+            except Exception as e:
+                # Check if it's a rate limit error
+                error_str = str(e).lower()
+                if "rate" in error_str and "limit" in error_str:
+                    wait_time = self.rate_limit_config.retry_after_ms / 1000.0
+                    logger.warning(f"Rate limited, waiting {wait_time}s before retry")
+                    try:
+                        from src.monitoring.metrics import binance_api_rate_limit_hits
 
-            except ccxt.ExchangeError as e:
-                # Exchange error (network, order error, etc)
+                        binance_api_rate_limit_hits.inc()
+                    except Exception:
+                        pass
+                    await asyncio.sleep(wait_time)
+                    continue
+
+                # Record failure
                 self.circuit_breaker.record_failure()
+
+                # Emit error metric
+                try:
+                    error_code = "unknown"
+                    # Try to extract error code from response
+                    if hasattr(e, "status_code"):
+                        error_code = str(e.status_code)
+                    binance_api_errors_total.labels(
+                        endpoint=method, error_code=error_code
+                    ).inc()
+                except Exception:
+                    pass
 
                 if attempt < self.retry_config.max_retries - 1:
                     backoff_ms = self.retry_config.get_backoff_ms(attempt)
@@ -348,18 +422,32 @@ class BinanceClient:
                     logger.error(error_msg)
                     return False, {}, error_msg
 
-            except Exception as e:
-                # Unexpected error
-                self.circuit_breaker.record_failure()
-                error_msg = f"{method} failed with unexpected error: {str(e)}"
-                logger.error(error_msg, exc_info=True)
-                return False, {}, error_msg
-
         return (
             False,
             {},
             f"{method} failed after {self.retry_config.max_retries} attempts",
         )
+
+    async def test_connection(self) -> bool:
+        """Test connection to Binance API.
+
+        This is useful for verifying that API credentials are valid and the
+        connection to Binance is working correctly.
+
+        Returns:
+            bool: True if connection is successful, False otherwise
+        """
+        try:
+            response = await self.fetch_balance()
+            if response.success:
+                logger.info("Successfully connected to Binance API")
+                return True
+            else:
+                logger.error(f"Connection test failed: {response.error}")
+                return False
+        except Exception as e:
+            logger.error(f"Connection test error: {e}")
+            return False
 
     async def fetch_ticker(self, symbol: str) -> APIResponse:
         """Fetch ticker information for a symbol.
@@ -372,8 +460,9 @@ class BinanceClient:
         """
         start_time = time.time()
 
+        # binance-connector uses 'ticker24hr' for 24hr ticker price
         success, data, error = await self._make_request_with_retry(
-            "fetch_ticker", {"symbol": symbol}
+            "ticker24hr", {"symbol": symbol}
         )
 
         latency_ms = (time.time() - start_time) * 1000
@@ -397,8 +486,9 @@ class BinanceClient:
         """
         start_time = time.time()
 
+        # binance-connector uses 'depth' for order book
         success, data, error = await self._make_request_with_retry(
-            "fetch_order_book", {"symbol": symbol, "limit": limit}
+            "depth", {"symbol": symbol, "limit": limit}
         )
 
         latency_ms = (time.time() - start_time) * 1000
@@ -425,8 +515,9 @@ class BinanceClient:
         """
         start_time = time.time()
 
+        # binance-connector uses 'klines' for OHLCV data
         success, data, error = await self._make_request_with_retry(
-            "fetch_ohlcv", {"symbol": symbol, "timeframe": timeframe, "limit": limit}
+            "klines", {"symbol": symbol, "interval": timeframe, "limit": limit}
         )
 
         latency_ms = (time.time() - start_time) * 1000
@@ -451,9 +542,9 @@ class BinanceClient:
 
         Args:
             symbol: Trading pair symbol (e.g., 'BTCUSDT')
-            order_type: Order type ('limit', 'market', etc.)
-            side: Order side ('buy' or 'sell')
-            amount: Order amount
+            order_type: Order type ('LIMIT', 'MARKET', etc.) - uppercase for binance-connector
+            side: Order side ('BUY' or 'SELL') - uppercase for binance-connector
+            amount: Order amount (quantity)
             price: Order price (required for limit orders)
             params: Additional parameters
 
@@ -462,19 +553,20 @@ class BinanceClient:
         """
         start_time = time.time()
 
+        # binance-connector uses 'new_order' and expects uppercase for type/side
         request_params = {
             "symbol": symbol,
-            "type": order_type,
-            "side": side,
-            "amount": amount,
+            "side": side.upper(),
+            "type": order_type.upper(),
+            "quantity": str(amount),  # Convert to string for binance API
         }
         if price is not None:
-            request_params["price"] = price
+            request_params["price"] = str(price)  # Convert to string for binance API
         if params:
             request_params.update(params)
 
         success, data, error = await self._make_request_with_retry(
-            "create_order", request_params
+            "new_order", request_params
         )
 
         latency_ms = (time.time() - start_time) * 1000
@@ -504,7 +596,7 @@ class BinanceClient:
         start_time = time.time()
 
         success, data, error = await self._make_request_with_retry(
-            "cancel_order", {"symbol": symbol, "id": order_id}
+            "delete_order", {"symbol": symbol, "orderId": order_id}
         )
 
         latency_ms = (time.time() - start_time) * 1000
@@ -526,7 +618,8 @@ class BinanceClient:
         """
         start_time = time.time()
 
-        success, data, error = await self._make_request_with_retry("fetch_balance", {})
+        # binance-connector uses 'get_account' to get balance info
+        success, data, error = await self._make_request_with_retry("get_account", {})
 
         latency_ms = (time.time() - start_time) * 1000
 
@@ -538,82 +631,203 @@ class BinanceClient:
         )
 
     async def close(self) -> None:
-        """Close the exchange connection."""
-        if self.exchange:
-            await self.exchange.close()
-            self._ws_active = False
-            logger.info("BinanceClient closed")
+        """Close the exchange connection and all WebSocket connections."""
+        self._ws_active = False
+
+        # Close all tracked WebSocket connections
+        async with self._ws_lock:
+            connections_to_close = list(self._ws_connections.values())
+            self._ws_connections.clear()
+
+        for connection in connections_to_close:
+            try:
+                await connection.close_connection(close_session=True)
+                logger.debug("Closed WebSocket connection during cleanup")
+            except Exception as e:
+                logger.warning(f"Error closing WebSocket connection: {e}")
+
+        logger.info("BinanceClient closed")
 
     async def watch_ticker(
-        self, symbol: str, callback: Optional[callable] = None
+        self, symbol: str, callback: Optional[Callable] = None
     ) -> None:
-        """Watch ticker updates for a symbol via WebSocket.
+        """Watch ticker updates for a symbol via native WebSocket.
+
+        Uses the binance_sdk_spot WebSocket API with proper connection lifecycle.
+        Tracks the connection in _ws_connections for cleanup.
 
         Args:
             symbol: Trading pair symbol (e.g., 'BTCUSDT')
             callback: Optional async callback function to receive ticker updates
                      Signature: async def callback(symbol: str, ticker: Dict)
         """
-        self._reconnect_attempts = 0
-        while self._ws_active or True:  # Loop for reconnection handling
-            try:
-                logger.info(f"Connecting to WebSocket for {symbol}")
+        # Store event loop for callback scheduling
+        self._event_loop = asyncio.get_event_loop()
 
-                if not hasattr(self.exchange, "watch_ticker"):
+        # Create a fresh WebSocket connection for this symbol
+        connection = None
+        try:
+            # Create a new connection
+            connection = await self.spot_client.websocket_streams.create_connection()
+            logger.debug(f"Created WebSocket connection for {symbol}")
+
+            # Track the connection
+            async with self._ws_lock:
+                self._ws_connections[symbol] = connection
+
+            # Get the ticker stream for this symbol
+            stream = await connection.ticker(symbol=symbol.lower())
+            logger.debug(f"Created ticker stream for {symbol}")
+
+            # Define message handler
+            def message_handler(data):
+                """Handle incoming ticker message.
+
+                The data parameter is a TickerResponse Pydantic model from binance_sdk_spot.
+                We convert it to a dict for consistency with the callback interface.
+                """
+                try:
+                    if callback and self._event_loop:
+                        # Convert Pydantic model to dict
+                        if hasattr(data, "model_dump"):
+                            data_dict = data.model_dump()
+                        elif hasattr(data, "dict"):
+                            data_dict = data.dict()
+                        else:
+                            data_dict = dict(data) if isinstance(data, dict) else {}
+
+                        # Extract symbol from data
+                        msg_symbol = data_dict.get("s", symbol).upper()
+                        logger.debug(f"Received ticker message for {msg_symbol}")
+                        asyncio.run_coroutine_threadsafe(
+                            callback(msg_symbol, data_dict), self._event_loop
+                        )
+                except Exception as e:
                     logger.error(
-                        "Exchange does not support watch_ticker (use REST API instead)"
+                        f"Error in WebSocket handler for {symbol}: {e}", exc_info=True
                     )
-                    break
 
-                ticker = await self.exchange.watch_ticker(symbol)
+            # Register message handler
+            if callback:
+                stream.on("message", message_handler)
+                logger.info(f"Registered message handler for {symbol}")
 
-                # Reset reconnect attempts on successful connection
-                self._reconnect_attempts = 0
+            logger.info(f"Subscribed to WebSocket ticker for {symbol}")
 
-                if callback:
-                    try:
-                        await callback(symbol, ticker)
-                    except Exception as e:
-                        logger.error(f"Callback error: {str(e)}", exc_info=True)
+            # Keep connection alive while watching
+            try:
+                while True:
+                    await asyncio.sleep(1)
+            except asyncio.CancelledError:
+                logger.debug(f"WebSocket watch_ticker cancelled for {symbol}")
+                raise
 
-            except ccxt.NetworkError as e:
-                self._reconnect_attempts += 1
-                backoff_ms = self.retry_config.get_backoff_ms(
-                    min(self._reconnect_attempts - 1, 5)
-                )
-                wait_time = backoff_ms / 1000.0
+        except Exception as e:
+            logger.error(f"Error in watch_ticker for {symbol}: {e}", exc_info=True)
+            raise
+        finally:
+            # Clean up connection
+            if connection:
+                try:
+                    await connection.close_connection(close_session=True)
+                    logger.debug(f"Closed WebSocket connection for {symbol}")
+                except Exception as e:
+                    logger.warning(f"Error closing WebSocket for {symbol}: {e}")
 
-                logger.warning(
-                    f"WebSocket network error for {symbol} "
-                    f"(attempt {self._reconnect_attempts}), "
-                    f"reconnecting in {wait_time:.2f}s: {str(e)}"
-                )
-                await asyncio.sleep(wait_time)
-
-            except Exception as e:
-                logger.error(f"WebSocket error for {symbol}: {str(e)}", exc_info=True)
-                break
+            # Remove from tracking
+            async with self._ws_lock:
+                self._ws_connections.pop(symbol, None)
 
     async def subscribe_ticker_updates(
-        self, symbols: List[str], callback: Optional[callable] = None
+        self, symbols: List[str], callback: Optional[Callable] = None
     ) -> None:
-        """Subscribe to ticker updates for multiple symbols.
+        """Subscribe to ticker updates for multiple symbols via native WebSocket.
 
-        Creates concurrent WebSocket connections for each symbol.
+        Creates a single WebSocket connection for all symbols.
+        Tracks the connection for cleanup.
 
         Args:
             symbols: List of symbols to subscribe to
             callback: Optional async callback function to receive ticker updates
         """
         self._ws_active = True
+        self._event_loop = asyncio.get_event_loop()
+        connection = None
+        connection_id = "_multi_symbol_" + "_".join(sorted(symbols))
 
         try:
-            tasks = [self.watch_ticker(symbol, callback) for symbol in symbols]
-            await asyncio.gather(*tasks)
+            # Create a new WebSocket connection
+            connection = await self.spot_client.websocket_streams.create_connection()
+            logger.debug("Created WebSocket connection for multi-symbol subscription")
+
+            # Track the connection
+            async with self._ws_lock:
+                self._ws_connections[connection_id] = connection
+
+            # Subscribe to ticker streams for all symbols
+            streams = []
+            for symbol in symbols:
+                stream = await connection.ticker(symbol=symbol.lower())
+                streams.append(stream)
+                logger.debug(f"Created ticker stream for {symbol}")
+
+            # Define message handler
+            def message_handler(data):
+                """Handle incoming ticker message.
+
+                The data parameter is a TickerResponse Pydantic model from binance_sdk_spot.
+                We convert it to a dict for consistency with the callback interface.
+                """
+                try:
+                    if callback and self._event_loop:
+                        # Convert Pydantic model to dict
+                        if hasattr(data, "model_dump"):
+                            data_dict = data.model_dump()
+                        elif hasattr(data, "dict"):
+                            data_dict = data.dict()
+                        else:
+                            data_dict = dict(data) if isinstance(data, dict) else {}
+
+                        # Extract symbol from message
+                        msg_symbol = data_dict.get("s", "").upper()
+                        if msg_symbol:
+                            asyncio.run_coroutine_threadsafe(
+                                callback(msg_symbol, data_dict), self._event_loop
+                            )
+                except Exception as e:
+                    logger.error(f"Error in WebSocket handler: {e}", exc_info=True)
+
+            # Register message handler on all streams
+            if callback:
+                for stream in streams:
+                    stream.on("message", message_handler)
+                logger.info(f"Registered handlers for {len(symbols)} symbols")
+
+            logger.info(f"Subscribed to WebSocket tickers for symbols: {symbols}")
+
+            # Keep connection alive while active
+            while self._ws_active:
+                await asyncio.sleep(1)
+
+        except asyncio.CancelledError:
+            logger.debug("WebSocket subscription cancelled")
+            raise
         except Exception as e:
             logger.error(f"Error in subscribe_ticker_updates: {str(e)}", exc_info=True)
+            raise
         finally:
             self._ws_active = False
+            if connection:
+                try:
+                    await connection.close_connection(close_session=True)
+                    logger.debug("Closed WebSocket connection")
+                except Exception as e:
+                    logger.warning(f"Error closing WebSocket: {e}")
+
+            # Remove from tracking
+            async with self._ws_lock:
+                self._ws_connections.pop(connection_id, None)
+
             logger.info("Unsubscribed from ticker updates")
 
     def get_status(self) -> Dict[str, Any]:
@@ -648,3 +862,40 @@ __all__ = [
     "RateLimiter",
     "CircuitBreaker",
 ]
+
+
+if __name__ == "__main__":
+    import os
+
+    async def main():
+        # Example usage
+        api_key = os.environ.get("BINANCE_API_KEY")
+        api_secret = os.environ.get("BINANCE_SECRET_KEY")
+
+        if not api_key or not api_secret:
+            print(
+                "ERROR: BINANCE_API_KEY and BINANCE_SECRET_KEY environment variables must be set"
+            )
+            return
+
+        binance_client = BinanceClient(
+            api_key,
+            api_secret,
+            testnet=True,
+        )
+
+        # Test connection first
+        print("Testing connection...")
+        connected = await binance_client.test_connection()
+        if connected:
+            print("✓ Connection successful!")
+            account_info = await binance_client.fetch_balance()
+            print("\nAccount Info:")
+            print(account_info)
+        else:
+            print("✗ Connection failed - check your API credentials and system time")
+            print("  - Ensure BINANCE_API_KEY and BINANCE_SECRET_KEY are set correctly")
+            print("  - Verify your system clock is synchronized")
+            print("  - Check that your API key has the required permissions")
+
+    asyncio.run(main())

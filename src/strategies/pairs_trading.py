@@ -8,6 +8,7 @@ from typing import Dict, Optional
 import numpy as np
 
 from src.data.redis_client import get_redis_client
+from src.monitoring.metrics import trading_signal_count
 from src.strategies.base_strategy import BaseStrategy, SignalType, StrategySignal
 from src.utils.logging import logger
 
@@ -227,6 +228,13 @@ class PairsStrategy(BaseStrategy):
                     self.last_signal = signal_type
                     self.last_signal_time = signal.timestamp
                     self.signal_count += 1
+
+                    # Emit Prometheus metric
+                    try:
+                        trading_signal_count.labels(signal_type=signal_type.value).inc()
+                    except Exception as e:
+                        logger.warning(f"Failed to record signal metric: {e}")
+
                     return signal
 
         except Exception as e:

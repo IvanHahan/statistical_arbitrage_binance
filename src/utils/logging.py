@@ -1,149 +1,146 @@
-"""Logging configuration for the trading system.
+"""Logging configuration for AI Screen Naming system.
 
-Implements structured JSON logging per design.md §2.3 with correlation IDs
-and proper log levels for trading activities.
+Provides centralized control over log levels, formats, and output destinations
+using loguru for flexible, structured logging.
 """
 
-import json
 import sys
-import uuid
-from typing import Any, Dict, Optional
+from datetime import datetime
+from enum import IntEnum
+from pathlib import Path
+from typing import Optional
 
 from loguru import logger
 
 
-class StructuredLogger:
-    """Structured JSON logger with correlation ID support."""
+class LogLevel(IntEnum):
+    """Log level enumeration mapping to loguru levels."""
 
-    def __init__(self, session_id: Optional[str] = None):
-        """Initialize logger with optional session ID for correlation."""
-        self.session_id = session_id or str(uuid.uuid4())
-        self._setup_logger()
+    CRITICAL = 50
+    ERROR = 40
+    WARNING = 30
+    INFO = 20
+    DEBUG = 10
+    TRACE = 5
 
-    def _setup_logger(self) -> None:
-        """Configure loguru with structured JSON format."""
-        # Remove default logger
-        logger.remove()
 
-        # Add structured JSON logger using a sink function
-        # This gives us full control over the output
-        logger.add(
-            self._log_sink,
-            level="DEBUG",
-            enqueue=True,
-            backtrace=True,
-            diagnose=True,
+def configure_logging(
+    verbosity: str = "INFO",
+    debug: bool = False,
+    log_dir: str | None = None,
+    format_string: Optional[str] = None,
+) -> None:
+    """Configure loguru logging with flexible verbosity and output options.
+
+    Args:
+        verbosity: Log level as string. Valid values: "TRACE", "DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL".
+            Defaults to "INFO".
+        debug: Enable debug mode (adds extra context, longer format).
+        log_dir: Optional directory path to write logs to file. If provided, logs are written to
+            'app_{YYYY-MM-DD_HH-MM-SS}.log' in this directory.
+        format_string: Custom format string. If None, uses sensible default.
+
+    Raises:
+        ValueError: If verbosity is not a valid log level or log_dir is invalid.
+
+    Example:
+        >>> configure_logging(verbosity="DEBUG", debug=True, log_dir="/var/logs")
+        # Sets DEBUG level with extra context and file output to /var/logs/app.log
+    """
+    # Validate verbosity
+    valid_levels = {"TRACE", "DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
+    if verbosity.upper() not in valid_levels:
+        raise ValueError(
+            f"Invalid verbosity level: {verbosity}. Must be one of {valid_levels}"
         )
 
-    def _log_sink(self, message: str) -> None:
-        """Sink function to write formatted log records to stdout."""
-        # Extract the record from loguru's message
-        # Loguru passes a Message object with the record attribute
-        record = message.record
-        formatted = self._json_formatter(record)
-        sys.stdout.write(formatted + "\n")
-
-    def _json_formatter(self, record: Dict[str, Any]) -> str:
-        """Format log record as structured JSON."""
-        log_entry = {
-            "timestamp": record["time"].isoformat(),
-            "level": record["level"].name,
-            "message": record["message"],
-            "session_id": self.session_id,
-            "module": record["name"],
-            "function": record["function"],
-            "line": record["line"],
-        }
-
-        # Add extra fields if present
-        if record.get("extra"):
-            log_entry.update(record["extra"])
-
-        # Add exception info if present
-        if record.get("exception"):
-            log_entry["exception"] = {
-                "type": record["exception"].type.__name__,
-                "value": str(record["exception"].value),
-                "traceback": record["exception"].traceback,
-            }
-
-        return json.dumps(log_entry)
-
-    def trading_decision(self, symbol: str, action: str, reason: str, **kwargs) -> None:
-        """Log trading decisions with structured data."""
-        logger.bind(
-            event_type="trading_decision",
-            symbol=symbol,
-            action=action,
-            reason=reason,
-            **kwargs,
-        ).info(f"Trading decision: {action} {symbol} - {reason}")
-
-    def risk_action(self, action: str, details: Dict[str, Any]) -> None:
-        """Log risk management actions."""
-        logger.bind(event_type="risk_management", action=action, **details).warning(
-            f"Risk management: {action}"
-        )
-
-    def api_call(self, endpoint: str, method: str, request_id: str, **kwargs) -> None:
-        """Log API calls with request correlation."""
-        logger.bind(
-            event_type="api_call",
-            endpoint=endpoint,
-            method=method,
-            request_id=request_id,
-            **kwargs,
-        ).debug(f"API call: {method} {endpoint}")
-
-    def strategy_signal(
-        self, strategy: str, symbol: str, signal: str, **kwargs
-    ) -> None:
-        """Log strategy signals and calculations."""
-        logger.bind(
-            event_type="strategy_signal",
-            strategy=strategy,
-            symbol=symbol,
-            signal=signal,
-            **kwargs,
-        ).info(f"Strategy signal: {strategy} generated {signal} for {symbol}")
-
-
-# Global logger instance
-_logger_instance: Optional[StructuredLogger] = None
-
-
-def get_logger(session_id: Optional[str] = None) -> StructuredLogger:
-    """Get or create the global logger instance."""
-    global _logger_instance
-
-    if _logger_instance is None or session_id is not None:
-        _logger_instance = StructuredLogger(session_id)
-
-    return _logger_instance
-
-
-def set_log_level(level: str) -> None:
-    """Set the logging level (DEBUG, INFO, WARNING, ERROR)."""
+    # Remove default handler
     logger.remove()
-    logger.add(sys.stdout, level=level.upper())
+
+    # Determine log level
+    log_level = verbosity.upper()
+
+    # Build format string
+    if format_string is None:
+        if debug or log_level in ("DEBUG", "TRACE"):
+            # Verbose format with file/function info
+            format_string = (
+                "<level>{time:YYYY-MM-DD HH:mm:ss.SSS}</level> | "
+                "<level>{level: <8}</level> | "
+                "<cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> - "
+                "<level>{message}</level>"
+            )
+        else:
+            # Standard format
+            format_string = (
+                "<level>{time:HH:mm:ss}</level> | "
+                "<level>{level: <8}</level> | "
+                "<level>{message}</level>"
+            )
+
+    # Configure console output
+    logger.add(
+        sys.stderr,
+        format=format_string,
+        level=log_level,
+        colorize=True,
+        backtrace=debug,
+        diagnose=debug,
+    )
+
+    # Configure file output if specified
+    if log_dir:
+        log_dir_path = Path(log_dir)
+        log_dir_path.mkdir(parents=True, exist_ok=True)
+
+        # Generate timestamped log filename (e.g., app_2025-11-04_14-30-45.log)
+        timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+        log_file = log_dir_path / f"app_{timestamp}.log"
+
+        # File format (always verbose, no colors)
+        file_format_string = (
+            "{time:YYYY-MM-DD HH:mm:ss.SSS} | "
+            "{level: <8} | "
+            "{name}:{function}:{line} - "
+            "{message}"
+        )
+
+        logger.add(
+            log_file,
+            format=file_format_string,
+            level="TRACE",  # File always captures all levels
+            colorize=False,
+            backtrace=debug,
+            diagnose=debug,
+            rotation="500 MB",  # Rotate files at 500MB
+            retention="7 days",  # Keep logs for 7 days
+        )
+        logger.debug(f"File logging enabled: {log_file}")
+
+    # Log startup info
+    logger.debug(
+        f"Logging configured: level={log_level}, debug={debug}, " f"log_dir={log_dir}"
+    )
 
 
-# Convenience functions for common logging patterns
-def log_error(message: str, **kwargs) -> None:
-    """Log error messages."""
-    logger.bind(**kwargs).error(message)
+def get_log_level() -> str:
+    """Get the current log level name.
+
+    Returns:
+        Current log level as a string (e.g., 'INFO', 'DEBUG').
+    """
+    # Try to get the level from the current handler
+    # loguru stores handlers as a dict-like structure
+    try:
+        handlers = logger._core.handlers
+        if handlers:
+            # Get first handler's record (handlers is dict-like with handler_id as key)
+            for handler_id, handler_record in handlers.items():
+                if handler_record:
+                    return handler_record.levelname
+    except (AttributeError, KeyError, StopIteration):
+        pass
+    return "UNKNOWN"
 
 
-def log_warning(message: str, **kwargs) -> None:
-    """Log warning messages."""
-    logger.bind(**kwargs).warning(message)
-
-
-def log_info(message: str, **kwargs) -> None:
-    """Log info messages."""
-    logger.bind(**kwargs).info(message)
-
-
-def log_debug(message: str, **kwargs) -> None:
-    """Log debug messages."""
-    logger.bind(**kwargs).debug(message)
+configure_logging()

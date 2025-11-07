@@ -7,6 +7,7 @@ Responsibilities:
 - Reconcile portfolio balance with exchange account
 - Cache computed metrics in Redis for fast retrieval
 - Persist portfolio snapshots to TimescaleDB for analytics
+- Emit Prometheus metrics for monitoring and alerting
 
 Design per docs/design.md:
 - Event-driven: Integrates with ExecutionEngine to receive trade notifications
@@ -21,6 +22,14 @@ from typing import Dict, List, Optional
 
 import numpy as np
 
+from src.monitoring.metrics import (
+    trading_max_drawdown,
+    trading_pnl_total,
+    trading_pnl_unrealized,
+    trading_portfolio_value,
+    trading_sharpe_ratio,
+    trading_win_rate,
+)
 from src.utils.logging import logger
 
 
@@ -536,6 +545,8 @@ class PortfolioManager:
     async def cache_metrics(self) -> bool:
         """Cache current metrics in Redis for fast retrieval.
 
+        Also emits Prometheus metrics for monitoring.
+
         Returns:
             True if successful
         """
@@ -548,6 +559,31 @@ class PortfolioManager:
 
             metrics = self.get_portfolio_metrics()
             performance = self.get_performance_metrics(period_days=1)
+
+            # Emit Prometheus metrics
+            try:
+                # Portfolio metrics
+                trading_portfolio_value.labels(portfolio="main").set(
+                    metrics.total_balance
+                )
+                trading_pnl_unrealized.labels(symbol="ALL").set(metrics.unrealized_pnl)
+                trading_pnl_total.labels(symbol="ALL", side="NET").set(
+                    metrics.realized_pnl
+                )
+
+                # Performance metrics
+                if performance.sharpe_ratio is not None:
+                    trading_sharpe_ratio.labels(period="1d").set(
+                        performance.sharpe_ratio
+                    )
+                if performance.max_drawdown is not None:
+                    trading_max_drawdown.labels(period="1d").set(
+                        performance.max_drawdown
+                    )
+                if performance.win_rate is not None:
+                    trading_win_rate.labels(symbol="ALL").set(performance.win_rate)
+            except Exception as e:
+                logger.warning(f"Failed to emit Prometheus metrics: {e}")
 
             cache_data = {
                 "portfolio": {

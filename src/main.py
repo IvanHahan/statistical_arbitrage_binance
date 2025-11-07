@@ -2,17 +2,29 @@
 
 import asyncio
 import os
+from datetime import datetime
 from typing import Optional
 
 from fastapi import FastAPI
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
+from prometheus_client import CONTENT_TYPE_LATEST, REGISTRY, generate_latest
 
 from src.collectors import MarketDataCollector
 from src.data.db import close_db, get_db_pool, init_db
-from src.data.redis_client import close_redis, init_redis
+from src.data.redis_client import close_redis, get_redis_client, init_redis
+from src.execution.binance_client import BinanceClient
+from src.monitoring import metrics
 from src.portfolio.portfolio_manager import PortfolioManager
 from src.utils.config import DatabaseConfig
-from src.utils.logging import logger
+from src.utils.logging import configure_logging, logger
+
+__all__ = ["metrics"]
+
+configure_logging(
+    verbosity=os.getenv("LOG_LEVEL", "INFO"),
+    debug=os.getenv("DEBUG", "false").lower() == "true",
+    log_dir="./logs/",
+)
 
 # Initialize FastAPI app
 app = FastAPI(
@@ -137,7 +149,7 @@ async def startup_event():
     # In production, this would come from account balance or config
     try:
         db_pool = await get_db_pool()
-        redis_client = None  # Optional: get from redis init if needed
+        redis_client = await get_redis_client()
         pm = PortfolioManager(
             initial_balance=100000.0,
             redis_client=redis_client,
@@ -149,10 +161,58 @@ async def startup_event():
         logger.error(f"Failed to initialize portfolio manager: {e}")
         # Don't fail startup, portfolio manager is optional
 
+    # Initialize market data collector
+    try:
+        from src.execution.binance_client import (
+            CircuitBreakerConfig,
+            RateLimitConfig,
+            RetryConfig,
+        )
+        from src.utils.config import BinanceConfig, TradingConfig
+
+        trading_config = TradingConfig()
+        binance_config = BinanceConfig()
+        symbols = trading_config.symbols
+
+        # Create BinanceClient with proper configuration
+        binance_client = BinanceClient(
+            api_key=binance_config.api_key,
+            secret_key=binance_config.secret_key,
+            testnet=binance_config.testnet,
+            rate_limit_config=RateLimitConfig(**binance_config.rate_limiting),
+            retry_config=RetryConfig(**binance_config.retry),
+            circuit_breaker_config=CircuitBreakerConfig(
+                **binance_config.circuit_breaker
+            ),
+        )
+
+        collector = MarketDataCollector(
+            symbols=symbols,
+            binance_client=binance_client,
+            redis_client=redis_client,
+            # validator will be created with defaults by MarketDataCollector
+        )
+        set_collector(collector)
+
+        # Start collector task
+        asyncio.create_task(collector.start())
+        logger.info(f"Market data collector initialized for symbols: {symbols}")
+    except Exception as e:
+        logger.error(f"Failed to initialize market data collector: {e}")
+        # Don't fail startup, collector is optional but critical for trading
+
 
 @app.on_event("shutdown")
 async def shutdown_event():
-    """Close database pool on shutdown."""
+    """Close database pool, Redis, and collector on shutdown."""
+    collector = get_collector()
+    if collector:
+        try:
+            await collector.stop()
+            logger.info("Market data collector stopped")
+        except Exception as e:
+            logger.error(f"Error stopping collector: {e}")
+
     await close_db()
     await close_redis()
 
@@ -256,7 +316,130 @@ async def health_check_collector():
         )
 
 
-@app.get("/portfolio/metrics")
+@app.get("/health/live")
+async def health_live():
+    """Kubernetes liveness probe.
+
+    Indicates whether the process is running.
+    Always returns 200 if the endpoint is reachable.
+
+    Returns:
+        {
+            "status": "alive",
+            "timestamp": ISO8601 string,
+            "version": string
+        }
+    """
+    return JSONResponse(
+        {
+            "status": "alive",
+            "timestamp": datetime.utcnow().isoformat(),
+            "version": "0.1.0",
+        }
+    )
+
+
+@app.get("/health/ready")
+async def health_ready():
+    """Kubernetes readiness probe.
+
+    Indicates whether all dependencies are available:
+    - Database connectivity
+    - Redis connectivity
+    - Binance API reachability
+
+    Returns 200 if ready, 503 if not ready.
+
+    Returns:
+        {
+            "status": "ready" | "not_ready",
+            "checks": {
+                "database": "healthy" | "unhealthy: <error>",
+                "redis": "healthy" | "unhealthy: <error>",
+                "binance_api": "healthy" | "unhealthy: <error>"
+            },
+            "timestamp": ISO8601 string
+        }
+    """
+    checks = {
+        "database": "unknown",
+        "redis": "unknown",
+        "binance_api": "unknown",
+    }
+
+    # Check database connectivity
+    try:
+        db_pool = await get_db_pool()
+        async with db_pool.acquire() as conn:
+            await conn.fetchval("SELECT 1")
+        checks["database"] = "healthy"
+    except Exception as e:
+        checks["database"] = f"unhealthy: {type(e).__name__}"
+        logger.warning(f"Database readiness check failed: {e}")
+
+    # Check Redis connectivity
+    try:
+        redis_client = get_redis_client()
+        if redis_client:
+            await redis_client.ping()
+            checks["redis"] = "healthy"
+        else:
+            checks["redis"] = "healthy"  # Redis is optional
+    except Exception as e:
+        checks["redis"] = f"unhealthy: {type(e).__name__}"
+        logger.warning(f"Redis readiness check failed: {e}")
+
+    # Check Binance API connectivity (quick endpoint)
+    try:
+        from src.execution.binance_client import BinanceClient
+
+        binance_client = BinanceClient()
+        status = await binance_client.get_status()
+        if status["status"] == "operational":
+            checks["binance_api"] = "healthy"
+        else:
+            checks["binance_api"] = f"unhealthy: {status['status']}"
+    except Exception as e:
+        checks["binance_api"] = f"unhealthy: {type(e).__name__}"
+        logger.warning(f"Binance API readiness check failed: {e}")
+    finally:
+        try:
+            await binance_client.close()
+        except Exception:
+            pass
+
+    # Determine overall readiness
+    all_healthy = all(v == "healthy" for v in checks.values())
+    status_code = 200 if all_healthy else 503
+
+    return JSONResponse(
+        {
+            "status": "ready" if all_healthy else "not_ready",
+            "checks": checks,
+            "timestamp": datetime.utcnow().isoformat(),
+        },
+        status_code=status_code,
+    )
+
+
+@app.get("/metrics")
+async def metrics_endpoint():
+    """Export Prometheus metrics in OpenMetrics text format.
+
+    This endpoint is scraped by Prometheus server every 5 seconds
+    (configurable in config/prometheus.yml).
+
+    Returns:
+        Prometheus text format metrics
+    """
+    try:
+        metrics_output = generate_latest(REGISTRY)
+        return Response(metrics_output, media_type=CONTENT_TYPE_LATEST)
+    except Exception as e:
+        logger.error(f"Failed to generate metrics: {e}")
+        return Response("# Error generating metrics\n", status_code=500)
+
+
 async def get_portfolio_metrics():
     """Get current portfolio metrics (balance, P&L, positions, returns).
 

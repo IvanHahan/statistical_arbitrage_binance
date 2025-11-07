@@ -17,6 +17,11 @@ from typing import Callable, Dict, List, Optional
 
 from src.data.db import get_db_pool
 from src.execution.binance_client import BinanceClient
+from src.monitoring.metrics import (
+    market_data_anomalies_detected,
+    market_data_ticks_received,
+    market_data_ticks_stored,
+)
 from src.utils.logging import logger
 
 
@@ -304,6 +309,12 @@ class MarketDataCollector:
             self.metrics.last_update_timestamp = datetime.utcnow()
             self.metrics.connection_state = "connected"
 
+            # Emit Prometheus metric for tick received
+            try:
+                market_data_ticks_received.labels(symbol=symbol).inc()
+            except Exception as e:
+                logger.warning(f"Failed to record tick received metric: {e}")
+
             # Validate data
             validation_result = self.validator.validate(tick)
 
@@ -312,6 +323,14 @@ class MarketDataCollector:
                 logger.warning(
                     f"Data anomaly detected for {symbol}: {validation_result.anomalies}"
                 )
+                # Emit anomaly metric for each detected anomaly
+                try:
+                    for anomaly in validation_result.anomalies:
+                        market_data_anomalies_detected.labels(
+                            symbol=symbol, anomaly_type=anomaly
+                        ).inc()
+                except Exception as e:
+                    logger.warning(f"Failed to record anomaly metric: {e}")
 
             # Store in database (regardless of anomalies)
             await self._store_tick(tick, validation_result)
@@ -344,12 +363,12 @@ class MarketDataCollector:
         if not timestamp or timestamp.year < 2020:
             timestamp = datetime.utcnow()
 
-        price = float(ticker.get("last", 0))
-        volume = float(ticker.get("quoteVolume", 0))
-        bid = float(ticker.get("bid", price))
-        ask = float(ticker.get("ask", price))
-        bid_volume = float(ticker.get("bidVolume", 0))
-        ask_volume = float(ticker.get("askVolume", 0))
+        price = float(ticker.get("c", 0))  # Last trade price
+        volume = float(ticker.get("v", 0))  # Total traded base asset volume
+        bid = float(ticker.get("b", price))  # Best bid price
+        ask = float(ticker.get("a", price))  # Best ask price
+        bid_volume = float(ticker.get("B", 0))  # Best bid quantity
+        ask_volume = float(ticker.get("A", 0))  # Best ask quantity
 
         return TickData(
             symbol=symbol,
@@ -375,9 +394,9 @@ class MarketDataCollector:
             pool = await get_db_pool()
             query = """
                 INSERT INTO trading.market_data (
-                    timestamp, symbol, open, high, low, close, volume, bid, ask
+                    timestamp, symbol, open, high, low, close, volume
                 )
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                VALUES ($1, $2, $3, $4, $5, $6, $7)
             """
 
             await pool.execute(
@@ -389,11 +408,14 @@ class MarketDataCollector:
                 tick.price,
                 tick.price,
                 tick.volume,
-                tick.bid,
-                tick.ask,
             )
 
             self.metrics.total_ticks_stored += 1
+            # Emit Prometheus metric for tick stored
+            try:
+                market_data_ticks_stored.labels(symbol=tick.symbol).inc()
+            except Exception as e:
+                logger.warning(f"Failed to record tick stored metric: {e}")
 
         except Exception as e:
             logger.error(f"Error storing tick data for {tick.symbol}: {str(e)}")
