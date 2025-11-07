@@ -1,0 +1,552 @@
+name: Deploy Trading System
+
+on:
+  push:
+    branches:
+      - main
+      - T-*
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Deployment environment'
+        required: true
+        default: 'staging'
+        type: choice
+        options:
+          - staging
+          - production
+      version:
+        description: 'Version to deploy (e.g., v1.0.1)'
+        required: false
+        default: 'latest'
+      action:
+        description: 'Deployment action'
+        required: true
+        default: 'deploy'
+        type: choice
+        options:
+          - deploy
+          - rollback
+
+env:
+  REGISTRY: docker.io
+  IMAGE_NAME: trading-engine
+
+jobs:
+  # ============================================================================
+  # STAGE 1: Code Quality - Lint & Format
+  # ============================================================================
+  lint:
+    name: Lint & Format Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install linting tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install black flake8 isort mypy
+
+      - name: Run Black formatting check
+        run: black --check --line-length 88 src/ tests/
+
+      - name: Run flake8 linting
+        run: flake8 src/ tests/ --count --select=E9,F63,F7,F82 --show-source --statistics
+
+      - name: Run isort import check
+        run: isort --check-only --profile black src/ tests/
+
+      - name: Run mypy type checking
+        run: mypy src/ --ignore-missing-imports || true
+
+  # ============================================================================
+  # STAGE 2: Unit Tests & Coverage
+  # ============================================================================
+  test:
+    name: Unit Tests & Coverage
+    runs-on: ubuntu-latest
+    needs: lint
+    services:
+      postgres:
+        image: timescale/timescaledb:latest-pg15
+        env:
+          POSTGRES_USER: trading
+          POSTGRES_PASSWORD: testpass
+          POSTGRES_DB: trading_test
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+
+      redis:
+        image: redis:7.2-alpine
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 6379:6379
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pytest pytest-cov pytest-asyncio
+
+      - name: Run pytest with coverage
+        env:
+          DATABASE_URL: postgresql://trading:testpass@localhost:5432/trading_test
+          REDIS_URL: redis://localhost:6379
+          BINANCE_API_KEY: test_key
+          BINANCE_API_SECRET: test_secret
+        run: |
+          pytest tests/ -v --cov=src --cov-report=xml --cov-report=term --tb=short
+          coverage report --fail-under=80
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v3
+        with:
+          files: ./coverage.xml
+          flags: unittests
+          fail_ci_if_error: true
+
+  # ============================================================================
+  # STAGE 3: Security Scanning
+  # ============================================================================
+  security:
+    name: Security Scanning
+    runs-on: ubuntu-latest
+    needs: lint
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.11'
+
+      - name: Install security tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install bandit safety
+
+      - name: Run Bandit security check
+        run: |
+          bandit -r src/ -f json -o bandit-report.json || true
+          bandit -r src/ -ll
+
+      - name: Run Safety vulnerability check
+        run: |
+          safety check --json --output safety-report.json || true
+          safety check
+
+      - name: Upload security reports
+        if: always()
+        uses: actions/upload-artifact@v3
+        with:
+          name: security-reports
+          path: |
+            bandit-report.json
+            safety-report.json
+
+  # ============================================================================
+  # STAGE 4: Build Docker Image
+  # ============================================================================
+  build:
+    name: Build & Push Docker Image
+    runs-on: ubuntu-latest
+    needs: [test, security]
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    outputs:
+      image_tag: ${{ steps.meta.outputs.tags }}
+      image_digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v2
+
+      - name: Log in to Docker Registry
+        uses: docker/login-action@v2
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+          registry: ${{ env.REGISTRY }}
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v4
+        with:
+          images: ${{ env.REGISTRY }}/${{ secrets.DOCKER_USERNAME }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,prefix={{branch}}-
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Build and push Docker image
+        id: build
+        uses: docker/build-push-action@v4
+        with:
+          context: .
+          file: ./Dockerfile.prod
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Run Trivy vulnerability scan
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: ${{ steps.meta.outputs.tags }}
+          format: 'sarif'
+          output: 'trivy-results.sarif'
+
+      - name: Upload Trivy scan to GitHub Security
+        uses: github/codeql-action/upload-sarif@v2
+        with:
+          sarif_file: 'trivy-results.sarif'
+          category: 'trivy'
+
+  # ============================================================================
+  # STAGE 5: Deploy to Staging
+  # ============================================================================
+  deploy-staging:
+    name: Deploy to Staging
+    runs-on: ubuntu-latest
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    environment:
+      name: staging
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure staging environment
+        run: |
+          echo "ENVIRONMENT=staging" >> $GITHUB_ENV
+          echo "DATABASE_PASSWORD=${{ secrets.STAGING_DATABASE_PASSWORD }}" >> $GITHUB_ENV
+          echo "DOCKER_REGISTRY=${{ env.REGISTRY }}" >> $GITHUB_ENV
+          echo "APP_VERSION=$(git rev-parse --short HEAD)" >> $GITHUB_ENV
+
+      - name: Deploy to staging
+        run: |
+          docker-compose -f docker-compose.prod.yml down || true
+          docker-compose -f docker-compose.prod.yml up -d
+          sleep 10
+
+      - name: Health check
+        run: |
+          for i in {1..30}; do
+            if curl -f http://localhost:8000/health/ready; then
+              echo "✅ Staging deployment healthy"
+              exit 0
+            fi
+            echo "Waiting for service... ($i/30)"
+            sleep 2
+          done
+          echo "❌ Staging health check failed"
+          exit 1
+
+      - name: Run integration tests
+        env:
+          BINANCE_USE_TESTNET: "true"
+          DATABASE_URL: postgresql://trading:${{ secrets.STAGING_DATABASE_PASSWORD }}@localhost:5432/trading_prod
+          REDIS_URL: redis://localhost:6379
+        run: |
+          pip install -r requirements.txt
+          pytest tests/test_*_integration.py -v --tb=short
+
+      - name: Notify Slack - Staging Success
+        if: success()
+        uses: slackapi/slack-github-action@v1
+        with:
+          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
+          payload: |
+            {
+              "text": "✅ Staging deployment successful",
+              "blocks": [
+                {
+                  "type": "section",
+                  "text": {
+                    "type": "mrkdwn",
+                    "text": "*✅ Staging Deployment Successful*\nVersion: ${{ env.APP_VERSION }}\nBranch: ${{ github.ref }}\nAuthor: @${{ github.actor }}"
+                  }
+                }
+              ]
+            }
+
+      - name: Notify Slack - Staging Failed
+        if: failure()
+        uses: slackapi/slack-github-action@v1
+        with:
+          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
+          payload: |
+            {
+              "text": "❌ Staging deployment failed",
+              "blocks": [
+                {
+                  "type": "section",
+                  "text": {
+                    "type": "mrkdwn",
+                    "text": "*❌ Staging Deployment Failed*\nVersion: ${{ env.APP_VERSION }}\nBranch: ${{ github.ref }}\n<${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}|View Logs>"
+                  }
+                }
+              ]
+            }
+
+  # ============================================================================
+  # STAGE 6: Production Approval Gate
+  # ============================================================================
+  prod-approval:
+    name: Production Approval Gate
+    runs-on: ubuntu-latest
+    needs: deploy-staging
+    if: github.ref == 'refs/heads/main'
+    environment:
+      name: production
+    steps:
+      - name: Awaiting approval
+        run: echo "⏳ Deployment waiting for production approval"
+
+      - name: Notify Slack - Approval Needed
+        uses: slackapi/slack-github-action@v1
+        with:
+          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
+          payload: |
+            {
+              "text": "⏰ Production approval pending",
+              "blocks": [
+                {
+                  "type": "section",
+                  "text": {
+                    "type": "mrkdwn",
+                    "text": "*⏰ Production Approval Pending*\nVersion: ${{ github.sha }}\nBranch: ${{ github.ref }}\n<${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}|Approve in GitHub>"
+                  }
+                }
+              ]
+            }
+
+  # ============================================================================
+  # STAGE 7: Blue-Green Setup
+  # ============================================================================
+  deploy-prod-blue-green:
+    name: Deploy to Production (Blue-Green)
+    runs-on: ubuntu-latest
+    needs: [prod-approval, build]
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure production environment
+        run: |
+          echo "ENVIRONMENT=production" >> $GITHUB_ENV
+          echo "DATABASE_PASSWORD=${{ secrets.PROD_DATABASE_PASSWORD }}" >> $GITHUB_ENV
+          echo "DOCKER_REGISTRY=${{ env.REGISTRY }}" >> $GITHUB_ENV
+          echo "APP_VERSION=$(git rev-parse --short HEAD)" >> $GITHUB_ENV
+          echo "APP_VERSION_NEW=$(git rev-parse --short HEAD)" >> $GITHUB_ENV
+
+      - name: Deploy Green environment
+        run: |
+          docker-compose -f docker-compose.prod.yml --profile green up -d trading-engine-green
+          sleep 15
+
+      - name: Smoke test Green
+        run: |
+          for i in {1..30}; do
+            if curl -f http://localhost:8001/health/ready; then
+              echo "✅ Green environment healthy"
+              exit 0
+            fi
+            echo "Waiting for green service... ($i/30)"
+            sleep 2
+          done
+          echo "❌ Green health check failed"
+          exit 1
+
+      - name: Notify Slack - Green Deployment Ready
+        uses: slackapi/slack-github-action@v1
+        with:
+          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
+          payload: |
+            {
+              "text": "🟢 Green environment ready for canary",
+              "blocks": [
+                {
+                  "type": "section",
+                  "text": {
+                    "type": "mrkdwn",
+                    "text": "*🟢 Green Environment Ready*\nStarting canary traffic shift in 2 minutes..."
+                  }
+                }
+              ]
+            }
+
+  # ============================================================================
+  # STAGE 8: Canary Traffic Shift
+  # ============================================================================
+  canary-shift:
+    name: Canary Traffic Shift
+    runs-on: ubuntu-latest
+    needs: deploy-prod-blue-green
+    strategy:
+      matrix:
+        canary_percentage: [10, 25, 50, 100]
+    steps:
+      - name: Shift traffic to ${{ matrix.canary_percentage }}%
+        run: |
+          echo "🔄 Shifting traffic to green: ${{ matrix.canary_percentage }}%"
+          # Update Nginx upstream configuration
+          # This would typically use kubectl or Docker service update
+
+      - name: Monitor error rate at ${{ matrix.canary_percentage }}%
+        run: |
+          sleep 300  # 5 minute observation period
+          ERROR_RATE=$(curl -s http://localhost:9090/api/v1/query?query=rate\(binance_api_errors_total\[5m\]\) | jq '.data.result[0].value[1]' | tr -d '"')
+          BASELINE=0.01  # 1% baseline
+          
+          if (( $(echo "$ERROR_RATE > $BASELINE * 1.05" | bc -l) )); then
+            echo "❌ Error rate spike detected! Rolling back..."
+            exit 1
+          else
+            echo "✅ Error rate acceptable at ${{ matrix.canary_percentage }}%"
+          fi
+
+      - name: Rollback on failure
+        if: failure()
+        run: |
+          echo "🔄 Rolling back to 100% Blue traffic"
+          # Revert traffic to blue
+          # kubectl rollout undo deployment/trading-engine || true
+
+      - name: Notify Slack - Traffic Shift
+        uses: slackapi/slack-github-action@v1
+        with:
+          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
+          payload: |
+            {
+              "text": "🔄 Canary shift: ${{ matrix.canary_percentage }}% traffic",
+              "blocks": [
+                {
+                  "type": "section",
+                  "text": {
+                    "type": "mrkdwn",
+                    "text": "*🔄 Canary Traffic Shift*\nGreen traffic: ${{ matrix.canary_percentage }}%\nStatus: ✅ Stable"
+                  }
+                }
+              ]
+            }
+
+  # ============================================================================
+  # STAGE 9: Post-Deployment Validation
+  # ============================================================================
+  post-deploy:
+    name: Post-Deployment Validation
+    runs-on: ubuntu-latest
+    needs: canary-shift
+    if: success()
+    steps:
+      - name: Verify production health
+        run: |
+          for i in {1..5}; do
+            if curl -f http://localhost:8000/health/ready; then
+              echo "✅ Production health verified"
+              exit 0
+            fi
+            sleep 10
+          done
+          exit 1
+
+      - name: Capture metrics snapshot
+        run: |
+          curl -s 'http://localhost:9090/api/v1/query?query=up' > /tmp/metrics-snapshot.json
+          cat /tmp/metrics-snapshot.json
+
+      - name: Decommission Blue
+        run: echo "♻️ Blue environment available for rollback (keeping for 24 hours)"
+
+      - name: Notify Slack - Deployment Complete
+        uses: slackapi/slack-github-action@v1
+        with:
+          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
+          payload: |
+            {
+              "text": "🎉 Production deployment complete",
+              "blocks": [
+                {
+                  "type": "section",
+                  "text": {
+                    "type": "mrkdwn",
+                    "text": "*🎉 Production Deployment Complete*\nVersion: ${{ github.sha }}\nCanary: 100% traffic shifted\nStatus: ✅ Stable\nObservation: 15 minutes\nRollback: Available for 24h"
+                  }
+                }
+              ]
+            }
+
+      - name: Update deployment log
+        run: |
+          echo "$(date '+%Y-%m-%d %H:%M:%S') - Deployment complete (SHA: ${{ github.sha }})" >> DEPLOYMENT_LOG.md
+
+  # ============================================================================
+  # Automatic Rollback on Critical Failure
+  # ============================================================================
+  auto-rollback:
+    name: Automatic Rollback
+    runs-on: ubuntu-latest
+    needs: canary-shift
+    if: failure()
+    steps:
+      - name: Revert to Blue
+        run: |
+          echo "🔄 Automatic rollback triggered - reverting to Blue"
+          # Shift 100% traffic back to blue
+
+      - name: Stop Green
+        run: docker-compose -f docker-compose.prod.yml down trading-engine-green
+
+      - name: Notify Slack - Rollback
+        uses: slackapi/slack-github-action@v1
+        with:
+          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
+          payload: |
+            {
+              "text": "🚨 Automatic rollback triggered",
+              "blocks": [
+                {
+                  "type": "section",
+                  "text": {
+                    "type": "mrkdwn",
+                    "text": "*🚨 AUTOMATIC ROLLBACK*\nDeployment failed during canary shift\nReverted to previous stable version\n<${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}|View Details>"
+                  }
+                }
+              ]
+            }

@@ -1,0 +1,70 @@
+# .dockerignore - Exclude files from Docker build context
+# Reduces image size by excluding non-essential files
+
+# Version control
+.git
+.gitignore
+.gitattributes
+
+# Development
+.venv
+venv
+env
+*.pyc
+__pycache__
+*.pyo
+*.egg-info
+*.egg
+.eggs
+dist
+build
+
+# Testing
+tests/
+.pytest_cache
+.coverage
+htmlcov/
+.tox/
+pytest.ini
+
+# IDE and editors
+.vscode
+.idea
+*.swp
+*.swo
+*~
+.DS_Store
+.env.local
+
+# Documentation
+docs/
+README.md
+QUICKSTART.md
+
+# CI/CD
+.github
+.gitlab-ci.yml
+.travis.yml
+
+# Docker
+docker-compose.yml
+docker-compose.*.yml
+Dockerfile
+.dockerignore
+
+# Logs and data (development)
+logs/
+*.log
+optimization_reports/
+
+# Environment files (development only)
+.env
+.env.*
+!.env.production.tmpl
+!.env.staging.tmpl
+
+# Temporary files
+*.tmp
+*.bak
+*~
+.DS_Store
