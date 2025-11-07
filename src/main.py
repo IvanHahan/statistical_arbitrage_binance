@@ -13,9 +13,18 @@ from src.collectors import MarketDataCollector
 from src.data.db import close_db, get_db_pool, init_db
 from src.data.redis_client import close_redis, get_redis_client, init_redis
 from src.execution.binance_client import BinanceClient
+from src.monitoring import metrics
 from src.portfolio.portfolio_manager import PortfolioManager
 from src.utils.config import DatabaseConfig
-from src.utils.logging import logger
+from src.utils.logging import configure_logging, logger
+
+__all__ = ["metrics"]
+
+configure_logging(
+    verbosity=os.getenv("LOG_LEVEL", "INFO"),
+    debug=os.getenv("DEBUG", "false").lower() == "true",
+    log_dir="./logs/",
+)
 
 # Initialize FastAPI app
 app = FastAPI(

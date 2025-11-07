@@ -29,9 +29,15 @@ services:
     volumes:
       - ./src:/app/src
       - ./config:/app/config
+      - ./logs:/app/logs
     networks:
       - trading_network
     restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
       interval: 5s
