@@ -293,7 +293,7 @@ class PairsStrategy(BaseStrategy):
             signal: StrategySignal to publish
         """
         try:
-            redis_client = get_redis_client()
+            redis_client = await get_redis_client()
             if redis_client is None:
                 logger.warning("Redis not available, signal not published")
                 return

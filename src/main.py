@@ -192,9 +192,11 @@ async def startup_event():
             RateLimitConfig,
             RetryConfig,
         )
-        from src.utils.config import BinanceConfig, TradingConfig
+        from src.utils.config import BinanceConfig, TradingConfig, get_config
 
-        trading_config = TradingConfig()
+        # Load full system config (includes YAML settings)
+        system_config = get_config()
+        trading_config = system_config.trading
         binance_config = BinanceConfig()
         symbols = trading_config.symbols
 
@@ -215,7 +217,9 @@ async def startup_event():
         try:
             from src.strategies.pairs_trading import PairsStrategy
 
-            strategy_config = trading_config.strategies.get("pairs_trading", {})
+            # Get strategy config from system config (loaded from YAML)
+            strategies_config = system_config.strategies or {}
+            strategy_config = strategies_config.get("pairs_trading", {})
             if strategy_config.get("enabled", False):
                 strategy = PairsStrategy(config=strategy_config)
                 set_strategy(strategy)
