@@ -2,9 +2,9 @@
 
 ## Status Summary
 
-**Current Completion**: T-013 complete ✅ (binance-connector migration 2025-11-06)  
-**Last Updated**: 2025-11-06  
-**Next Task**: T-011 (Strategy Parameter Optimization)
+**Current Completion**: T-013 complete ✅ (binance-connector migration 2025-11-06); T-011 started ✅ (architecture + core components 2025-11-07)  
+**Last Updated**: 2025-11-07  
+**Active Task**: T-011 (Strategy Parameter Optimization) — Design & Core Implementation Phase
 
 ## Completed Tasks
 
@@ -24,7 +24,16 @@
 
 ## Active Task
 
-**None** — T-013 complete. Ready for T-011 (Strategy Parameter Optimization).
+**T-011** [research] Strategy Parameter Optimization — 25% complete (2025-11-07)
+- ✅ Design document: `docs/design_t011_parameter_optimization.md` (2,200+ LOC)
+- ✅ Core module structure: `src/optimization/` created with 5 components
+  - `parameter_space.py` (400 LOC): ParameterSpace, ParameterRange classes with grid/random generation
+  - `results.py` (450 LOC): OptimizationResult, WalkForwardReport, SensitivityResult data structures
+  - `orchestrator.py` (400 LOC): BacktestOrchestrator for parallel backtest execution + Pareto frontier
+  - `walkforward.py` (350 LOC): WalkForwardOptimizer for time-series validation
+- 🔵 In progress: SensitivityAnalyzer, ReportGenerator, CLI runner, comprehensive tests
+- **Acceptance Criteria**: Historical analysis, Monte Carlo sensitivity, walk-forward validation, parameter recommendations, automation
+- **Dependencies**: T-009 (BacktestEngine) ✅, T-005 (PairsStrategy) ✅
 
 ## System Status
 

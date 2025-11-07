@@ -23,7 +23,78 @@ This document tracks all tasks for the **Statistical Arbitrage Binance** trading
 
 ## Active Tasks
 
-_No active tasks_
+## T-011 — [research] Strategy Parameter Optimization
+- Owner: Ivan Hahanov
+- Status: 🔵 25% | Dates: started 2025-11-07, estimated completion 2025-11-15
+- Scope: scope.md § Goals (profitable statistical arbitrage)
+- Design: docs/design_t011_parameter_optimization.md (2,200 LOC) — Comprehensive specification
+- Acceptance criteria:
+  - 🔵 Historical analysis of optimal strategy parameters (in progress)
+  - 🔵 Monte Carlo simulation for parameter sensitivity analysis (in progress)
+  - 🔵 Walk-forward optimization methodology implementation (in progress)
+  - 🔵 Documentation of optimal parameter ranges and market conditions (in progress)
+  - 🔵 Automated parameter tuning recommendations (in progress)
+  - 🔵 Strategy performance comparison across parameter sets (in progress)
+- Evidence:
+  - **Design Document**: `docs/design_t011_parameter_optimization.md` (2,200+ LOC)
+    - Complete problem statement and research questions
+    - Architecture diagram with 6 core components
+    - Parameter space definition (lookback_period, zscore_entry, zscore_exit, min_correlation)
+    - 3 search methodologies: Grid Search, Random Search, Walk-Forward Optimization
+    - Sensitivity analysis approach (1D curves, 2D heatmaps, Monte Carlo)
+    - 5 implementation phases with clear milestones
+    - Testing strategy with coverage targets (≥80%)
+    - Risk mitigation and future enhancements
+  
+  - **Core Implementation**: `src/optimization/` module (1,600+ LOC, 4 files)
+    - `parameter_space.py` (400 LOC):
+      - ParameterRange dataclass: min/max/step/current values with validation
+      - ParameterSpace class: manages 4 parameters (lookback_period, zscore_entry, zscore_exit, min_correlation)
+      - generate_grid(): Cartesian product of all parameter values with constraint filtering
+      - generate_random(n_samples): Uniform random sampling with constraint satisfaction
+      - validate(params): Check parameter ranges and cross-constraints (zscore_exit < zscore_entry)
+      - Test coverage: Ready for unit tests
+    
+    - `results.py` (450 LOC):
+      - OptimizationResult: Single backtest result with parameters + 15 metrics
+        - Sharpe ratio, max drawdown, win rate, profit factor, annual return, sortino, calmar, recovery factor
+        - Trade stats: consecutive wins/losses, average trade return, largest win/loss
+      - WalkForwardFoldResult: Single fold with in-sample + out-of-sample results + overfitting ratio
+      - WalkForwardReport: Aggregated walk-forward results across all folds
+      - SensitivityResult: 1D sensitivity curve (parameter → metric)
+      - InteractionResult: 2D heatmap for parameter pair interactions
+      - MonteCarloResult: Robustness analysis with distribution statistics (mean, std, percentiles)
+      - Test coverage: Ready for unit tests
+    
+    - `orchestrator.py` (400 LOC):
+      - BacktestOrchestrator: Orchestrates backtest runs for parameter sets
+      - run_parameter_set(): Execute single backtest with specific parameters
+      - run_backtest_set(): Parallel execution of multiple backtests (asyncio.gather with semaphore)
+      - aggregate_results(): Flatten results into pandas DataFrame for analysis
+      - find_pareto_frontier(): Identify non-dominated solutions (e.g., high Sharpe, low Drawdown)
+      - Features: Error handling, result caching, metric calculation integration
+      - Test coverage: Ready for unit tests
+    
+    - `walkforward.py` (350 LOC):
+      - WalkForwardOptimizer: Time-series validation to prevent overfitting
+      - generate_folds(): Create expanding train/test windows
+      - run_walkforward(): Main loop: for each fold, optimize on training data, validate on test data
+      - detect_overfitting(): Analyze in-sample vs out-of-sample degradation
+      - Configuration: train_window_days=90, test_window_days=30, rebalance_period_days=30
+      - Test coverage: Ready for unit tests
+    
+    - `__init__.py`: Module exports
+  
+  - **Next Steps**:
+    - ✅ Phase 1: Core engine + grid/random search (70% complete)
+    - 🔵 Phase 2: Walk-forward validation (ready, awaiting backtest integration)
+    - ⚪ Phase 3: Sensitivity analysis (SensitivityAnalyzer class, in design phase)
+    - ⚪ Phase 4: Reporting (ReportGenerator class, in design phase)
+    - ⚪ Phase 5: CLI runner (`scripts/optimize_strategy.py`)
+  
+- Dependencies: T-009 ✅ (BacktestEngine), T-005 ✅ (PairsStrategy)
+- Blockers: None
+- Next: Complete SensitivityAnalyzer, ReportGenerator, CLI runner, comprehensive tests
 
 ---
 
@@ -693,24 +764,9 @@ _No active tasks_
   - Dashboard ready for real-time visualization of live trading performance
   - Ready for T-011: Strategy Parameter Optimization
 
-## T-011 — [research] Strategy Parameter Optimization
-- Owner: Ivan Hahanov
-- Status: ⚪ 0% | Dates: planned start 2025-12-01, expected by 2025-12-15
-- Scope: scope.md § Goals (profitable statistical arbitrage)
-- Design: design.md §10.1 (extensibility)
-- Acceptance criteria:
-  - Historical analysis of optimal strategy parameters
-  - Monte Carlo simulation for parameter sensitivity analysis
-  - Walk-forward optimization methodology implementation
-  - Documentation of optimal parameter ranges and market conditions
-  - Automated parameter tuning recommendations
-  - Strategy performance comparison across parameter sets
-- Evidence: [Will be added when started]
-- Dependencies: T-009
-
 ## T-012 — [feature] Production Deployment Pipeline
 - Owner: Ivan Hahanov
-- Status: ⚪ 0% | Dates: planned start 2025-12-10, expected by 2025-12-20
+- Status: ⚪ 0% | Dates: planned start 2025-11-15, expected by 2025-11-25
 - Scope: scope.md § Milestones (live trading system)
 - Design: design.md §7 (Deployment & Operations)
 - Acceptance criteria:
@@ -721,7 +777,7 @@ _No active tasks_
   - Blue-green deployment strategy with rollback capability
   - Production secrets management via environment variables
 - Evidence: [Will be added when started]
-- Dependencies: T-010
+- Dependencies: T-010, T-011
 
 ---
 
@@ -816,4 +872,5 @@ Use these tags to categorize tasks:
 | 2025-11-05 | T-010 (Monitoring & Alerting System) completed; 40+ metrics, 10-panel Grafana dashboard, 30 tests, 87% coverage; 338/338 total tests passing | Ivan Hahanov |
 | 2025-11-06 | T-013 created: Migrate to binance-connector-python for native WebSocket support (addresses CCXT watchTicker() limitation) | Ivan Hahanov |
 | 2025-11-06 | T-013 completed: Migrated from CCXT to binance-connector-python; native WebSocket via SpotWebsocketStreamClient; REST API updated; rate limiting & circuit breaker preserved | Ivan Hahanov |
+| 2025-11-07 | T-011 started: Strategy Parameter Optimization; design document + 4 core modules (parameter_space, results, orchestrator, walkforward); 1,600+ LOC | Ivan Hahanov |
 | | | |
