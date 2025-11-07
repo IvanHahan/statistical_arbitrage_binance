@@ -6,10 +6,6 @@ import time
 import pytest
 
 from tests.utils import (
-    AsyncHTTPClient,
-    DatabaseHelper,
-    DockerHelper,
-    PrometheusClient,
     ServiceName,
 )
 
@@ -37,9 +33,7 @@ class TestE2EHappyPath:
         start_time = time.time()
 
         async def has_market_data():
-            result = await db_ready.query(
-                "SELECT COUNT(*) as count FROM market_data"
-            )
+            result = await db_ready.query("SELECT COUNT(*) as count FROM market_data")
             return result[0]["count"] > 0 if result else False
 
         try:
@@ -80,9 +74,7 @@ class TestE2EHappyPath:
         signal_start_time = time.time()
 
         async def has_signals():
-            result = await db_ready.query(
-                "SELECT COUNT(*) as count FROM signals"
-            )
+            result = await db_ready.query("SELECT COUNT(*) as count FROM signals")
             return result[0]["count"] > 0 if result else False
 
         try:
@@ -273,9 +265,7 @@ class TestE2EHappyPath:
         md_count = market_data_count[0]["count"] if market_data_count else 0
 
         # Get signal count
-        signal_count = await db_ready.query(
-            "SELECT COUNT(*) as count FROM signals"
-        )
+        signal_count = await db_ready.query("SELECT COUNT(*) as count FROM signals")
         sig_count = signal_count[0]["count"] if signal_count else 0
 
         print(f"  Market data records: {md_count}")
