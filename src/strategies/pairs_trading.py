@@ -86,6 +86,7 @@ class PairsStrategy(BaseStrategy):
         self.zscore_entry = config["zscore_entry"]
         self.zscore_exit = config["zscore_exit"]
         self.min_correlation = config.get("min_correlation", 0.7)
+        self.max_holding_period = config.get("max_holding_period", 86400)  # Default 24h
 
         # Validate thresholds
         if self.zscore_exit >= self.zscore_entry:
@@ -204,11 +205,11 @@ class PairsStrategy(BaseStrategy):
             )
 
             # Check for existing active pair
-            has_active_pair = await self._check_active_pair()
+            has_active_pair, entry_time = await self._check_active_pair()
 
             # Generate signal based on z-score and pair state
             signal_type, leg1, leg2 = await self._determine_signal(
-                z_score, has_active_pair
+                z_score, has_active_pair, entry_time
             )
 
             if signal_type is not None:
@@ -283,11 +284,13 @@ class PairsStrategy(BaseStrategy):
             and len(self.prices[symbol2]) >= self.lookback_period
         )
 
-    async def _check_active_pair(self) -> bool:
+    async def _check_active_pair(self) -> tuple[bool, Optional[datetime]]:
         """Check if an active pair exists for these symbols.
 
         Returns:
-            True if active pair exists, False otherwise
+            Tuple of (has_active_pair, entry_time)
+            - has_active_pair: True if active pair exists
+            - entry_time: Entry timestamp if pair exists, None otherwise
         """
         try:
             symbol1, symbol2 = self.pair
@@ -295,6 +298,7 @@ class PairsStrategy(BaseStrategy):
                 symbol1, symbol2
             )
 
+            entry_time = None
             # Update internal state
             if active_pair and not self.active_pair_id:
                 # Found active pair we weren't tracking
@@ -303,19 +307,30 @@ class PairsStrategy(BaseStrategy):
                 )
                 if pair_data:
                     self.active_pair_id = str(pair_data["pair_id"])
+                    entry_time = pair_data.get("entry_time")
                     logger.info(f"Found existing active pair: {self.active_pair_id}")
+            elif active_pair and self.active_pair_id:
+                # We're tracking an active pair, fetch its entry_time
+                pair_data = await ActivePairsCRUD.get_active_pair_by_symbols(
+                    symbol1, symbol2, status="OPEN"
+                )
+                if pair_data:
+                    entry_time = pair_data.get("entry_time")
             elif not active_pair and self.active_pair_id:
                 # Active pair closed externally
                 logger.info(f"Active pair {self.active_pair_id} no longer open")
                 self.active_pair_id = None
 
-            return active_pair
+            return active_pair, entry_time
         except Exception as e:
             logger.error(f"Error checking active pair: {e}")
-            return False
+            return False, None
 
     async def _determine_signal(
-        self, z_score: float, has_active_pair: bool
+        self,
+        z_score: float,
+        has_active_pair: bool,
+        entry_time: Optional[datetime] = None,
     ) -> tuple[Optional[SignalType], Optional[PairLeg], Optional[PairLeg]]:
         """Determine trading signal from z-score and pair state.
 
@@ -323,23 +338,50 @@ class PairsStrategy(BaseStrategy):
         - PAIR_ENTRY when no active pair and z-score crosses entry threshold:
           - z_score < -entry_threshold: BUY symbol1 + SELL symbol2 (pair undervalued)
           - z_score > entry_threshold: SELL symbol1 + BUY symbol2 (pair overvalued)
-        - PAIR_EXIT when active pair exists and z-score crosses exit threshold:
-          - abs(z_score) < exit_threshold: Mean reversion complete, close position
+        - PAIR_EXIT when active pair exists and:
+          - Time-based: holding period > max_holding_period (takes priority)
+          - Mean reversion: abs(z_score) < exit_threshold
 
         Args:
             z_score: Current z-score of the spread
             has_active_pair: Whether an active pair exists
+            entry_time: Entry timestamp of active pair (if exists)
 
         Returns:
             Tuple of (SignalType, leg1, leg2) if signal triggered, (None, None, None) otherwise
         """
         symbol1, symbol2 = self.pair
 
+        # Exit signal: Check time-based exit first (priority)
+        if has_active_pair and entry_time:
+            holding_period = (datetime.utcnow() - entry_time).total_seconds()
+            if holding_period > self.max_holding_period:
+                logger.info(
+                    f"Time-based exit: holding_period={holding_period:.0f}s > "
+                    f"max_holding_period={self.max_holding_period}s"
+                )
+                # Exit signals reverse the entry: close both legs
+                # Execution engine will determine exact sides based on active_pairs record
+                leg1 = PairLeg(
+                    symbol=symbol1, side="SELL"
+                )  # Placeholder, engine determines
+                leg2 = PairLeg(
+                    symbol=symbol2, side="BUY"
+                )  # Placeholder, engine determines
+                return SignalType.PAIR_EXIT, leg1, leg2
+
         # Exit signal: Mean reversion detected
         if has_active_pair and abs(z_score) < self.zscore_exit:
             logger.debug(
-                f"Exit signal: z_score={z_score:.3f} < exit_threshold={self.zscore_exit}"
+                f"Mean reversion exit: z_score={z_score:.3f} < exit_threshold={self.zscore_exit}"
             )
+            # Exit signals reverse the entry: close both legs
+            # Execution engine will determine exact sides based on active_pairs record
+            leg1 = PairLeg(
+                symbol=symbol1, side="SELL"
+            )  # Placeholder, engine determines
+            leg2 = PairLeg(symbol=symbol2, side="BUY")  # Placeholder, engine determines
+            return SignalType.PAIR_EXIT, leg1, leg2
             # Exit signals reverse the entry: close both legs
             # Execution engine will determine exact sides based on active_pairs record
             leg1 = PairLeg(

@@ -647,6 +647,26 @@ class ExecutionEngine:
         except Exception as e:
             logger.warning(f"Failed to record pair opened metric: {e}")
 
+        # Step 6: Record to PortfolioManager
+        if self.portfolio_manager:
+            try:
+                await self.portfolio_manager.record_pair_entry(
+                    pair_id=pair_id,
+                    symbol1=leg1.symbol,
+                    symbol2=leg2.symbol,
+                    side1=leg1.side,
+                    side2=leg2.side,
+                    quantity1=leg1_result.filled_amount,
+                    quantity2=leg2_result.filled_amount,
+                    entry_price1=leg1_result.average_price,
+                    entry_price2=leg2_result.average_price,
+                    z_score_entry=float(signal.z_score),
+                    correlation_entry=float(signal.correlation),
+                )
+                logger.info(f"Pair {pair_id} recorded to PortfolioManager")
+            except Exception as e:
+                logger.error(f"Failed to record pair to PortfolioManager: {e}")
+
         latency_ms = (time.time() - start_time) * 1000
 
         return ExecutionResult(
@@ -749,6 +769,22 @@ class ExecutionEngine:
             ).inc()
         except Exception as e:
             logger.warning(f"Failed to record pair closed metric: {e}")
+
+        # Step 5: Record to PortfolioManager
+        if self.portfolio_manager:
+            try:
+                # Get current prices for P&L calculation
+                current_prices = {
+                    pair_data["symbol1"]: leg1_result.average_price,
+                    pair_data["symbol2"]: leg2_result.average_price,
+                }
+                await self.portfolio_manager.record_pair_exit(
+                    pair_id=pair_id,
+                    current_prices=current_prices,
+                )
+                logger.info(f"Pair {pair_id} exit recorded to PortfolioManager")
+            except Exception as e:
+                logger.error(f"Failed to record pair exit to PortfolioManager: {e}")
 
         latency_ms = (time.time() - start_time) * 1000
 

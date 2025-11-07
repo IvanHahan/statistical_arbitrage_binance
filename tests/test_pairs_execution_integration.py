@@ -574,3 +574,206 @@ class TestPairExecutionEdgeCases:
 
         assert result.success is False
         assert "active pair already exists" in result.error.lower()
+
+
+class TestPortfolioManagerIntegration:
+    """Test ExecutionEngine integration with PortfolioManager."""
+
+    @pytest.mark.asyncio
+    async def test_portfolio_manager_records_pair_entry(self, mock_config, mock_risk_manager):
+        """Test portfolio manager is called after successful pair entry."""
+        mock_client = AsyncMock()
+        mock_portfolio = AsyncMock()
+        
+        engine = ExecutionEngine(
+            binance_client=mock_client,
+            risk_manager=mock_risk_manager,
+            config=mock_config,
+            portfolio_manager=mock_portfolio,
+        )
+
+        # Mock place_order
+        async def mock_place_order(order):
+            return ExecutionResult(
+                success=True,
+                order_id=f"order-{order.symbol}",
+                client_order_id=order.client_order_id,
+                status="FILLED",
+                filled_amount=order.amount or 1.0,
+                average_price=50000.0,
+                latency_ms=100.0,
+                correlation_id=order.correlation_id,
+            )
+
+        engine.place_order = mock_place_order
+
+        signal = StrategySignal(
+            signal=SignalType.PAIR_ENTRY,
+            pair=("BTCUSDT", "ETHUSDT"),
+            z_score=2.5,
+            correlation=0.85,
+            timestamp=datetime.utcnow(),
+            confidence=0.9,
+            pair_id="test-pair-portfolio-1",
+            leg1=PairLeg(symbol="BTCUSDT", side="BUY", quantity=0.1),
+            leg2=PairLeg(symbol="ETHUSDT", side="SELL", quantity=3.0),
+        )
+
+        with patch.object(
+            ActivePairsCRUD, "check_active_pair_exists", return_value=False
+        ), patch.object(
+            ActivePairsCRUD, "create_active_pair", return_value=True
+        ):
+            result = await engine.execute_pair_signal(signal)
+
+        # Verify execution succeeded
+        assert result.success is True
+
+        # Verify portfolio manager was called with correct parameters
+        mock_portfolio.record_pair_entry.assert_called_once()
+        call_args = mock_portfolio.record_pair_entry.call_args
+        
+        assert call_args.kwargs["pair_id"] == "test-pair-portfolio-1"
+        assert call_args.kwargs["symbol1"] == "BTCUSDT"
+        assert call_args.kwargs["symbol2"] == "ETHUSDT"
+        assert call_args.kwargs["side1"] == "BUY"
+        assert call_args.kwargs["side2"] == "SELL"
+        assert call_args.kwargs["z_score_entry"] == 2.5
+        assert call_args.kwargs["correlation_entry"] == 0.85
+
+    @pytest.mark.asyncio
+    async def test_portfolio_manager_records_pair_exit(self, mock_config, mock_risk_manager):
+        """Test portfolio manager is called after successful pair exit."""
+        mock_client = AsyncMock()
+        mock_portfolio = AsyncMock()
+        
+        engine = ExecutionEngine(
+            binance_client=mock_client,
+            risk_manager=mock_risk_manager,
+            config=mock_config,
+            portfolio_manager=mock_portfolio,
+        )
+
+        # Mock place_order
+        async def mock_place_order(order):
+            return ExecutionResult(
+                success=True,
+                order_id=f"order-{order.symbol}",
+                client_order_id=order.client_order_id,
+                status="FILLED",
+                filled_amount=order.amount or 1.0,
+                average_price=50500.0,  # Exit at higher price
+                latency_ms=100.0,
+                correlation_id=order.correlation_id,
+            )
+
+        engine.place_order = mock_place_order
+
+        signal = StrategySignal(
+            signal=SignalType.PAIR_EXIT,
+            pair=("BTCUSDT", "ETHUSDT"),
+            z_score=0.3,
+            correlation=0.85,
+            timestamp=datetime.utcnow(),
+            confidence=0.9,
+            pair_id="test-pair-portfolio-2",
+            leg1=PairLeg(symbol="BTCUSDT", side="SELL", quantity=0.1),
+            leg2=PairLeg(symbol="ETHUSDT", side="BUY", quantity=3.0),
+        )
+
+        # Mock active pair data
+        mock_pair_data = {
+            "pair_id": "test-pair-portfolio-2",
+            "symbol1": "BTCUSDT",
+            "symbol2": "ETHUSDT",
+            "leg1_side": "BUY",
+            "leg2_side": "SELL",
+            "leg1_quantity": Decimal("0.1"),
+            "leg2_quantity": Decimal("3.0"),
+            "leg1_price": Decimal("50000.0"),
+            "leg2_price": Decimal("3000.0"),
+        }
+
+        with patch.object(
+            ActivePairsCRUD, "get_active_pair_by_id", return_value=mock_pair_data
+        ), patch.object(
+            ActivePairsCRUD, "close_pair", return_value=True
+        ):
+            result = await engine.execute_pair_signal(signal)
+
+        # Verify execution succeeded
+        assert result.success is True
+
+        # Verify portfolio manager was called
+        mock_portfolio.record_pair_exit.assert_called_once()
+        call_args = mock_portfolio.record_pair_exit.call_args
+        
+        assert call_args.kwargs["pair_id"] == "test-pair-portfolio-2"
+        assert "current_prices" in call_args.kwargs
+        # Verify prices were passed
+        assert "BTCUSDT" in call_args.kwargs["current_prices"]
+        assert "ETHUSDT" in call_args.kwargs["current_prices"]
+
+    @pytest.mark.asyncio
+    async def test_portfolio_manager_not_called_on_entry_failure(self, mock_config, mock_risk_manager):
+        """Test portfolio manager not called when pair entry fails."""
+        mock_client = AsyncMock()
+        mock_portfolio = AsyncMock()
+        
+        engine = ExecutionEngine(
+            binance_client=mock_client,
+            risk_manager=mock_risk_manager,
+            config=mock_config,
+            portfolio_manager=mock_portfolio,
+        )
+
+        # Mock place_order - leg1 succeeds, leg2 fails
+        order_count = [0]
+        
+        async def mock_place_order(order):
+            order_count[0] += 1
+            if order_count[0] == 1:
+                # Leg1 succeeds
+                return ExecutionResult(
+                    success=True,
+                    order_id="order-1",
+                    client_order_id=order.client_order_id,
+                    status="FILLED",
+                    filled_amount=0.1,
+                    average_price=50000.0,
+                    latency_ms=100.0,
+                    correlation_id=order.correlation_id,
+                )
+            else:
+                # Leg2 and reversal fail
+                return ExecutionResult(
+                    success=False,
+                    error="Insufficient balance",
+                    correlation_id=order.correlation_id,
+                )
+
+        engine.place_order = mock_place_order
+
+        signal = StrategySignal(
+            signal=SignalType.PAIR_ENTRY,
+            pair=("BTCUSDT", "ETHUSDT"),
+            z_score=2.5,
+            correlation=0.85,
+            timestamp=datetime.utcnow(),
+            confidence=0.9,
+            pair_id="test-pair-portfolio-3",
+            leg1=PairLeg(symbol="BTCUSDT", side="BUY", quantity=0.1),
+            leg2=PairLeg(symbol="ETHUSDT", side="SELL", quantity=3.0),
+        )
+
+        with patch.object(
+            ActivePairsCRUD, "check_active_pair_exists", return_value=False
+        ):
+            result = await engine.execute_pair_signal(signal)
+
+        # Verify execution failed
+        assert result.success is False
+
+        # Verify portfolio manager was NOT called
+        mock_portfolio.record_pair_entry.assert_not_called()
+

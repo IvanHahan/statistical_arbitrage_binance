@@ -41,6 +41,9 @@ strategies:
     
     # Position sizing
     position_size_multiplier: 1.0  # Multiply by correlation for dynamic sizing
+    
+    # Exit strategy
+    max_holding_period: 86400      # Maximum holding period in seconds (24h = 86400s)
 
 # Binance API Configuration
 binance:
