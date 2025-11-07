@@ -235,10 +235,23 @@ class SignalConsumer:
                 return
 
             # Execute order
+            quantity = await self._calculate_quantity(signal.pair[0])
+            if quantity is None:
+                logger.error(
+                    f"Failed to calculate quantity for {signal.pair[0]}, skipping order"
+                )
+                self.orders_failed += 1
+                signal_consumer_orders_failed.labels(
+                    consumer_name=self.consumer_config.consumer_name,
+                    reason="quantity_calculation_failed",
+                ).inc()
+                await self._acknowledge_signal(message_id)
+                return
+
             order_obj = Order(
                 symbol=signal.pair[0],  # Use first symbol of pair for simplicity
                 side=self._signal_to_side(signal.signal),
-                amount=self._calculate_quantity(signal.pair[0]),
+                amount=quantity,
                 order_type="market",
                 correlation_id=f"signal_{signal.signal}_{signal.pair[0]}_{int(signal.timestamp.timestamp()) if hasattr(signal.timestamp, 'timestamp') else signal.timestamp}",
             )
@@ -388,22 +401,49 @@ class SignalConsumer:
         else:
             raise ValueError(f"Invalid signal type for order: {signal_type}")
 
-    def _calculate_quantity(self, symbol: str) -> float:
-        """Calculate order quantity based on configuration.
+    async def _calculate_quantity(self, symbol: str) -> Optional[float]:
+        """Calculate order quantity based on current market price.
+
+        Fetches current ticker price from Binance and calculates quantity
+        based on configured position size in USD.
 
         Args:
-            symbol: Trading symbol
+            symbol: Trading symbol (e.g., 'BTCUSDT')
 
         Returns:
-            Order quantity in base asset
+            Order quantity in base asset, or None if price fetch fails
         """
-        # Simple implementation: fixed position size
-        # In production, would use:
-        # - Current price
-        # - Position sizing rules
-        # - Kelly criterion or similar
-        # - Account leverage limits
-        return self.consumer_config.position_size_usd / 50000.0  # Rough estimate
+        try:
+            # Fetch current ticker price
+            ticker_response = await self.binance_client.fetch_ticker(symbol)
+
+            if not ticker_response.success or not ticker_response.data:
+                logger.error(
+                    f"Failed to fetch ticker for {symbol}: {ticker_response.error}"
+                )
+                return None
+
+            # Extract last price from ticker data
+            # binance-connector returns dict with 'lastPrice' key
+            last_price = float(ticker_response.data.get("lastPrice", 0))
+
+            if last_price <= 0:
+                logger.error(f"Invalid price for {symbol}: {last_price}")
+                return None
+
+            # Calculate quantity: position_size_usd / current_price
+            quantity = self.consumer_config.position_size_usd / last_price
+
+            logger.debug(
+                f"Calculated quantity for {symbol}: "
+                f"${self.consumer_config.position_size_usd} / ${last_price:.2f} = {quantity:.8f}"
+            )
+
+            return quantity
+
+        except Exception as e:
+            logger.error(f"Error calculating quantity for {symbol}: {e}", exc_info=True)
+            return None
 
     def get_metrics(self) -> Dict:
         """Get consumer metrics and statistics.

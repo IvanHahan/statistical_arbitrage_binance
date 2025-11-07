@@ -170,19 +170,87 @@ class TestSignalToSideConversion:
 class TestQuantityCalculation:
     """Test order quantity calculation."""
 
-    def test_calculate_quantity_default(self, signal_consumer):
+    @pytest.mark.asyncio
+    async def test_calculate_quantity_default(self, signal_consumer):
         """Test quantity calculation with default position size."""
-        quantity = signal_consumer._calculate_quantity("BTCUSDT")
-        # Position size $1000 / BTC ~$50k = 0.02 BTC
-        assert quantity > 0
-        assert quantity < 0.1
+        # Mock ticker response
+        from src.execution.binance_client import APIResponse
 
-    def test_calculate_quantity_different_symbols(self, signal_consumer):
-        """Test quantity calculation is same regardless of symbol."""
-        qty_btc = signal_consumer._calculate_quantity("BTCUSDT")
-        qty_eth = signal_consumer._calculate_quantity("ETHUSDT")
-        # Should be the same (not considering actual prices)
-        assert qty_btc == qty_eth
+        mock_ticker = APIResponse(
+            success=True, data={"lastPrice": "50000.00"}, latency_ms=100.0
+        )
+        signal_consumer.binance_client.fetch_ticker = AsyncMock(
+            return_value=mock_ticker
+        )
+
+        quantity = await signal_consumer._calculate_quantity("BTCUSDT")
+        # Position size $1000 / BTC $50k = 0.02 BTC
+        assert quantity is not None
+        assert quantity == 0.02
+
+    @pytest.mark.asyncio
+    async def test_calculate_quantity_different_symbols(self, signal_consumer):
+        """Test quantity calculation with different symbol prices."""
+        from src.execution.binance_client import APIResponse
+
+        # Mock different prices for different symbols
+        async def mock_fetch_ticker(symbol):
+            if symbol == "BTCUSDT":
+                return APIResponse(
+                    success=True, data={"lastPrice": "50000.00"}, latency_ms=100.0
+                )
+            elif symbol == "ETHUSDT":
+                return APIResponse(
+                    success=True, data={"lastPrice": "2500.00"}, latency_ms=100.0
+                )
+
+        signal_consumer.binance_client.fetch_ticker = AsyncMock(
+            side_effect=mock_fetch_ticker
+        )
+
+        qty_btc = await signal_consumer._calculate_quantity("BTCUSDT")
+        qty_eth = await signal_consumer._calculate_quantity("ETHUSDT")
+
+        # Quantities should be different based on price
+        # $1000 / $50000 = 0.02 BTC
+        # $1000 / $2500 = 0.4 ETH
+        assert qty_btc == 0.02
+        assert qty_eth == 0.4
+        assert qty_btc != qty_eth
+
+    @pytest.mark.asyncio
+    async def test_calculate_quantity_failed_ticker_fetch(self, signal_consumer):
+        """Test quantity calculation handles ticker fetch failure."""
+        from src.execution.binance_client import APIResponse
+
+        # Mock failed ticker response
+        mock_ticker = APIResponse(
+            success=False,
+            error={"code": "API_ERROR", "message": "Connection failed"},
+            latency_ms=100.0,
+        )
+        signal_consumer.binance_client.fetch_ticker = AsyncMock(
+            return_value=mock_ticker
+        )
+
+        quantity = await signal_consumer._calculate_quantity("BTCUSDT")
+        assert quantity is None
+
+    @pytest.mark.asyncio
+    async def test_calculate_quantity_invalid_price(self, signal_consumer):
+        """Test quantity calculation handles invalid price."""
+        from src.execution.binance_client import APIResponse
+
+        # Mock ticker with invalid price
+        mock_ticker = APIResponse(
+            success=True, data={"lastPrice": "0"}, latency_ms=100.0
+        )
+        signal_consumer.binance_client.fetch_ticker = AsyncMock(
+            return_value=mock_ticker
+        )
+
+        quantity = await signal_consumer._calculate_quantity("BTCUSDT")
+        assert quantity is None
 
 
 class TestConsumerGroupManagement:
@@ -218,13 +286,15 @@ class TestSignalExecution:
     @pytest.mark.asyncio
     async def test_process_signal_with_successful_order(self, signal_consumer):
         """Test signal processing with successful order execution."""
+        from src.execution.binance_client import APIResponse
+
         # Mock execution engine
         mock_result = ExecutionResult(
             success=True,
             order_id="123456",
             client_order_id="client_123",
             status=OrderStatus.FILLED.value,
-            filled_amount=0.01,
+            filled_amount=0.02,
             average_price=50000.0,
         )
         signal_consumer.execution_engine.place_order = AsyncMock(
@@ -234,6 +304,14 @@ class TestSignalExecution:
         # Mock risk manager
         signal_consumer.risk_manager.validate_signal = Mock(
             return_value=Mock(approved=True, reason="")
+        )
+
+        # Mock ticker response for quantity calculation
+        mock_ticker = APIResponse(
+            success=True, data={"lastPrice": "50000.00"}, latency_ms=100.0
+        )
+        signal_consumer.binance_client.fetch_ticker = AsyncMock(
+            return_value=mock_ticker
         )
 
         # Parse signal message
@@ -261,6 +339,8 @@ class TestSignalExecution:
     @pytest.mark.asyncio
     async def test_process_signal_risk_rejection(self, signal_consumer):
         """Test signal rejection by risk manager."""
+        from src.execution.binance_client import APIResponse
+
         # Mock risk manager to reject signal
         signal_consumer.risk_manager.validate_signal = Mock(
             return_value=Mock(approved=False, reason="Confidence too low")
@@ -268,6 +348,14 @@ class TestSignalExecution:
 
         # Mock execution engine place_order to be an AsyncMock so we can check call_count
         signal_consumer.execution_engine.place_order = AsyncMock()
+
+        # Mock ticker response (even though it won't be used due to risk rejection)
+        mock_ticker = APIResponse(
+            success=True, data={"lastPrice": "50000.00"}, latency_ms=100.0
+        )
+        signal_consumer.binance_client.fetch_ticker = AsyncMock(
+            return_value=mock_ticker
+        )
 
         message_data = {
             b"signal": b"BUY",
@@ -289,6 +377,8 @@ class TestSignalExecution:
     @pytest.mark.asyncio
     async def test_process_signal_trading_disabled(self, signal_consumer):
         """Test signal processing when trading is disabled."""
+        from src.execution.binance_client import APIResponse
+
         signal_consumer.consumer_config.enable_trading = False
 
         # Mock risk manager to approve
@@ -298,6 +388,14 @@ class TestSignalExecution:
 
         # Mock execution engine place_order to be an AsyncMock so we can check call_count
         signal_consumer.execution_engine.place_order = AsyncMock()
+
+        # Mock ticker response (even though it won't be used due to trading disabled)
+        mock_ticker = APIResponse(
+            success=True, data={"lastPrice": "50000.00"}, latency_ms=100.0
+        )
+        signal_consumer.binance_client.fetch_ticker = AsyncMock(
+            return_value=mock_ticker
+        )
 
         message_data = {
             b"signal": b"BUY",
