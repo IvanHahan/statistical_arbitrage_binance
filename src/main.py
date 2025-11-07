@@ -37,6 +37,7 @@ app = FastAPI(
 _collector: Optional[MarketDataCollector] = None
 _portfolio_manager: Optional[PortfolioManager] = None
 _signal_consumer: Optional["SignalConsumer"] = None  # noqa: F821
+_strategy: Optional[object] = None  # Trading strategy instance
 
 
 def get_collector() -> Optional[MarketDataCollector]:
@@ -59,6 +60,17 @@ def set_portfolio_manager(pm: PortfolioManager) -> None:
     """Set the global portfolio manager instance."""
     global _portfolio_manager
     _portfolio_manager = pm
+
+
+def get_strategy() -> Optional[object]:
+    """Get the global trading strategy instance."""
+    return _strategy
+
+
+def set_strategy(strategy: object) -> None:
+    """Set the global trading strategy instance."""
+    global _strategy
+    _strategy = strategy
 
 
 def get_signal_consumer() -> Optional["SignalConsumer"]:  # noqa: F821
@@ -198,10 +210,27 @@ async def startup_event():
             ),
         )
 
+        # Initialize trading strategy
+        strategy = None
+        try:
+            from src.strategies.pairs_trading import PairsStrategy
+
+            strategy_config = trading_config.strategies.get("pairs_trading", {})
+            if strategy_config.get("enabled", False):
+                strategy = PairsStrategy(config=strategy_config)
+                set_strategy(strategy)
+                logger.info("Pairs trading strategy initialized")
+            else:
+                logger.info("Pairs trading strategy disabled in config")
+        except Exception as e:
+            logger.warning(f"Failed to initialize trading strategy: {e}")
+            # Don't fail startup; strategy is optional
+
         collector = MarketDataCollector(
             symbols=symbols,
             binance_client=binance_client,
             redis_client=redis_client,
+            strategy=strategy,
             # validator will be created with defaults by MarketDataCollector
         )
         set_collector(collector)
@@ -233,7 +262,7 @@ async def startup_event():
                     auto_borrow=True,
                 ),
                 risk_config=RiskConfig(
-                    max_position_size_usd=5000.0,
+                    max_position_size=5000.0,
                     min_signal_confidence=0.5,
                 ),
                 consumer_config=SignalConsumerConfig(

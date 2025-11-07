@@ -61,6 +61,7 @@ class RiskConfig:
         min_signal_confidence: Minimum confidence to accept signal
     """
 
+    max_position_size_usd: float = 1000  # Max position size in USDT
     max_position_size: float = 0.1  # 10% of portfolio per position
     max_portfolio_exposure: float = 0.5  # 50% total exposure
     daily_var_limit: float = 0.02  # 2% daily loss limit

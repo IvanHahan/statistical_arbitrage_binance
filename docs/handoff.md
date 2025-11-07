@@ -7,6 +7,50 @@
 **Active Task**: None — all MVP tasks complete. System ready for production deployment  
 **Production Readiness**: ✅ All components tested, CI/CD pipeline configured, blue-green deployment ready, secrets management configured
 
+## Latest Update: Strategy Integration (2025-11-07)
+
+**Issue Fixed**: Empty `market_data:signals` Redis stream — strategy was not connected to market data collector
+
+**Solution**: Wired PairsStrategy into MarketDataCollector's data flow
+- Modified `MarketDataCollector.__init__()` to accept optional `strategy` parameter
+- Updated `_on_ticker_update()` to call `strategy.on_tick()` after validation
+- Added strategy initialization in `main.py` startup event
+- Strategy now receives real-time market ticks and generates trading signals
+
+**New Data Flow**:
+```
+Market Data (WebSocket) 
+  → MarketDataCollector validates & stores ✅
+  → Publish to market_data:{SYMBOL} ✅
+  → Call strategy.on_tick() ← NEW
+      ↓
+PairsStrategy analyzes & generates signals
+      ↓
+Publish to market_data:signals ← NOW POPULATED
+      ↓
+SignalConsumer reads & executes orders
+      ↓
+Order execution & portfolio tracking ✅
+```
+
+**Files Modified**: 
+- `src/collectors/market_data_collector.py` (+13 LOC)
+- `src/main.py` (+30 LOC)
+
+**Configuration**: Strategy must be enabled in `config/trading.yaml`:
+```yaml
+strategies:
+  pairs_trading:
+    enabled: true
+    pair: ["BTCUSDT", "ETHUSDT"]
+    lookback_period: 20
+    zscore_entry: 2.0
+    zscore_exit: 0.5
+    min_correlation: 0.7
+```
+
+---
+
 ## Completed Tasks
 
 | Task | Title | Status | Date | Acceptance Criteria |

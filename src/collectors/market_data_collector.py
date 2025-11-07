@@ -234,6 +234,7 @@ class MarketDataCollector:
         binance_client: BinanceClient,
         validator: Optional[DataValidator] = None,
         redis_client: Optional[object] = None,
+        strategy: Optional[object] = None,
     ):
         """Initialize market data collector.
 
@@ -242,11 +243,13 @@ class MarketDataCollector:
             binance_client: BinanceClient instance for WebSocket connections
             validator: DataValidator instance (created if not provided)
             redis_client: Optional Redis client for event publishing
+            strategy: Optional trading strategy instance to process ticks
         """
         self.symbols = symbols
         self.binance_client = binance_client
         self.validator = validator or DataValidator()
         self.redis_client = redis_client
+        self.strategy = strategy
 
         # State management
         self.is_running = False
@@ -259,6 +262,8 @@ class MarketDataCollector:
         self._on_data_callbacks: List[Callable[[TickData], None]] = []
 
         logger.info(f"MarketDataCollector initialized for symbols: {symbols}")
+        if self.strategy:
+            logger.info("Strategy attached to collector")
 
     async def start(self) -> None:
         """Start collecting market data from WebSocket."""
@@ -338,6 +343,24 @@ class MarketDataCollector:
             # Publish event to Redis
             if self.redis_client:
                 await self._publish_event(tick, validation_result)
+
+            # Call strategy with tick data (if strategy is attached)
+            if self.strategy:
+                try:
+                    await self.strategy.on_tick(
+                        symbol,
+                        {
+                            "price": tick.price,
+                            "volume": tick.volume,
+                            "bid": tick.bid,
+                            "ask": tick.ask,
+                            "timestamp": tick.timestamp.isoformat(),
+                        },
+                    )
+                except Exception as e:
+                    logger.error(
+                        f"Error calling strategy.on_tick: {str(e)}", exc_info=True
+                    )
 
             # Invoke callbacks
             for callback in self._on_data_callbacks:
