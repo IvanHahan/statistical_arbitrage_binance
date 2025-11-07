@@ -271,7 +271,7 @@ async def startup_event():
                 ),
                 consumer_config=SignalConsumerConfig(
                     enable_trading=trading_enabled,
-                    position_size_usd=1000.0,
+                    position_size_usd=100.0,
                 ),
             )
             set_signal_consumer(signal_consumer)
