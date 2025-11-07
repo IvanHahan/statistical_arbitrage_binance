@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from src.execution.execution_engine import ExecutionResult, OrderStatus
+from src.execution.execution_engine import ExecutionConfig, ExecutionResult, OrderStatus
 from src.strategies.base_strategy import SignalType
 from src.trading.signal_consumer import SignalConsumer, SignalConsumerConfig
 
@@ -54,9 +54,11 @@ def signal_consumer(mock_binance_client, mock_portfolio_manager, mock_redis_clie
         binance_client=mock_binance_client,
         portfolio_manager=mock_portfolio_manager,
         redis_client=mock_redis_client,
+        execution_config=ExecutionConfig(
+            position_size_usd=1000.0,
+        ),
         consumer_config=SignalConsumerConfig(
             enable_trading=True,
-            position_size_usd=1000.0,
         ),
     )
 

@@ -101,7 +101,7 @@ class Order:
     symbol: str
     side: str  # 'BUY' or 'SELL'
     amount: float  # Quantity to trade
-    quote_amount: float  # Quote amount for the trade
+    # quote_amount: float  # Quote amount for the trade
     order_type: str  # 'limit' or 'market'
     price: Optional[float] = None  # Required for limit orders
     client_order_id: str = field(
@@ -515,14 +515,14 @@ class ExecutionEngine:
             )
 
         # Step 2: Risk validation
-        risk_result = await self.risk_manager.validate_signal(signal)
-        if not risk_result.get("approved", False):
+        risk_result = self.risk_manager.validate_signal(signal)
+        if not risk_result.approved:
             logger.warning(
-                f"Pair signal rejected by risk manager: {risk_result.get('reasons', [])}"
+                f"Pair signal rejected by risk manager: {risk_result.reasons}"
             )
             return ExecutionResult(
                 success=False,
-                error=f"Risk validation failed: {risk_result.get('reasons', [])}",
+                error=f"Risk validation failed: {risk_result.reasons}",
                 correlation_id=pair_id,
             )
 
@@ -870,7 +870,7 @@ class ExecutionEngine:
         return reversal_result
 
     async def _create_order_from_leg(
-        self, leg: "PairLeg", pair_id: str, leg_label: str
+        self, leg: "PairLeg", pair_id: str, leg_label: str, is_pair_trade: bool = True
     ) -> Order:
         """Create Order from PairLeg specification.
 
@@ -878,13 +878,16 @@ class ExecutionEngine:
             leg: PairLeg with symbol, side, optional quantity/price
             pair_id: Pair correlation ID
             leg_label: Label for this leg (e.g., "leg1", "leg2", "reversal")
+            is_pair_trade: If True, use half of position_size_usd for this leg
 
         Returns:
             Order ready for placement
         """
         # Calculate quantity if not provided
         if leg.quantity is None:
-            calculated_qty = await self._calculate_quantity(leg.symbol)
+            calculated_qty = await self._calculate_quantity(
+                leg.symbol, is_pair_trade=is_pair_trade
+            )
             quantity = calculated_qty if calculated_qty else 0.01  # Fallback
         else:
             quantity = leg.quantity
@@ -1132,14 +1135,18 @@ class ExecutionEngine:
 
         return order
 
-    async def _calculate_quantity(self, symbol: str) -> Optional[float]:
+    async def _calculate_quantity(
+        self, symbol: str, is_pair_trade: bool = False
+    ) -> Optional[float]:
         """Calculate order quantity based on current market price.
 
         Fetches current ticker price from Binance and calculates quantity
-        based on configured position size in USD.
+        based on configured position size in USD. For pair trades, uses
+        half of position_size_usd per leg.
 
         Args:
             symbol: Trading symbol (e.g., 'BTCUSDT')
+            is_pair_trade: If True, use half of position_size_usd
 
         Returns:
             Order quantity in base asset, or None if price fetch fails
@@ -1163,11 +1170,18 @@ class ExecutionEngine:
                 return None
 
             # Calculate quantity: position_size_usd / current_price
-            quantity = self.config.position_size_usd / last_price
+            # For pair trades, use half the position size per leg
+            effective_position_size = (
+                self.config.position_size_usd / 2
+                if is_pair_trade
+                else self.config.position_size_usd
+            )
+            quantity = effective_position_size / last_price
 
             logger.debug(
                 f"Calculated quantity for {symbol}: "
-                f"${self.config.position_size_usd} / ${last_price:.2f} = {quantity:.8f}"
+                f"${effective_position_size} / ${last_price:.2f} = {quantity:.8f} "
+                f"(pair_trade={is_pair_trade})"
             )
 
             return quantity

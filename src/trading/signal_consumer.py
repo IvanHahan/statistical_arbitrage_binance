@@ -47,7 +47,6 @@ class SignalConsumerConfig:
     consumer_name: str = "signal_consumer_1"
     read_timeout_ms: int = 1000  # Block for 1 second waiting for signals
     poll_batch_size: int = 10  # Process up to 10 signals per batch
-    position_size_usd: float = 1000.0  # Default position size in USD
     enable_trading: bool = True  # Kill switch for order execution
 
 
@@ -78,15 +77,13 @@ class SignalConsumer:
         self.redis_client = redis_client
 
         self.consumer_config = consumer_config or SignalConsumerConfig()
+        self.execution_config = execution_config or ExecutionConfig()
         self.risk_config = risk_config or RiskConfig()
 
-        # Initialize execution config with position size from consumer config
-        if execution_config is None:
-            self.execution_config = ExecutionConfig(
-                position_size_usd=self.consumer_config.position_size_usd
-            )
-        else:
-            self.execution_config = execution_config
+        # Inject execution position size into risk config (single source of truth)
+        self.risk_config.execution_position_size_usd = (
+            self.execution_config.position_size_usd
+        )
 
         # Initialize execution and risk components
         self.risk_manager = RiskManager(config=self.risk_config)

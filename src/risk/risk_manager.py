@@ -59,9 +59,9 @@ class RiskConfig:
         emergency_stop_threshold: Circuit breaker threshold (consecutive violations)
         recovery_timeout_seconds: Time before circuit breaker recovery attempt
         min_signal_confidence: Minimum confidence to accept signal
+        execution_position_size_usd: Position size from ExecutionConfig (injected, not user-set)
     """
 
-    max_position_size_usd: float = 1000  # Max position size in USDT
     max_position_size: float = 0.1  # 10% of portfolio per position
     max_portfolio_exposure: float = 0.5  # 50% total exposure
     daily_var_limit: float = 0.02  # 2% daily loss limit
@@ -70,6 +70,7 @@ class RiskConfig:
     emergency_stop_threshold: int = 5  # Circuit breaker opens after 5 violations
     recovery_timeout_seconds: int = 300  # 5 minute recovery window
     min_signal_confidence: float = 0.5  # Reject signals below 50% confidence
+    execution_position_size_usd: float = 100.0  # Injected from ExecutionConfig
 
 
 @dataclass
@@ -494,10 +495,10 @@ class RiskManager:
                 logger.error(f"Error checking active pairs: {e}")
 
         # Check 2: Calculate combined exposure for both legs
-        # Assume equal USD value sizing (config.position_size_usd per leg)
-        # Total pair exposure = 2 * position_size_usd
-        position_size_per_leg = self.config.max_position_size_usd
-        total_pair_exposure = 2 * position_size_per_leg
+        # Use position size from ExecutionConfig (single source of truth)
+        # ExecutionEngine now splits position_size_usd between legs (position_size_usd / 2 per leg)
+        # So total pair exposure = execution_position_size_usd (not doubled)
+        total_pair_exposure = self.config.execution_position_size_usd
 
         # Validate against position limits
         max_position_value = self.portfolio.total_value * self.config.max_position_size

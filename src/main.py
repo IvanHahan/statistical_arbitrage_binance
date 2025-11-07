@@ -264,14 +264,14 @@ async def startup_event():
                     order_timeout_seconds=50,
                     margin_enabled=True,
                     auto_borrow=True,
+                    position_size_usd=100.0,  # Single source of truth for position sizing
                 ),
                 risk_config=RiskConfig(
-                    max_position_size=5000.0,
+                    max_position_size=0.1,  # 10% of portfolio per position
                     min_signal_confidence=0.5,
                 ),
                 consumer_config=SignalConsumerConfig(
                     enable_trading=trading_enabled,
-                    position_size_usd=100.0,
                 ),
             )
             set_signal_consumer(signal_consumer)
