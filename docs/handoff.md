@@ -2,12 +2,149 @@
 
 ## Status Summary
 
-**Current Completion**: T-012 complete ✅ (Production Deployment Pipeline, 2025-11-07); All 12 MVP tasks complete (T-001 to T-013)  
+**Current Completion**: T-014 in progress (Atomic Pairs Trading Implementation, 30% complete)  
 **Last Updated**: 2025-11-07  
-**Active Task**: None — all MVP tasks complete. System ready for production deployment  
-**Production Readiness**: ✅ All components tested, CI/CD pipeline configured, blue-green deployment ready, secrets management configured
+**Active Task**: T-014 — Atomic Pairs Trading Implementation (database + signal structure complete, strategy update next)  
+**Production Readiness**: ⚠️ MVP complete but critical pairs trading gap identified — implementing proper paired execution
 
-## Latest Update: Dynamic Position Sizing with Real-Time Prices (2025-11-07)
+## Latest Update: T-014 Atomic Pairs Trading - Database & Signal Structure (2025-11-07)
+
+**Status**: 🔵 IN PROGRESS — 30% complete (3/10 subtasks done)
+
+**Critical Issue Identified**: Current implementation generates BUY/SELL signals but does **not execute true pairs trades** (long one asset + short another simultaneously). System lacks:
+- ❌ No paired signal generation (both legs specified)
+- ❌ No atomic execution of both legs together
+- ❌ No database tracking of active pair positions
+- ❌ No prevention of multiple simultaneous pairs
+- ❌ No paired exit logic (mean reversion detection)
+
+**Implementation Approach** (per tracker.md T-014):
+- ✅ One pair at a time (UNIQUE constraint in database)
+- ✅ Immediate reversal on partial failure (if leg1 fills but leg2 fails, reverse leg1)
+- ⚪ Equal USD value sizing for both legs
+- ⚪ Exit on z-score reversion, timeout, or stop-loss (whichever first)
+
+**Changes Implemented** (3/10 subtasks):
+
+1. **✅ Database Migration Created**:
+   - File: `alembic/versions/0002_create_active_pairs_table.py` (250 LOC)
+   - Table: `trading.active_pairs` with full pair tracking
+     - Columns: pair_id (UUID), symbol1, symbol2, leg1/leg2 details (side, quantity, price, order_ids)
+     - Entry metadata: entry_time, z_score_entry, correlation_entry
+     - Exit metadata: exit_time, z_score_exit, exit_reason, realized_pnl
+     - Status: OPEN, CLOSING, CLOSED, FAILED
+   - **UNIQUE constraint**: `(symbol1, symbol2, status)` WHERE status='OPEN' — enforces one active pair at a time
+   - Added `correlation_id` column to `trades` table for linking legs to pairs
+   - Indexes: pair_id (unique), status, entry_time (desc), symbols composite
+   - Full upgrade/downgrade support
+
+2. **✅ Enhanced Signal Structure**:
+   - File: `src/strategies/base_strategy.py` (+80 LOC)
+   - Added `PairLeg` dataclass:
+     - Fields: symbol, side ("BUY"/"SELL"), quantity (optional), price (optional)
+     - Validation: side must be BUY/SELL, quantity/price must be positive if provided
+   - Enhanced `StrategySignal`:
+     - New fields: `leg1: Optional[PairLeg]`, `leg2: Optional[PairLeg]`, `pair_id: Optional[UUID]`
+     - New signal types: `SignalType.PAIR_ENTRY`, `SignalType.PAIR_EXIT`
+     - Auto-generates `pair_id` (UUID) if not provided for pair signals
+     - Validation: PAIR_ENTRY/PAIR_EXIT must have both leg1 and leg2
+     - Helper: `is_pair_signal()` method
+   - Backward compatible: Legacy BUY/SELL signals still supported
+
+3. **✅ Database CRUD Operations**:
+   - File: `src/data/operations.py` (+300 LOC)
+   - Added `ActivePairsCRUD` class with 9 methods:
+     - `create_active_pair()`: Insert new pair with all leg details, status='OPEN'
+     - `get_active_pair_by_id(pair_id)`: Query by UUID
+     - `get_active_pair_by_symbols(symbol1, symbol2, status)`: Query by symbols
+     - `check_active_pair_exists(symbol1, symbol2)`: Fast boolean check for OPEN pairs
+     - `update_pair_status(pair_id, status, z_score_exit, exit_reason, realized_pnl)`: Update lifecycle
+     - `close_pair(pair_id, z_score_exit, exit_reason, realized_pnl)`: Close with P&L
+     - `get_all_open_pairs()`: List all OPEN positions
+     - `get_pair_count(status)`: Count by status (or all)
+     - `get_pair_history(symbol1, symbol2, limit)`: Historical pairs
+
+**Remaining Work** (7/10 subtasks):
+
+4. ⚪ **Update PairsStrategy** (pairs_trading.py):
+   - Check for active pair before generating new entry signal
+   - Generate PAIR_ENTRY signals with both legs specified:
+     - z-score < -2.0: `leg1=PairLeg(BTC, BUY)`, `leg2=PairLeg(ETH, SELL)`
+     - z-score > 2.0: `leg1=PairLeg(BTC, SELL)`, `leg2=PairLeg(ETH, BUY)`
+   - Implement exit signal detection:
+     - Monitor z-score crossing back through exit_threshold (±0.5)
+     - Generate PAIR_EXIT signal with pair_id
+   - Track last signal state to avoid duplicate entries
+
+5. ⚪ **Execution Engine - Atomic Pair Execution** (execution_engine.py):
+   - Add `execute_pair_signal()` method (main entry point for pair trades)
+   - Validate no active pair exists before entry (call `ActivePairsCRUD.check_active_pair_exists()`)
+   - Execute both legs sequentially with transaction semantics:
+     - Place leg1 order → wait for fill → place leg2 order → wait for fill
+     - If both succeed: Record to `active_pairs` table with status='OPEN'
+     - If leg2 fails after leg1 fills: Call `_reverse_leg()` to restore state
+   - Update `execute_signal()` to detect `is_pair_signal()` and route to `execute_pair_signal()`
+
+6. ⚪ **Reversal Logic** (execution_engine.py):
+   - Add `_reverse_leg(leg)` method:
+     - Place opposite order (if BUY → SELL, if SELL → BUY)
+     - Same quantity, market order for fast fill
+     - Record reversal trade with correlation_id
+     - Emit Prometheus metric: `execution_pair_reversal_count`
+     - Log detailed failure: original pair attempt, leg details, reversal order, final state
+   - Handle reversal failure: Alert and manual intervention required
+
+7. ⚪ **RiskManager - Pair Validation** (risk_manager.py):
+   - Enhance `validate_signal()` for pair signals:
+     - Check active pair count (must be 0 before new entry)
+     - Validate both legs together (total USD exposure, not individual)
+     - Calculate pair-level exposure limits
+   - Add pair P&L tracking for risk assessment
+
+8. ⚪ **PortfolioManager - Pair Tracking** (portfolio_manager.py):
+   - Add pair position tracking (separate from individual positions)
+   - Calculate pair-level unrealized P&L (combine both legs)
+   - Emit pair performance metrics
+
+9. ⚪ **Comprehensive Tests** (tests/test_pair_execution.py):
+   - Unit tests: Paired signal generation, active pair state tracking, CRUD operations
+   - Integration tests:
+     - Successful pair entry (both legs fill) → verify database record
+     - Partial failure (leg1 fills, leg2 fails) → verify immediate reversal
+     - Concurrent pair attempts → verify UNIQUE constraint blocks duplicate
+     - Reversal order fails → verify error handling and alerting
+   - End-to-end: Full pair lifecycle (entry → monitoring → exit)
+   - Performance: Reversal latency <1 second
+
+10. ⚪ **Prometheus Metrics** (monitoring/metrics.py):
+    - `pair_trades_opened`: Counter (by symbol pair)
+    - `pair_trades_closed`: Counter (by symbol pair, exit_reason)
+    - `pair_reversals_count`: Counter (partial failure incidents)
+    - `active_pairs_gauge`: Gauge (current open pairs, should be 0 or 1)
+    - `pair_pnl`: Gauge (unrealized P&L for active pair)
+
+**Next Session Action Items**:
+1. Start with subtask 4: Update `src/strategies/pairs_trading.py` to generate PAIR_ENTRY/PAIR_EXIT signals
+2. Test signal generation with mocked data
+3. Move to subtask 5: Implement atomic execution in ExecutionEngine
+4. Continue through remaining subtasks
+
+**Files Modified**:
+- ✅ `alembic/versions/0002_create_active_pairs_table.py` (new, 250 LOC)
+- ✅ `src/strategies/base_strategy.py` (+80 LOC)
+- ✅ `src/data/operations.py` (+300 LOC)
+- ⚪ `src/strategies/pairs_trading.py` (pending update)
+- ⚪ `src/execution/execution_engine.py` (pending update)
+- ⚪ `src/risk/risk_manager.py` (pending update)
+- ⚪ `src/portfolio/portfolio_manager.py` (pending update)
+- ⚪ `src/monitoring/metrics.py` (pending update)
+- ⚪ `tests/test_pair_execution.py` (new file, pending)
+
+**Dependencies**: None blocked — all MVP tasks (T-001 to T-013) complete
+
+---
+
+## Previous Update: Dynamic Position Sizing with Real-Time Prices (2025-11-07)
 
 **Enhancement Completed**: SignalConsumer now calculates order quantities using actual ticker prices from Binance
 
