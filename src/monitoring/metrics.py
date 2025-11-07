@@ -102,6 +102,30 @@ execution_order_fill_rate = Gauge(
     labelnames=["symbol"],
 )
 
+execution_pair_reversals_total = Counter(
+    "execution_pair_reversals_total",
+    "Total pair trade leg reversals (partial failures)",
+    labelnames=["symbol", "leg"],
+)
+
+execution_pairs_opened = Counter(
+    "execution_pairs_opened",
+    "Total pair positions opened successfully",
+    labelnames=["symbol1", "symbol2"],
+)
+
+execution_pairs_closed = Counter(
+    "execution_pairs_closed",
+    "Total pair positions closed successfully",
+    labelnames=["symbol1", "symbol2", "exit_reason"],
+)
+
+execution_pairs_failed = Counter(
+    "execution_pairs_failed",
+    "Total pair position failures (both legs failed)",
+    labelnames=["symbol1", "symbol2", "reason"],
+)
+
 # =============================================================================
 # SECTION 3: Signal Consumer Metrics
 # =============================================================================

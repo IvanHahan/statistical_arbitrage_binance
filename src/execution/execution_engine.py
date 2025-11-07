@@ -19,15 +19,20 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
+from src.data.operations import ActivePairsCRUD
 from src.execution.binance_client import BinanceClient
 from src.monitoring.metrics import (
     execution_order_latency_seconds,
     execution_orders_failed,
     execution_orders_filled,
     execution_orders_placed,
+    execution_pair_reversals_total,
+    execution_pairs_closed,
+    execution_pairs_failed,
+    execution_pairs_opened,
 )
 from src.risk.risk_manager import RiskManager
-from src.strategies.base_strategy import SignalType, StrategySignal
+from src.strategies.base_strategy import PairLeg, SignalType, StrategySignal
 from src.utils.logging import logger
 
 
@@ -331,13 +336,17 @@ class ExecutionEngine:
     async def execute_signal(self, signal: StrategySignal) -> ExecutionResult:
         """Execute a strategy signal (main entry point).
 
+        Routes to pair execution for PAIR_ENTRY/PAIR_EXIT signals,
+        otherwise uses legacy single-leg execution.
+
         Flow:
-        1. Validate signal with RiskManager
-        2. Create Order from signal
-        3. Setup margin (if short)
-        4. Place order
-        5. Track status
-        6. Record to database
+        1. Check if pair signal -> route to execute_pair_signal()
+        2. Validate signal with RiskManager
+        3. Create Order from signal
+        4. Setup margin (if short)
+        5. Place order
+        6. Track status
+        7. Record to database
 
         Args:
             signal: StrategySignal from strategy layer
@@ -345,6 +354,11 @@ class ExecutionEngine:
         Returns:
             ExecutionResult with success/failure details
         """
+        # Route pair signals to atomic pair execution
+        if signal.is_pair_signal():
+            return await self.execute_pair_signal(signal)
+
+        # Legacy single-leg execution
         start_time = time.time()
         try:
             # Step 1: Risk validation gate
@@ -423,6 +437,396 @@ class ExecutionEngine:
                 error=str(e),
                 correlation_id=signal.metadata.get("correlation_id", ""),
             )
+
+    async def execute_pair_signal(self, signal: StrategySignal) -> ExecutionResult:
+        """Execute a pair trading signal atomically (both legs together).
+
+        Flow for PAIR_ENTRY:
+        1. Validate no active pair exists
+        2. Validate signal with RiskManager
+        3. Execute leg1 -> wait for fill
+        4. Execute leg2 -> wait for fill
+        5. If both succeed: Record to active_pairs table
+        6. If leg2 fails after leg1 fills: Reverse leg1 immediately
+
+        Flow for PAIR_EXIT:
+        1. Validate active pair exists
+        2. Execute both closing legs
+        3. Update active_pairs status to CLOSED
+
+        Args:
+            signal: StrategySignal with PAIR_ENTRY or PAIR_EXIT
+
+        Returns:
+            ExecutionResult with success/failure details
+        """
+        start_time = time.time()
+
+        try:
+            if signal.signal == SignalType.PAIR_ENTRY:
+                return await self._execute_pair_entry(signal, start_time)
+            elif signal.signal == SignalType.PAIR_EXIT:
+                return await self._execute_pair_exit(signal, start_time)
+            else:
+                return ExecutionResult(
+                    success=False,
+                    error=f"Invalid pair signal type: {signal.signal}",
+                    correlation_id=str(signal.pair_id),
+                )
+
+        except Exception as e:
+            logger.exception(f"Error executing pair signal: {e}")
+            return ExecutionResult(
+                success=False,
+                error=str(e),
+                correlation_id=str(signal.pair_id),
+            )
+
+    async def _execute_pair_entry(
+        self, signal: StrategySignal, start_time: float
+    ) -> ExecutionResult:
+        """Execute pair entry (open new pair position).
+
+        Args:
+            signal: PAIR_ENTRY signal
+            start_time: Timestamp when execution started
+
+        Returns:
+            ExecutionResult for the pair operation
+        """
+        pair_id = str(signal.pair_id)
+        leg1 = signal.leg1
+        leg2 = signal.leg2
+
+        logger.info(
+            f"Executing PAIR_ENTRY: {leg1.symbol} {leg1.side} + "
+            f"{leg2.symbol} {leg2.side} (pair_id={pair_id})"
+        )
+
+        # Step 1: Check no active pair exists
+        symbol1, symbol2 = signal.pair
+        has_active = await ActivePairsCRUD.check_active_pair_exists(symbol1, symbol2)
+        if has_active:
+            logger.warning(f"Active pair already exists for {symbol1}/{symbol2}")
+            return ExecutionResult(
+                success=False,
+                error=f"Active pair already exists for {symbol1}/{symbol2}",
+                correlation_id=pair_id,
+            )
+
+        # Step 2: Risk validation
+        risk_result = self.risk_manager.validate_signal(signal)
+        if not risk_result.approved:
+            logger.warning(
+                f"Pair signal rejected by risk manager: {risk_result.reasons}"
+            )
+            return ExecutionResult(
+                success=False,
+                error=f"Risk validation failed: {risk_result.reasons}",
+                correlation_id=pair_id,
+            )
+
+        # Step 3: Execute leg1
+        leg1_order = await self._create_order_from_leg(leg1, pair_id, "leg1")
+        leg1_result = await self.place_order(leg1_order)
+
+        if not leg1_result.success:
+            logger.error(f"Leg1 failed: {leg1_result.error}")
+            return ExecutionResult(
+                success=False,
+                error=f"Leg1 execution failed: {leg1_result.error}",
+                correlation_id=pair_id,
+            )
+
+        logger.info(
+            f"Leg1 filled: {leg1.symbol} {leg1.side} "
+            f"qty={leg1_result.filled_amount} price={leg1_result.average_price}"
+        )
+
+        # Step 4: Execute leg2
+        leg2_order = await self._create_order_from_leg(leg2, pair_id, "leg2")
+        leg2_result = await self.place_order(leg2_order)
+
+        if not leg2_result.success:
+            logger.error(
+                f"Leg2 failed after leg1 success! Reversing leg1. Error: {leg2_result.error}"
+            )
+            # CRITICAL: Reverse leg1 immediately
+            reversal_result = await self._reverse_leg(leg1, leg1_result, pair_id)
+
+            if not reversal_result.success:
+                logger.critical(
+                    f"REVERSAL FAILED! Manual intervention required. "
+                    f"pair_id={pair_id}, leg1={leg1.symbol} {leg1.side} "
+                    f"qty={leg1_result.filled_amount}"
+                )
+
+            # Emit failure metric
+            try:
+                execution_pairs_failed.labels(
+                    symbol1=leg1.symbol,
+                    symbol2=leg2.symbol,
+                    reason="leg2_failed_after_leg1",
+                ).inc()
+            except Exception as e:
+                logger.warning(f"Failed to record pair failure metric: {e}")
+
+            return ExecutionResult(
+                success=False,
+                error=f"Leg2 failed, leg1 reversed. Original error: {leg2_result.error}",
+                correlation_id=pair_id,
+            )
+
+        logger.info(
+            f"Leg2 filled: {leg2.symbol} {leg2.side} "
+            f"qty={leg2_result.filled_amount} price={leg2_result.average_price}"
+        )
+
+        # Step 5: Record to active_pairs table
+        try:
+            await ActivePairsCRUD.create_active_pair(
+                pair_id=pair_id,
+                symbol1=leg1.symbol,
+                symbol2=leg2.symbol,
+                leg1_side=leg1.side,
+                leg1_quantity=leg1_result.filled_amount,
+                leg1_price=leg1_result.average_price,
+                leg1_order_id=leg1_result.order_id,
+                leg1_client_order_id=leg1_result.client_order_id,
+                leg2_side=leg2.side,
+                leg2_quantity=leg2_result.filled_amount,
+                leg2_price=leg2_result.average_price,
+                leg2_order_id=leg2_result.order_id,
+                leg2_client_order_id=leg2_result.client_order_id,
+                z_score_entry=float(signal.z_score),
+                correlation_entry=float(signal.correlation),
+                strategy="pairs_trading",
+                session_id=self.session_id,
+            )
+            logger.info(f"Pair {pair_id} recorded to active_pairs table")
+        except Exception as e:
+            logger.error(f"Failed to record pair to database: {e}")
+            # Pair is open but not tracked - log for manual reconciliation
+            # Don't reverse since both legs filled successfully
+
+        # Emit success metric
+        try:
+            execution_pairs_opened.labels(
+                symbol1=leg1.symbol, symbol2=leg2.symbol
+            ).inc()
+        except Exception as e:
+            logger.warning(f"Failed to record pair opened metric: {e}")
+
+        latency_ms = (time.time() - start_time) * 1000
+
+        return ExecutionResult(
+            success=True,
+            order_id=pair_id,
+            client_order_id=pair_id,
+            status="PAIR_OPEN",
+            filled_amount=leg1_result.filled_amount + leg2_result.filled_amount,
+            average_price=(leg1_result.average_price + leg2_result.average_price) / 2,
+            latency_ms=latency_ms,
+            correlation_id=pair_id,
+        )
+
+    async def _execute_pair_exit(
+        self, signal: StrategySignal, start_time: float
+    ) -> ExecutionResult:
+        """Execute pair exit (close existing pair position).
+
+        Args:
+            signal: PAIR_EXIT signal
+            start_time: Timestamp when execution started
+
+        Returns:
+            ExecutionResult for the pair operation
+        """
+        pair_id = str(signal.pair_id)
+
+        logger.info(f"Executing PAIR_EXIT: pair_id={pair_id}")
+
+        # Step 1: Get active pair details
+        pair_data = await ActivePairsCRUD.get_active_pair_by_id(pair_id)
+        if not pair_data:
+            logger.error(f"Active pair {pair_id} not found")
+            return ExecutionResult(
+                success=False,
+                error=f"Active pair {pair_id} not found",
+                correlation_id=pair_id,
+            )
+
+        # Step 2: Create closing orders (reverse the entry positions)
+        # If we entered BUY leg1, we exit with SELL leg1
+        leg1_close_side = "SELL" if pair_data["leg1_side"] == "BUY" else "BUY"
+        leg2_close_side = "SELL" if pair_data["leg2_side"] == "BUY" else "BUY"
+
+        from src.strategies.base_strategy import PairLeg
+
+        leg1_close = PairLeg(
+            symbol=pair_data["symbol1"],
+            side=leg1_close_side,
+            quantity=float(pair_data["leg1_quantity"]),
+        )
+        leg2_close = PairLeg(
+            symbol=pair_data["symbol2"],
+            side=leg2_close_side,
+            quantity=float(pair_data["leg2_quantity"]),
+        )
+
+        # Step 3: Execute closing trades
+        leg1_order = await self._create_order_from_leg(
+            leg1_close, pair_id, "leg1_close"
+        )
+        leg1_result = await self.place_order(leg1_order)
+
+        leg2_order = await self._create_order_from_leg(
+            leg2_close, pair_id, "leg2_close"
+        )
+        leg2_result = await self.place_order(leg2_order)
+
+        # Calculate P&L (simplified)
+        entry_value = float(pair_data["leg1_quantity"]) * float(
+            pair_data["leg1_price"]
+        ) + float(pair_data["leg2_quantity"]) * float(pair_data["leg2_price"])
+        exit_value = (
+            leg1_result.filled_amount * leg1_result.average_price
+            + leg2_result.filled_amount * leg2_result.average_price
+        )
+        realized_pnl = exit_value - entry_value
+
+        # Step 4: Update active_pairs table
+        try:
+            await ActivePairsCRUD.close_pair(
+                pair_id=pair_id,
+                z_score_exit=float(signal.z_score),
+                exit_reason="mean_reversion",
+                realized_pnl=realized_pnl,
+            )
+            logger.info(
+                f"Pair {pair_id} closed: P&L=${realized_pnl:.2f}, "
+                f"z_score_exit={signal.z_score:.3f}"
+            )
+        except Exception as e:
+            logger.error(f"Failed to update pair closure in database: {e}")
+
+        # Emit success metric
+        try:
+            execution_pairs_closed.labels(
+                symbol1=pair_data["symbol1"],
+                symbol2=pair_data["symbol2"],
+                exit_reason="mean_reversion",
+            ).inc()
+        except Exception as e:
+            logger.warning(f"Failed to record pair closed metric: {e}")
+
+        latency_ms = (time.time() - start_time) * 1000
+
+        return ExecutionResult(
+            success=leg1_result.success and leg2_result.success,
+            order_id=pair_id,
+            client_order_id=pair_id,
+            status="PAIR_CLOSED",
+            filled_amount=leg1_result.filled_amount + leg2_result.filled_amount,
+            average_price=(leg1_result.average_price + leg2_result.average_price) / 2,
+            latency_ms=latency_ms,
+            correlation_id=pair_id,
+        )
+
+    async def _reverse_leg(
+        self, leg: "PairLeg", leg_result: ExecutionResult, pair_id: str
+    ) -> ExecutionResult:
+        """Reverse a filled leg (place opposite order to undo position).
+
+        Args:
+            leg: Original PairLeg that was filled
+            leg_result: ExecutionResult from the filled leg
+            pair_id: Pair identifier for correlation
+
+        Returns:
+            ExecutionResult for the reversal trade
+        """
+        from src.strategies.base_strategy import PairLeg
+
+        # Create opposite order
+        reverse_side = "SELL" if leg.side == "BUY" else "BUY"
+        reverse_leg = PairLeg(
+            symbol=leg.symbol,
+            side=reverse_side,
+            quantity=leg_result.filled_amount,  # Use actual filled amount
+        )
+
+        logger.warning(
+            f"REVERSING LEG: {reverse_leg.symbol} {reverse_leg.side} "
+            f"qty={reverse_leg.quantity} (pair_id={pair_id})"
+        )
+
+        # Place reversal order (market order for speed)
+        reversal_order = await self._create_order_from_leg(
+            reverse_leg, pair_id, "reversal"
+        )
+        reversal_order.order_type = "market"  # Force market order
+
+        reversal_result = await self.place_order(reversal_order)
+
+        if reversal_result.success:
+            logger.info(
+                f"Leg reversal successful: {reverse_leg.symbol} {reverse_leg.side} "
+                f"qty={reversal_result.filled_amount}"
+            )
+        else:
+            logger.critical(
+                f"LEG REVERSAL FAILED: {reverse_leg.symbol} {reverse_leg.side} "
+                f"qty={reverse_leg.quantity}. Error: {reversal_result.error}. "
+                f"MANUAL INTERVENTION REQUIRED!"
+            )
+
+        # Emit Prometheus metric
+        try:
+            execution_pair_reversals_total.labels(
+                symbol=leg.symbol, leg="leg1" if "leg1" in pair_id else "leg2"
+            ).inc()
+        except Exception as e:
+            logger.warning(f"Failed to record reversal metric: {e}")
+
+        return reversal_result
+
+    async def _create_order_from_leg(
+        self, leg: "PairLeg", pair_id: str, leg_label: str
+    ) -> Order:
+        """Create Order from PairLeg specification.
+
+        Args:
+            leg: PairLeg with symbol, side, optional quantity/price
+            pair_id: Pair correlation ID
+            leg_label: Label for this leg (e.g., "leg1", "leg2", "reversal")
+
+        Returns:
+            Order ready for placement
+        """
+        # Calculate quantity if not provided
+        if leg.quantity is None:
+            calculated_qty = await self._calculate_quantity(leg.symbol)
+            quantity = calculated_qty if calculated_qty else 0.01  # Fallback
+        else:
+            quantity = leg.quantity
+
+        order = Order(
+            symbol=leg.symbol,
+            side=leg.side,
+            amount=quantity,
+            quote_amount=self.config.position_size_usd,
+            order_type="limit" if leg.price else self.config.default_order_type,
+            price=leg.price,
+            correlation_id=f"{pair_id}:{leg_label}",
+        )
+
+        logger.debug(
+            f"Created order from leg: {order.symbol} {order.side} "
+            f"qty={order.amount} (correlation_id={order.correlation_id})"
+        )
+
+        return order
 
     async def place_order(self, order: Order) -> ExecutionResult:
         """Place a new order with idempotency and status tracking.
