@@ -67,6 +67,18 @@ trading_portfolio_value = Gauge(
     labelnames=["portfolio"],
 )
 
+trading_active_pairs = Gauge(
+    "trading_active_pairs",
+    "Number of active pair positions",
+    labelnames=["strategy"],
+)
+
+trading_pairs_pnl_unrealized = Gauge(
+    "trading_pairs_pnl_unrealized",
+    "Unrealized P&L for all active pairs combined",
+    labelnames=["strategy"],
+)
+
 # =============================================================================
 # SECTION 2: Execution Metrics
 # =============================================================================

@@ -1,17 +1,37 @@
 # handoff.md
 
+## Quick Start for Next Session
+
+**What's Working**: 
+- ✅ Database schema for active_pairs with CRUD operations
+- ✅ PairsStrategy generates PAIR_ENTRY/PAIR_EXIT signals with leg details
+- ✅ ExecutionEngine executes pairs atomically with leg2 failure rollback
+- ✅ RiskManager validates pairs as atomic units
+- ✅ PortfolioManager tracks active pairs and calculates pair P&L
+- ✅ Unit tests: 15/15 passing for pair tracking
+
+**What's Remaining**:
+- ⚪ Integration tests: ExecutionEngine needs proper mocking (dependencies: binance_client, risk_manager, config)
+- ⚪ Time-based exit: Add max_holding_period check to PairsStrategy
+- ⚪ Stop-loss exit: Add P&L threshold check using PortfolioManager
+- ⚪ Connect ExecutionEngine to PortfolioManager: Call record_pair_entry/exit after execution
+
+**Start Here**: Complete integration tests in `tests/test_pairs_execution_integration.py` by adding proper ExecutionEngine mocking.
+
+---
+
 ## Status Summary
 
-**Current Completion**: T-014 in progress (Atomic Pairs Trading Implementation, 60% complete)  
-**Last Updated**: 2025-11-07 (Session 2)  
-**Active Task**: T-014 — Atomic Pairs Trading Implementation (strategy + execution + risk validation complete, portfolio tracking next)  
-**Production Readiness**: ⚠️ Core pair execution implemented, testing and portfolio integration remaining
+**Current Completion**: T-014 in progress (Atomic Pairs Trading Implementation, 80% complete)  
+**Last Updated**: 2025-11-07 (Session 3)  
+**Active Task**: T-014 — Atomic Pairs Trading Implementation (strategy + execution + risk + portfolio tracking complete, integration tests remaining)  
+**Production Readiness**: ⚠️ Core implementation complete with unit tests, integration tests and time-based exit remaining
 
-## Latest Update: T-014 Atomic Pairs Trading - Session 2 Complete (2025-11-07)
+## Latest Update: T-014 Atomic Pairs Trading - Session 3 Complete (2025-11-07)
 
-**Status**: 🔵 IN PROGRESS — 60% complete (6/10 subtasks done)
+**Status**: 🔵 IN PROGRESS — 80% complete (8/10 subtasks done)
 
-**Session 2 Achievements**: Implemented PairsStrategy paired signal generation, ExecutionEngine atomic pair execution with reversal logic, RiskManager pair validation, and Prometheus metrics for pair tracking.
+**Session 3 Achievements**: Implemented PortfolioManager pair tracking with PairPosition dataclass, pair-level P&L calculation, Prometheus metrics integration, and comprehensive unit tests (15/15 passing).
 
 **Implementation Status**:
 - ✅ Database schema and CRUD operations
@@ -20,9 +40,90 @@
 - ✅ ExecutionEngine atomic pair execution with rollback
 - ✅ RiskManager pair-aware validation
 - ✅ Prometheus metrics for pair lifecycle
-- ⚪ PortfolioManager pair tracking
-- ⚪ Comprehensive test suite
+- ✅ PortfolioManager pair tracking (NEW)
+- ✅ Unit tests for pair tracking (15/15 passing) (NEW)
+- ⚪ Integration tests for atomic execution with rollback
 - ⚪ Time-based exit strategy
+
+**Session 2 Achievements**: Implemented PairsStrategy paired signal generation, ExecutionEngine atomic pair execution with reversal logic, RiskManager pair validation, and Prometheus metrics for pair tracking.
+
+**Session 3 Achievements**: Implemented PortfolioManager pair tracking with PairPosition dataclass, pair-level P&L calculation, Prometheus metrics integration, and comprehensive unit tests (15/15 passing).
+
+**Implementation Status**:
+- ✅ Database schema and CRUD operations
+- ✅ Enhanced signal structure (PairLeg, PAIR_ENTRY/PAIR_EXIT)
+- ✅ PairsStrategy generates proper paired signals
+- ✅ ExecutionEngine atomic pair execution with rollback
+- ✅ RiskManager pair-aware validation
+- ✅ Prometheus metrics for pair lifecycle
+- ✅ PortfolioManager pair tracking (NEW)
+- ✅ Unit tests for pair tracking (15/15 passing) (NEW)
+- ⚪ Integration tests for atomic execution with rollback
+- ⚪ Time-based exit strategy
+
+**Changes Implemented (Session 3 - Subtasks 8, 9)**:
+
+8. **✅ PortfolioManager - Pair Tracking** (`src/portfolio/portfolio_manager.py`, +310 LOC):
+   - **Added `PairPosition` dataclass** (~110 LOC):
+     - Tracks both legs: symbol1/symbol2, quantities, entry_prices, sides
+     - `unrealized_pnl_at(symbol1_price, symbol2_price)`: Calculates combined P&L for both legs
+     - `total_exposure` property: Returns sum of both leg values (leg1_qty * leg1_price + leg2_qty * leg2_price)
+     - Stores entry metadata: z_score_entry, correlation_entry, entry_time
+   - **Enhanced `ClosedTrade` dataclass**:
+     - Added `_custom_pnl: Optional[float]` field for pair trades
+     - Updated `realized_pnl` property to use custom P&L when provided
+     - Supports pair notation: `symbol="BTCUSDT/ETHUSDT"`, `side="BUY/SELL"`
+   - **Added pair tracking to PortfolioManager** (~200 LOC):
+     - `active_pairs: Dict[str, PairPosition]` — tracks open pairs by pair_id
+     - **`async record_pair_entry()`**: Records new pair, validates no duplicate pair_id, emits `trading_active_pairs` metric
+     - **`async record_pair_exit()`**: Calculates realized P&L for both legs, updates balance, creates ClosedTrade with custom P&L, removes from active_pairs, emits `trading_pnl_total` metric
+     - **`get_pair_unrealized_pnl(pair_id, symbol1_price, symbol2_price)`**: Returns unrealized P&L for specific pair
+     - **`get_all_pairs_unrealized_pnl(current_prices: Dict)`**: Returns total unrealized P&L across all active pairs
+     - **`get_pair_summary()`**: Returns detailed dict with all active pair info (symbols, sides, quantities, prices, z_score, correlation, exposure)
+   - **Prometheus metrics integration**:
+     - Emits `trading_pnl_total.labels(symbol=pair_symbol, side=pair_side)` on pair exit
+     - Already compatible with existing `trading_active_pairs` and `trading_pairs_pnl_unrealized` metrics
+
+9. **✅ Unit Tests for Pair Tracking** (`tests/test_pairs_portfolio.py`, +580 LOC):
+   - **TestPairPosition** (6 tests): ✅ All passing
+     - `test_pair_position_creation`: Validates dataclass initialization
+     - `test_unrealized_pnl_profit`: BUY low/SELL high scenario → profit
+     - `test_unrealized_pnl_loss`: BUY high/SELL low scenario → loss
+     - `test_unrealized_pnl_mixed`: One leg wins, one loses
+     - `test_total_exposure`: Validates exposure calculation
+     - `test_opposite_sides`: SELL symbol1, BUY symbol2 configuration
+   - **TestPortfolioManagerPairs** (9 tests): ✅ All passing
+     - `test_record_pair_entry`: Successful pair entry
+     - `test_record_duplicate_pair_entry`: Duplicate pair_id rejected
+     - `test_record_pair_exit_profit`: Profitable pair exit with correct P&L
+     - `test_record_pair_exit_loss`: Losing pair exit with correct P&L
+     - `test_record_pair_exit_missing_pair`: Graceful handling of missing pair
+     - `test_get_pair_unrealized_pnl`: Single pair unrealized P&L calculation
+     - `test_get_all_pairs_unrealized_pnl`: Total unrealized P&L for multiple pairs
+     - `test_get_pair_summary`: Detailed pair information retrieval
+     - `test_multiple_pairs_lifecycle`: Full lifecycle with 2 pairs (open → close → verify final P&L)
+   - **Test Results**: `15 passed` ✅
+
+**Pair Tracking Architecture**:
+```
+PairPosition (Dataclass):
+├── pair_id: str (unique identifier)
+├── symbol1, symbol2: str (trading pair)
+├── leg1: quantity, entry_price, side (BUY/SELL)
+├── leg2: quantity, entry_price, side (BUY/SELL)
+├── entry_time: datetime
+├── z_score_entry: float (entry z-score)
+├── correlation_entry: float (entry correlation)
+├── unrealized_pnl_at(price1, price2) → float
+└── total_exposure → float
+
+PortfolioManager.active_pairs:
+├── record_pair_entry() → bool
+├── record_pair_exit() → bool (calculates realized P&L, updates balance)
+├── get_pair_unrealized_pnl(pair_id, prices) → float
+├── get_all_pairs_unrealized_pnl(prices: Dict) → float
+└── get_pair_summary() → Dict[pair_id, pair_details]
+```
 
 **Changes Implemented (Session 2 - Subtasks 4, 5, 6, 7)**:
 
@@ -123,19 +224,21 @@ PAIR_EXIT Signal:
    - ⚪ Add stop-loss exit (pair P&L drops below threshold, e.g., -2%)
    - ⚪ Trigger: Whichever condition occurs first
 
-10. ⚪ **Comprehensive Test Suite** (tests/):
-    - Unit tests:
-      - `test_strategies.py`: Test PAIR_ENTRY/PAIR_EXIT signal generation, active pair state tracking
-      - `test_execution_engine.py`: Test atomic pair execution, reversal logic, leg creation
-      - `test_risk_manager.py`: Test pair validation, active pair checks, exposure calculations
-    - Integration tests:
-      - Successful pair entry (both legs fill) → verify database record
-      - Partial failure (leg1 fills, leg2 fails) → verify immediate reversal + database state
-      - Concurrent pair attempts → verify UNIQUE constraint prevents duplicates
-      - Reversal order fails → verify error handling and critical logging
-    - End-to-end tests:
-      - Full pair lifecycle: Signal → Risk validation → Execution → Database → Exit
-      - Performance: Reversal latency <1 second from leg2 failure to reversal order placed
+10. ⚪ **Comprehensive Test Suite** (tests/, partial):
+    - ✅ **Unit tests for PortfolioManager pair tracking** (`tests/test_pairs_portfolio.py`, 15/15 passing):
+      - PairPosition dataclass (6 tests): creation, P&L calculation (profit/loss/mixed), exposure
+      - PortfolioManager pairs (9 tests): entry/exit recording, P&L tracking, summary generation, lifecycle
+    - ⚪ **Integration tests** (structured but incomplete):
+      - `tests/test_pairs_execution_integration.py` created with test structure
+      - Requires ExecutionEngine mocking completion (binance_client, risk_manager, config dependencies)
+      - Test scenarios defined: successful entry/exit, leg2 failure → reversal, both fail, reversal failure, concurrency, partial fills
+    - ⚪ **End-to-end tests**: Full pair lifecycle not yet implemented
+
+**Files Modified (Session 3)**:
+- ✅ `src/portfolio/portfolio_manager.py` (+310 LOC) - Pair tracking with PairPosition dataclass
+- ✅ `src/monitoring/metrics.py` (+12 LOC) - Added `trading_active_pairs`, `trading_pairs_pnl_unrealized`
+- ✅ `tests/test_pairs_portfolio.py` (new, +580 LOC) - Unit tests for pair tracking (15/15 passing)
+- ⚪ `tests/test_pairs_execution_integration.py` (new, +540 LOC) - Integration tests (structured, needs completion)
 
 **Files Modified (Session 2)**:
 - ✅ `src/strategies/pairs_trading.py` (+150 LOC) - Paired signal generation
@@ -155,18 +258,25 @@ PAIR_EXIT Signal:
 - ✅ PairLeg and PAIR_ENTRY signal creation tested
 - ✅ New methods verified: `_check_active_pair()`, `execute_pair_signal()`, `_execute_pair_entry()`, `_execute_pair_exit()`, `_reverse_leg()`, `_validate_pair_position()`
 - ✅ New metrics verified: `execution_pair_reversals_total`, `execution_pairs_opened`, `execution_pairs_closed`, `execution_pairs_failed`
+- ✅ Unit tests passing: 15/15 tests in `test_pairs_portfolio.py` ✅
 
 **Next Session Action Items**:
-1. **Priority 1**: Update PortfolioManager for pair tracking (subtask #8)
-   - Add pair position storage and retrieval
-   - Implement pair P&L calculation
-   - Emit pair metrics
-2. **Priority 2**: Create unit tests for new functionality (subtask #10)
-   - Test paired signal generation in PairsStrategy
-   - Test atomic execution and reversal in ExecutionEngine
-   - Test pair validation in RiskManager
-3. **Priority 3**: Add time-based and stop-loss exit logic (subtask #9)
-4. **Priority 4**: Integration and end-to-end testing
+1. **Priority 1**: Complete integration tests for atomic execution (subtask #10, partial)
+   - Fix ExecutionEngine mocking in `test_pairs_execution_integration.py`
+   - Add proper mocks for RiskManager and ExecutionConfig dependencies
+   - Run integration tests for rollback scenarios (leg2 failure, reversal, concurrency)
+   - Target: All integration tests passing
+2. **Priority 2**: Add time-based and stop-loss exit logic (subtask #9)
+   - Implement `max_holding_period` check in PairsStrategy
+   - Implement stop-loss P&L check using PortfolioManager.get_pair_unrealized_pnl()
+   - Add exit reason tracking: "MEAN_REVERSION", "TIMEOUT", "STOP_LOSS"
+3. **Priority 3**: End-to-end testing
+   - Test full pair lifecycle: Strategy → Risk → Execution → Portfolio → Exit
+   - Performance test: Verify reversal latency <1 second
+4. **Priority 4**: Connect PortfolioManager to ExecutionEngine
+   - Update ExecutionEngine to call `portfolio_manager.record_pair_entry()` after successful pair entry
+   - Update ExecutionEngine to call `portfolio_manager.record_pair_exit()` after successful pair exit
+   - Verify pair tracking updates correctly during lifecycle
 
 **Dependencies**: None blocked — ready to proceed with PortfolioManager and testing
 
