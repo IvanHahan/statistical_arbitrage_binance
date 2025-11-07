@@ -924,9 +924,44 @@ This document tracks all tasks for the **Statistical Arbitrage Binance** trading
 
 ---
 
+## Active Tasks
+
+## T-014 — [feature] End-to-End Integration Validation
+- Owner: Ivan Hahanov
+- Status: 🔵 In Progress | Dates: started 2025-11-07
+- Scope: scope.md § Goals (automated statistical arbitrage), § In Scope (all system components)
+- Design: design.md § 1.2 (High-Level Architecture), § Signal Flow
+- Acceptance criteria:
+  - ✅ All services start and remain healthy (database, Redis, trading engine, monitoring)
+  - ✅ Market data collector ingests real-time Binance data (WebSocket + REST fallback)
+  - ✅ Strategy engine processes market data and generates trading signals
+  - ✅ Risk manager validates signals and applies position limits
+  - ✅ Order execution engine submits orders to Binance (testnet or paper trading)
+  - ✅ Portfolio manager tracks positions, P&L, and performance metrics
+  - ✅ Monitoring system captures metrics and displays on Grafana dashboard
+  - ✅ End-to-end integration test suite (10+ test scenarios covering happy path + error cases)
+  - ✅ Health check endpoints confirm all systems operational
+  - ✅ Full transaction flow validated: market data → signal → risk check → order → monitoring
+- Evidence: [In progress]
+- Dependencies: T-001 ✅, T-002 ✅, T-003 ✅, T-004 ✅, T-005 ✅, T-006 ✅, T-007 ✅, T-008 ✅, T-009 ✅, T-010 ✅, T-011 ✅, T-012 ✅, T-013 ✅
+- Blockers: None identified
+- Notes:
+  - Validates that all 13 completed MVP tasks work together as an integrated system
+  - Will execute with staging/testnet credentials to avoid live trading on mainnet
+  - Test suite will include:
+    - Service startup and health checks
+    - Market data flow validation
+    - Signal generation and validation
+    - Order submission and tracking
+    - P&L calculations
+    - Metrics collection and dashboard display
+  - Success criteria: Complete transaction flow from market data to monitoring in <500ms latency
+
+---
+
 ## Backlog (Not Started)
 
-## T-013-MOVED-TO-ACTIVE — [tech-debt] Migrate to binance-connector-python (see Active Tasks section)
+## T-013-MOVED-TO-ACTIVE — [tech-debt] Migrate to binance-connector-python (see Completed Tasks section)
 - This task has been moved to Active Tasks section above
 - Started: 2025-11-06
 
@@ -985,8 +1020,8 @@ Currently no tasks are blocked.
 
 ## Task Numbering
 
-**Current highest number:** T-013  
-**Next task:** T-014
+**Current highest number:** T-014  
+**Next task:** T-015
 
 ---
 
@@ -1017,3 +1052,4 @@ Use these tags to categorize tasks:
 | 2025-11-06 | T-013 completed: Migrated from CCXT to binance-connector-python; native WebSocket via SpotWebsocketStreamClient; REST API updated; rate limiting & circuit breaker preserved | Ivan Hahanov |
 | 2025-11-07 | T-011 completed: Strategy Parameter Optimization; 90 tests, >80% coverage; historical analysis, Monte Carlo sensitivity, walk-forward validation, parameter recommendations | Ivan Hahanov |
 | 2025-11-07 | T-012 completed: Production Deployment Pipeline; Dockerfile.prod, docker-compose.prod.yml, GitHub Actions 9-stage workflow, blue-green deployment, secrets management, runbooks | Ivan Hahanov |
+| 2025-11-07 | T-014 created: End-to-End Integration Validation; validates all 13 MVP components work together from market data → signal → order → monitoring | Ivan Hahanov |
