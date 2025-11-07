@@ -34,7 +34,7 @@ from src.monitoring.metrics import (
 )
 from src.portfolio.portfolio_manager import PortfolioManager
 from src.risk.risk_manager import RiskConfig, RiskManager
-from src.strategies.base_strategy import SignalType, StrategySignal
+from src.strategies.base_strategy import PairLeg, SignalType, StrategySignal
 from src.utils.logging import logger
 
 
@@ -337,6 +337,14 @@ class SignalConsumer:
                 confidence=float(parsed.get("confidence", 0)),
                 timestamp=parsed.get("timestamp"),
                 metadata=self._parse_metadata(parsed.get("metadata")),
+                leg1=PairLeg(
+                    symbol=pair_str[0],
+                    side=parsed.get("leg1_side"),
+                ),
+                leg2=PairLeg(
+                    symbol=pair_str[1],
+                    side=parsed.get("leg2_side"),
+                ),
             )
         except Exception as e:
             logger.error(f"Error parsing signal: {e}")
