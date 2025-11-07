@@ -215,13 +215,6 @@ class TestConsumerGroupManagement:
 class TestSignalExecution:
     """Test signal processing and order execution."""
 
-    @pytest.fixture(autouse=True)
-    def reset_signal_consumer(self, signal_consumer):
-        """Reset signal consumer state before each test."""
-        signal_consumer.signals_processed = 0
-        signal_consumer.orders_executed = 0
-        signal_consumer.orders_failed = 0
-
     @pytest.mark.asyncio
     async def test_process_signal_with_successful_order(self, signal_consumer):
         """Test signal processing with successful order execution."""
@@ -243,20 +236,6 @@ class TestSignalExecution:
             return_value=Mock(approved=True, reason="")
         )
 
-        # Track any exceptions
-        original_logger_error = None
-        exceptions_logged = []
-
-        import src.utils.logging as logging_module
-
-        original_logger_error = logging_module.logger.error
-
-        def capture_error(msg, *args, **kwargs):
-            exceptions_logged.append(msg)
-            return original_logger_error(msg, *args, **kwargs)
-
-        logging_module.logger.error = capture_error
-
         # Parse signal message
         message_data = {
             b"signal": b"BUY",
@@ -269,26 +248,15 @@ class TestSignalExecution:
         }
 
         # Process signal
-        try:
-            await signal_consumer._process_signal(b"message_id_1", message_data)
-        finally:
-            # Restore original logger
-            logging_module.logger.error = original_logger_error
+        await signal_consumer._process_signal(b"message_id_1", message_data)
 
         # Verify order was placed
         signal_consumer.execution_engine.place_order.assert_called_once()
-
-        assert (
-            signal_consumer.orders_executed == 1
-        ), f"Expected 1 order executed, got {signal_consumer.orders_executed}. Logged errors: {exceptions_logged}"
-        assert (
-            signal_consumer.orders_failed == 0
-        ), f"Expected 0 orders failed, got {signal_consumer.orders_failed}. Logged errors: {exceptions_logged}"
+        assert signal_consumer.orders_executed == 1
+        assert signal_consumer.orders_failed == 0
 
         # Verify portfolio was updated
-        assert (
-            signal_consumer.portfolio_manager.add_trade.call_count >= 1
-        ), f"Expected add_trade to be called at least once, but was called {signal_consumer.portfolio_manager.add_trade.call_count} times. Logged errors: {exceptions_logged}"
+        signal_consumer.portfolio_manager.add_trade.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_process_signal_risk_rejection(self, signal_consumer):
