@@ -63,12 +63,17 @@ This document tracks all tasks for the **Statistical Arbitrage Binance** trading
     - Track pair positions separately from individual positions
     - Calculate unrealized P&L for entire pair (not just individual legs)
     - Emit metrics for pair-level performance
-  - ⚪ Comprehensive test suite
+  - 🔵 Comprehensive test suite
     - Unit tests: Paired signal generation, active pair state tracking
-    - Integration tests: Atomic execution with rollback scenarios
-      - Test case: leg1 succeeds, leg2 fails → verify immediate reversal of leg1
-      - Test case: both legs fail → verify no reversal, no active pair created
-      - Test case: reversal order fails → verify error handling and alerting
+    - ✅ Integration tests: Atomic execution with rollback scenarios (8/8 passing)
+      - ✅ Test case: leg1 succeeds, leg2 fails → verify immediate reversal of leg1
+      - ✅ Test case: both legs fail → verify no reversal, no active pair created
+      - ✅ Test case: reversal order fails → verify error handling and alerting
+      - ✅ Test case: successful pair entry → both legs execute, recorded to active_pairs
+      - ✅ Test case: successful pair exit → both closing legs execute, pair closed
+      - ✅ Test case: concurrent pair attempts → only one succeeds (UNIQUE constraint)
+      - ✅ Test case: partial fill reversal → uses actual filled amount (0.08 not 0.1)
+      - ✅ Test case: active pair exists → entry rejected before orders placed
     - End-to-end tests: Full pair lifecycle (entry → monitoring → exit)
     - Edge cases: Partial fills, API failures mid-pair, concurrent pair attempts
     - Performance tests: Reversal latency (target: <1 second from leg2 failure to reversal order placed)

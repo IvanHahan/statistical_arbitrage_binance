@@ -9,29 +9,29 @@
 - ✅ RiskManager validates pairs as atomic units
 - ✅ PortfolioManager tracks active pairs and calculates pair P&L
 - ✅ Unit tests: 15/15 passing for pair tracking
+- ✅ Integration tests: 8/8 passing for atomic execution with rollback
 
 **What's Remaining**:
-- ⚪ Integration tests: ExecutionEngine needs proper mocking (dependencies: binance_client, risk_manager, config)
 - ⚪ Time-based exit: Add max_holding_period check to PairsStrategy
 - ⚪ Stop-loss exit: Add P&L threshold check using PortfolioManager
 - ⚪ Connect ExecutionEngine to PortfolioManager: Call record_pair_entry/exit after execution
 
-**Start Here**: Complete integration tests in `tests/test_pairs_execution_integration.py` by adding proper ExecutionEngine mocking.
+**Start Here**: Implement time-based exit strategy - add max_holding_period check to PairsStrategy that generates PAIR_EXIT when pair has been open > 24h (configurable).
 
 ---
 
 ## Status Summary
 
-**Current Completion**: T-014 in progress (Atomic Pairs Trading Implementation, 80% complete)  
-**Last Updated**: 2025-11-07 (Session 3)  
-**Active Task**: T-014 — Atomic Pairs Trading Implementation (strategy + execution + risk + portfolio tracking complete, integration tests remaining)  
-**Production Readiness**: ⚠️ Core implementation complete with unit tests, integration tests and time-based exit remaining
+**Current Completion**: T-014 in progress (Atomic Pairs Trading Implementation, 85% complete)  
+**Last Updated**: 2025-11-07 (Session 4)  
+**Active Task**: T-014 — Atomic Pairs Trading Implementation (integration tests complete, time-based exit remaining)  
+**Production Readiness**: ⚠️ Core implementation complete with integration tests passing, time-based exit and portfolio integration remaining
 
-## Latest Update: T-014 Atomic Pairs Trading - Session 3 Complete (2025-11-07)
+## Latest Update: T-014 Atomic Pairs Trading - Session 4 Complete (2025-11-07)
 
-**Status**: 🔵 IN PROGRESS — 80% complete (8/10 subtasks done)
+**Status**: 🔵 IN PROGRESS — 85% complete (9/10 subtasks done)
 
-**Session 3 Achievements**: Implemented PortfolioManager pair tracking with PairPosition dataclass, pair-level P&L calculation, Prometheus metrics integration, and comprehensive unit tests (15/15 passing).
+**Session 4 Achievements**: Completed integration tests for atomic pair execution with rollback scenarios (8/8 passing). Fixed critical bugs in ExecutionEngine: added await to risk_manager.validate_signal() and proper exception handling for leg2/reversal failures.
 
 **Implementation Status**:
 - ✅ Database schema and CRUD operations
@@ -40,14 +40,30 @@
 - ✅ ExecutionEngine atomic pair execution with rollback
 - ✅ RiskManager pair-aware validation
 - ✅ Prometheus metrics for pair lifecycle
-- ✅ PortfolioManager pair tracking (NEW)
-- ✅ Unit tests for pair tracking (15/15 passing) (NEW)
-- ⚪ Integration tests for atomic execution with rollback
+- ✅ PortfolioManager pair tracking
+- ✅ Unit tests for pair tracking (15/15 passing)
+- ✅ Integration tests for atomic execution with rollback (8/8 passing) (NEW)
 - ⚪ Time-based exit strategy
 
-**Session 2 Achievements**: Implemented PairsStrategy paired signal generation, ExecutionEngine atomic pair execution with reversal logic, RiskManager pair validation, and Prometheus metrics for pair tracking.
+**Session 4 Details**:
+Fixed two critical bugs in ExecutionEngine:
+1. Line 518: Added `await` to `risk_manager.validate_signal()` call and changed from object access to dict access pattern
+2. Lines 545-577: Added try/except around leg2 execution to catch exceptions and trigger reversal
+3. Lines 795-810: Added try/except in `_reverse_leg()` to catch reversal exceptions and log critical alerts
+
+Integration tests (tests/test_pairs_execution_integration.py):
+- ✅ test_successful_pair_entry: Both legs execute successfully, recorded to active_pairs
+- ✅ test_successful_pair_exit: Both closing legs execute, pair closed
+- ✅ test_leg2_fails_triggers_reversal: Leg2 failure triggers reversal (3 orders: leg1 + leg2 attempt + reversal)
+- ✅ test_both_legs_fail_no_reversal: Leg1 failure, no reversal (only 1 order attempted)
+- ✅ test_reversal_failure_critical_alert: Reversal failure logs critical alert for manual intervention
+- ✅ test_concurrent_pair_attempts: Only one of two concurrent attempts succeeds (UNIQUE constraint)
+- ✅ test_partial_fill_quantity: Reversal uses actual filled amount (0.08) not requested (0.1)
+- ✅ test_active_pair_exists_validation: Entry rejected when active pair exists
 
 **Session 3 Achievements**: Implemented PortfolioManager pair tracking with PairPosition dataclass, pair-level P&L calculation, Prometheus metrics integration, and comprehensive unit tests (15/15 passing).
+
+**Session 2 Achievements**: Implemented PairsStrategy paired signal generation, ExecutionEngine atomic pair execution with reversal logic, RiskManager pair validation, and Prometheus metrics for pair tracking.
 
 **Implementation Status**:
 - ✅ Database schema and CRUD operations

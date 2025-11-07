@@ -515,14 +515,14 @@ class ExecutionEngine:
             )
 
         # Step 2: Risk validation
-        risk_result = self.risk_manager.validate_signal(signal)
-        if not risk_result.approved:
+        risk_result = await self.risk_manager.validate_signal(signal)
+        if not risk_result.get("approved", False):
             logger.warning(
-                f"Pair signal rejected by risk manager: {risk_result.reasons}"
+                f"Pair signal rejected by risk manager: {risk_result.get('reasons', [])}"
             )
             return ExecutionResult(
                 success=False,
-                error=f"Risk validation failed: {risk_result.reasons}",
+                error=f"Risk validation failed: {risk_result.get('reasons', [])}",
                 correlation_id=pair_id,
             )
 
@@ -545,7 +545,37 @@ class ExecutionEngine:
 
         # Step 4: Execute leg2
         leg2_order = await self._create_order_from_leg(leg2, pair_id, "leg2")
-        leg2_result = await self.place_order(leg2_order)
+        try:
+            leg2_result = await self.place_order(leg2_order)
+        except Exception as leg2_error:
+            logger.error(
+                f"Leg2 execution raised exception after leg1 success! Reversing leg1. Error: {leg2_error}"
+            )
+            # CRITICAL: Reverse leg1 immediately
+            reversal_result = await self._reverse_leg(leg1, leg1_result, pair_id)
+
+            if not reversal_result.success:
+                logger.critical(
+                    f"REVERSAL FAILED! Manual intervention required. "
+                    f"pair_id={pair_id}, leg1={leg1.symbol} {leg1.side} "
+                    f"qty={leg1_result.filled_amount}"
+                )
+
+            # Emit failure metric
+            try:
+                execution_pairs_failed.labels(
+                    symbol1=leg1.symbol,
+                    symbol2=leg2.symbol,
+                    reason="leg2_exception_after_leg1",
+                ).inc()
+            except Exception as e:
+                logger.warning(f"Failed to record pair failure metric: {e}")
+
+            return ExecutionResult(
+                success=False,
+                error=f"Leg2 raised exception, leg1 reversed. Original error: {leg2_error}",
+                correlation_id=pair_id,
+            )
 
         if not leg2_result.success:
             logger.error(
@@ -767,7 +797,19 @@ class ExecutionEngine:
         )
         reversal_order.order_type = "market"  # Force market order
 
-        reversal_result = await self.place_order(reversal_order)
+        try:
+            reversal_result = await self.place_order(reversal_order)
+        except Exception as reversal_error:
+            logger.critical(
+                f"LEG REVERSAL RAISED EXCEPTION: {reverse_leg.symbol} {reverse_leg.side} "
+                f"qty={reverse_leg.quantity}. Error: {reversal_error}. "
+                f"MANUAL INTERVENTION REQUIRED!"
+            )
+            return ExecutionResult(
+                success=False,
+                error=f"Reversal raised exception: {reversal_error}",
+                correlation_id=pair_id,
+            )
 
         if reversal_result.success:
             logger.info(

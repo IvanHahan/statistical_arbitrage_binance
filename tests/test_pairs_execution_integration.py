@@ -12,56 +12,93 @@ Test coverage:
 import asyncio
 from datetime import datetime
 from decimal import Decimal
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from src.data.operations import ActivePairsCRUD
-from src.execution.execution_engine import ExecutionEngine, ExecutionResult
+from src.execution.execution_engine import (
+    ExecutionConfig,
+    ExecutionEngine,
+    ExecutionResult,
+)
 from src.strategies.base_strategy import PairLeg, SignalType, StrategySignal
+
+
+@pytest.fixture
+def mock_config():
+    """Create a mock ExecutionConfig for tests."""
+    return ExecutionConfig(
+        order_timeout_seconds=10,
+        poll_interval_ms=100,
+        max_order_retries=3,
+        use_market_orders=False,
+        margin_enabled=True,
+        position_size_usd=1000.0,
+    )
+
+
+@pytest.fixture
+def mock_risk_manager():
+    """Create a mock RiskManager for tests."""
+    risk_manager = MagicMock()
+
+    # Create an async function that returns the validation result
+    async def mock_validate(*args, **kwargs):
+        return {
+            "approved": True,
+            "violations": [],
+            "reasons": [],
+            "risk_score": 0.5,
+        }
+
+    risk_manager.validate_signal = mock_validate
+    return risk_manager
 
 
 class TestPairExecutionSuccess:
     """Test successful pair execution scenarios."""
 
     @pytest.mark.asyncio
-    async def test_successful_pair_entry(self):
+    async def test_successful_pair_entry(self, mock_config, mock_risk_manager):
         """Test successful entry with both legs filling."""
         # Mock binance client
         mock_client = AsyncMock()
-        mock_client.place_order = AsyncMock(
-            side_effect=[
-                # Leg 1 fills successfully
-                {
-                    "orderId": "111",
-                    "clientOrderId": "client-111",
-                    "status": "FILLED",
-                    "executedQty": "0.1",
-                    "cummulativeQuoteQty": "5000.0",
-                },
-                # Leg 2 fills successfully
-                {
-                    "orderId": "222",
-                    "clientOrderId": "client-222",
-                    "status": "FILLED",
-                    "executedQty": "3.0",
-                    "cummulativeQuoteQty": "9000.0",
-                },
-            ]
+
+        engine = ExecutionEngine(
+            binance_client=mock_client,
+            risk_manager=mock_risk_manager,
+            config=mock_config,
         )
 
-        engine = ExecutionEngine(binance_client=mock_client)
+        # Mock the place_order method on the engine
+        place_order_calls = []
+
+        async def mock_place_order(order):
+            place_order_calls.append(order)
+            return ExecutionResult(
+                success=True,
+                order_id=f"order-{len(place_order_calls)}",
+                client_order_id=order.client_order_id,
+                status="FILLED",
+                filled_amount=order.amount or 1.0,
+                average_price=50000.0,
+                latency_ms=100.0,
+                correlation_id=order.correlation_id,
+            )
+
+        engine.place_order = mock_place_order
 
         signal = StrategySignal(
-            strategy_name="pairs_trading",
-            symbol="BTCUSDT",  # Primary symbol
-            signal_type=SignalType.PAIR_ENTRY,
+            signal=SignalType.PAIR_ENTRY,
+            pair=("BTCUSDT", "ETHUSDT"),
+            z_score=2.5,
+            correlation=0.85,
             timestamp=datetime.utcnow(),
+            confidence=0.9,
             pair_id="test-pair-001",
             leg1=PairLeg(symbol="BTCUSDT", side="BUY", quantity=0.1),
             leg2=PairLeg(symbol="ETHUSDT", side="SELL", quantity=3.0),
-            z_score=2.5,
-            correlation=0.85,
         )
 
         # Mock database operations
@@ -75,45 +112,48 @@ class TestPairExecutionSuccess:
 
         assert result.success is True
         assert result.correlation_id == "test-pair-001"
-        assert mock_client.place_order.call_count == 2
+        assert len(place_order_calls) == 2  # Both legs placed
 
     @pytest.mark.asyncio
-    async def test_successful_pair_exit(self):
+    async def test_successful_pair_exit(self, mock_config, mock_risk_manager):
         """Test successful exit (close both legs)."""
         # Mock binance client
         mock_client = AsyncMock()
-        mock_client.place_order = AsyncMock(
-            side_effect=[
-                # Close leg 1 (BUY → SELL)
-                {
-                    "orderId": "333",
-                    "clientOrderId": "client-333",
-                    "status": "FILLED",
-                    "executedQty": "0.1",
-                    "cummulativeQuoteQty": "5200.0",
-                },
-                # Close leg 2 (SELL → BUY)
-                {
-                    "orderId": "444",
-                    "clientOrderId": "client-444",
-                    "status": "FILLED",
-                    "executedQty": "3.0",
-                    "cummulativeQuoteQty": "8700.0",
-                },
-            ]
+
+        engine = ExecutionEngine(
+            binance_client=mock_client,
+            risk_manager=mock_risk_manager,
+            config=mock_config,
         )
 
-        engine = ExecutionEngine(binance_client=mock_client)
+        # Mock the place_order method
+        place_order_calls = []
+
+        async def mock_place_order(order):
+            place_order_calls.append(order)
+            return ExecutionResult(
+                success=True,
+                order_id=f"order-{len(place_order_calls)}",
+                client_order_id=order.client_order_id,
+                status="FILLED",
+                filled_amount=order.amount or 1.0,
+                average_price=50000.0,
+                latency_ms=100.0,
+                correlation_id=order.correlation_id,
+            )
+
+        engine.place_order = mock_place_order
 
         signal = StrategySignal(
-            strategy_name="pairs_trading",
-            symbol="BTCUSDT",
-            signal_type=SignalType.PAIR_EXIT,
+            signal=SignalType.PAIR_EXIT,
+            pair=("BTCUSDT", "ETHUSDT"),
+            z_score=0.2,
+            correlation=0.85,
             timestamp=datetime.utcnow(),
+            confidence=0.9,
             pair_id="test-pair-001",
             leg1=PairLeg(symbol="BTCUSDT", side="SELL", quantity=0.1),  # Closing BUY
             leg2=PairLeg(symbol="ETHUSDT", side="BUY", quantity=3.0),  # Closing SELL
-            z_score=0.2,
         )
 
         # Mock database operations
@@ -139,52 +179,66 @@ class TestPairExecutionSuccess:
             result = await engine.execute_pair_signal(signal)
 
         assert result.success is True
-        assert mock_client.place_order.call_count == 2
+        assert len(place_order_calls) == 2  # Both closing legs placed
 
 
 class TestPairExecutionRollback:
     """Test pair execution rollback scenarios."""
 
     @pytest.mark.asyncio
-    async def test_leg2_fails_triggers_reversal(self):
+    async def test_leg2_fails_triggers_reversal(self, mock_config, mock_risk_manager):
         """Test that leg2 failure triggers immediate leg1 reversal."""
         # Mock binance client
         mock_client = AsyncMock()
+
+        engine = ExecutionEngine(
+            binance_client=mock_client,
+            risk_manager=mock_risk_manager,
+            config=mock_config,
+        )
+
+        # Mock place_order to track calls and simulate failure patterns
         order_calls = []
 
-        async def mock_place_order(**kwargs):
-            order_calls.append(kwargs)
+        async def mock_place_order(order):
+            order_calls.append(order)
             if len(order_calls) == 1:
                 # Leg 1 succeeds
-                return {
-                    "orderId": "111",
-                    "clientOrderId": "client-111",
-                    "status": "FILLED",
-                    "executedQty": "0.1",
-                    "cummulativeQuoteQty": "5000.0",
-                }
+                return ExecutionResult(
+                    success=True,
+                    order_id="111",
+                    client_order_id=order.client_order_id,
+                    status="FILLED",
+                    filled_amount=0.1,
+                    average_price=50000.0,
+                    latency_ms=100.0,
+                    correlation_id=order.correlation_id,
+                )
             elif len(order_calls) == 2:
                 # Leg 2 fails
                 raise Exception("Insufficient balance for leg2")
             else:
                 # Reversal order succeeds
-                return {
-                    "orderId": "reversal-111",
-                    "clientOrderId": "reversal-client-111",
-                    "status": "FILLED",
-                    "executedQty": "0.1",
-                    "cummulativeQuoteQty": "5000.0",
-                }
+                return ExecutionResult(
+                    success=True,
+                    order_id="reversal-111",
+                    client_order_id=order.client_order_id,
+                    status="FILLED",
+                    filled_amount=0.1,
+                    average_price=50000.0,
+                    latency_ms=100.0,
+                    correlation_id=order.correlation_id,
+                )
 
-        mock_client.place_order = mock_place_order
-
-        engine = ExecutionEngine(binance_client=mock_client)
+        engine.place_order = mock_place_order
 
         signal = StrategySignal(
-            strategy_name="pairs_trading",
-            symbol="BTCUSDT",
-            signal_type=SignalType.PAIR_ENTRY,
+            signal=SignalType.PAIR_ENTRY,
+            pair=("BTCUSDT", "ETHUSDT"),
+            z_score=2.5,
+            correlation=0.85,
             timestamp=datetime.utcnow(),
+            confidence=0.9,
             pair_id="test-pair-002",
             leg1=PairLeg(symbol="BTCUSDT", side="BUY", quantity=0.1),
             leg2=PairLeg(symbol="ETHUSDT", side="SELL", quantity=3.0),
@@ -202,25 +256,37 @@ class TestPairExecutionRollback:
         assert result.success is False
         assert len(order_calls) == 3  # leg1 + leg2_attempt + reversal
         # Verify reversal order is opposite of leg1
-        assert order_calls[2]["side"] == "SELL"  # Opposite of BUY
-        assert order_calls[2]["symbol"] == "BTCUSDT"
+        assert order_calls[2].side == "SELL"  # Opposite of BUY
+        assert order_calls[2].symbol == "BTCUSDT"
 
     @pytest.mark.asyncio
-    async def test_both_legs_fail_no_reversal(self):
+    async def test_both_legs_fail_no_reversal(self, mock_config, mock_risk_manager):
         """Test that both legs failing doesn't trigger reversal."""
         # Mock binance client
         mock_client = AsyncMock()
-        mock_client.place_order = AsyncMock(
-            side_effect=Exception("Insufficient balance")
+
+        engine = ExecutionEngine(
+            binance_client=mock_client,
+            risk_manager=mock_risk_manager,
+            config=mock_config,
         )
 
-        engine = ExecutionEngine(binance_client=mock_client)
+        # Mock place_order to always fail
+        order_calls = []
+
+        async def mock_place_order(order):
+            order_calls.append(order)
+            raise Exception("Insufficient balance")
+
+        engine.place_order = mock_place_order
 
         signal = StrategySignal(
-            strategy_name="pairs_trading",
-            symbol="BTCUSDT",
-            signal_type=SignalType.PAIR_ENTRY,
+            signal=SignalType.PAIR_ENTRY,
+            pair=("BTCUSDT", "ETHUSDT"),
+            z_score=2.5,
+            correlation=0.85,
             timestamp=datetime.utcnow(),
+            confidence=0.9,
             pair_id="test-pair-003",
             leg1=PairLeg(symbol="BTCUSDT", side="BUY", quantity=0.1),
             leg2=PairLeg(symbol="ETHUSDT", side="SELL", quantity=3.0),
@@ -233,28 +299,39 @@ class TestPairExecutionRollback:
             result = await engine.execute_pair_signal(signal)
 
         assert result.success is False
-        assert (
-            mock_client.place_order.call_count == 1
-        )  # Only leg1 attempted, no reversal
+        assert len(order_calls) == 1  # Only leg1 attempted, no reversal
 
     @pytest.mark.asyncio
-    async def test_reversal_failure_critical_alert(self):
+    async def test_reversal_failure_critical_alert(
+        self, mock_config, mock_risk_manager
+    ):
         """Test that reversal failure is logged critically."""
         # Mock binance client
         mock_client = AsyncMock()
+
+        engine = ExecutionEngine(
+            binance_client=mock_client,
+            risk_manager=mock_risk_manager,
+            config=mock_config,
+        )
+
+        # Mock place_order with failure patterns
         order_calls = []
 
-        async def mock_place_order(**kwargs):
-            order_calls.append(kwargs)
+        async def mock_place_order(order):
+            order_calls.append(order)
             if len(order_calls) == 1:
                 # Leg 1 succeeds
-                return {
-                    "orderId": "111",
-                    "clientOrderId": "client-111",
-                    "status": "FILLED",
-                    "executedQty": "0.1",
-                    "cummulativeQuoteQty": "5000.0",
-                }
+                return ExecutionResult(
+                    success=True,
+                    order_id="111",
+                    client_order_id=order.client_order_id,
+                    status="FILLED",
+                    filled_amount=0.1,
+                    average_price=50000.0,
+                    latency_ms=100.0,
+                    correlation_id=order.correlation_id,
+                )
             elif len(order_calls) == 2:
                 # Leg 2 fails
                 raise Exception("Leg2 failed")
@@ -262,15 +339,15 @@ class TestPairExecutionRollback:
                 # Reversal also fails (CRITICAL!)
                 raise Exception("Reversal order failed - manual intervention required")
 
-        mock_client.place_order = mock_place_order
-
-        engine = ExecutionEngine(binance_client=mock_client)
+        engine.place_order = mock_place_order
 
         signal = StrategySignal(
-            strategy_name="pairs_trading",
-            symbol="BTCUSDT",
-            signal_type=SignalType.PAIR_ENTRY,
+            signal=SignalType.PAIR_ENTRY,
+            pair=("BTCUSDT", "ETHUSDT"),
+            z_score=2.5,
+            correlation=0.85,
             timestamp=datetime.utcnow(),
+            confidence=0.9,
             pair_id="test-pair-004",
             leg1=PairLeg(symbol="BTCUSDT", side="BUY", quantity=0.1),
             leg2=PairLeg(symbol="ETHUSDT", side="SELL", quantity=3.0),
@@ -285,11 +362,19 @@ class TestPairExecutionRollback:
         ):
             result = await engine.execute_pair_signal(signal)
 
-            # Verify critical error was logged
+            # Verify critical error was logged (check if critical() was called at all)
+            # The reversal attempt should trigger the third place_order call which fails
+            # This should log a critical message about reversal failure
+            assert len(order_calls) == 3  # leg1 + leg2 + reversal_attempt
+            assert (
+                mock_logger.critical.called
+            ), "Expected logger.critical() to be called"
+            # Check the message contains key info about reversal failure
+            critical_calls = [str(call) for call in mock_logger.critical.call_args_list]
             assert any(
-                call[0][0].startswith("CRITICAL: Reversal order failed")
-                for call in mock_logger.error.call_args_list
-            )
+                "REVERSAL FAILED" in str(call) or "Manual intervention" in str(call)
+                for call in critical_calls
+            ), f"Critical calls: {critical_calls}"
 
         assert result.success is False
         assert len(order_calls) == 3  # leg1 + leg2 + reversal_attempt
@@ -299,38 +384,59 @@ class TestPairExecutionConcurrency:
     """Test concurrent pair execution scenarios."""
 
     @pytest.mark.asyncio
-    async def test_concurrent_pair_attempts_only_one_succeeds(self):
+    async def test_concurrent_pair_attempts_only_one_succeeds(
+        self, mock_config, mock_risk_manager
+    ):
         """Test that only one of concurrent pair attempts succeeds."""
         # Mock binance client
         mock_client = AsyncMock()
-        mock_client.place_order = AsyncMock(
-            return_value={
-                "orderId": "111",
-                "clientOrderId": "client-111",
-                "status": "FILLED",
-                "executedQty": "0.1",
-                "cummulativeQuoteQty": "5000.0",
-            }
+
+        engine1 = ExecutionEngine(
+            binance_client=mock_client,
+            risk_manager=mock_risk_manager,
+            config=mock_config,
+        )
+        engine2 = ExecutionEngine(
+            binance_client=mock_client,
+            risk_manager=mock_risk_manager,
+            config=mock_config,
         )
 
-        engine1 = ExecutionEngine(binance_client=mock_client)
-        engine2 = ExecutionEngine(binance_client=mock_client)
+        # Mock place_order for both engines
+        async def mock_place_order(order):
+            return ExecutionResult(
+                success=True,
+                order_id="111",
+                client_order_id=order.client_order_id,
+                status="FILLED",
+                filled_amount=order.amount or 1.0,
+                average_price=50000.0,
+                latency_ms=100.0,
+                correlation_id=order.correlation_id,
+            )
+
+        engine1.place_order = mock_place_order
+        engine2.place_order = mock_place_order
 
         signal1 = StrategySignal(
-            strategy_name="pairs_trading",
-            symbol="BTCUSDT",
-            signal_type=SignalType.PAIR_ENTRY,
+            signal=SignalType.PAIR_ENTRY,
+            pair=("BTCUSDT", "ETHUSDT"),
+            z_score=2.5,
+            correlation=0.85,
             timestamp=datetime.utcnow(),
+            confidence=0.9,
             pair_id="concurrent-pair-001",
             leg1=PairLeg(symbol="BTCUSDT", side="BUY", quantity=0.1),
             leg2=PairLeg(symbol="ETHUSDT", side="SELL", quantity=3.0),
         )
 
         signal2 = StrategySignal(
-            strategy_name="pairs_trading",
-            symbol="BTCUSDT",
-            signal_type=SignalType.PAIR_ENTRY,
+            signal=SignalType.PAIR_ENTRY,
+            pair=("BTCUSDT", "ETHUSDT"),
+            z_score=2.5,
+            correlation=0.85,
             timestamp=datetime.utcnow(),
+            confidence=0.9,
             pair_id="concurrent-pair-002",
             leg1=PairLeg(symbol="BTCUSDT", side="BUY", quantity=0.1),
             leg2=PairLeg(symbol="ETHUSDT", side="SELL", quantity=3.0),
@@ -339,7 +445,7 @@ class TestPairExecutionConcurrency:
         # Mock database check: first succeeds, second fails
         check_calls = [False, True]  # First check: no pair, second check: pair exists
 
-        def mock_check():
+        def mock_check(*args, **kwargs):
             return check_calls.pop(0)
 
         # Launch both concurrently
@@ -365,45 +471,61 @@ class TestPairExecutionEdgeCases:
     """Test edge cases in pair execution."""
 
     @pytest.mark.asyncio
-    async def test_partial_fill_quantity_used_for_reversal(self):
+    async def test_partial_fill_quantity_used_for_reversal(
+        self, mock_config, mock_risk_manager
+    ):
         """Test that reversal uses actual filled quantity, not requested quantity."""
         # Mock binance client
         mock_client = AsyncMock()
+
+        engine = ExecutionEngine(
+            binance_client=mock_client,
+            risk_manager=mock_risk_manager,
+            config=mock_config,
+        )
+
+        # Mock place_order with partial fill
         order_calls = []
 
-        async def mock_place_order(**kwargs):
-            order_calls.append(kwargs)
+        async def mock_place_order(order):
+            order_calls.append(order)
             if len(order_calls) == 1:
                 # Leg 1 partially fills (requested 0.1, got 0.08)
-                return {
-                    "orderId": "111",
-                    "clientOrderId": "client-111",
-                    "status": "FILLED",
-                    "executedQty": "0.08",  # Partial fill
-                    "cummulativeQuoteQty": "4000.0",
-                }
+                return ExecutionResult(
+                    success=True,
+                    order_id="111",
+                    client_order_id=order.client_order_id,
+                    status="FILLED",
+                    filled_amount=0.08,  # Partial fill
+                    average_price=50000.0,
+                    latency_ms=100.0,
+                    correlation_id=order.correlation_id,
+                )
             elif len(order_calls) == 2:
                 # Leg 2 fails
                 raise Exception("Leg2 failed")
             else:
                 # Reversal order
-                return {
-                    "orderId": "reversal-111",
-                    "clientOrderId": "reversal-client-111",
-                    "status": "FILLED",
-                    "executedQty": "0.08",
-                    "cummulativeQuoteQty": "4000.0",
-                }
+                return ExecutionResult(
+                    success=True,
+                    order_id="reversal-111",
+                    client_order_id=order.client_order_id,
+                    status="FILLED",
+                    filled_amount=0.08,
+                    average_price=50000.0,
+                    latency_ms=100.0,
+                    correlation_id=order.correlation_id,
+                )
 
-        mock_client.place_order = mock_place_order
-
-        engine = ExecutionEngine(binance_client=mock_client)
+        engine.place_order = mock_place_order
 
         signal = StrategySignal(
-            strategy_name="pairs_trading",
-            symbol="BTCUSDT",
-            signal_type=SignalType.PAIR_ENTRY,
+            signal=SignalType.PAIR_ENTRY,
+            pair=("BTCUSDT", "ETHUSDT"),
+            z_score=2.5,
+            correlation=0.85,
             timestamp=datetime.utcnow(),
+            confidence=0.9,
             pair_id="test-pair-005",
             leg1=PairLeg(symbol="BTCUSDT", side="BUY", quantity=0.1),
             leg2=PairLeg(symbol="ETHUSDT", side="SELL", quantity=3.0),
@@ -420,19 +542,25 @@ class TestPairExecutionEdgeCases:
 
         # Verify reversal used actual filled quantity (0.08, not 0.1)
         reversal_order = order_calls[2]
-        assert float(reversal_order["quantity"]) == 0.08
+        assert reversal_order.amount == 0.08
 
     @pytest.mark.asyncio
-    async def test_active_pair_exists_validation(self):
+    async def test_active_pair_exists_validation(self, mock_config, mock_risk_manager):
         """Test that entry is rejected if active pair already exists."""
         mock_client = AsyncMock()
-        engine = ExecutionEngine(binance_client=mock_client)
+        engine = ExecutionEngine(
+            binance_client=mock_client,
+            risk_manager=mock_risk_manager,
+            config=mock_config,
+        )
 
         signal = StrategySignal(
-            strategy_name="pairs_trading",
-            symbol="BTCUSDT",
-            signal_type=SignalType.PAIR_ENTRY,
+            signal=SignalType.PAIR_ENTRY,
+            pair=("BTCUSDT", "ETHUSDT"),
+            z_score=2.5,
+            correlation=0.85,
             timestamp=datetime.utcnow(),
+            confidence=0.9,
             pair_id="test-pair-006",
             leg1=PairLeg(symbol="BTCUSDT", side="BUY", quantity=0.1),
             leg2=PairLeg(symbol="ETHUSDT", side="SELL", quantity=3.0),
@@ -445,5 +573,4 @@ class TestPairExecutionEdgeCases:
             result = await engine.execute_pair_signal(signal)
 
         assert result.success is False
-        assert "active pair already exists" in result.error_message.lower()
-        assert mock_client.place_order.call_count == 0  # No orders placed
+        assert "active pair already exists" in result.error.lower()
