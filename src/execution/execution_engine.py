@@ -452,6 +452,7 @@ class ExecutionEngine:
                 side=order.side.lower(),  # 'BUY' -> 'buy'
                 amount=order.amount,
                 price=order.price,
+                quote_amount=order.quote_amount,
                 params={"new_client_order_id": order.client_order_id},
             )
 
@@ -636,12 +637,11 @@ class ExecutionEngine:
         # Use configured position size
         # Note: quantity will be calculated dynamically in place_order based on current price
         # For now, we use a placeholder and rely on quote_amount for market orders
-        amount = 0.01  # Placeholder for limit orders
 
         order = Order(
             symbol=symbol,
             side=side,
-            amount=amount,
+            amount=0.01,
             quote_amount=self.config.position_size_usd,
             order_type=self.config.default_order_type,
             price=None,  # Will use market price

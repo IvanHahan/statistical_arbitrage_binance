@@ -534,7 +534,8 @@ class BinanceClient:
         symbol: str,
         order_type: str,
         side: str,
-        amount: float,
+        amount: Optional[float] = None,
+        quote_amount: Optional[float] = None,
         price: Optional[float] = None,
         params: Optional[Dict[str, Any]] = None,
     ) -> APIResponse:
@@ -558,7 +559,12 @@ class BinanceClient:
             "symbol": symbol,
             "side": side.upper(),
             "type": order_type.upper(),
-            "quantity": str(amount),  # Convert to string for binance API
+            "quantity": (
+                str(amount) if amount is not None else None
+            ),  # Convert to string for binance API
+            "quote_order_qty": (
+                str(quote_amount) if quote_amount is not None else None
+            ),
         }
         if price is not None:
             request_params["price"] = str(price)  # Convert to string for binance API
