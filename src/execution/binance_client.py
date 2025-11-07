@@ -568,6 +568,11 @@ class BinanceClient:
         }
         if price is not None:
             request_params["price"] = str(price)  # Convert to string for binance API
+
+        # For LIMIT orders, timeInForce is mandatory
+        if order_type.upper() == "LIMIT":
+            request_params["timeInForce"] = "GTC"  # Good Till Cancel (default)
+
         if params:
             request_params.update(params)
 

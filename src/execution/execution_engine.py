@@ -897,7 +897,7 @@ class ExecutionEngine:
             side=leg.side,
             amount=quantity,
             # quote_amount=self.config.position_size_usd,
-            order_type="limit" if leg.price else self.config.default_order_type,
+            order_type="LIMIT" if leg.price else "MARKET",
             price=leg.price,
             correlation_id=f"{pair_id}:{leg_label}",
         )
