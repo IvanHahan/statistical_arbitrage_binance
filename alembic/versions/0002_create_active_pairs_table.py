@@ -22,10 +22,10 @@ branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
 
-async def upgrade() -> None:
+def upgrade() -> None:
     """Execute migration upgrade."""
     # Create active_pairs table for tracking open pair positions
-    await op.create_table(
+    op.create_table(
         "active_pairs",
         sa.Column(
             "id", sa.Integer, primary_key=True, autoincrement=True, nullable=False
@@ -199,38 +199,40 @@ async def upgrade() -> None:
             "exit_reason IS NULL OR exit_reason IN ('MEAN_REVERSION', 'TIMEOUT', 'STOP_LOSS', 'MANUAL')",
             name="check_exit_reason_valid",
         ),
-        # CRITICAL: Only one active pair at a time per symbol pair
-        sa.UniqueConstraint(
-            "symbol1",
-            "symbol2",
-            "status",
-            name="uq_one_active_pair_per_symbols",
-            postgresql_where=sa.text("status = 'OPEN'"),
-        ),
         schema="trading",
     )
 
+    # CRITICAL: Create partial unique index for one active pair at a time per symbol pair
+    op.create_index(
+        "uq_one_active_pair_per_symbols",
+        "active_pairs",
+        ["symbol1", "symbol2", "status"],
+        unique=True,
+        schema="trading",
+        postgresql_where=sa.text("status = 'OPEN'"),
+    )
+
     # Create indexes for performance
-    await op.create_index(
+    op.create_index(
         "idx_active_pairs_pair_id",
         "active_pairs",
         ["pair_id"],
         unique=True,
         schema="trading",
     )
-    await op.create_index(
+    op.create_index(
         "idx_active_pairs_status",
         "active_pairs",
         ["status"],
         schema="trading",
     )
-    await op.create_index(
+    op.create_index(
         "idx_active_pairs_entry_time",
         "active_pairs",
         [sa.desc("entry_time")],
         schema="trading",
     )
-    await op.create_index(
+    op.create_index(
         "idx_active_pairs_symbols",
         "active_pairs",
         ["symbol1", "symbol2"],
@@ -238,7 +240,7 @@ async def upgrade() -> None:
     )
 
     # Add correlation_id to trades table for linking legs to pairs
-    await op.add_column(
+    op.add_column(
         "trades",
         sa.Column(
             "correlation_id",
@@ -248,7 +250,7 @@ async def upgrade() -> None:
         ),
         schema="trading",
     )
-    await op.create_index(
+    op.create_index(
         "idx_trades_correlation_id",
         "trades",
         ["correlation_id"],
@@ -256,27 +258,28 @@ async def upgrade() -> None:
     )
 
 
-async def downgrade() -> None:
+def downgrade() -> None:
     """Execute migration downgrade."""
     # Drop indexes first
-    await op.drop_index(
-        "idx_trades_correlation_id", table_name="trades", schema="trading"
+    op.drop_index("idx_trades_correlation_id", table_name="trades", schema="trading")
+    op.drop_index(
+        "uq_one_active_pair_per_symbols", table_name="active_pairs", schema="trading"
     )
-    await op.drop_index(
+    op.drop_index(
         "idx_active_pairs_symbols", table_name="active_pairs", schema="trading"
     )
-    await op.drop_index(
+    op.drop_index(
         "idx_active_pairs_entry_time", table_name="active_pairs", schema="trading"
     )
-    await op.drop_index(
+    op.drop_index(
         "idx_active_pairs_status", table_name="active_pairs", schema="trading"
     )
-    await op.drop_index(
+    op.drop_index(
         "idx_active_pairs_pair_id", table_name="active_pairs", schema="trading"
     )
 
     # Drop column from trades table
-    await op.drop_column("trades", "correlation_id", schema="trading")
+    op.drop_column("trades", "correlation_id", schema="trading")
 
     # Drop active_pairs table
-    await op.drop_table("active_pairs", schema="trading")
+    op.drop_table("active_pairs", schema="trading")
