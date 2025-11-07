@@ -84,6 +84,9 @@ class ExecutionConfig:
     max_orders_per_second: float = field(
         default=1, metadata={"description": "Rate limiting for order placement"}
     )
+    position_size_usd: float = field(
+        default=1000.0, metadata={"description": "Default position size in USD"}
+    )
 
 
 @dataclass
@@ -93,6 +96,7 @@ class Order:
     symbol: str
     side: str  # 'BUY' or 'SELL'
     amount: float  # Quantity to trade
+    quote_amount: float  # Quote amount for the trade
     order_type: str  # 'limit' or 'market'
     price: Optional[float] = None  # Required for limit orders
     client_order_id: str = field(
@@ -629,19 +633,66 @@ class ExecutionEngine:
             signal.pair[0] if isinstance(signal.pair, (list, tuple)) else signal.pair
         )
 
-        # Mock amount (in production, calculated from portfolio and confidence)
-        amount = 0.01
+        # Use configured position size
+        # Note: quantity will be calculated dynamically in place_order based on current price
+        # For now, we use a placeholder and rely on quote_amount for market orders
+        amount = 0.01  # Placeholder for limit orders
 
         order = Order(
             symbol=symbol,
             side=side,
             amount=amount,
+            quote_amount=self.config.position_size_usd,
             order_type=self.config.default_order_type,
             price=None,  # Will use market price
             correlation_id=signal.metadata.get("correlation_id", str(signal.timestamp)),
         )
 
         return order
+
+    async def _calculate_quantity(self, symbol: str) -> Optional[float]:
+        """Calculate order quantity based on current market price.
+
+        Fetches current ticker price from Binance and calculates quantity
+        based on configured position size in USD.
+
+        Args:
+            symbol: Trading symbol (e.g., 'BTCUSDT')
+
+        Returns:
+            Order quantity in base asset, or None if price fetch fails
+        """
+        try:
+            # Fetch current ticker price
+            ticker_response = await self.binance_client.fetch_ticker(symbol)
+
+            if not ticker_response.success or not ticker_response.data:
+                logger.error(
+                    f"Failed to fetch ticker for {symbol}: {ticker_response.error}"
+                )
+                return None
+
+            # Extract last price from ticker data
+            # binance-connector returns dict with 'lastPrice' key
+            last_price = float(ticker_response.data.get("lastPrice", 0))
+
+            if last_price <= 0:
+                logger.error(f"Invalid price for {symbol}: {last_price}")
+                return None
+
+            # Calculate quantity: position_size_usd / current_price
+            quantity = self.config.position_size_usd / last_price
+
+            logger.debug(
+                f"Calculated quantity for {symbol}: "
+                f"${self.config.position_size_usd} / ${last_price:.2f} = {quantity:.8f}"
+            )
+
+            return quantity
+
+        except Exception as e:
+            logger.error(f"Error calculating quantity for {symbol}: {e}", exc_info=True)
+            return None
 
     async def store_trades_to_database(self) -> int:
         """Persist trade history to TimescaleDB.

@@ -25,7 +25,7 @@ from typing import Dict, Optional
 
 from src.data.redis_client import RedisClient
 from src.execution.binance_client import BinanceClient
-from src.execution.execution_engine import ExecutionConfig, ExecutionEngine, Order
+from src.execution.execution_engine import ExecutionConfig, ExecutionEngine
 from src.monitoring.metrics import (
     signal_consumer_ack_failures,
     signal_consumer_orders_executed,
@@ -77,9 +77,16 @@ class SignalConsumer:
         self.portfolio_manager = portfolio_manager
         self.redis_client = redis_client
 
-        self.execution_config = execution_config or ExecutionConfig()
-        self.risk_config = risk_config or RiskConfig()
         self.consumer_config = consumer_config or SignalConsumerConfig()
+        self.risk_config = risk_config or RiskConfig()
+
+        # Initialize execution config with position size from consumer config
+        if execution_config is None:
+            self.execution_config = ExecutionConfig(
+                position_size_usd=self.consumer_config.position_size_usd
+            )
+        else:
+            self.execution_config = execution_config
 
         # Initialize execution and risk components
         self.risk_manager = RiskManager(config=self.risk_config)
@@ -204,6 +211,7 @@ class SignalConsumer:
             signal = self._parse_signal(message_data)
             if not signal:
                 logger.warning(f"Could not parse signal from {message_data}")
+                await self._acknowledge_signal(message_id)
                 return
 
             logger.info(
@@ -211,22 +219,7 @@ class SignalConsumer:
                 f"(confidence={signal.confidence:.2f})"
             )
 
-            # Validate signal via risk manager
-            validation_result = self.risk_manager.validate_signal(signal)
-
-            if not validation_result.approved:
-                logger.warning(
-                    f"Signal rejected by risk manager: {validation_result.reason}"
-                )
-                self.orders_failed += 1
-                signal_consumer_orders_failed.labels(
-                    consumer_name=self.consumer_config.consumer_name,
-                    reason="risk_rejected",
-                ).inc()
-                await self._acknowledge_signal(message_id)
-                return
-
-            # Check if trading is enabled
+            # Check if trading is enabled (kill switch)
             if not self.consumer_config.enable_trading:
                 logger.info(
                     f"Trading disabled; would execute {signal.signal} for {signal.pair}"
@@ -234,29 +227,11 @@ class SignalConsumer:
                 await self._acknowledge_signal(message_id)
                 return
 
-            # Execute order
-            quantity = await self._calculate_quantity(signal.pair[0])
-            if quantity is None:
-                logger.error(
-                    f"Failed to calculate quantity for {signal.pair[0]}, skipping order"
-                )
-                self.orders_failed += 1
-                signal_consumer_orders_failed.labels(
-                    consumer_name=self.consumer_config.consumer_name,
-                    reason="quantity_calculation_failed",
-                ).inc()
-                await self._acknowledge_signal(message_id)
-                return
+            # Execute signal through ExecutionEngine
+            # This handles: risk validation, order creation, margin setup, order placement
+            result = await self.execution_engine.execute_signal(signal)
 
-            order_obj = Order(
-                symbol=signal.pair[0],  # Use first symbol of pair for simplicity
-                side=self._signal_to_side(signal.signal),
-                amount=quantity,
-                order_type="market",
-                correlation_id=f"signal_{signal.signal}_{signal.pair[0]}_{int(signal.timestamp.timestamp()) if hasattr(signal.timestamp, 'timestamp') else signal.timestamp}",
-            )
-            result = await self.execution_engine.place_order(order_obj)
-
+            # Track metrics and update counters
             if result and result.success:
                 logger.info(f"Order executed: {result.order_id} for {signal.pair}")
                 self.orders_executed += 1
@@ -264,16 +239,21 @@ class SignalConsumer:
                     consumer_name=self.consumer_config.consumer_name,
                     symbol=signal.pair[0],
                 ).inc()
-                # Trade is automatically recorded by ExecutionEngine.place_order()
-                # Metrics are also recorded by ExecutionEngine
             else:
-                logger.warning(f"Order failed or not filled: {result}")
+                logger.warning(
+                    f"Order failed: {result.error if result else 'Unknown error'}"
+                )
                 self.orders_failed += 1
+                # Determine failure reason from result
+                reason = (
+                    "risk_rejected"
+                    if result and "Risk validation failed" in (result.error or "")
+                    else "execution_failed"
+                )
                 signal_consumer_orders_failed.labels(
                     consumer_name=self.consumer_config.consumer_name,
-                    reason="execution_failed",
+                    reason=reason,
                 ).inc()
-                # Metrics are recorded by ExecutionEngine
 
         except Exception as e:
             logger.error(f"Error processing signal {message_id}: {e}", exc_info=True)
@@ -282,7 +262,6 @@ class SignalConsumer:
                 consumer_name=self.consumer_config.consumer_name,
                 reason="exception",
             ).inc()
-            # Exception metrics are recorded by ExecutionEngine if order was placed
         finally:
             # Always acknowledge the message to prevent reprocessing
             await self._acknowledge_signal(message_id)
@@ -384,66 +363,6 @@ class SignalConsumer:
             except (ValueError, SyntaxError):
                 logger.warning(f"Could not parse metadata: {metadata_str}")
                 return {}
-
-    def _signal_to_side(self, signal_type: SignalType) -> str:
-        """Convert signal type to order side.
-
-        Args:
-            signal_type: Trading signal type
-
-        Returns:
-            Order side: "BUY" or "SELL"
-        """
-        if signal_type == SignalType.BUY:
-            return "BUY"
-        elif signal_type == SignalType.SELL:
-            return "SELL"
-        else:
-            raise ValueError(f"Invalid signal type for order: {signal_type}")
-
-    async def _calculate_quantity(self, symbol: str) -> Optional[float]:
-        """Calculate order quantity based on current market price.
-
-        Fetches current ticker price from Binance and calculates quantity
-        based on configured position size in USD.
-
-        Args:
-            symbol: Trading symbol (e.g., 'BTCUSDT')
-
-        Returns:
-            Order quantity in base asset, or None if price fetch fails
-        """
-        try:
-            # Fetch current ticker price
-            ticker_response = await self.binance_client.fetch_ticker(symbol)
-
-            if not ticker_response.success or not ticker_response.data:
-                logger.error(
-                    f"Failed to fetch ticker for {symbol}: {ticker_response.error}"
-                )
-                return None
-
-            # Extract last price from ticker data
-            # binance-connector returns dict with 'lastPrice' key
-            last_price = float(ticker_response.data.get("lastPrice", 0))
-
-            if last_price <= 0:
-                logger.error(f"Invalid price for {symbol}: {last_price}")
-                return None
-
-            # Calculate quantity: position_size_usd / current_price
-            quantity = self.consumer_config.position_size_usd / last_price
-
-            logger.debug(
-                f"Calculated quantity for {symbol}: "
-                f"${self.consumer_config.position_size_usd} / ${last_price:.2f} = {quantity:.8f}"
-            )
-
-            return quantity
-
-        except Exception as e:
-            logger.error(f"Error calculating quantity for {symbol}: {e}", exc_info=True)
-            return None
 
     def get_metrics(self) -> Dict:
         """Get consumer metrics and statistics.
