@@ -1,8 +1,8 @@
 # design.md
 
-**Version:** 1.1  
-**Last updated:** 2025-11-05  
-**Status:** Living document — updated as architecture evolves; current through T-007 (Order Execution Engine)  
+**Version:** 1.2  
+**Last updated:** 2025-11-07  
+**Status:** Living document — updated as architecture evolves; current through T-008+ (Signal Consumer & Production Ready)  
 **Authority:** Technical decisions source of truth; must align with `scope.md`
 
 ---
@@ -60,6 +60,8 @@ Strategy.on_tick() consumes price data
 Strategy.analyze() generates signal (BUY/SELL/HOLD with z-score, correlation)
         ↓
 Publish market_data:signals event (Redis Streams)
+        ↓
+SignalConsumer consumes from Redis Stream (consumer group pattern)
         ↓
 RiskManager.validate_signal() gates with multi-layer rules
         ↓ Approval/Rejection + Risk Score
@@ -206,6 +208,9 @@ statistical_arbitrage_binance/
 │   │   ├── pairs_trading.py
 │   │   ├── mean_reversion.py
 │   │   └── base_strategy.py
+│   ├── trading/            # Signal consumption and routing
+│   │   ├── __init__.py
+│   │   └── signal_consumer.py
 │   ├── risk/               # Risk management system
 │   │   ├── __init__.py
 │   │   ├── position_sizer.py
@@ -362,6 +367,80 @@ Responsibilities:
 - RiskManager integration: execute_signal() calls risk_manager.validate_signal() before order placement (fail-safe)
 - Trade persistence: All trades recorded in TimescaleDB with correlation_id for audit trail
 - Configuration: `config/trading.yaml` `execution` section (order_timeout_seconds, poll_interval_ms, margin settings, etc.)
+
+**Signal Consumer Layer (trading/):**
+
+Purpose: Bridges strategy signals and order execution through Redis Streams; implements reliable message consumption with at-least-once delivery semantics
+
+Responsibilities:
+- ✅ Consume trading signals from Redis Streams (market_data:signals topic)
+- ✅ Parse and validate signal format (signal type, pair, z-score, correlation, confidence)
+- ✅ Route signals to RiskManager for gating and approval
+- ✅ Convert approved signals to Order objects with proper parameters
+- ✅ Submit orders to ExecutionEngine with full audit trail
+- ✅ Record executed trades in PortfolioManager for P&L tracking
+- ✅ Implement consumer group pattern for fault tolerance and scaling
+- ✅ Handle graceful shutdown and message acknowledgment
+- ✅ Export metrics for monitoring (signals_processed, orders_executed, orders_failed, success_rate)
+- ❌ Should NOT generate or validate signals themselves
+- ❌ Should NOT enforce risk decisions (defers to RiskManager)
+- ❌ Should NOT modify order execution logic
+
+**Implementation** (T-008+ - Signal Consumer & Production Deployment):
+- SignalConsumer class (430 LOC) with async/await architecture for non-blocking I/O
+- Configuration: SignalConsumerConfig with 6 parameters (redis_stream_key, consumer_group, consumer_name, read_timeout_ms, poll_batch_size, position_size_usd, enable_trading)
+- Consumer group pattern: Redis Streams XREADGROUP ensures at-least-once delivery, automatic rebalancing across multiple consumer instances
+- Consumer initialization: `_ensure_consumer_group()` creates consumer group if needed (BUSYGROUP error ignored)
+- Main loop: `start()` spawns async consumption loop with error recovery (5s backoff on exception, CancelledError shutdown)
+- Batch processing: `_consume_batch()` reads up to poll_batch_size signals (default 10) with block_timeout_ms (default 1000ms)
+- Signal parsing: `_parse_signal()` converts Redis bytes to typed dict with validation (signal type enum, pair format, numeric fields)
+- Metadata parsing: Flexible handling of JSON or dict repr metadata strings
+- Risk gating: Direct RiskManager integration (validate_signal with signal_type, pair, confidence, metadata)
+- Order generation: Signal-to-Order conversion (`_signal_to_side()` maps BUY/SELL, `_calculate_quantity()` uses position_size_usd with price estimation)
+- Trade recording: add_trade() to PortfolioManager with signal correlation/z-score context
+- Message acknowledgment: Always acknowledge after processing (success or error) to prevent message loss; failures logged for operator review
+- Metrics export: Prometheus metrics via execution_orders_placed and execution_orders_failed (labels: symbol, order_type, reason)
+- State tracking: Counters for signals_processed, orders_executed, orders_failed; get_metrics() for real-time dashboard export
+- Configuration: `config/trading.yaml` `trading` section (position_size_usd, enable_trading kill switch, redis stream parameters)
+- Error handling: Graceful degradation on signal parsing errors (log warning, continue); execution failures acknowledged and logged
+- Kill switch: enable_trading flag allows operational pause without code deployment
+- Integration: Composed dependencies (BinanceClient, PortfolioManager, RedisClient, ExecutionEngine, RiskManager) injected via constructor
+
+**Data Flow Through Signal Consumer:**
+```
+Redis Stream (market_data:signals)
+  ├─ Signal ID: message ID from strategy
+  ├─ Signal payload: {signal, pair, z_score, correlation, confidence, timestamp, metadata}
+      │
+      ├→ _parse_signal() : Typed parsing with validation
+      │
+      ├→ RiskManager.validate_signal() : Gating decision
+      │   ├─ Approved → Continue
+      │   └─ Rejected → Log reason, increment orders_failed, acknowledge
+      │
+      ├→ _calculate_quantity() : Position sizing
+      │
+      ├→ ExecutionEngine.place_order() : Order submission
+      │   └─ ExecutionResult: {success, order_id, filled_amount, average_price}
+      │
+      ├→ PortfolioManager.add_trade() : Record trade with signal context
+      │
+      └→ xack() : Acknowledge message to Redis consumer group
+
+Metrics exported:
+  - execution_orders_placed (symbol, order_type)
+  - execution_orders_failed (symbol, reason: risk_rejection|order_failed|exception)
+  - Counters: signals_processed, orders_executed, orders_failed
+  - Success rate: orders_executed / signals_processed
+```
+
+**Constraints & Guarantees:**
+- At-least-once delivery: Consumer group pattern ensures signals are reprocessed on crashes
+- Idempotent operations: ExecutionEngine uses client_order_id for duplicate prevention
+- Order of processing: FIFO within consumer group (single instance), may reorder across instances
+- Maximum latency: Bounded by xreadgroup block_timeout + processing time (~2 seconds typical)
+- Durability: Redis persistence configured, signals durable until acknowledged
+- Scalability: Multiple SignalConsumer instances can consume same group with automatic distribution
 
 
 ### 3.3 Testing Strategy
