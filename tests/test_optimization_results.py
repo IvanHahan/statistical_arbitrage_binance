@@ -50,7 +50,7 @@ class TestOptimizationResult:
             backtest_start_date=datetime(2025, 1, 1),
             backtest_end_date=datetime(2025, 6, 30),
         )
-        
+
         assert result.sharpe_ratio == 1.5
         assert result.num_trades == 42
         assert result.is_valid() is True
@@ -58,7 +58,12 @@ class TestOptimizationResult:
     def test_optimization_result_is_valid(self):
         """Test is_valid() for valid result."""
         result = OptimizationResult(
-            parameters={"lookback_period": 50.0, "zscore_entry": 2.0, "zscore_exit": 0.5, "min_correlation": 0.7},
+            parameters={
+                "lookback_period": 50.0,
+                "zscore_entry": 2.0,
+                "zscore_exit": 0.5,
+                "min_correlation": 0.7,
+            },
             sharpe_ratio=1.5,
             max_drawdown=0.08,
             win_rate=0.55,
@@ -134,7 +139,12 @@ class TestOptimizationResult:
     def test_optimization_result_repr(self):
         """Test string representation."""
         result = OptimizationResult(
-            parameters={"lookback_period": 50.0, "zscore_entry": 2.0, "zscore_exit": 0.5, "min_correlation": 0.7},
+            parameters={
+                "lookback_period": 50.0,
+                "zscore_entry": 2.0,
+                "zscore_exit": 0.5,
+                "min_correlation": 0.7,
+            },
             sharpe_ratio=1.5,
             max_drawdown=0.08,
             win_rate=0.55,
@@ -170,16 +180,33 @@ class TestWalkForwardFoldResult:
             train_end=datetime(2025, 4, 1),
             test_start=datetime(2025, 4, 1),
             test_end=datetime(2025, 5, 1),
-            is_optimal_params={"lookback_period": 50.0, "zscore_entry": 2.0, "zscore_exit": 0.5, "min_correlation": 0.7},
+            is_optimal_params={
+                "lookback_period": 50.0,
+                "zscore_entry": 2.0,
+                "zscore_exit": 0.5,
+                "min_correlation": 0.7,
+            },
             is_optimal_sharpe=1.5,
-            is_optimal_metrics={"max_drawdown": 0.08, "win_rate": 0.55, "profit_factor": 1.8, "total_return": 0.25, "num_trades": 42},
+            is_optimal_metrics={
+                "max_drawdown": 0.08,
+                "win_rate": 0.55,
+                "profit_factor": 1.8,
+                "total_return": 0.25,
+                "num_trades": 42,
+            },
             os_optimal_sharpe=1.2,
-            os_optimal_metrics={"max_drawdown": 0.10, "win_rate": 0.52, "profit_factor": 1.6, "total_return": 0.18, "num_trades": 25},
+            os_optimal_metrics={
+                "max_drawdown": 0.10,
+                "win_rate": 0.52,
+                "profit_factor": 1.6,
+                "total_return": 0.18,
+                "num_trades": 25,
+            },
             os_overfit_ratio=1.25,
             num_in_sample_backtests=100,
             num_out_of_sample_backtests=1,
         )
-        
+
         assert fold.fold_number == 0
         assert fold.is_optimal_sharpe == 1.5
         assert fold.os_optimal_sharpe == 1.2
@@ -219,7 +246,7 @@ class TestWalkForwardReport:
             search_method="random",
             n_samples=100,
         )
-        
+
         assert report.train_window_days == 90
         assert report.test_window_days == 30
         assert len(report.folds) == 0
@@ -232,7 +259,7 @@ class TestWalkForwardReport:
             search_method="grid",
             n_samples=None,
         )
-        
+
         fold1 = WalkForwardFoldResult(
             fold_number=0,
             train_start=datetime(2025, 1, 1),
@@ -248,7 +275,7 @@ class TestWalkForwardReport:
             num_in_sample_backtests=100,
             num_out_of_sample_backtests=1,
         )
-        
+
         fold2 = WalkForwardFoldResult(
             fold_number=1,
             train_start=datetime(2025, 4, 1),
@@ -264,10 +291,10 @@ class TestWalkForwardReport:
             num_in_sample_backtests=100,
             num_out_of_sample_backtests=1,
         )
-        
+
         report.add_fold(fold1)
         report.add_fold(fold2)
-        
+
         assert len(report.folds) == 2
         assert report.avg_is_sharpe == pytest.approx((1.5 + 1.6) / 2)
         assert report.avg_os_sharpe == pytest.approx((1.2 + 1.3) / 2)
@@ -282,7 +309,7 @@ class TestWalkForwardReport:
             search_method="random",
             n_samples=100,
         )
-        
+
         fold = WalkForwardFoldResult(
             fold_number=0,
             train_start=datetime(2025, 1, 1),
@@ -298,7 +325,7 @@ class TestWalkForwardReport:
             num_in_sample_backtests=100,
             num_out_of_sample_backtests=1,
         )
-        
+
         report.add_fold(fold)
         repr_str = repr(report)
         assert "1 folds" in repr_str
@@ -319,7 +346,7 @@ class TestSensitivityResult:
             sensitivity_slope=0.01,
             is_robust=False,
         )
-        
+
         assert result.parameter_name == "lookback_period"
         assert result.optimal_metric == 1.5
         assert result.is_robust is False
@@ -336,7 +363,7 @@ class TestSensitivityResult:
             sensitivity_slope=0.0,
             is_robust=True,
         )
-        
+
         assert result.is_robust is True
 
 
@@ -357,7 +384,7 @@ class TestInteractionResult:
             peak_params=(50.0, 2.0),
             correlation=0.3,
         )
-        
+
         assert result.param1_name == "lookback_period"
         assert result.peak_value == 1.5
         assert result.correlation == 0.3
@@ -370,12 +397,39 @@ class TestMonteCarloResult:
         """Test creating a MonteCarloResult."""
         sharpes = [1.4, 1.45, 1.5, 1.52, 1.48, 1.46, 1.51, 1.49, 1.47, 1.43]
         result = MonteCarloResult(
-            optimal_params={"lookback_period": 50.0, "zscore_entry": 2.0, "zscore_exit": 0.5, "min_correlation": 0.7},
+            optimal_params={
+                "lookback_period": 50.0,
+                "zscore_entry": 2.0,
+                "zscore_exit": 0.5,
+                "min_correlation": 0.7,
+            },
             n_samples=1000,
             perturbation_std=0.1,
             perturbed_sharpes=sharpes,
-            perturbed_drawdowns=[0.08, 0.09, 0.075, 0.085, 0.08, 0.082, 0.079, 0.081, 0.078, 0.083],
-            perturbed_returns=[0.25, 0.26, 0.24, 0.27, 0.25, 0.26, 0.24, 0.25, 0.26, 0.24],
+            perturbed_drawdowns=[
+                0.08,
+                0.09,
+                0.075,
+                0.085,
+                0.08,
+                0.082,
+                0.079,
+                0.081,
+                0.078,
+                0.083,
+            ],
+            perturbed_returns=[
+                0.25,
+                0.26,
+                0.24,
+                0.27,
+                0.25,
+                0.26,
+                0.24,
+                0.25,
+                0.26,
+                0.24,
+            ],
             mean_sharpe=1.48,
             std_sharpe=0.03,
             p5_sharpe=1.43,
@@ -387,7 +441,7 @@ class TestMonteCarloResult:
             std_drawdown=0.003,
             robustness_score=50.0,
         )
-        
+
         assert result.n_samples == 1000
         assert result.mean_sharpe == 1.48
         assert result.robustness_score == 50.0
@@ -428,11 +482,11 @@ class TestResultsIntegration:
             search_method="random",
             n_samples=100,
         )
-        
+
         # Add 3 folds with varying performance
         sharpes_is = [1.5, 1.6, 1.4]
         sharpes_os = [1.2, 1.3, 1.1]
-        
+
         for fold_idx in range(3):
             fold = WalkForwardFoldResult(
                 fold_number=fold_idx,
@@ -450,7 +504,7 @@ class TestResultsIntegration:
                 num_out_of_sample_backtests=1,
             )
             report.add_fold(fold)
-        
+
         # Check aggregates
         assert len(report.folds) == 3
         assert report.avg_is_sharpe == pytest.approx(sum(sharpes_is) / 3)

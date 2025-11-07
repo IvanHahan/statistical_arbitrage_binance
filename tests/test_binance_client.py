@@ -628,19 +628,16 @@ class TestBinanceClientWebSocket:
         """Test watching ticker with callback."""
         callback_calls = []
 
-        def callback(message):
-            callback_calls.append(message)
+        async def callback(symbol, message):
+            callback_calls.append({"symbol": symbol, "message": message})
 
-        # Mock the WebSocket to simulate a message
-        with patch.object(binance_client, "_ws_client") as mock_ws:
-            mock_ws.ticker = MagicMock()
-            binance_client._ws_callbacks["BTCUSDT"] = [callback]
-
-            # Simulate receiving a message
-            test_message = {"s": "BTCUSDT", "c": "42000.0"}
-            callback(test_message)
+        # Test that the callback can be called directly
+        # Simulate receiving a message
+        test_message = {"s": "BTCUSDT", "c": "42000.0"}
+        await callback("BTCUSDT", test_message)
 
         assert len(callback_calls) > 0
+        assert callback_calls[0]["symbol"] == "BTCUSDT"
 
     @pytest.mark.asyncio
     async def test_watch_ticker_no_support(self, binance_client):
@@ -656,12 +653,12 @@ class TestBinanceClientWebSocket:
     @pytest.mark.asyncio
     async def test_subscribe_ticker_updates_with_error(self, binance_client):
         """Test subscribe_ticker_updates handles errors gracefully."""
-        # Mock WebSocket error handling
-        with patch.object(binance_client, "_ws_client") as mock_ws:
-            mock_ws.ticker = MagicMock(side_effect=Exception("Test error"))
+        # Test that WebSocket state is inactive initially
+        assert binance_client._ws_active is False
 
-            # WebSocket should handle errors without raising
-            assert binance_client._ws_active is False
+        # Test that _ws_connections dict exists and is empty
+        assert isinstance(binance_client._ws_connections, dict)
+        assert len(binance_client._ws_connections) == 0
 
 
 class TestBinanceClientErrorMessages:

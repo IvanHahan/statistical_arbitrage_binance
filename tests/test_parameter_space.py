@@ -180,10 +180,10 @@ class TestParameterSpace:
         }
         ps = ParameterSpace(custom_ranges=custom_ranges)
         grid = ps.generate_grid()
-        
+
         # Should have some results
         assert len(grid) > 0
-        
+
         # All results should be valid
         for params in grid:
             assert ps.validate(params)
@@ -198,7 +198,7 @@ class TestParameterSpace:
         }
         ps = ParameterSpace(custom_ranges=custom_ranges)
         grid = ps.generate_grid(validate_constraints=True)
-        
+
         # Check that all results satisfy constraint
         for params in grid:
             assert params["zscore_exit"] < params["zscore_entry"]
@@ -207,10 +207,10 @@ class TestParameterSpace:
         """Test random sampling."""
         ps = ParameterSpace()
         samples = ps.generate_random(n_samples=50, seed=42)
-        
+
         assert len(samples) > 0
         assert len(samples) <= 50
-        
+
         # All samples should be valid
         for params in samples:
             assert ps.validate(params)
@@ -219,10 +219,10 @@ class TestParameterSpace:
         """Test random sampling with seed produces reproducible results."""
         ps1 = ParameterSpace()
         samples1 = ps1.generate_random(n_samples=20, seed=42)
-        
+
         ps2 = ParameterSpace()
         samples2 = ps2.generate_random(n_samples=20, seed=42)
-        
+
         # Should produce identical results with same seed
         assert len(samples1) == len(samples2)
         for p1, p2 in zip(samples1, samples2):
@@ -233,24 +233,24 @@ class TestParameterSpace:
         """Test random sampling produces different results with different seeds."""
         ps1 = ParameterSpace()
         samples1 = ps1.generate_random(n_samples=50, seed=42)
-        
+
         ps2 = ParameterSpace()
         samples2 = ps2.generate_random(n_samples=50, seed=43)
-        
+
         # Different seeds should produce mostly different samples
         # (not guaranteed, but highly likely with large parameter space)
         different_count = 0
         for p1, p2 in zip(samples1, samples2):
             if p1 != p2:
                 different_count += 1
-        
+
         assert different_count > 0  # At least some differences
 
     def test_parameter_space_get_bounds(self):
         """Test bounds retrieval."""
         ps = ParameterSpace()
         bounds = ps.get_bounds()
-        
+
         assert len(bounds) == 4
         assert bounds["lookback_period"] == (20, 200)
         assert bounds["zscore_entry"] == (1.0, 4.0)
@@ -261,7 +261,7 @@ class TestParameterSpace:
         """Test current values retrieval."""
         ps = ParameterSpace()
         current = ps.get_current_values()
-        
+
         assert current["lookback_period"] == 50
         assert current["zscore_entry"] == 2.0
         assert current["zscore_exit"] == 0.5
@@ -271,7 +271,7 @@ class TestParameterSpace:
         """Test string representation."""
         ps = ParameterSpace()
         repr_str = repr(ps)
-        
+
         assert "ParameterSpace:" in repr_str
         assert "lookback_period" in repr_str
         assert "zscore_entry" in repr_str
@@ -283,14 +283,14 @@ class TestParameterSpaceIntegration:
     def test_grid_and_random_both_valid(self):
         """Test that both grid and random generation produce valid params."""
         ps = ParameterSpace()
-        
+
         grid = ps.generate_grid()
         random = ps.generate_random(n_samples=100)
-        
+
         # All grid and random samples should be valid
         for params in grid:
             assert ps.validate(params), f"Invalid grid params: {params}"
-        
+
         for params in random:
             assert ps.validate(params), f"Invalid random params: {params}"
 
@@ -298,7 +298,7 @@ class TestParameterSpaceIntegration:
         """Test grid generation with full default ranges."""
         ps = ParameterSpace()
         grid = ps.generate_grid()
-        
+
         # Should generate reasonable number of combinations
         # lookback: 37 values, zscore_entry: 13, zscore_exit: varies (constraint filtered),
         # min_correlation: 10
@@ -314,7 +314,7 @@ class TestParameterSpaceIntegration:
             "min_correlation": {"min": 0.0, "max": 0.99, "step": 0.1, "current": 0.5},
         }
         ps = ParameterSpace(custom_ranges=custom_ranges)
-        
+
         # Should still validate correctly
         params = ps.get_current_values()
         assert ps.validate(params)
