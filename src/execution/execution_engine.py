@@ -937,7 +937,7 @@ class ExecutionEngine:
                 side=order.side.lower(),  # 'BUY' -> 'buy'
                 amount=order.amount,
                 price=order.price,
-                quote_amount=order.quote_amount,
+                # quote_amount=order.quote_amount,
                 params={"new_client_order_id": order.client_order_id},
             )
 
@@ -1127,7 +1127,7 @@ class ExecutionEngine:
             symbol=symbol,
             side=side,
             amount=0.01,
-            quote_amount=self.config.position_size_usd,
+            # quote_amount=self.config.position_size_usd,
             order_type=self.config.default_order_type,
             price=None,  # Will use market price
             correlation_id=signal.metadata.get("correlation_id", str(signal.timestamp)),
