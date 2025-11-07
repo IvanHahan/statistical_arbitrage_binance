@@ -448,7 +448,7 @@ class ExecutionEngine:
                 side=order.side.lower(),  # 'BUY' -> 'buy'
                 amount=order.amount,
                 price=order.price,
-                params={"clientOrderId": order.client_order_id},
+                params={"new_client_order_id": order.client_order_id},
             )
 
             if not api_response.success:

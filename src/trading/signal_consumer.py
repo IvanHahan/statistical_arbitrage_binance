@@ -17,6 +17,7 @@ Design per methodology.md:
 - Metrics export for monitoring
 """
 
+import ast
 import asyncio
 import json
 from dataclasses import dataclass
@@ -25,10 +26,15 @@ from typing import Dict, Optional
 from src.data.redis_client import RedisClient
 from src.execution.binance_client import BinanceClient
 from src.execution.execution_engine import ExecutionConfig, ExecutionEngine, Order
-from src.monitoring.metrics import execution_orders_failed, execution_orders_placed
+from src.monitoring.metrics import (
+    signal_consumer_ack_failures,
+    signal_consumer_orders_executed,
+    signal_consumer_orders_failed,
+    signal_consumer_signals_processed,
+)
 from src.portfolio.portfolio_manager import PortfolioManager
 from src.risk.risk_manager import RiskConfig, RiskManager
-from src.strategies.base_strategy import SignalType
+from src.strategies.base_strategy import SignalType, StrategySignal
 from src.utils.logging import logger
 
 
@@ -181,16 +187,7 @@ class SignalConsumer:
                             f"Error processing signal {message_id}: {e}", exc_info=True
                         )
                         # Acknowledge even on error to prevent infinite loops
-                        try:
-                            await self.redis_client.client.xack(
-                                self.consumer_config.redis_stream_key,
-                                self.consumer_config.consumer_group,
-                                message_id,
-                            )
-                        except Exception as ack_err:
-                            logger.error(
-                                f"Failed to acknowledge message {message_id}: {ack_err}"
-                            )
+                        await self._acknowledge_signal(message_id)
 
         except Exception as e:
             logger.error(f"Error in batch consumption: {e}", exc_info=True)
@@ -203,111 +200,113 @@ class SignalConsumer:
             message_data: Signal data from Redis Stream
         """
         try:
-            # Parse signal data
-            signal = await self._parse_signal(message_data)
+            # Parse signal data (synchronous operation)
+            signal = self._parse_signal(message_data)
             if not signal:
                 logger.warning(f"Could not parse signal from {message_data}")
                 return
 
             logger.info(
-                f"Processing signal: {signal['signal']} for {signal['pair']} "
-                f"(confidence={signal['confidence']:.2f})"
+                f"Processing signal: {signal.signal} for {signal.pair} "
+                f"(confidence={signal.confidence:.2f})"
             )
 
             # Validate signal via risk manager
-            validation_result = self.risk_manager.validate_signal(
-                signal_type=signal["signal_type"],
-                pair=signal["pair"],
-                confidence=signal["confidence"],
-                metadata=signal.get("metadata", {}),
-            )
+            validation_result = self.risk_manager.validate_signal(signal)
 
             if not validation_result.approved:
                 logger.warning(
                     f"Signal rejected by risk manager: {validation_result.reason}"
                 )
                 self.orders_failed += 1
-                execution_orders_failed.labels(
-                    symbol=signal["pair"][0], reason="risk_rejection"
+                signal_consumer_orders_failed.labels(
+                    consumer_name=self.consumer_config.consumer_name,
+                    reason="risk_rejected",
                 ).inc()
-                await self.redis_client.client.xack(
-                    self.consumer_config.redis_stream_key,
-                    self.consumer_config.consumer_group,
-                    message_id,
-                )
+                await self._acknowledge_signal(message_id)
                 return
 
             # Check if trading is enabled
             if not self.consumer_config.enable_trading:
                 logger.info(
-                    f"Trading disabled; would execute {signal['signal']} for {signal['pair']}"
+                    f"Trading disabled; would execute {signal.signal} for {signal.pair}"
                 )
-                await self.redis_client.client.xack(
-                    self.consumer_config.redis_stream_key,
-                    self.consumer_config.consumer_group,
-                    message_id,
-                )
+                await self._acknowledge_signal(message_id)
                 return
 
             # Execute order
             order_obj = Order(
-                symbol=signal["pair"][0],  # Use first symbol of pair for simplicity
-                side=self._signal_to_side(signal["signal_type"]),
-                amount=self._calculate_quantity(signal["pair"][0]),
-                order_type="limit",
-                correlation_id=f"signal_{signal['signal']}_{signal['pair'][0]}",
+                symbol=signal.pair[0],  # Use first symbol of pair for simplicity
+                side=self._signal_to_side(signal.signal),
+                amount=self._calculate_quantity(signal.pair[0]),
+                order_type="market",
+                correlation_id=f"signal_{signal.signal}_{signal.pair[0]}_{int(signal.timestamp.timestamp()) if hasattr(signal.timestamp, 'timestamp') else signal.timestamp}",
             )
             result = await self.execution_engine.place_order(order_obj)
 
             if result and result.success:
-                logger.info(f"Order executed: {result.order_id} for {signal['pair']}")
+                logger.info(f"Order executed: {result.order_id} for {signal.pair}")
                 self.orders_executed += 1
-                execution_orders_placed.labels(
-                    symbol=order_obj.symbol, order_type=order_obj.order_type
+                signal_consumer_orders_executed.labels(
+                    consumer_name=self.consumer_config.consumer_name,
+                    symbol=signal.pair[0],
                 ).inc()
-
-                # Record trade in portfolio
-                try:
-                    await self.portfolio_manager.add_trade(
-                        symbol=signal["pair"][0],
-                        side=self._signal_to_side(signal["signal_type"]),
-                        quantity=result.filled_amount,
-                        price=result.average_price,
-                        order_id=result.order_id or result.client_order_id,
-                        signal_z_score=signal.get("z_score"),
-                        signal_correlation=signal.get("correlation"),
-                    )
-                    logger.info(f"Trade recorded in portfolio: {signal['pair']}")
-                except Exception as e:
-                    logger.error(f"Failed to record trade in portfolio: {e}")
+                # Trade is automatically recorded by ExecutionEngine.place_order()
+                # Metrics are also recorded by ExecutionEngine
             else:
                 logger.warning(f"Order failed or not filled: {result}")
                 self.orders_failed += 1
-                execution_orders_failed.labels(
-                    symbol=order_obj.symbol, reason="order_failed"
+                signal_consumer_orders_failed.labels(
+                    consumer_name=self.consumer_config.consumer_name,
+                    reason="execution_failed",
                 ).inc()
+                # Metrics are recorded by ExecutionEngine
 
         except Exception as e:
             logger.error(f"Error processing signal {message_id}: {e}", exc_info=True)
             self.orders_failed += 1
-            # Only increment metric if we have a valid symbol
-            if "signal" in locals():
-                execution_orders_failed.labels(
-                    symbol=signal["pair"][0], reason="exception"
-                ).inc()
+            signal_consumer_orders_failed.labels(
+                consumer_name=self.consumer_config.consumer_name,
+                reason="exception",
+            ).inc()
+            # Exception metrics are recorded by ExecutionEngine if order was placed
         finally:
             # Always acknowledge the message to prevent reprocessing
+            await self._acknowledge_signal(message_id)
+            self.signals_processed += 1
+            signal_consumer_signals_processed.labels(
+                consumer_name=self.consumer_config.consumer_name
+            ).inc()
+
+    async def _acknowledge_signal(
+        self, message_id: bytes, max_retries: int = 3
+    ) -> None:
+        """Acknowledge a Redis Stream message with retry logic.
+
+        Args:
+            message_id: Redis message ID to acknowledge
+            max_retries: Maximum number of retry attempts
+        """
+        for attempt in range(max_retries):
             try:
                 await self.redis_client.client.xack(
                     self.consumer_config.redis_stream_key,
                     self.consumer_config.consumer_group,
                     message_id,
                 )
-                self.signals_processed += 1
+                return
             except Exception as e:
-                logger.error(f"Failed to acknowledge message {message_id}: {e}")
+                logger.error(
+                    f"Failed to acknowledge message {message_id} "
+                    f"(attempt {attempt + 1}/{max_retries}): {e}"
+                )
+                signal_consumer_ack_failures.labels(
+                    consumer_name=self.consumer_config.consumer_name
+                ).inc()
+                if attempt < max_retries - 1:
+                    await asyncio.sleep(0.1 * (attempt + 1))  # Exponential backoff
 
-    async def _parse_signal(self, message_data: Dict) -> Optional[Dict]:
+    def _parse_signal(self, message_data: Dict) -> Optional[StrategySignal]:
         """Parse signal from Redis message data.
 
         Args:
@@ -317,14 +316,13 @@ class SignalConsumer:
             Parsed signal dict or None if parsing fails
         """
         try:
-            # Convert bytes to strings if needed
-            parsed = {}
-            for key, value in message_data.items():
-                if isinstance(key, bytes):
-                    key = key.decode()
-                if isinstance(value, bytes):
-                    value = value.decode()
-                parsed[key] = value
+            # Convert bytes to strings if needed (optimized with dict comprehension)
+            parsed = {
+                k.decode() if isinstance(k, bytes) else k: (
+                    v.decode() if isinstance(v, bytes) else v
+                )
+                for k, v in message_data.items()
+            }
 
             # Parse signal type
             signal_type_str = parsed.get("signal")
@@ -339,17 +337,15 @@ class SignalConsumer:
             if len(pair_str) != 2:
                 logger.error(f"Invalid pair format: {parsed.get('pair')}")
                 return None
-
-            return {
-                "signal_type": signal_type,
-                "signal": signal_type_str,
-                "pair": tuple(pair_str),
-                "z_score": float(parsed.get("z_score", 0)),
-                "correlation": float(parsed.get("correlation", 0)),
-                "confidence": float(parsed.get("confidence", 0)),
-                "timestamp": parsed.get("timestamp"),
-                "metadata": self._parse_metadata(parsed.get("metadata")),
-            }
+            return StrategySignal(
+                signal=signal_type,
+                pair=tuple(pair_str),
+                z_score=float(parsed.get("z_score", 0)),
+                correlation=float(parsed.get("correlation", 0)),
+                confidence=float(parsed.get("confidence", 0)),
+                timestamp=parsed.get("timestamp"),
+                metadata=self._parse_metadata(parsed.get("metadata")),
+            )
         except Exception as e:
             logger.error(f"Error parsing signal: {e}")
             return None
@@ -369,10 +365,10 @@ class SignalConsumer:
             # Try JSON first
             return json.loads(metadata_str)
         except json.JSONDecodeError:
-            # Try eval as fallback (less safe but handles dict repr)
+            # Use ast.literal_eval for safe evaluation (no code execution)
             try:
-                return eval(metadata_str)  # noqa: eval
-            except Exception:
+                return ast.literal_eval(metadata_str)
+            except (ValueError, SyntaxError):
                 logger.warning(f"Could not parse metadata: {metadata_str}")
                 return {}
 

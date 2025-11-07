@@ -98,9 +98,41 @@ execution_orders_failed = Counter(
 
 execution_order_fill_rate = Gauge(
     "execution_order_fill_rate",
-    "Ratio of filled orders / placed orders",
+    "Order fill rate (filled / placed)",
     labelnames=["symbol"],
 )
+
+# =============================================================================
+# SECTION 3: Signal Consumer Metrics
+# =============================================================================
+
+signal_consumer_signals_processed = Counter(
+    "signal_consumer_signals_processed",
+    "Total signals consumed from Redis stream",
+    labelnames=["consumer_name"],
+)
+
+signal_consumer_orders_executed = Counter(
+    "signal_consumer_orders_executed",
+    "Total orders successfully executed by consumer",
+    labelnames=["consumer_name", "symbol"],
+)
+
+signal_consumer_orders_failed = Counter(
+    "signal_consumer_orders_failed",
+    "Total orders failed by consumer",
+    labelnames=["consumer_name", "reason"],
+)
+
+signal_consumer_ack_failures = Counter(
+    "signal_consumer_ack_failures",
+    "Total Redis ACK failures",
+    labelnames=["consumer_name"],
+)
+
+# =============================================================================
+# SECTION 4: Risk Management Metrics
+# =============================================================================
 
 execution_margin_utilization = Gauge(
     "execution_margin_utilization",

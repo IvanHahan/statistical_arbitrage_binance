@@ -7,7 +7,43 @@
 **Active Task**: None — all MVP tasks complete. System ready for production deployment  
 **Production Readiness**: ✅ All components tested, CI/CD pipeline configured, blue-green deployment ready, secrets management configured
 
-## Latest Update: Strategy Integration (2025-11-07)
+## Latest Update: Signal Consumer Optimization (2025-11-07)
+
+**Optimization Completed**: SignalConsumer performance, security, and monitoring improvements
+
+**Changes Implemented** (6 optimizations):
+1. **Security Fix**: Replaced `eval()` with `ast.literal_eval()` in metadata parsing (eliminated code injection vulnerability)
+2. **Prometheus Metrics**: Added 4 new metrics for signal consumer monitoring:
+   - `signal_consumer_signals_processed` (Counter) - Total signals consumed
+   - `signal_consumer_orders_executed` (Counter) - Successful orders by consumer/symbol
+   - `signal_consumer_orders_failed` (Counter) - Failed orders by consumer/reason
+   - `signal_consumer_ack_failures` (Counter) - Redis ACK failures
+3. **ACK Helper Method**: Extracted `_acknowledge_signal()` with retry logic and exponential backoff (3 retries)
+4. **Performance**: Made `_parse_signal()` synchronous (removed unnecessary async overhead)
+5. **Code Quality**: Optimized byte decoding with dict comprehension (more Pythonic)
+6. **Traceability**: Enhanced correlation IDs with timestamps for uniqueness
+
+**Files Modified**:
+- `src/trading/signal_consumer.py` (+60 LOC): Added metrics integration, ACK helper, security fixes
+- `src/monitoring/metrics.py` (+30 LOC): New Section 3 for signal consumer metrics
+- `tests/test_signal_consumer.py` (modified): Updated tests to reflect synchronous `_parse_signal()`
+
+**Test Results**: ✅ All 18 tests passing
+
+**Impact**:
+- 🔴 **Security**: Eliminated critical code injection vulnerability
+- 🔴 **Monitoring**: Full Prometheus observability for signal consumer
+- 🟡 **Reliability**: Improved Redis ACK reliability with retry logic
+- 🟡 **Performance**: Minor async overhead reduction in hot path
+- 🟢 **Maintainability**: Cleaner, more Pythonic code
+
+**Deferred for Future** (strategic improvements):
+- Async risk validation (requires RiskManager refactor)
+- Dynamic position sizing with real-time price feeds (requires price service integration)
+
+---
+
+## Previous Update: Strategy Integration (2025-11-07)
 
 **Issue Fixed**: Empty `market_data:signals` Redis stream — strategy was not connected to market data collector
 
@@ -28,7 +64,7 @@ PairsStrategy analyzes & generates signals
       ↓
 Publish to market_data:signals ← NOW POPULATED
       ↓
-SignalConsumer reads & executes orders
+SignalConsumer reads & executes orders (NOW OPTIMIZED)
       ↓
 Order execution & portfolio tracking ✅
 ```

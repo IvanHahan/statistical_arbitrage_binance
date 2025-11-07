@@ -25,7 +25,7 @@ def mock_binance_client():
 def mock_portfolio_manager():
     """Mock portfolio manager."""
     pm = AsyncMock()
-    pm.add_trade = AsyncMock()
+    pm.record_trade = AsyncMock()  # Used by ExecutionEngine
     pm.get_portfolio_metrics = Mock(
         return_value=Mock(
             total_balance=100000.0,
@@ -102,14 +102,14 @@ class TestSignalParsing:
             b"metadata": b"{}",
         }
 
-        signal = await signal_consumer._parse_signal(message_data)
+        signal = signal_consumer._parse_signal(message_data)
 
         assert signal is not None
-        assert signal["signal_type"] == SignalType.BUY
-        assert signal["pair"] == ("BTCUSDT", "ETHUSDT")
-        assert signal["z_score"] == 2.5
-        assert signal["correlation"] == 0.85
-        assert signal["confidence"] == 0.92
+        assert signal.signal == SignalType.BUY
+        assert signal.pair == ("BTCUSDT", "ETHUSDT")
+        assert signal.z_score == 2.5
+        assert signal.correlation == 0.85
+        assert signal.confidence == 0.92
 
     @pytest.mark.asyncio
     async def test_parse_sell_signal(self, signal_consumer):
@@ -124,11 +124,11 @@ class TestSignalParsing:
             b"metadata": b"{}",
         }
 
-        signal = await signal_consumer._parse_signal(message_data)
+        signal = signal_consumer._parse_signal(message_data)
 
         assert signal is not None
-        assert signal["signal_type"] == SignalType.SELL
-        assert signal["pair"] == ("LTCUSDT", "XRPUSDT")
+        assert signal.signal == SignalType.SELL
+        assert signal.pair == ("LTCUSDT", "XRPUSDT")
 
     @pytest.mark.asyncio
     async def test_parse_invalid_signal_type(self, signal_consumer):
@@ -138,7 +138,7 @@ class TestSignalParsing:
             b"pair": b"BTCUSDT/ETHUSDT",
         }
 
-        signal = await signal_consumer._parse_signal(message_data)
+        signal = signal_consumer._parse_signal(message_data)
         assert signal is None
 
     @pytest.mark.asyncio
@@ -149,7 +149,7 @@ class TestSignalParsing:
             b"pair": b"BTCUSDT",  # Missing second symbol
         }
 
-        signal = await signal_consumer._parse_signal(message_data)
+        signal = signal_consumer._parse_signal(message_data)
         assert signal is None
 
 
@@ -255,8 +255,8 @@ class TestSignalExecution:
         assert signal_consumer.orders_executed == 1
         assert signal_consumer.orders_failed == 0
 
-        # Verify portfolio was updated
-        signal_consumer.portfolio_manager.add_trade.assert_called_once()
+        # Portfolio is updated by ExecutionEngine.place_order(), not by SignalConsumer
+        # (we removed the redundant add_trade call)
 
     @pytest.mark.asyncio
     async def test_process_signal_risk_rejection(self, signal_consumer):
