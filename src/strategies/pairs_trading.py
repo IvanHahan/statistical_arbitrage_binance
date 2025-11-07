@@ -2,7 +2,7 @@
 
 from collections import deque
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict, Optional
 
 import numpy as np
@@ -129,7 +129,7 @@ class PairsStrategy(BaseStrategy):
 
         try:
             price = float(tick_data.get("price"))
-            timestamp = tick_data.get("timestamp", datetime.utcnow())
+            timestamp = tick_data.get("timestamp", datetime.now(timezone.utc))
 
             # Add to price history
             self.prices[symbol].append(price)
@@ -223,7 +223,7 @@ class PairsStrategy(BaseStrategy):
                     pair=self.pair,
                     z_score=z_score,
                     correlation=correlation,
-                    timestamp=datetime.utcnow(),
+                    timestamp=datetime.now(timezone.utc),
                     confidence=confidence,
                     leg1=leg1,
                     leg2=leg2,
@@ -310,15 +310,37 @@ class PairsStrategy(BaseStrategy):
                     entry_time = pair_data.get("entry_time")
                     logger.info(f"Found existing active pair: {self.active_pair_id}")
             elif active_pair and self.active_pair_id:
-                # We're tracking an active pair, fetch its entry_time
+                # We're tracking an active pair, verify it still exists with same ID
                 pair_data = await ActivePairsCRUD.get_active_pair_by_symbols(
                     symbol1, symbol2, status="OPEN"
                 )
                 if pair_data:
+                    db_pair_id = str(pair_data["pair_id"])
+                    if db_pair_id != self.active_pair_id:
+                        logger.warning(
+                            f"Pair ID mismatch: tracking {self.active_pair_id} "
+                            f"but DB has {db_pair_id}. Syncing to DB value."
+                        )
+                        self.active_pair_id = db_pair_id
                     entry_time = pair_data.get("entry_time")
+                else:
+                    # Active pair exists per check_active_pair_exists but query returned None
+                    # This shouldn't happen, but handle defensively
+                    logger.warning(
+                        f"Active pair check returned True but query found nothing. "
+                        f"Clearing tracked pair_id {self.active_pair_id}"
+                    )
+                    self.active_pair_id = None
             elif not active_pair and self.active_pair_id:
-                # Active pair closed externally
-                logger.info(f"Active pair {self.active_pair_id} no longer open")
+                # Strategy thinks it has an active pair but database says no
+                # This can happen if:
+                # 1. Database insert failed (orphaned pair)
+                # 2. Pair was closed externally
+                # 3. Pair expired/timed out
+                logger.warning(
+                    f"Pair ID {self.active_pair_id} tracked locally but NOT in database. "
+                    f"Possible orphaned pair. Clearing local state."
+                )
                 self.active_pair_id = None
 
             return active_pair, entry_time
@@ -354,7 +376,13 @@ class PairsStrategy(BaseStrategy):
 
         # Exit signal: Check time-based exit first (priority)
         if has_active_pair and entry_time:
-            holding_period = (datetime.utcnow() - entry_time).total_seconds()
+            # Handle timezone-aware vs naive datetime comparison
+            current_time = datetime.now(timezone.utc)
+            if entry_time.tzinfo is None:
+                # entry_time is naive, make it aware
+                current_time = current_time.replace(tzinfo=None)
+
+            holding_period = (current_time - entry_time).total_seconds()
             if holding_period > self.max_holding_period:
                 logger.info(
                     f"Time-based exit: holding_period={holding_period:.0f}s > "

@@ -635,9 +635,17 @@ class ExecutionEngine:
             )
             logger.info(f"Pair {pair_id} recorded to active_pairs table")
         except Exception as e:
-            logger.error(f"Failed to record pair to database: {e}")
-            # Pair is open but not tracked - log for manual reconciliation
-            # Don't reverse since both legs filled successfully
+            logger.error(f"CRITICAL: Failed to record pair {pair_id} to database: {e}")
+            logger.error(
+                f"Pair is OPEN on exchange but NOT TRACKED in database. "
+                f"Manual reconciliation required: {leg1.symbol}/{leg2.symbol}"
+            )
+            # Return failure to prevent strategy from tracking this orphaned pair
+            return ExecutionResult(
+                success=False,
+                error=f"Database recording failed: {e}. Pair open but untracked.",
+                correlation_id=pair_id,
+            )
 
         # Emit success metric
         try:
