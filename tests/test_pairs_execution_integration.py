@@ -580,11 +580,13 @@ class TestPortfolioManagerIntegration:
     """Test ExecutionEngine integration with PortfolioManager."""
 
     @pytest.mark.asyncio
-    async def test_portfolio_manager_records_pair_entry(self, mock_config, mock_risk_manager):
+    async def test_portfolio_manager_records_pair_entry(
+        self, mock_config, mock_risk_manager
+    ):
         """Test portfolio manager is called after successful pair entry."""
         mock_client = AsyncMock()
         mock_portfolio = AsyncMock()
-        
+
         engine = ExecutionEngine(
             binance_client=mock_client,
             risk_manager=mock_risk_manager,
@@ -619,10 +621,11 @@ class TestPortfolioManagerIntegration:
             leg2=PairLeg(symbol="ETHUSDT", side="SELL", quantity=3.0),
         )
 
-        with patch.object(
-            ActivePairsCRUD, "check_active_pair_exists", return_value=False
-        ), patch.object(
-            ActivePairsCRUD, "create_active_pair", return_value=True
+        with (
+            patch.object(
+                ActivePairsCRUD, "check_active_pair_exists", return_value=False
+            ),
+            patch.object(ActivePairsCRUD, "create_active_pair", return_value=True),
         ):
             result = await engine.execute_pair_signal(signal)
 
@@ -632,7 +635,7 @@ class TestPortfolioManagerIntegration:
         # Verify portfolio manager was called with correct parameters
         mock_portfolio.record_pair_entry.assert_called_once()
         call_args = mock_portfolio.record_pair_entry.call_args
-        
+
         assert call_args.kwargs["pair_id"] == "test-pair-portfolio-1"
         assert call_args.kwargs["symbol1"] == "BTCUSDT"
         assert call_args.kwargs["symbol2"] == "ETHUSDT"
@@ -642,11 +645,13 @@ class TestPortfolioManagerIntegration:
         assert call_args.kwargs["correlation_entry"] == 0.85
 
     @pytest.mark.asyncio
-    async def test_portfolio_manager_records_pair_exit(self, mock_config, mock_risk_manager):
+    async def test_portfolio_manager_records_pair_exit(
+        self, mock_config, mock_risk_manager
+    ):
         """Test portfolio manager is called after successful pair exit."""
         mock_client = AsyncMock()
         mock_portfolio = AsyncMock()
-        
+
         engine = ExecutionEngine(
             binance_client=mock_client,
             risk_manager=mock_risk_manager,
@@ -694,10 +699,11 @@ class TestPortfolioManagerIntegration:
             "leg2_price": Decimal("3000.0"),
         }
 
-        with patch.object(
-            ActivePairsCRUD, "get_active_pair_by_id", return_value=mock_pair_data
-        ), patch.object(
-            ActivePairsCRUD, "close_pair", return_value=True
+        with (
+            patch.object(
+                ActivePairsCRUD, "get_active_pair_by_id", return_value=mock_pair_data
+            ),
+            patch.object(ActivePairsCRUD, "close_pair", return_value=True),
         ):
             result = await engine.execute_pair_signal(signal)
 
@@ -707,7 +713,7 @@ class TestPortfolioManagerIntegration:
         # Verify portfolio manager was called
         mock_portfolio.record_pair_exit.assert_called_once()
         call_args = mock_portfolio.record_pair_exit.call_args
-        
+
         assert call_args.kwargs["pair_id"] == "test-pair-portfolio-2"
         assert "current_prices" in call_args.kwargs
         # Verify prices were passed
@@ -715,11 +721,13 @@ class TestPortfolioManagerIntegration:
         assert "ETHUSDT" in call_args.kwargs["current_prices"]
 
     @pytest.mark.asyncio
-    async def test_portfolio_manager_not_called_on_entry_failure(self, mock_config, mock_risk_manager):
+    async def test_portfolio_manager_not_called_on_entry_failure(
+        self, mock_config, mock_risk_manager
+    ):
         """Test portfolio manager not called when pair entry fails."""
         mock_client = AsyncMock()
         mock_portfolio = AsyncMock()
-        
+
         engine = ExecutionEngine(
             binance_client=mock_client,
             risk_manager=mock_risk_manager,
@@ -729,7 +737,7 @@ class TestPortfolioManagerIntegration:
 
         # Mock place_order - leg1 succeeds, leg2 fails
         order_count = [0]
-        
+
         async def mock_place_order(order):
             order_count[0] += 1
             if order_count[0] == 1:
@@ -776,4 +784,3 @@ class TestPortfolioManagerIntegration:
 
         # Verify portfolio manager was NOT called
         mock_portfolio.record_pair_entry.assert_not_called()
-
