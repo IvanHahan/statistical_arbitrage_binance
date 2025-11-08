@@ -253,15 +253,19 @@ class PairsStrategy(BaseStrategy):
                     self.last_signal_time = signal.timestamp
                     self.signal_count += 1
 
-                    # Track active pair ID for exit signals
+                    # Track active pair ID for entry signals
+                    # Note: For PAIR_EXIT, we keep active_pair_id until _check_active_pair()
+                    # confirms the pair is closed in the database (prevents race conditions)
                     if signal_type == SignalType.PAIR_ENTRY:
                         self.active_pair_id = str(signal.pair_id)
-                    elif signal_type == SignalType.PAIR_EXIT:
-                        self.active_pair_id = None
 
                     # Emit Prometheus metric
                     try:
-                        trading_signal_count.labels(signal_type=signal_type.value).inc()
+                        # Use pair symbols for the metric label
+                        symbol_label = f"{symbol1}/{symbol2}"
+                        trading_signal_count.labels(
+                            symbol=symbol_label, signal_type=signal_type.value
+                        ).inc()
                     except Exception as e:
                         logger.warning(f"Failed to record signal metric: {e}")
 
@@ -403,13 +407,6 @@ class PairsStrategy(BaseStrategy):
             logger.debug(
                 f"Mean reversion exit: z_score={z_score:.3f} < exit_threshold={self.zscore_exit}"
             )
-            # Exit signals reverse the entry: close both legs
-            # Execution engine will determine exact sides based on active_pairs record
-            leg1 = PairLeg(
-                symbol=symbol1, side="SELL"
-            )  # Placeholder, engine determines
-            leg2 = PairLeg(symbol=symbol2, side="BUY")  # Placeholder, engine determines
-            return SignalType.PAIR_EXIT, leg1, leg2
             # Exit signals reverse the entry: close both legs
             # Execution engine will determine exact sides based on active_pairs record
             leg1 = PairLeg(

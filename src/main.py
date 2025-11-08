@@ -15,6 +15,7 @@ from src.data.redis_client import close_redis, get_redis_client, init_redis
 from src.execution.binance_client import BinanceClient
 from src.monitoring import metrics
 from src.portfolio.portfolio_manager import PortfolioManager
+from src.trading.signal_consumer import SignalConsumer
 from src.utils.config import DatabaseConfig
 from src.utils.logging import configure_logging, logger
 
@@ -36,7 +37,7 @@ app = FastAPI(
 # Global instances
 _collector: Optional[MarketDataCollector] = None
 _portfolio_manager: Optional[PortfolioManager] = None
-_signal_consumer: Optional["SignalConsumer"] = None  # noqa: F821
+_signal_consumer: Optional[SignalConsumer] = None
 _strategy: Optional[object] = None  # Trading strategy instance
 
 
@@ -73,12 +74,12 @@ def set_strategy(strategy: object) -> None:
     _strategy = strategy
 
 
-def get_signal_consumer() -> Optional["SignalConsumer"]:  # noqa: F821
+def get_signal_consumer() -> Optional[SignalConsumer]:
     """Get the global signal consumer instance."""
     return _signal_consumer
 
 
-def set_signal_consumer(consumer: "SignalConsumer") -> None:  # noqa: F821
+def set_signal_consumer(consumer: SignalConsumer) -> None:
     """Set the global signal consumer instance."""
     global _signal_consumer
     _signal_consumer = consumer
