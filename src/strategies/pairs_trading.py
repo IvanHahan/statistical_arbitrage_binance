@@ -2,14 +2,20 @@
 
 from collections import deque
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict, Optional
 
 import numpy as np
 
+from src.data.operations import ActivePairsCRUD
 from src.data.redis_client import get_redis_client
 from src.monitoring.metrics import trading_signal_count
-from src.strategies.base_strategy import BaseStrategy, SignalType, StrategySignal
+from src.strategies.base_strategy import (
+    BaseStrategy,
+    PairLeg,
+    SignalType,
+    StrategySignal,
+)
 from src.utils.logging import logger
 
 
@@ -80,6 +86,7 @@ class PairsStrategy(BaseStrategy):
         self.zscore_entry = config["zscore_entry"]
         self.zscore_exit = config["zscore_exit"]
         self.min_correlation = config.get("min_correlation", 0.7)
+        self.max_holding_period = config.get("max_holding_period", 86400)  # Default 24h
 
         # Validate thresholds
         if self.zscore_exit >= self.zscore_entry:
@@ -97,11 +104,13 @@ class PairsStrategy(BaseStrategy):
         self.last_signal: Optional[SignalType] = None
         self.last_signal_time: Optional[datetime] = None
         self.signal_count = 0
+        self.active_pair_id: Optional[str] = None  # Track if we have an open pair
 
         logger.info(
             f"PairsStrategy initialized for {self.pair[0]}/{self.pair[1]} "
             f"with lookback={self.lookback_period}, "
             f"zscore_entry={self.zscore_entry}, "
+            f"zscore_exit={self.zscore_exit}, "
             f"min_correlation={self.min_correlation}"
         )
 
@@ -120,7 +129,7 @@ class PairsStrategy(BaseStrategy):
 
         try:
             price = float(tick_data.get("price"))
-            timestamp = tick_data.get("timestamp", datetime.utcnow())
+            timestamp = tick_data.get("timestamp", datetime.now(timezone.utc))
 
             # Add to price history
             self.prices[symbol].append(price)
@@ -191,11 +200,24 @@ class PairsStrategy(BaseStrategy):
             logger.debug(
                 f"Analysis: correlation={correlation:.3f}, "
                 f"z_score={z_score:.3f}, "
-                f"last_signal={self.last_signal}"
+                f"last_signal={self.last_signal}, "
+                f"active_pair_id={self.active_pair_id}"
             )
 
-            # Generate signal based on z-score
-            signal_type = self._determine_signal(z_score)
+            # Check for existing active pair
+            has_active_pair, entry_time = await self._check_active_pair()
+
+            # Generate signal based on z-score and pair state
+            signal_result = await self._determine_signal(
+                z_score, has_active_pair, entry_time
+            )
+
+            # Handle both 3-tuple (entry) and 4-tuple (exit with reason) returns
+            if len(signal_result) == 4:
+                signal_type, leg1, leg2, exit_reason = signal_result
+            else:
+                signal_type, leg1, leg2 = signal_result
+                exit_reason = None
 
             if signal_type is not None:
                 # Calculate confidence based on correlation and z-score magnitude
@@ -203,18 +225,32 @@ class PairsStrategy(BaseStrategy):
                 zscore_confidence = min(1.0, abs(z_score) / self.zscore_entry)
                 confidence = correlation_confidence * 0.5 + zscore_confidence * 0.5
 
+                # Build metadata
+                metadata = {
+                    "spread_mean": float(np.mean(spread)),
+                    "spread_std": float(np.std(spread)),
+                    "price_ratio": float(prices1[-1] / prices2[-1]),
+                }
+
+                # Add exit_reason for PAIR_EXIT signals
+                if exit_reason is not None:
+                    metadata["exit_reason"] = exit_reason
+
                 signal = StrategySignal(
                     signal=signal_type,
                     pair=self.pair,
                     z_score=z_score,
                     correlation=correlation,
-                    timestamp=datetime.utcnow(),
+                    timestamp=datetime.now(timezone.utc),
                     confidence=confidence,
-                    metadata={
-                        "spread_mean": float(np.mean(spread)),
-                        "spread_std": float(np.std(spread)),
-                        "price_ratio": float(prices1[-1] / prices2[-1]),
-                    },
+                    leg1=leg1,
+                    leg2=leg2,
+                    pair_id=(
+                        self.active_pair_id
+                        if signal_type == SignalType.PAIR_EXIT
+                        else None
+                    ),
+                    metadata=metadata,
                 )
 
                 if self.validate_signal(signal):
@@ -222,16 +258,28 @@ class PairsStrategy(BaseStrategy):
                         f"Generated {signal_type.value} signal: "
                         f"correlation={correlation:.3f}, "
                         f"z_score={z_score:.3f}, "
-                        f"confidence={confidence:.2f}"
+                        f"confidence={confidence:.2f}, "
+                        f"leg1={leg1.symbol if leg1 else None}:{leg1.side if leg1 else None}, "
+                        f"leg2={leg2.symbol if leg2 else None}:{leg2.side if leg2 else None}"
                     )
                     await self._publish_signal(signal)
                     self.last_signal = signal_type
                     self.last_signal_time = signal.timestamp
                     self.signal_count += 1
 
+                    # Track active pair ID for entry signals
+                    # Note: For PAIR_EXIT, we keep active_pair_id until _check_active_pair()
+                    # confirms the pair is closed in the database (prevents race conditions)
+                    if signal_type == SignalType.PAIR_ENTRY:
+                        self.active_pair_id = str(signal.pair_id)
+
                     # Emit Prometheus metric
                     try:
-                        trading_signal_count.labels(signal_type=signal_type.value).inc()
+                        # Use pair symbols for the metric label
+                        symbol_label = f"{symbol1}/{symbol2}"
+                        trading_signal_count.labels(
+                            symbol=symbol_label, signal_type=signal_type.value
+                        ).inc()
                     except Exception as e:
                         logger.warning(f"Failed to record signal metric: {e}")
 
@@ -254,37 +302,160 @@ class PairsStrategy(BaseStrategy):
             and len(self.prices[symbol2]) >= self.lookback_period
         )
 
-    def _determine_signal(self, z_score: float) -> Optional[SignalType]:
-        """Determine trading signal from z-score.
+    async def _check_active_pair(self) -> tuple[bool, Optional[datetime]]:
+        """Check if an active pair exists for these symbols.
+
+        Returns:
+            Tuple of (has_active_pair, entry_time)
+            - has_active_pair: True if active pair exists
+            - entry_time: Entry timestamp if pair exists, None otherwise
+        """
+        try:
+            symbol1, symbol2 = self.pair
+            active_pair = await ActivePairsCRUD.check_active_pair_exists(
+                symbol1, symbol2
+            )
+
+            entry_time = None
+            # Update internal state
+            if active_pair and not self.active_pair_id:
+                # Found active pair we weren't tracking
+                pair_data = await ActivePairsCRUD.get_active_pair_by_symbols(
+                    symbol1, symbol2, status="OPEN"
+                )
+                if pair_data:
+                    self.active_pair_id = str(pair_data["pair_id"])
+                    entry_time = pair_data.get("entry_time")
+                    logger.info(f"Found existing active pair: {self.active_pair_id}")
+            elif active_pair and self.active_pair_id:
+                # We're tracking an active pair, verify it still exists with same ID
+                pair_data = await ActivePairsCRUD.get_active_pair_by_symbols(
+                    symbol1, symbol2, status="OPEN"
+                )
+                if pair_data:
+                    db_pair_id = str(pair_data["pair_id"])
+                    if db_pair_id != self.active_pair_id:
+                        logger.warning(
+                            f"Pair ID mismatch: tracking {self.active_pair_id} "
+                            f"but DB has {db_pair_id}. Syncing to DB value."
+                        )
+                        self.active_pair_id = db_pair_id
+                    entry_time = pair_data.get("entry_time")
+                else:
+                    # Active pair exists per check_active_pair_exists but query returned None
+                    # This shouldn't happen, but handle defensively
+                    logger.warning(
+                        f"Active pair check returned True but query found nothing. "
+                        f"Clearing tracked pair_id {self.active_pair_id}"
+                    )
+                    self.active_pair_id = None
+            elif not active_pair and self.active_pair_id:
+                # Strategy thinks it has an active pair but database says no
+                # This can happen if:
+                # 1. Database insert failed (orphaned pair)
+                # 2. Pair was closed externally
+                # 3. Pair expired/timed out
+                logger.warning(
+                    f"Pair ID {self.active_pair_id} tracked locally but NOT in database. "
+                    f"Possible orphaned pair. Clearing local state."
+                )
+                self.active_pair_id = None
+
+            return active_pair, entry_time
+        except Exception as e:
+            logger.error(f"Error checking active pair: {e}")
+            return False, None
+
+    async def _determine_signal(
+        self,
+        z_score: float,
+        has_active_pair: bool,
+        entry_time: Optional[datetime] = None,
+    ) -> tuple[Optional[SignalType], Optional[PairLeg], Optional[PairLeg]]:
+        """Determine trading signal from z-score and pair state.
 
         Logic:
-        - BUY when z_score drops below -entry_threshold
-          (pair significantly undervalued relative to mean)
-        - SELL when z_score rises above entry_threshold
-          (pair significantly overvalued relative to mean)
-        - EXIT when z_score crosses exit_threshold
-          (mean reversion opportunity closing)
+        - PAIR_ENTRY when no active pair and z-score crosses entry threshold:
+          - z_score < -entry_threshold: BUY symbol1 + SELL symbol2 (pair undervalued)
+          - z_score > entry_threshold: SELL symbol1 + BUY symbol2 (pair overvalued)
+        - PAIR_EXIT when active pair exists and:
+          - Time-based: holding period > max_holding_period (takes priority)
+          - Mean reversion: abs(z_score) < exit_threshold
 
         Args:
             z_score: Current z-score of the spread
+            has_active_pair: Whether an active pair exists
+            entry_time: Entry timestamp of active pair (if exists)
 
         Returns:
-            SignalType if signal triggered, None otherwise
+            Tuple of (SignalType, leg1, leg2) if signal triggered, (None, None, None) otherwise
         """
-        # No signal if insufficient z-score magnitude
-        if abs(z_score) < self.zscore_exit:
-            return None
+        symbol1, symbol2 = self.pair
 
-        # Entry signals
-        if z_score < -self.zscore_entry:
-            return SignalType.BUY  # Pair undervalued
-        elif z_score > self.zscore_entry:
-            return SignalType.SELL  # Pair overvalued
+        # Exit signal: Check time-based exit first (priority)
+        if has_active_pair and entry_time:
+            # Handle timezone-aware vs naive datetime comparison
+            current_time = datetime.now(timezone.utc)
+            if entry_time.tzinfo is None:
+                # entry_time is naive, make it aware
+                current_time = current_time.replace(tzinfo=None)
 
-        # Could add exit logic here (e.g., when last_signal != HOLD)
-        # For now, only generate entry signals
+            holding_period = (current_time - entry_time).total_seconds()
+            if holding_period > self.max_holding_period:
+                logger.info(
+                    f"Time-based exit: holding_period={holding_period:.0f}s > "
+                    f"max_holding_period={self.max_holding_period}s"
+                )
+                # Exit signals reverse the entry: close both legs
+                # Execution engine will determine exact sides based on active_pairs record
+                # Store exit_reason in metadata for execution engine
+                leg1 = PairLeg(
+                    symbol=symbol1, side="SELL"
+                )  # Placeholder, engine determines
+                leg2 = PairLeg(
+                    symbol=symbol2, side="BUY"
+                )  # Placeholder, engine determines
+                # Return with exit_reason marker
+                return (SignalType.PAIR_EXIT, leg1, leg2, "TIMEOUT")
 
-        return None
+        # Exit signal: Mean reversion detected
+        if has_active_pair and abs(z_score) < self.zscore_exit:
+            logger.debug(
+                f"Mean reversion exit: z_score={z_score:.3f} < exit_threshold={self.zscore_exit}"
+            )
+            # Exit signals reverse the entry: close both legs
+            # Execution engine will determine exact sides based on active_pairs record
+            leg1 = PairLeg(
+                symbol=symbol1, side="SELL"
+            )  # Placeholder, engine determines
+            leg2 = PairLeg(symbol=symbol2, side="BUY")  # Placeholder, engine determines
+            # Return with exit_reason marker
+            return (SignalType.PAIR_EXIT, leg1, leg2, "MEAN_REVERSION")
+
+        # Entry signal: New pair opportunity
+        if not has_active_pair:
+            if z_score < -self.zscore_entry:
+                # Pair undervalued: BUY symbol1, SELL symbol2
+                logger.debug(
+                    f"Entry signal (undervalued): z_score={z_score:.3f} < "
+                    f"-entry_threshold={-self.zscore_entry}"
+                )
+                leg1 = PairLeg(symbol=symbol1, side="BUY")
+                leg2 = PairLeg(symbol=symbol2, side="SELL")
+                return SignalType.PAIR_ENTRY, leg1, leg2
+
+            elif z_score > self.zscore_entry:
+                # Pair overvalued: SELL symbol1, BUY symbol2
+                logger.debug(
+                    f"Entry signal (overvalued): z_score={z_score:.3f} > "
+                    f"entry_threshold={self.zscore_entry}"
+                )
+                leg1 = PairLeg(symbol=symbol1, side="SELL")
+                leg2 = PairLeg(symbol=symbol2, side="BUY")
+                return SignalType.PAIR_ENTRY, leg1, leg2
+
+        # No signal
+        return None, None, None
 
     async def _publish_signal(self, signal: StrategySignal) -> None:
         """Publish signal to Redis Streams.
@@ -293,7 +464,7 @@ class PairsStrategy(BaseStrategy):
             signal: StrategySignal to publish
         """
         try:
-            redis_client = get_redis_client()
+            redis_client = await get_redis_client()
             if redis_client is None:
                 logger.warning("Redis not available, signal not published")
                 return
@@ -309,10 +480,28 @@ class PairsStrategy(BaseStrategy):
                 "metadata": str(signal.metadata),
             }
 
+            # Add pair-specific fields
+            if signal.is_pair_signal():
+                signal_data["pair_id"] = str(signal.pair_id)
+                if signal.leg1:
+                    signal_data["leg1_symbol"] = signal.leg1.symbol
+                    signal_data["leg1_side"] = signal.leg1.side
+                    if signal.leg1.quantity:
+                        signal_data["leg1_quantity"] = str(signal.leg1.quantity)
+                    if signal.leg1.price:
+                        signal_data["leg1_price"] = str(signal.leg1.price)
+                if signal.leg2:
+                    signal_data["leg2_symbol"] = signal.leg2.symbol
+                    signal_data["leg2_side"] = signal.leg2.side
+                    if signal.leg2.quantity:
+                        signal_data["leg2_quantity"] = str(signal.leg2.quantity)
+                    if signal.leg2.price:
+                        signal_data["leg2_price"] = str(signal.leg2.price)
+
             # Publish to Redis Stream
             stream_key = f"market_data:signals"
             await redis_client.xadd(stream_key, signal_data)
-            logger.debug(f"Published signal to {stream_key}")
+            logger.debug(f"Published {signal.signal.value} signal to {stream_key}")
 
         except Exception as e:
             logger.error(f"Error publishing signal: {e}")

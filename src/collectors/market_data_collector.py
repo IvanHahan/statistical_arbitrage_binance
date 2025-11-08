@@ -9,7 +9,6 @@ Handles:
 """
 
 import asyncio
-import json
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime
@@ -234,6 +233,7 @@ class MarketDataCollector:
         binance_client: BinanceClient,
         validator: Optional[DataValidator] = None,
         redis_client: Optional[object] = None,
+        strategy: Optional[object] = None,
     ):
         """Initialize market data collector.
 
@@ -242,11 +242,13 @@ class MarketDataCollector:
             binance_client: BinanceClient instance for WebSocket connections
             validator: DataValidator instance (created if not provided)
             redis_client: Optional Redis client for event publishing
+            strategy: Optional trading strategy instance to process ticks
         """
         self.symbols = symbols
         self.binance_client = binance_client
         self.validator = validator or DataValidator()
         self.redis_client = redis_client
+        self.strategy = strategy
 
         # State management
         self.is_running = False
@@ -259,6 +261,8 @@ class MarketDataCollector:
         self._on_data_callbacks: List[Callable[[TickData], None]] = []
 
         logger.info(f"MarketDataCollector initialized for symbols: {symbols}")
+        if self.strategy:
+            logger.info("Strategy attached to collector")
 
     async def start(self) -> None:
         """Start collecting market data from WebSocket."""
@@ -335,9 +339,23 @@ class MarketDataCollector:
             # Store in database (regardless of anomalies)
             await self._store_tick(tick, validation_result)
 
-            # Publish event to Redis
-            if self.redis_client:
-                await self._publish_event(tick, validation_result)
+            # Call strategy with tick data (if strategy is attached)
+            if self.strategy:
+                try:
+                    await self.strategy.on_tick(
+                        symbol,
+                        {
+                            "price": tick.price,
+                            "volume": tick.volume,
+                            "bid": tick.bid,
+                            "ask": tick.ask,
+                            "timestamp": tick.timestamp.isoformat(),
+                        },
+                    )
+                except Exception as e:
+                    logger.error(
+                        f"Error calling strategy.on_tick: {str(e)}", exc_info=True
+                    )
 
             # Invoke callbacks
             for callback in self._on_data_callbacks:
@@ -419,38 +437,6 @@ class MarketDataCollector:
 
         except Exception as e:
             logger.error(f"Error storing tick data for {tick.symbol}: {str(e)}")
-
-    async def _publish_event(
-        self, tick: TickData, validation_result: ValidationResult
-    ) -> None:
-        """Publish price update event to Redis Streams.
-
-        Args:
-            tick: Tick data to publish
-            validation_result: Validation result with quality flags
-        """
-        if not self.redis_client:
-            return
-
-        try:
-            event_data = {
-                "symbol": tick.symbol,
-                "price": str(tick.price),
-                "volume": str(tick.volume),
-                "bid": str(tick.bid),
-                "ask": str(tick.ask),
-                "timestamp": tick.timestamp.isoformat(),
-                "is_valid": str(validation_result.is_valid),
-                "anomalies": json.dumps(validation_result.anomalies),
-                "quality_flags": json.dumps(validation_result.quality_flags),
-            }
-
-            # Publish to Redis Stream
-            stream_key = f"market_data:{tick.symbol}"
-            await self.redis_client.xadd(stream_key, event_data)
-
-        except Exception as e:
-            logger.warning(f"Error publishing event to Redis: {str(e)}")
 
     def register_callback(self, callback: Callable[[TickData], None]) -> None:
         """Register a callback to be invoked on each tick.

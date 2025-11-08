@@ -534,7 +534,8 @@ class BinanceClient:
         symbol: str,
         order_type: str,
         side: str,
-        amount: float,
+        amount: Optional[float] = None,
+        quote_amount: Optional[float] = None,
         price: Optional[float] = None,
         params: Optional[Dict[str, Any]] = None,
     ) -> APIResponse:
@@ -558,10 +559,20 @@ class BinanceClient:
             "symbol": symbol,
             "side": side.upper(),
             "type": order_type.upper(),
-            "quantity": str(amount),  # Convert to string for binance API
+            "quantity": (
+                str(amount) if amount is not None else None
+            ),  # Convert to string for binance API
+            "quote_order_qty": (
+                str(quote_amount) if quote_amount is not None else None
+            ),
         }
         if price is not None:
             request_params["price"] = str(price)  # Convert to string for binance API
+
+        # For LIMIT orders, timeInForce is mandatory
+        if order_type.upper() == "LIMIT":
+            request_params["timeInForce"] = "GTC"  # Good Till Cancel (default)
+
         if params:
             request_params.update(params)
 
@@ -610,6 +621,38 @@ class BinanceClient:
             latency_ms=latency_ms,
         )
 
+    async def fetch_order(self, symbol: str, order_id: str) -> APIResponse:
+        """Fetch order status and details.
+
+        Args:
+            symbol: Trading pair symbol
+            order_id: Order ID to fetch
+
+        Returns:
+            APIResponse with order details including:
+                - orderId: Order ID
+                - status: Order status (NEW, PARTIALLY_FILLED, FILLED, CANCELED, REJECTED, EXPIRED)
+                - executedQty: Filled quantity
+                - cummulativeQuoteQty: Total quote amount filled
+                - fills: List of fill details with commission info
+        """
+        start_time = time.time()
+
+        success, data, error = await self._make_request_with_retry(
+            "get_order", {"symbol": symbol, "order_id": order_id}
+        )
+
+        latency_ms = (time.time() - start_time) * 1000
+
+        logger.debug(f"Fetched order status: {symbol} {order_id} (success={success})")
+
+        return APIResponse(
+            success=success,
+            data=data if success else None,
+            error={"code": "FETCH_ORDER_ERROR", "message": error} if error else None,
+            latency_ms=latency_ms,
+        )
+
     async def fetch_balance(self) -> APIResponse:
         """Fetch account balance.
 
@@ -627,6 +670,41 @@ class BinanceClient:
             success=success,
             data=data if success else None,
             error={"code": "BALANCE_ERROR", "message": error} if error else None,
+            latency_ms=latency_ms,
+        )
+
+    async def get_exchange_info(self, symbol: Optional[str] = None) -> APIResponse:
+        """Fetch exchange trading rules and symbol information.
+
+        Args:
+            symbol: Optional symbol to get info for (e.g., 'BTCUSDT').
+                   If None, returns info for all symbols.
+
+        Returns:
+            APIResponse with exchange info including:
+                - symbols: List of symbol info with filters (LOT_SIZE, PRICE_FILTER, etc.)
+                - For each symbol:
+                  - filters: Trading rules (stepSize for quantity precision)
+                  - baseAssetPrecision: Precision for base asset
+                  - quotePrecision: Precision for quote asset
+        """
+        start_time = time.time()
+
+        params = {"symbol": symbol} if symbol else {}
+        success, data, error = await self._make_request_with_retry(
+            "exchange_info", params
+        )
+
+        latency_ms = (time.time() - start_time) * 1000
+
+        logger.debug(
+            f"Fetched exchange info for {symbol or 'all symbols'} (success={success})"
+        )
+
+        return APIResponse(
+            success=success,
+            data=data if success else None,
+            error={"code": "EXCHANGE_INFO_ERROR", "message": error} if error else None,
             latency_ms=latency_ms,
         )
 

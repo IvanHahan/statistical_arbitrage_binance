@@ -15,6 +15,7 @@ from src.data.redis_client import close_redis, get_redis_client, init_redis
 from src.execution.binance_client import BinanceClient
 from src.monitoring import metrics
 from src.portfolio.portfolio_manager import PortfolioManager
+from src.trading.signal_consumer import SignalConsumer
 from src.utils.config import DatabaseConfig
 from src.utils.logging import configure_logging, logger
 
@@ -36,6 +37,8 @@ app = FastAPI(
 # Global instances
 _collector: Optional[MarketDataCollector] = None
 _portfolio_manager: Optional[PortfolioManager] = None
+_signal_consumer: Optional[SignalConsumer] = None
+_strategy: Optional[object] = None  # Trading strategy instance
 
 
 def get_collector() -> Optional[MarketDataCollector]:
@@ -58,6 +61,28 @@ def set_portfolio_manager(pm: PortfolioManager) -> None:
     """Set the global portfolio manager instance."""
     global _portfolio_manager
     _portfolio_manager = pm
+
+
+def get_strategy() -> Optional[object]:
+    """Get the global trading strategy instance."""
+    return _strategy
+
+
+def set_strategy(strategy: object) -> None:
+    """Set the global trading strategy instance."""
+    global _strategy
+    _strategy = strategy
+
+
+def get_signal_consumer() -> Optional[SignalConsumer]:
+    """Get the global signal consumer instance."""
+    return _signal_consumer
+
+
+def set_signal_consumer(consumer: SignalConsumer) -> None:
+    """Set the global signal consumer instance."""
+    global _signal_consumer
+    _signal_consumer = consumer
 
 
 async def _init_db_with_retry(
@@ -168,9 +193,11 @@ async def startup_event():
             RateLimitConfig,
             RetryConfig,
         )
-        from src.utils.config import BinanceConfig, TradingConfig
+        from src.utils.config import BinanceConfig, TradingConfig, get_config
 
-        trading_config = TradingConfig()
+        # Load full system config (includes YAML settings)
+        system_config = get_config()
+        trading_config = system_config.trading
         binance_config = BinanceConfig()
         symbols = trading_config.symbols
 
@@ -186,10 +213,29 @@ async def startup_event():
             ),
         )
 
+        # Initialize trading strategy
+        strategy = None
+        try:
+            from src.strategies.pairs_trading import PairsStrategy
+
+            # Get strategy config from system config (loaded from YAML)
+            strategies_config = system_config.strategies or {}
+            strategy_config = strategies_config.get("pairs_trading", {})
+            if strategy_config.get("enabled", False):
+                strategy = PairsStrategy(config=strategy_config)
+                set_strategy(strategy)
+                logger.info("Pairs trading strategy initialized")
+            else:
+                logger.info("Pairs trading strategy disabled in config")
+        except Exception as e:
+            logger.warning(f"Failed to initialize trading strategy: {e}")
+            # Don't fail startup; strategy is optional
+
         collector = MarketDataCollector(
             symbols=symbols,
             binance_client=binance_client,
             redis_client=redis_client,
+            strategy=strategy,
             # validator will be created with defaults by MarketDataCollector
         )
         set_collector(collector)
@@ -197,6 +243,47 @@ async def startup_event():
         # Start collector task
         asyncio.create_task(collector.start())
         logger.info(f"Market data collector initialized for symbols: {symbols}")
+
+        # Initialize signal consumer for automated trading
+        try:
+            from src.execution.execution_engine import ExecutionConfig
+            from src.risk.risk_manager import RiskConfig
+            from src.trading.signal_consumer import SignalConsumer, SignalConsumerConfig
+
+            # Check if trading is enabled
+            trading_enabled = os.getenv("TRADING_ENABLED", "false").lower() == "true"
+            if not trading_enabled:
+                logger.warning(
+                    "Trading is DISABLED (TRADING_ENABLED env var not set to true)"
+                )
+
+            signal_consumer = SignalConsumer(
+                binance_client=binance_client,
+                portfolio_manager=pm,
+                redis_client=redis_client,
+                execution_config=ExecutionConfig(
+                    order_timeout_seconds=50,
+                    margin_enabled=True,
+                    auto_borrow=True,
+                    position_size_usd=100.0,  # Single source of truth for position sizing
+                ),
+                risk_config=RiskConfig(
+                    max_position_size=0.1,  # 10% of portfolio per position
+                    min_signal_confidence=0.5,
+                ),
+                consumer_config=SignalConsumerConfig(
+                    enable_trading=trading_enabled,
+                ),
+            )
+            set_signal_consumer(signal_consumer)
+
+            # Start signal consumer task
+            asyncio.create_task(signal_consumer.start())
+            logger.info("Signal consumer initialized and started")
+        except Exception as e:
+            logger.error(f"Failed to initialize signal consumer: {e}")
+            # Don't fail startup; signal consumer can be started manually
+
     except Exception as e:
         logger.error(f"Failed to initialize market data collector: {e}")
         # Don't fail startup, collector is optional but critical for trading
@@ -204,7 +291,15 @@ async def startup_event():
 
 @app.on_event("shutdown")
 async def shutdown_event():
-    """Close database pool, Redis, and collector on shutdown."""
+    """Close database pool, Redis, collector, and signal consumer on shutdown."""
+    signal_consumer = get_signal_consumer()
+    if signal_consumer:
+        try:
+            await signal_consumer.stop()
+            logger.info("Signal consumer stopped")
+        except Exception as e:
+            logger.error(f"Error stopping signal consumer: {e}")
+
     collector = get_collector()
     if collector:
         try:
@@ -661,6 +756,219 @@ async def get_portfolio_trades(limit: int = 50, symbol: Optional[str] = None):
                 "status": "ok",
                 "trades": trades,
                 "count": len(trades),
+            }
+        )
+    except Exception as e:
+        return JSONResponse(
+            {
+                "status": "error",
+                "message": str(e),
+            },
+            status_code=500,
+        )
+
+
+# ============================================================================
+# Trading Control Endpoints
+# ============================================================================
+
+
+@app.post("/trading/execute_signal")
+async def execute_signal(
+    signal_type: str,
+    symbol: str,
+    quantity: float = 0.01,
+):
+    """Execute a trading signal manually (for testing/debugging).
+
+    Args:
+        signal_type: "BUY" or "SELL"
+        symbol: Trading symbol (e.g., "BTCUSDT")
+        quantity: Order quantity (default: 0.01)
+
+    Returns:
+        {
+            "status": "ok" | "error",
+            "order": {
+                "order_id": str,
+                "symbol": str,
+                "side": str,
+                "quantity": float,
+                "status": str,
+                "fill_price": float
+            }
+        }
+    """
+    try:
+        from src.strategies.base_strategy import SignalType
+
+        # Validate signal type
+        try:
+            signal_enum = SignalType[signal_type.upper()]
+        except KeyError:
+            return JSONResponse(
+                {
+                    "status": "error",
+                    "message": f"Invalid signal_type: {signal_type}. Must be BUY or SELL",
+                },
+                status_code=400,
+            )
+
+        # Get execution engine from signal consumer
+        signal_consumer = get_signal_consumer()
+        if not signal_consumer:
+            return JSONResponse(
+                {
+                    "status": "error",
+                    "message": "Signal consumer not initialized",
+                },
+                status_code=503,
+            )
+
+        # Check if trading is enabled
+        if not signal_consumer.consumer_config.enable_trading:
+            return JSONResponse(
+                {
+                    "status": "error",
+                    "message": "Trading is disabled (set TRADING_ENABLED=true to enable)",
+                },
+                status_code=403,
+            )
+
+        # Execute order
+        side = "BUY" if signal_enum == SignalType.BUY else "SELL"
+        order = await signal_consumer.execution_engine.place_order(
+            symbol=symbol,
+            side=side,
+            quantity=quantity,
+            order_type="limit",
+        )
+
+        if not order:
+            return JSONResponse(
+                {
+                    "status": "error",
+                    "message": "Failed to place order",
+                },
+                status_code=500,
+            )
+
+        # Try to record in portfolio
+        try:
+            pm = get_portfolio_manager()
+            if pm:
+                await pm.add_trade(
+                    symbol=symbol,
+                    side=side,
+                    quantity=order.quantity,
+                    price=order.fill_price or 0.0,
+                    order_id=order.order_id,
+                    signal_z_score=None,
+                    signal_correlation=None,
+                )
+        except Exception as e:
+            logger.warning(f"Failed to record trade in portfolio: {e}")
+
+        return JSONResponse(
+            {
+                "status": "ok",
+                "order": {
+                    "order_id": order.order_id,
+                    "symbol": symbol,
+                    "side": side,
+                    "quantity": order.quantity,
+                    "status": order.status.value,
+                    "fill_price": order.fill_price,
+                },
+            }
+        )
+
+    except Exception as e:
+        logger.error(f"Error executing signal: {e}", exc_info=True)
+        return JSONResponse(
+            {
+                "status": "error",
+                "message": str(e),
+            },
+            status_code=500,
+        )
+
+
+@app.get("/trading/consumer/metrics")
+async def get_signal_consumer_metrics():
+    """Get signal consumer metrics and statistics.
+
+    Returns:
+        {
+            "status": "ok" | "error",
+            "consumer": {
+                "running": bool,
+                "signals_processed": int,
+                "orders_executed": int,
+                "orders_failed": int,
+                "success_rate": float
+            }
+        }
+    """
+    try:
+        signal_consumer = get_signal_consumer()
+        if not signal_consumer:
+            return JSONResponse(
+                {
+                    "status": "error",
+                    "message": "Signal consumer not initialized",
+                },
+                status_code=503,
+            )
+
+        metrics = signal_consumer.get_metrics()
+        return JSONResponse(
+            {
+                "status": "ok",
+                "consumer": metrics,
+            }
+        )
+    except Exception as e:
+        return JSONResponse(
+            {
+                "status": "error",
+                "message": str(e),
+            },
+            status_code=500,
+        )
+
+
+@app.post("/trading/toggle")
+async def toggle_trading(enabled: bool):
+    """Enable or disable automated trading.
+
+    Args:
+        enabled: True to enable trading, False to disable
+
+    Returns:
+        {
+            "status": "ok" | "error",
+            "trading_enabled": bool,
+            "message": str
+        }
+    """
+    try:
+        signal_consumer = get_signal_consumer()
+        if not signal_consumer:
+            return JSONResponse(
+                {
+                    "status": "error",
+                    "message": "Signal consumer not initialized",
+                },
+                status_code=503,
+            )
+
+        signal_consumer.consumer_config.enable_trading = enabled
+        return JSONResponse(
+            {
+                "status": "ok",
+                "trading_enabled": enabled,
+                "message": f"Trading {'enabled' if enabled else 'disabled'}",
             }
         )
     except Exception as e:

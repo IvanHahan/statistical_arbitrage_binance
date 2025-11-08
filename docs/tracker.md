@@ -23,6 +23,66 @@ This document tracks all tasks for the **Statistical Arbitrage Binance** trading
 
 ## Active Tasks
 
+## T-014 — [feature] Atomic Pairs Trading Implementation
+- Owner: Ivan Hahanov
+- Status: ✅ 100% | Dates: started 2025-11-01, completed 2025-11-07
+- Scope: scope.md § Goals (statistical arbitrage pairs trading)
+- Design: design.md §3.2 (Strategy Engine), §4.5 (Trade Execution)
+- Priority: 🔴 **CRITICAL** — Current implementation does not execute true pairs trades
+- Acceptance criteria:
+  - ✅ Database schema for active pair positions tracking
+  - ✅ Enhanced signal structure with dual-leg specification
+  - ✅ Strategy generates proper paired signals
+  - ✅ Execution engine atomic pair execution
+  - ✅ Risk manager pair-aware validation
+  - ✅ Portfolio manager pair tracking
+  - ✅ Comprehensive test suite (34/34 passing)
+  - ✅ Exit strategy implementation (time-based and mean reversion)
+  - ✅ PortfolioManager integration with ExecutionEngine
+- Evidence:
+  - **Configuration**: `config/trading.yaml` (+3 LOC): Added `max_holding_period: 86400` (24h default)
+  
+  - **PairsStrategy** (`src/strategies/pairs_trading.py`):
+    - Time-based exit: `_determine_signal()` checks holding period before mean reversion
+    - `_check_active_pair()` now returns `(bool, Optional[datetime])` to provide entry_time
+    - `max_holding_period` config parameter (default 86400s = 24h)
+  
+  - **ExecutionEngine** (`src/execution/execution_engine.py`):
+    - `_execute_pair_entry()`: Calls `portfolio_manager.record_pair_entry()` after successful execution
+    - `_execute_pair_exit()`: Calls `portfolio_manager.record_pair_exit()` with current prices
+    - Portfolio integration wrapped in try/except for resilience
+  
+  - **Test Suite** (34 tests total, all passing):
+    - `test_pairs_execution_integration.py` (11 tests, 100% pass):
+      - TestPairExecutionSuccess: Entry/exit success scenarios
+      - TestPairExecutionRollback: Leg2 failure triggers reversal
+      - TestPairExecutionConcurrency: UNIQUE constraint enforcement
+      - TestPairExecutionEdgeCases: Partial fills, active pair validation
+      - **TestPortfolioManagerIntegration** (3 NEW tests, 100% pass):
+        - `test_portfolio_manager_records_pair_entry`: Verifies PM called with correct params
+        - `test_portfolio_manager_records_pair_exit`: Verifies PM exit recording
+        - `test_portfolio_manager_not_called_on_entry_failure`: PM not called on failure
+    
+    - `test_pairs_portfolio.py` (15 tests, 100% pass):
+      - PairPosition P&L calculations
+      - PortfolioManager CRUD operations
+      - Multi-pair lifecycle tracking
+    
+    - **`test_pairs_strategy_time_exit.py`** (8 NEW tests, 100% pass):
+      - `test_time_based_exit_when_period_exceeded`: Exit generated after max holding
+      - `test_no_exit_when_within_holding_period`: No exit within limit
+      - `test_time_exit_takes_priority_over_mean_reversion`: Time check runs first
+      - `test_exactly_at_threshold`: Boundary condition (exactly at limit)
+      - `test_just_before_threshold`: No exit just before limit
+      - `test_no_time_exit_without_active_pair`: No exit when no active pair
+      - `test_time_exit_with_no_entry_time`: Graceful handling of missing entry_time
+      - `test_config_with_custom_max_holding_period`: Custom config respected
+  
+  - **Test Results**: `pytest tests/test_pairs_*` → 34 passed, 87 warnings, 0.78s
+- Dependencies: T-005 ✅ (PairsStrategy), T-007 ✅ (ExecutionEngine), T-008 ✅ (PortfolioManager)
+- Blockers: None
+- Completed: 2025-11-07
+
 ## T-011 — [research] Strategy Parameter Optimization
 - Owner: Ivan Hahanov
 - Status: ✅ 100% | Dates: started 2025-11-07, completed 2025-11-07

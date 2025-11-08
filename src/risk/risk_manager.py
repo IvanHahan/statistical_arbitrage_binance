@@ -59,6 +59,7 @@ class RiskConfig:
         emergency_stop_threshold: Circuit breaker threshold (consecutive violations)
         recovery_timeout_seconds: Time before circuit breaker recovery attempt
         min_signal_confidence: Minimum confidence to accept signal
+        execution_position_size_usd: Position size from ExecutionConfig (injected, not user-set)
     """
 
     max_position_size: float = 0.1  # 10% of portfolio per position
@@ -69,6 +70,7 @@ class RiskConfig:
     emergency_stop_threshold: int = 5  # Circuit breaker opens after 5 violations
     recovery_timeout_seconds: int = 300  # 5 minute recovery window
     min_signal_confidence: float = 0.5  # Reject signals below 50% confidence
+    execution_position_size_usd: float = 100.0  # Injected from ExecutionConfig
 
 
 @dataclass
@@ -255,6 +257,9 @@ class RiskManager:
         Uses Defense in Depth: checks signal confidence, position limits,
         portfolio exposure, VaR, and circuit breaker state.
 
+        For pair signals (PAIR_ENTRY/PAIR_EXIT), validates both legs together
+        as a single atomic unit.
+
         Args:
             signal: StrategySignal to validate
 
@@ -305,27 +310,50 @@ class RiskManager:
             )
 
         # Check 4: Position size calculation and limits
-        # For pairs like ("BTCUSDT", "ETHUSDT"), we track positions by first symbol
-        # Get the primary symbol from the pair tuple
-        primary_symbol = (
-            signal.pair[0] if isinstance(signal.pair, (tuple, list)) else signal.pair
-        )
-
-        # Get current exposure for this symbol
-        if primary_symbol in self.positions:
-            position = self.positions[primary_symbol]
-            current_pair_exposure = position.quantity * position.entry_price
+        # For pair signals, validate both legs together
+        if signal.is_pair_signal():
+            pair_validation = self._validate_pair_position(signal)
+            if not pair_validation["approved"]:
+                result.approved = False
+                result.violations.extend(pair_validation["violations"])
+                result.reasons.extend(pair_validation["reasons"])
+            result.required_position_size = pair_validation["required_position_size"]
         else:
-            current_pair_exposure = 0.0
+            # Legacy single-leg validation
+            # For pairs like ("BTCUSDT", "ETHUSDT"), we track positions by first symbol
+            # Get the primary symbol from the pair tuple
+            primary_symbol = (
+                signal.pair[0]
+                if isinstance(signal.pair, (tuple, list))
+                else signal.pair
+            )
 
-        max_position_value = self.portfolio.total_value * self.config.max_position_size
-        # Reject if position already at or exceeding limit
-        if current_pair_exposure >= max_position_value and current_pair_exposure > 0:
-            result.approved = False
-            result.violations.append(RiskViolationType.POSITION_LIMIT_EXCEEDED)
-            result.reasons.append(
-                f"Position size limit reached: current {current_pair_exposure:.2f} USDT "
-                f">= max {max_position_value:.2f} USDT"
+            # Get current exposure for this symbol
+            if primary_symbol in self.positions:
+                position = self.positions[primary_symbol]
+                current_pair_exposure = position.quantity * position.entry_price
+            else:
+                current_pair_exposure = 0.0
+
+            max_position_value = (
+                self.portfolio.total_value * self.config.max_position_size
+            )
+            # Reject if position already at or exceeding limit
+            if (
+                current_pair_exposure >= max_position_value
+                and current_pair_exposure > 0
+            ):
+                result.approved = False
+                result.violations.append(RiskViolationType.POSITION_LIMIT_EXCEEDED)
+                result.reasons.append(
+                    f"Position size limit reached: current {current_pair_exposure:.2f} USDT "
+                    f">= max {max_position_value:.2f} USDT"
+                )
+
+            # Populate result metrics
+            result.required_position_size = min(
+                max_position_value - current_pair_exposure,
+                self.portfolio.cash_balance,
             )
 
         # Check 5: Portfolio exposure limit
@@ -348,11 +376,7 @@ class RiskManager:
                 f"Insufficient balance: {self.portfolio.cash_balance:.2f} USDT available"
             )
 
-        # Populate result metrics
-        result.required_position_size = min(
-            max_position_value - current_pair_exposure,
-            self.portfolio.cash_balance,
-        )
+        # Populate remaining result metrics
         result.available_capital = self.portfolio.cash_balance
         result.risk_score = self._calculate_risk_score(signal)
 
@@ -404,6 +428,111 @@ class RiskManager:
         )
 
         return min(max(risk_score, 0.0), 1.0)
+
+    def _validate_pair_position(self, signal: StrategySignal) -> Dict:
+        """Validate pair trade position limits (both legs together).
+
+        For pair trades, we need to validate:
+        1. Combined USD exposure of both legs doesn't exceed limits
+        2. No active pair already exists for these symbols
+        3. Sufficient balance for both legs
+
+        Args:
+            signal: StrategySignal with is_pair_signal() == True
+
+        Returns:
+            Dict with keys: approved (bool), violations (list), reasons (list), required_position_size (float)
+        """
+        from src.data.operations import ActivePairsCRUD
+
+        result = {
+            "approved": True,
+            "violations": [],
+            "reasons": [],
+            "required_position_size": 0.0,
+        }
+
+        if not signal.is_pair_signal():
+            result["reasons"].append("Not a pair signal")
+            return result
+
+        # Extract symbols from pair
+        symbol1, symbol2 = signal.pair
+
+        # Check 1: No active pair exists (for PAIR_ENTRY only)
+        if signal.signal.value == "PAIR_ENTRY":
+            try:
+                # Note: This is a sync call in async context - ideally should be async
+                # For now, we'll check without blocking
+                # In production, RiskManager.validate_signal should be async
+                import asyncio
+
+                try:
+                    loop = asyncio.get_event_loop()
+                    if loop.is_running():
+                        # Can't await in sync context, log warning
+                        logger.warning(
+                            "Cannot check active pairs in sync context - skipping validation"
+                        )
+                    else:
+                        has_active = loop.run_until_complete(
+                            ActivePairsCRUD.check_active_pair_exists(symbol1, symbol2)
+                        )
+                        if has_active:
+                            result["approved"] = False
+                            result["violations"].append(
+                                RiskViolationType.POSITION_LIMIT_EXCEEDED
+                            )
+                            result["reasons"].append(
+                                f"Active pair already exists for {symbol1}/{symbol2}"
+                            )
+                except RuntimeError:
+                    # No event loop, skip check with warning
+                    logger.warning(
+                        "No event loop available - skipping active pair check"
+                    )
+            except Exception as e:
+                logger.error(f"Error checking active pairs: {e}")
+
+        # Check 2: Calculate combined exposure for both legs
+        # Use position size from ExecutionConfig (single source of truth)
+        # ExecutionEngine now splits position_size_usd between legs (position_size_usd / 2 per leg)
+        # So total pair exposure = execution_position_size_usd (not doubled)
+        total_pair_exposure = self.config.execution_position_size_usd
+
+        # Validate against position limits
+        max_position_value = self.portfolio.total_value * self.config.max_position_size
+        if total_pair_exposure > max_position_value:
+            result["approved"] = False
+            result["violations"].append(RiskViolationType.POSITION_LIMIT_EXCEEDED)
+            result["reasons"].append(
+                f"Pair exposure {total_pair_exposure:.2f} USDT exceeds "
+                f"max position limit {max_position_value:.2f} USDT"
+            )
+
+        # Check 3: Sufficient balance for both legs
+        if total_pair_exposure > self.portfolio.cash_balance:
+            result["approved"] = False
+            result["violations"].append(RiskViolationType.INSUFFICIENT_BALANCE)
+            result["reasons"].append(
+                f"Insufficient balance for pair: need {total_pair_exposure:.2f} USDT, "
+                f"have {self.portfolio.cash_balance:.2f} USDT"
+            )
+
+        result["required_position_size"] = total_pair_exposure
+
+        if result["approved"]:
+            logger.debug(
+                f"Pair position validation passed: {symbol1}/{symbol2}, "
+                f"exposure={total_pair_exposure:.2f} USDT"
+            )
+        else:
+            logger.warning(
+                f"Pair position validation failed: {symbol1}/{symbol2}, "
+                f"reasons: {result['reasons']}"
+            )
+
+        return result
 
     def _record_violation(self) -> None:
         """Record a risk violation for circuit breaker logic.

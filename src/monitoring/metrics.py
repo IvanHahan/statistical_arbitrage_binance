@@ -67,6 +67,18 @@ trading_portfolio_value = Gauge(
     labelnames=["portfolio"],
 )
 
+trading_active_pairs = Gauge(
+    "trading_active_pairs",
+    "Number of active pair positions",
+    labelnames=["strategy"],
+)
+
+trading_pairs_pnl_unrealized = Gauge(
+    "trading_pairs_pnl_unrealized",
+    "Unrealized P&L for all active pairs combined",
+    labelnames=["strategy"],
+)
+
 # =============================================================================
 # SECTION 2: Execution Metrics
 # =============================================================================
@@ -98,9 +110,65 @@ execution_orders_failed = Counter(
 
 execution_order_fill_rate = Gauge(
     "execution_order_fill_rate",
-    "Ratio of filled orders / placed orders",
+    "Order fill rate (filled / placed)",
     labelnames=["symbol"],
 )
+
+execution_pair_reversals_total = Counter(
+    "execution_pair_reversals_total",
+    "Total pair trade leg reversals (partial failures)",
+    labelnames=["symbol", "leg"],
+)
+
+execution_pairs_opened = Counter(
+    "execution_pairs_opened",
+    "Total pair positions opened successfully",
+    labelnames=["symbol1", "symbol2"],
+)
+
+execution_pairs_closed = Counter(
+    "execution_pairs_closed",
+    "Total pair positions closed successfully",
+    labelnames=["symbol1", "symbol2", "exit_reason"],
+)
+
+execution_pairs_failed = Counter(
+    "execution_pairs_failed",
+    "Total pair position failures (both legs failed)",
+    labelnames=["symbol1", "symbol2", "reason"],
+)
+
+# =============================================================================
+# SECTION 3: Signal Consumer Metrics
+# =============================================================================
+
+signal_consumer_signals_processed = Counter(
+    "signal_consumer_signals_processed",
+    "Total signals consumed from Redis stream",
+    labelnames=["consumer_name"],
+)
+
+signal_consumer_orders_executed = Counter(
+    "signal_consumer_orders_executed",
+    "Total orders successfully executed by consumer",
+    labelnames=["consumer_name", "symbol"],
+)
+
+signal_consumer_orders_failed = Counter(
+    "signal_consumer_orders_failed",
+    "Total orders failed by consumer",
+    labelnames=["consumer_name", "reason"],
+)
+
+signal_consumer_ack_failures = Counter(
+    "signal_consumer_ack_failures",
+    "Total Redis ACK failures",
+    labelnames=["consumer_name"],
+)
+
+# =============================================================================
+# SECTION 4: Risk Management Metrics
+# =============================================================================
 
 execution_margin_utilization = Gauge(
     "execution_margin_utilization",

@@ -782,3 +782,316 @@ class PerformanceCRUD:
 
         row = await pool.fetchrow(query)
         return dict(row) if row else None
+
+
+class ActivePairsCRUD:
+    """CRUD operations for active pair positions."""
+
+    @staticmethod
+    async def create_active_pair(
+        pair_id: str,
+        symbol1: str,
+        symbol2: str,
+        leg1_side: str,
+        leg1_quantity: Decimal,
+        leg1_price: Decimal,
+        leg1_order_id: Optional[str],
+        leg1_client_order_id: Optional[str],
+        leg2_side: str,
+        leg2_quantity: Decimal,
+        leg2_price: Decimal,
+        leg2_order_id: Optional[str],
+        leg2_client_order_id: Optional[str],
+        z_score_entry: Decimal,
+        correlation_entry: Optional[Decimal] = None,
+        strategy: str = "pairs_trading",
+        session_id: Optional[str] = None,
+    ) -> bool:
+        """Create a new active pair position.
+
+        Args:
+            pair_id: Unique pair identifier (UUID)
+            symbol1: First symbol (e.g., "BTCUSDT")
+            symbol2: Second symbol (e.g., "ETHUSDT")
+            leg1_side: Leg 1 side ("BUY" or "SELL")
+            leg1_quantity: Leg 1 quantity
+            leg1_price: Leg 1 fill price
+            leg1_order_id: Leg 1 exchange order ID
+            leg1_client_order_id: Leg 1 client order ID
+            leg2_side: Leg 2 side ("BUY" or "SELL")
+            leg2_quantity: Leg 2 quantity
+            leg2_price: Leg 2 fill price
+            leg2_order_id: Leg 2 exchange order ID
+            leg2_client_order_id: Leg 2 client order ID
+            z_score_entry: Z-score at entry
+            correlation_entry: Correlation at entry
+            strategy: Strategy name
+            session_id: Trading session ID
+
+        Returns:
+            True if successful
+
+        Raises:
+            Exception: If database operation fails (e.g., UNIQUE constraint violation)
+        """
+        pool = await get_db_pool()
+        query = """
+            INSERT INTO trading.active_pairs (
+                pair_id, symbol1, symbol2,
+                leg1_side, leg1_quantity, leg1_price, leg1_order_id, leg1_client_order_id,
+                leg2_side, leg2_quantity, leg2_price, leg2_order_id, leg2_client_order_id,
+                z_score_entry, correlation_entry, strategy, session_id, status
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, 'OPEN')
+        """
+        await pool.execute(
+            query,
+            pair_id,
+            symbol1,
+            symbol2,
+            leg1_side,
+            leg1_quantity,
+            leg1_price,
+            leg1_order_id,
+            leg1_client_order_id,
+            leg2_side,
+            leg2_quantity,
+            leg2_price,
+            leg2_order_id,
+            leg2_client_order_id,
+            z_score_entry,
+            correlation_entry,
+            strategy,
+            session_id,
+        )
+        return True
+
+    @staticmethod
+    async def get_active_pair_by_id(pair_id: str) -> Optional[dict]:
+        """Get active pair by pair_id.
+
+        Args:
+            pair_id: Pair identifier
+
+        Returns:
+            Pair dict or None if not found
+        """
+        pool = await get_db_pool()
+        query = """
+            SELECT * FROM trading.active_pairs
+            WHERE pair_id = $1 AND status = 'OPEN'
+        """
+        row = await pool.fetchrow(query, pair_id)
+        return dict(row) if row else None
+
+    @staticmethod
+    async def get_active_pair_by_symbols(
+        symbol1: str, symbol2: str, status: str = "OPEN"
+    ) -> Optional[dict]:
+        """Get active pair by symbols.
+
+        Args:
+            symbol1: First symbol
+            symbol2: Second symbol
+            status: Pair status (default: "OPEN")
+
+        Returns:
+            Pair dict or None if not found
+        """
+        pool = await get_db_pool()
+        query = """
+            SELECT * FROM trading.active_pairs
+            WHERE symbol1 = $1 AND symbol2 = $2 AND status = $3
+        """
+        row = await pool.fetchrow(query, symbol1, symbol2, status)
+        return dict(row) if row else None
+
+    @staticmethod
+    async def check_active_pair_exists(symbol1: str, symbol2: str) -> bool:
+        """Check if an active pair exists for given symbols.
+
+        Args:
+            symbol1: First symbol
+            symbol2: Second symbol
+
+        Returns:
+            True if active pair exists (status = 'OPEN')
+        """
+        pool = await get_db_pool()
+        query = """
+            SELECT EXISTS(
+                SELECT 1 FROM trading.active_pairs
+                WHERE symbol1 = $1 AND symbol2 = $2 AND status = 'OPEN'
+            ) AS exists
+        """
+        row = await pool.fetchrow(query, symbol1, symbol2)
+        return row["exists"] if row else False
+
+    @staticmethod
+    async def update_pair_status(
+        pair_id: str,
+        status: str,
+        z_score_exit: Optional[Decimal] = None,
+        exit_reason: Optional[str] = None,
+        realized_pnl: Optional[Decimal] = None,
+    ) -> bool:
+        """Update pair status and exit information.
+
+        Args:
+            pair_id: Pair identifier
+            status: New status ("CLOSING", "CLOSED", "FAILED")
+            z_score_exit: Z-score at exit
+            exit_reason: Exit reason ("MEAN_REVERSION", "TIMEOUT", "STOP_LOSS", "MANUAL")
+            realized_pnl: Realized P&L when closed
+
+        Returns:
+            True if successful
+        """
+        pool = await get_db_pool()
+
+        # Build dynamic query based on what's being updated
+        updates = ["status = $2", "updated_at = NOW()"]
+        params = [pair_id, status]
+        param_idx = 3
+
+        if z_score_exit is not None:
+            updates.append(f"z_score_exit = ${param_idx}")
+            params.append(z_score_exit)
+            param_idx += 1
+
+        if exit_reason is not None:
+            updates.append(f"exit_reason = ${param_idx}")
+            params.append(exit_reason)
+            param_idx += 1
+
+        if realized_pnl is not None:
+            updates.append(f"realized_pnl = ${param_idx}")
+            params.append(realized_pnl)
+            param_idx += 1
+
+        if status in ("CLOSED", "FAILED"):
+            updates.append("exit_time = NOW()")
+
+        query = f"""
+            UPDATE trading.active_pairs
+            SET {', '.join(updates)}
+            WHERE pair_id = $1
+        """
+
+        await pool.execute(query, *params)
+        return True
+
+    @staticmethod
+    async def close_pair(
+        pair_id: str,
+        z_score_exit: Decimal,
+        exit_reason: str,
+        realized_pnl: Decimal,
+    ) -> bool:
+        """Close an active pair position.
+
+        Args:
+            pair_id: Pair identifier
+            z_score_exit: Z-score at exit
+            exit_reason: Exit reason
+            realized_pnl: Realized P&L
+
+        Returns:
+            True if successful
+        """
+        return await ActivePairsCRUD.update_pair_status(
+            pair_id=pair_id,
+            status="CLOSED",
+            z_score_exit=z_score_exit,
+            exit_reason=exit_reason,
+            realized_pnl=realized_pnl,
+        )
+
+    @staticmethod
+    async def get_all_open_pairs() -> List[dict]:
+        """Get all open pair positions.
+
+        Returns:
+            List of pair dicts
+        """
+        pool = await get_db_pool()
+        query = """
+            SELECT * FROM trading.active_pairs
+            WHERE status = 'OPEN'
+            ORDER BY entry_time DESC
+        """
+        rows = await pool.fetch(query)
+        return [dict(row) for row in rows]
+
+    @staticmethod
+    async def get_pair_count(status: Optional[str] = None) -> int:
+        """Get count of pairs by status.
+
+        Args:
+            status: Filter by status (None = all statuses)
+
+        Returns:
+            Count of pairs
+        """
+        pool = await get_db_pool()
+
+        if status:
+            query = """
+                SELECT COUNT(*) as count
+                FROM trading.active_pairs
+                WHERE status = $1
+            """
+            row = await pool.fetchrow(query, status)
+        else:
+            query = """
+                SELECT COUNT(*) as count
+                FROM trading.active_pairs
+            """
+            row = await pool.fetchrow(query)
+
+        return row["count"] if row else 0
+
+    @staticmethod
+    async def get_pair_history(
+        symbol1: Optional[str] = None,
+        symbol2: Optional[str] = None,
+        limit: int = 100,
+    ) -> List[dict]:
+        """Get historical pair trades.
+
+        Args:
+            symbol1: Filter by first symbol (optional)
+            symbol2: Filter by second symbol (optional)
+            limit: Maximum number of records
+
+        Returns:
+            List of pair dicts
+        """
+        pool = await get_db_pool()
+
+        conditions = []
+        params = []
+        param_idx = 1
+
+        if symbol1:
+            conditions.append(f"symbol1 = ${param_idx}")
+            params.append(symbol1)
+            param_idx += 1
+
+        if symbol2:
+            conditions.append(f"symbol2 = ${param_idx}")
+            params.append(symbol2)
+            param_idx += 1
+
+        where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+
+        query = f"""
+            SELECT * FROM trading.active_pairs
+            {where_clause}
+            ORDER BY entry_time DESC
+            LIMIT ${param_idx}
+        """
+        params.append(limit)
+
+        rows = await pool.fetch(query, *params)
+        return [dict(row) for row in rows]
