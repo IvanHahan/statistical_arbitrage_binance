@@ -879,7 +879,7 @@ class ActivePairsCRUD:
         pool = await get_db_pool()
         query = """
             SELECT * FROM trading.active_pairs
-            WHERE pair_id = $1
+            WHERE pair_id = $1 AND status = 'OPEN'
         """
         row = await pool.fetchrow(query, pair_id)
         return dict(row) if row else None
