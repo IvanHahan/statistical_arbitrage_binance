@@ -101,11 +101,12 @@
       },
       "targets": [
         {
-          "expr": "trading_portfolio_value",
-          "refId": "A"
+          "expr": "sum(trading_pnl_total)",
+          "refId": "A",
+          "legendFormat": "Total P&L"
         }
       ],
-      "title": "Portfolio Value (Real-Time)",
+      "title": "Total P&L (Real-Time)",
       "type": "timeseries"
     },
     {
@@ -164,11 +165,12 @@
       "pluginVersion": "10.2.0",
       "targets": [
         {
-          "expr": "trading_win_rate{symbol=\"BTCUSDT\"}",
-          "refId": "A"
+          "expr": "trading_active_pairs",
+          "refId": "A",
+          "legendFormat": "{{strategy}}"
         }
       ],
-      "title": "Win Rate (BTCUSDT)",
+      "title": "Active Pairs",
       "type": "gauge"
     },
     {
@@ -247,10 +249,11 @@
       "targets": [
         {
           "expr": "trading_pnl_total",
-          "refId": "A"
+          "refId": "A",
+          "legendFormat": "{{symbol}} {{side}}"
         }
       ],
-      "title": "Realized P&L by Symbol & Side",
+      "title": "P&L by Pair",
       "type": "timeseries"
     },
     {
@@ -328,13 +331,13 @@
       },
       "targets": [
         {
-          "expr": "rate(execution_orders_placed[1m])",
-          "legendFormat": "Order Placement Rate (1m)",
+          "expr": "rate(signal_consumer_orders_executed_total[1m])",
+          "legendFormat": "Orders Executed (1m)",
           "refId": "A"
         },
         {
-          "expr": "rate(execution_orders_filled[1m])",
-          "legendFormat": "Order Fill Rate (1m)",
+          "expr": "rate(signal_consumer_orders_failed_total[1m])",
+          "legendFormat": "Orders Failed (1m)",
           "refId": "B"
         }
       ],
@@ -419,22 +422,22 @@
       },
       "targets": [
         {
-          "expr": "histogram_quantile(0.50, execution_order_latency_seconds)",
+          "expr": "histogram_quantile(0.50, rate(binance_api_request_latency_seconds_bucket[1m]))",
           "legendFormat": "P50",
           "refId": "A"
         },
         {
-          "expr": "histogram_quantile(0.95, execution_order_latency_seconds)",
+          "expr": "histogram_quantile(0.95, rate(binance_api_request_latency_seconds_bucket[1m]))",
           "legendFormat": "P95",
           "refId": "B"
         },
         {
-          "expr": "histogram_quantile(0.99, execution_order_latency_seconds)",
+          "expr": "histogram_quantile(0.99, rate(binance_api_request_latency_seconds_bucket[1m]))",
           "legendFormat": "P99",
           "refId": "C"
         }
       ],
-      "title": "Order Execution Latency Percentiles (SLO: <500ms)",
+      "title": "Binance API Latency Percentiles",
       "type": "timeseries"
     },
     {
@@ -595,12 +598,12 @@
       },
       "targets": [
         {
-          "expr": "market_data_completeness",
+          "expr": "rate(market_data_ticks_stored_total[1m])",
           "legendFormat": "{{ symbol }}",
           "refId": "A"
         }
       ],
-      "title": "Market Data Completeness (Target: 99.9%)",
+      "title": "Market Data Ticks Stored (per min)",
       "type": "timeseries"
     },
     {
@@ -659,11 +662,11 @@
       "pluginVersion": "10.2.0",
       "targets": [
         {
-          "expr": "risk_daily_loss_percent",
+          "expr": "rate(signal_consumer_orders_failed_total[5m])",
           "refId": "A"
         }
       ],
-      "title": "Daily Loss % (Limit: 2%)",
+      "title": "Order Failure Rate (per 5min)",
       "type": "gauge"
     },
     {
@@ -741,12 +744,12 @@
       },
       "targets": [
         {
-          "expr": "rate(risk_signal_rejections[5m])",
-          "legendFormat": "{{ reason }}",
+          "expr": "rate(trading_signal_count_total[5m])",
+          "legendFormat": "{{ signal_type }}",
           "refId": "A"
         }
       ],
-      "title": "Signal Rejection Rate (5m)",
+      "title": "Signal Generation Rate (5m)",
       "type": "timeseries"
     },
     {
@@ -824,12 +827,12 @@
       },
       "targets": [
         {
-          "expr": "websocket_connections_active",
-          "legendFormat": "{{ symbol }}",
+          "expr": "rate(market_data_anomalies_detected_total[5m])",
+          "legendFormat": "Anomalies Detected/5m",
           "refId": "A"
         }
       ],
-      "title": "WebSocket Connections Active",
+      "title": "Market Data Anomalies",
       "type": "timeseries"
     }
   ],
