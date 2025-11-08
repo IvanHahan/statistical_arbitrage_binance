@@ -665,12 +665,12 @@ class ExecutionEngine:
                     pair_id=pair_id,
                     symbol1=leg1.symbol,
                     symbol2=leg2.symbol,
-                    side1=leg1.side,
-                    side2=leg2.side,
-                    quantity1=leg1_result.filled_amount,
-                    quantity2=leg2_result.filled_amount,
-                    entry_price1=leg1_result.average_price,
-                    entry_price2=leg2_result.average_price,
+                    leg1_side=leg1.side,
+                    leg2_side=leg2.side,
+                    leg1_quantity=leg1_result.filled_amount,
+                    leg2_quantity=leg2_result.filled_amount,
+                    leg1_price=leg1_result.average_price,
+                    leg2_price=leg2_result.average_price,
                     z_score_entry=float(signal.z_score),
                     correlation_entry=float(signal.correlation),
                 )
@@ -756,17 +756,22 @@ class ExecutionEngine:
         )
         realized_pnl = exit_value - entry_value
 
+        # Extract exit reason from signal metadata
+        exit_reason = "MEAN_REVERSION"  # Default fallback
+        if signal.metadata and "exit_reason" in signal.metadata:
+            exit_reason = signal.metadata["exit_reason"]
+
         # Step 4: Update active_pairs table
         try:
             await ActivePairsCRUD.close_pair(
                 pair_id=pair_id,
                 z_score_exit=float(signal.z_score),
-                exit_reason="mean_reversion",
+                exit_reason=exit_reason,
                 realized_pnl=realized_pnl,
             )
             logger.info(
                 f"Pair {pair_id} closed: P&L=${realized_pnl:.2f}, "
-                f"z_score_exit={signal.z_score:.3f}"
+                f"z_score_exit={signal.z_score:.3f}, exit_reason={exit_reason}"
             )
         except Exception as e:
             logger.error(f"Failed to update pair closure in database: {e}")
@@ -776,7 +781,7 @@ class ExecutionEngine:
             execution_pairs_closed.labels(
                 symbol1=pair_data["symbol1"],
                 symbol2=pair_data["symbol2"],
-                exit_reason="mean_reversion",
+                exit_reason=exit_reason.lower(),  # Metric labels typically lowercase
             ).inc()
         except Exception as e:
             logger.warning(f"Failed to record pair closed metric: {e}")

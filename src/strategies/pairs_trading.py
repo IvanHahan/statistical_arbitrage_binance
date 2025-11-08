@@ -208,15 +208,33 @@ class PairsStrategy(BaseStrategy):
             has_active_pair, entry_time = await self._check_active_pair()
 
             # Generate signal based on z-score and pair state
-            signal_type, leg1, leg2 = await self._determine_signal(
+            signal_result = await self._determine_signal(
                 z_score, has_active_pair, entry_time
             )
+
+            # Handle both 3-tuple (entry) and 4-tuple (exit with reason) returns
+            if len(signal_result) == 4:
+                signal_type, leg1, leg2, exit_reason = signal_result
+            else:
+                signal_type, leg1, leg2 = signal_result
+                exit_reason = None
 
             if signal_type is not None:
                 # Calculate confidence based on correlation and z-score magnitude
                 correlation_confidence = min(1.0, correlation / self.min_correlation)
                 zscore_confidence = min(1.0, abs(z_score) / self.zscore_entry)
                 confidence = correlation_confidence * 0.5 + zscore_confidence * 0.5
+
+                # Build metadata
+                metadata = {
+                    "spread_mean": float(np.mean(spread)),
+                    "spread_std": float(np.std(spread)),
+                    "price_ratio": float(prices1[-1] / prices2[-1]),
+                }
+
+                # Add exit_reason for PAIR_EXIT signals
+                if exit_reason is not None:
+                    metadata["exit_reason"] = exit_reason
 
                 signal = StrategySignal(
                     signal=signal_type,
@@ -232,11 +250,7 @@ class PairsStrategy(BaseStrategy):
                         if signal_type == SignalType.PAIR_EXIT
                         else None
                     ),
-                    metadata={
-                        "spread_mean": float(np.mean(spread)),
-                        "spread_std": float(np.std(spread)),
-                        "price_ratio": float(prices1[-1] / prices2[-1]),
-                    },
+                    metadata=metadata,
                 )
 
                 if self.validate_signal(signal):
@@ -394,13 +408,15 @@ class PairsStrategy(BaseStrategy):
                 )
                 # Exit signals reverse the entry: close both legs
                 # Execution engine will determine exact sides based on active_pairs record
+                # Store exit_reason in metadata for execution engine
                 leg1 = PairLeg(
                     symbol=symbol1, side="SELL"
                 )  # Placeholder, engine determines
                 leg2 = PairLeg(
                     symbol=symbol2, side="BUY"
                 )  # Placeholder, engine determines
-                return SignalType.PAIR_EXIT, leg1, leg2
+                # Return with exit_reason marker
+                return (SignalType.PAIR_EXIT, leg1, leg2, "TIMEOUT")
 
         # Exit signal: Mean reversion detected
         if has_active_pair and abs(z_score) < self.zscore_exit:
@@ -413,7 +429,8 @@ class PairsStrategy(BaseStrategy):
                 symbol=symbol1, side="SELL"
             )  # Placeholder, engine determines
             leg2 = PairLeg(symbol=symbol2, side="BUY")  # Placeholder, engine determines
-            return SignalType.PAIR_EXIT, leg1, leg2
+            # Return with exit_reason marker
+            return (SignalType.PAIR_EXIT, leg1, leg2, "MEAN_REVERSION")
 
         # Entry signal: New pair opportunity
         if not has_active_pair:
