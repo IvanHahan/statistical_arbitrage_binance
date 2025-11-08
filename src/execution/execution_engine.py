@@ -326,6 +326,9 @@ class ExecutionEngine:
         self.trade_history: List[Trade] = []
         self.session_id = str(uuid.uuid4())
 
+        # Symbol precision cache (loaded from exchange info)
+        self._symbol_precision_cache: Dict[str, Dict[str, Any]] = {}
+
         logger.info(
             f"ExecutionEngine initialized with config: "
             f"timeout={config.order_timeout_seconds}s, "
@@ -892,7 +895,7 @@ class ExecutionEngine:
             calculated_qty = await self._calculate_quantity(
                 leg.symbol, is_pair_trade=is_pair_trade
             )
-            quantity = calculated_qty if calculated_qty else 0.01  # Fallback
+            quantity = calculated_qty  # Fallback
         else:
             quantity = leg.quantity
 
@@ -954,8 +957,8 @@ class ExecutionEngine:
                     latency_ms=api_response.latency_ms,
                 )
 
-            # Extract order ID from response
-            order_id = api_response.data.get("id") if api_response.data else None
+            # Extract order ID from response and convert to string for database compatibility
+            order_id = str(api_response.data["order_id"])
 
             # Poll for order status
             status_result = await self._poll_order_status(
@@ -1080,25 +1083,102 @@ class ExecutionEngine:
 
         while time.time() - start_time < self.config.order_timeout_seconds:
             try:
-                # In production: call fetch_order on BinanceClient
-                # For now, mock implementation
                 await asyncio.sleep(poll_interval)
 
-                # Mock: always return filled after small delay
-                if time.time() - start_time > 0.1:
+                # Fetch order status from Binance API
+                response = await self.binance_client.fetch_order(symbol, order_id)
+
+                if not response.success or not response.data:
+                    logger.debug(f"Failed to fetch order status: {response.error}")
+                    continue
+
+                order_data = response.data
+
+                # Map Binance order status to our OrderStatus enum
+                # Binance statuses: NEW, PARTIALLY_FILLED, FILLED, CANCELED, REJECTED, EXPIRED
+                binance_status = order_data.get("status", "").upper()
+
+                if binance_status == "FILLED":
+                    # Order completely filled
+                    filled_qty = float(order_data.get("executedQty", 0))
+                    cumulative_quote = float(order_data.get("cummulativeQuoteQty", 0))
+                    avg_price = cumulative_quote / filled_qty if filled_qty > 0 else 0.0
+
+                    # Calculate commission (sum all fills if available)
+                    commission = 0.0
+                    if "fills" in order_data:
+                        for fill in order_data["fills"]:
+                            commission += float(fill.get("commission", 0))
+
                     return {
                         "status": OrderStatus.FILLED.value,
-                        "filled_amount": 1.0,  # Mock
-                        "average_price": 50000.0,  # Mock
-                        "commission": 0.001,  # Mock
+                        "filled_amount": filled_qty,
+                        "average_price": avg_price,
+                        "commission": commission,
                     }
+
+                elif binance_status == "PARTIALLY_FILLED":
+                    # Continue polling for partial fills
+                    filled_qty = float(order_data.get("executedQty", 0))
+                    logger.debug(f"Order {order_id} partially filled: {filled_qty}")
+                    continue
+
+                elif binance_status in ("CANCELED", "CANCELLED"):
+                    # Order was cancelled
+                    filled_qty = float(order_data.get("executedQty", 0))
+                    if filled_qty > 0:
+                        # Partial fill before cancellation
+                        cumulative_quote = float(
+                            order_data.get("cummulativeQuoteQty", 0)
+                        )
+                        avg_price = (
+                            cumulative_quote / filled_qty if filled_qty > 0 else 0.0
+                        )
+                        return {
+                            "status": OrderStatus.PARTIALLY_FILLED.value,
+                            "filled_amount": filled_qty,
+                            "average_price": avg_price,
+                            "commission": 0.0,
+                        }
+                    else:
+                        return {
+                            "status": OrderStatus.CANCELLED.value,
+                            "filled_amount": 0.0,
+                            "average_price": 0.0,
+                            "commission": 0.0,
+                        }
+
+                elif binance_status in ("REJECTED", "EXPIRED"):
+                    # Order failed or expired
+                    return {
+                        "status": (
+                            OrderStatus.FAILED.value
+                            if binance_status == "REJECTED"
+                            else OrderStatus.EXPIRED.value
+                        ),
+                        "filled_amount": 0.0,
+                        "average_price": 0.0,
+                        "commission": 0.0,
+                    }
+
+                elif binance_status == "NEW":
+                    # Order still pending, continue polling
+                    logger.debug(f"Order {order_id} still pending")
+                    continue
+
+                else:
+                    # Unknown status
+                    logger.warning(f"Unknown order status: {binance_status}")
+                    continue
 
             except Exception as e:
                 logger.debug(f"Error polling order status: {e}")
                 await asyncio.sleep(poll_interval)
 
-        # Timeout
-        logger.warning(f"Order {order_id} did not fill within timeout")
+        # Timeout - order didn't fill within configured time
+        logger.warning(
+            f"Order {order_id} did not fill within timeout ({self.config.order_timeout_seconds}s)"
+        )
         return {
             "status": OrderStatus.EXPIRED.value,
             "filled_amount": 0.0,
@@ -1166,8 +1246,8 @@ class ExecutionEngine:
                 return None
 
             # Extract last price from ticker data
-            # binance-connector returns dict with 'lastPrice' key
-            last_price = float(ticker_response.data.get("lastPrice", 0))
+            # binance-connector returns dict with 'last_price' key
+            last_price = float(ticker_response.data.get("last_price", 0))
 
             if last_price <= 0:
                 logger.error(f"Invalid price for {symbol}: {last_price}")
@@ -1180,12 +1260,19 @@ class ExecutionEngine:
                 if is_pair_trade
                 else self.config.position_size_usd
             )
-            quantity = effective_position_size / last_price
+            raw_quantity = effective_position_size / last_price
+
+            # Fetch symbol precision if not cached
+            if symbol not in self._symbol_precision_cache:
+                await self._fetch_symbol_precision(symbol)
+
+            # Round quantity to appropriate precision to avoid Binance errors
+            quantity = self._round_quantity(raw_quantity, symbol)
 
             logger.debug(
                 f"Calculated quantity for {symbol}: "
-                f"${effective_position_size} / ${last_price:.2f} = {quantity:.8f} "
-                f"(pair_trade={is_pair_trade})"
+                f"${effective_position_size} / ${last_price:.2f} = {raw_quantity:.8f} "
+                f"→ rounded to {quantity:.8f} (pair_trade={is_pair_trade})"
             )
 
             return quantity
@@ -1193,6 +1280,111 @@ class ExecutionEngine:
         except Exception as e:
             logger.error(f"Error calculating quantity for {symbol}: {e}", exc_info=True)
             return None
+
+    def _round_quantity(self, quantity: float, symbol: str) -> float:
+        """Round quantity to appropriate precision for Binance.
+
+        Binance has different step sizes for different symbols to avoid
+        "Filter failure: LOT_SIZE" errors. This method fetches precision
+        from cached exchange info or uses conservative defaults.
+
+        Args:
+            quantity: Raw calculated quantity
+            symbol: Trading symbol (e.g., 'BTCUSDT')
+
+        Returns:
+            Rounded quantity that meets Binance precision requirements
+        """
+        from decimal import ROUND_DOWN, Decimal
+
+        # Try to get precision from cache
+        precision_info = self._symbol_precision_cache.get(symbol)
+
+        if precision_info:
+            # Use stepSize from LOT_SIZE filter
+            step_size = precision_info.get("stepSize", "0.01")
+
+            # Round down to nearest step size
+            decimal_qty = Decimal(str(quantity))
+            decimal_step = Decimal(str(step_size))
+
+            # Calculate: floor(quantity / stepSize) * stepSize
+            rounded = float((decimal_qty // decimal_step) * decimal_step)
+
+            logger.debug(
+                f"Rounded quantity for {symbol}: {quantity:.8f} → {rounded:.8f} "
+                f"(stepSize={step_size})"
+            )
+        else:
+            # Fallback: use conservative default (2 decimals)
+            # This will be used on first order, then cache will be populated
+            logger.warning(
+                f"No precision info cached for {symbol}, using default 2 decimals. "
+                f"Consider calling _fetch_symbol_precision() first."
+            )
+            decimal_qty = Decimal(str(quantity))
+            rounded = float(decimal_qty.quantize(Decimal("0.01"), rounding=ROUND_DOWN))
+
+        return rounded
+
+    async def _fetch_symbol_precision(self, symbol: str) -> None:
+        """Fetch and cache symbol precision info from Binance exchange info.
+
+        Args:
+            symbol: Trading symbol (e.g., 'BTCUSDT')
+        """
+        try:
+            response = await self.binance_client.get_exchange_info(symbol=symbol)
+
+            if not response.success or not response.data:
+                logger.warning(
+                    f"Failed to fetch exchange info for {symbol}: {response.error}"
+                )
+                return
+
+            # Extract symbol info from response
+            symbols = response.data.get("symbols", [])
+            if not symbols:
+                logger.warning(f"No symbol info found for {symbol}")
+                return
+
+            symbol_info = symbols[0]
+
+            # Find LOT_SIZE filter which contains stepSize
+            filters = symbol_info.get("filters", [])
+            lot_size_filter = next(
+                (
+                    f
+                    for f in filters
+                    if f["actual_instance"]["filter_type"] == "LOT_SIZE"
+                ),
+                None,
+            )["actual_instance"]
+
+            if lot_size_filter:
+                step_size = lot_size_filter["step_size"]
+                min_qty = lot_size_filter["min_qty"]
+                max_qty = lot_size_filter["max_qty"]
+
+                self._symbol_precision_cache[symbol] = {
+                    "stepSize": step_size,
+                    "minQty": min_qty,
+                    "maxQty": max_qty,
+                    "baseAssetPrecision": symbol_info.get("base_asset_precision", 8),
+                    "quotePrecision": symbol_info.get("quote_asset_precision", 8),
+                }
+
+                logger.debug(
+                    f"Cached precision for {symbol}: stepSize={step_size}, "
+                    f"minQty={min_qty}, maxQty={max_qty}"
+                )
+            else:
+                logger.warning(f"LOT_SIZE filter not found for {symbol}")
+
+        except Exception as e:
+            logger.error(
+                f"Error fetching symbol precision for {symbol}: {e}", exc_info=True
+            )
 
     async def store_trades_to_database(self) -> int:
         """Persist trade history to TimescaleDB.
