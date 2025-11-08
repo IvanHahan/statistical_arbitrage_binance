@@ -781,14 +781,10 @@ class ExecutionEngine:
         # Step 5: Record to PortfolioManager
         if self.portfolio_manager:
             try:
-                # Get current prices for P&L calculation
-                current_prices = {
-                    pair_data["symbol1"]: leg1_result.average_price,
-                    pair_data["symbol2"]: leg2_result.average_price,
-                }
                 await self.portfolio_manager.record_pair_exit(
                     pair_id=pair_id,
-                    current_prices=current_prices,
+                    leg1_exit_price=leg1_result.average_price,
+                    leg2_exit_price=leg2_result.average_price,
                 )
                 logger.info(f"Pair {pair_id} exit recorded to PortfolioManager")
             except Exception as e:

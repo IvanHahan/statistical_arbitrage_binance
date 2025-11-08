@@ -327,6 +327,7 @@ class SignalConsumer:
                 logger.error(f"Invalid pair format: {parsed.get('pair')}")
                 return None
             return StrategySignal(
+                pair_id=parsed.get("pair_id"),
                 signal=signal_type,
                 pair=tuple(pair_str),
                 z_score=float(parsed.get("z_score", 0)),
