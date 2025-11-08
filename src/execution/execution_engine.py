@@ -972,9 +972,9 @@ class ExecutionEngine:
                 trade = Trade(
                     symbol=order.symbol,
                     side=order.side,
-                    quantity=status_result.get("filled_amount", 0),
-                    price=status_result.get("average_price", 0),
-                    commission=status_result.get("commission", 0),
+                    quantity=status_result["filled_amount"],
+                    price=status_result["average_price"],
+                    commission=status_result["commission"],
                     order_id=order_id or "",
                     client_order_id=order.client_order_id,
                     correlation_id=order.correlation_id,
@@ -1100,8 +1100,8 @@ class ExecutionEngine:
 
                 if binance_status == "FILLED":
                     # Order completely filled
-                    filled_qty = float(order_data.get("executedQty", 0))
-                    cumulative_quote = float(order_data.get("cummulativeQuoteQty", 0))
+                    filled_qty = float(order_data["executed_qty"])
+                    cumulative_quote = float(order_data["cummulative_quote_qty"])
                     avg_price = cumulative_quote / filled_qty if filled_qty > 0 else 0.0
 
                     # Calculate commission (sum all fills if available)
@@ -1119,18 +1119,16 @@ class ExecutionEngine:
 
                 elif binance_status == "PARTIALLY_FILLED":
                     # Continue polling for partial fills
-                    filled_qty = float(order_data.get("executedQty", 0))
+                    filled_qty = float(order_data["executed_qty"])
                     logger.debug(f"Order {order_id} partially filled: {filled_qty}")
                     continue
 
                 elif binance_status in ("CANCELED", "CANCELLED"):
                     # Order was cancelled
-                    filled_qty = float(order_data.get("executedQty", 0))
+                    filled_qty = float(order_data["executed_qty"])
                     if filled_qty > 0:
                         # Partial fill before cancellation
-                        cumulative_quote = float(
-                            order_data.get("cummulativeQuoteQty", 0)
-                        )
+                        cumulative_quote = float(order_data["cummulative_quote_qty"])
                         avg_price = (
                             cumulative_quote / filled_qty if filled_qty > 0 else 0.0
                         )
