@@ -30,7 +30,7 @@ This document tracks all active tasks for the **Statistical Arbitrage Binance Fu
 - Scope: scope.md § In Scope (Execution: Atomic pairs trading on perpetual contracts)
 - Design: design.md §3.2 (Execution Layer), §3.3 (Testing Strategy)
 - Acceptance criteria:
-  - Migrate `binance_client.py` from spot margin (`binance-connector-python`) to perpetual futures API (`binance-sdk-derivatives-trading-usds-futures`)
+  - Create new `binance_future_client.py` and replace current spot trading api to perpetual futures API (`binance-sdk-derivatives-trading-usds-futures`)
   - Implement `FuturesExecutionEngine` subclass supporting: order placement on perpetuals, leverage configuration (2-5x), isolated/cross margin modes
   - Replicate all pair entry/exit logic from `ExecutionEngine` into futures context (both legs atomic, reversal logic preserved)
   - All 34 existing tests pass unchanged (test suite agnostic to execution backend)
