@@ -624,7 +624,7 @@ class BinanceFuturesClient:
 
         # For LIMIT orders, timeInForce is mandatory
         if order_type.upper() == "LIMIT":
-            request_params["timeInForce"] = "GTC"  # Good Till Cancel (default)
+            request_params["time_in_force"] = "GTC"  # Good Till Cancel (default)
 
         if params:
             request_params.update(params)
@@ -750,11 +750,17 @@ class BinanceFuturesClient:
         """
         start_time = time.time()
 
-        params = {"symbol": symbol} if symbol else {}
+        params = {}
         # Weight: 1 for single symbol, 40 for all symbols (TODO: verify actual weight)
         weight = 1 if symbol else 40
         success, data, error = await self._make_request_with_retry(
             "exchange_information", params, weight=weight
+        )
+
+        data = (
+            next((s for s in data["symbols"] if s["symbol"] == symbol), data)
+            if symbol and success
+            else data
         )
 
         latency_ms = (time.time() - start_time) * 1000
