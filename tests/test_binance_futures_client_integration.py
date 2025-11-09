@@ -352,37 +352,52 @@ class TestWebSocketStreams:
         symbol = "BTCUSDT"
         received_updates = []
 
-        def callback(data):
+        async def callback(msg_symbol, data):
             received_updates.append(data)
-            print(f"\n✓ Received ticker update: {symbol} @ ${data.get('c', 'N/A')}")
+            print(f"\n✓ Received ticker update: {msg_symbol} @ ${data.get('c', 'N/A')}")
 
-        # Subscribe to ticker
-        await testnet_client.watch_ticker(symbol, callback)
+        # Subscribe to ticker in background task
+        watch_task = asyncio.create_task(testnet_client.watch_ticker(symbol, callback))
 
         # Wait for at least one update (tickers update ~1s interval)
         await asyncio.sleep(3)
+
+        # Cancel the watch task
+        watch_task.cancel()
+        try:
+            await watch_task
+        except asyncio.CancelledError:
+            pass
 
         # Verify we received updates
         assert len(received_updates) > 0
         print(f"✓ Received {len(received_updates)} ticker updates in 3 seconds")
 
     @pytest.mark.asyncio
-    async def test_subscribe_multiple_tickers(self, mainnet_client_public):
+    async def test_subscribe_multiple_tickers(self, testnet_client):
         """Test subscribing to multiple ticker streams."""
         symbols = ["BTCUSDT", "ETHUSDT"]
         received_updates = {symbol: [] for symbol in symbols}
 
-        def callback(data):
-            symbol = data.get("s")  # Symbol field
-            if symbol in received_updates:
-                received_updates[symbol].append(data)
-                print(f"\n✓ Received update: {symbol} @ ${data.get('c', 'N/A')}")
+        async def callback(msg_symbol, data):
+            if msg_symbol in received_updates:
+                received_updates[msg_symbol].append(data)
+                print(f"\n✓ Received update: {msg_symbol} @ ${data.get('c', 'N/A')}")
 
-        # Subscribe to multiple symbols
-        await mainnet_client_public.subscribe_ticker_updates(symbols, callback)
+        # Subscribe to multiple symbols in background task
+        subscribe_task = asyncio.create_task(
+            testnet_client.subscribe_ticker_updates(symbols, callback)
+        )
 
         # Wait for updates
         await asyncio.sleep(4)
+
+        # Cancel the subscription task
+        subscribe_task.cancel()
+        try:
+            await subscribe_task
+        except asyncio.CancelledError:
+            pass
 
         # Verify we received updates for all symbols
         for symbol in symbols:

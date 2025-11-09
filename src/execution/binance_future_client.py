@@ -917,7 +917,9 @@ class BinanceFuturesClient:
                 self._ws_connections[symbol] = connection
 
             # Get the ticker stream for this symbol
-            stream = await connection.ticker(symbol=symbol.lower())
+            stream = await connection.individual_symbol_book_ticker_streams(
+                symbol=symbol.lower()
+            )
             logger.debug(f"Created ticker stream for {symbol}")
 
             # Define message handler
@@ -1008,7 +1010,9 @@ class BinanceFuturesClient:
             # Subscribe to ticker streams for all symbols
             streams = []
             for symbol in symbols:
-                stream = await connection.ticker(symbol=symbol.lower())
+                stream = await connection.individual_symbol_book_ticker_streams(
+                    symbol=symbol.lower()
+                )
                 streams.append(stream)
                 logger.debug(f"Created ticker stream for {symbol}")
 
