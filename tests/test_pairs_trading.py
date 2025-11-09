@@ -16,8 +16,8 @@ import pytest
 from src.data.operations import ActivePairsCRUD
 from src.execution.execution_engine import ExecutionEngine
 from src.portfolio.portfolio_manager import PairPosition, PortfolioManager
-from src.strategies.pairs_trading import PairLeg, SignalType
 from src.strategies.base_strategy import StrategySignal
+from src.strategies.pairs_trading import PairLeg, SignalType
 
 # =============================================================================
 # SECTION 1: Unit Tests - Portfolio Manager Pair Tracking

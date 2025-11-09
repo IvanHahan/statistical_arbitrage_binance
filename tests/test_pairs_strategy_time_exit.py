@@ -62,16 +62,20 @@ class TestTimeBasedExit:
             ),
         ):
             # Check active pair (should set entry_time)
-            has_active, entry_time_result, beta = await strategy._check_active_pair()
+            has_active, entry_time_result, existing_beta = (
+                await strategy._check_active_pair()
+            )
             assert has_active is True
             assert entry_time_result is not None
 
             # Determine signal with small z-score (wouldn't normally trigger exit)
-            signal_type, leg1, leg2 = await strategy._determine_signal(
+            result = await strategy._determine_signal(
                 z_score=1.0,  # Below entry threshold, above exit threshold
                 has_active_pair=True,
                 entry_time=entry_time_result,
             )
+            # Unpack - could be 3 or 4-tuple
+            signal_type, leg1, leg2 = result[:3]
 
             # Should generate PAIR_EXIT due to time
             assert signal_type == SignalType.PAIR_EXIT
@@ -102,14 +106,17 @@ class TestTimeBasedExit:
                 },
             ),
         ):
-            has_active, entry_time_result, beta = await strategy._check_active_pair()
+            has_active, entry_time_result, existing_beta = (
+                await strategy._check_active_pair()
+            )
 
             # Determine signal with z-score that wouldn't trigger any exit
-            signal_type, leg1, leg2 = await strategy._determine_signal(
+            result = await strategy._determine_signal(
                 z_score=1.0,  # Not at exit threshold
                 has_active_pair=True,
                 entry_time=entry_time_result,
             )
+            signal_type, leg1, leg2 = result[:3]
 
             # Should NOT generate PAIR_EXIT
             assert signal_type is None
