@@ -804,6 +804,7 @@ class ActivePairsCRUD:
         leg2_client_order_id: Optional[str],
         z_score_entry: Decimal,
         correlation_entry: Optional[Decimal] = None,
+        beta: Optional[Decimal] = None,
         strategy: str = "pairs_trading",
         session_id: Optional[str] = None,
     ) -> bool:
@@ -825,6 +826,7 @@ class ActivePairsCRUD:
             leg2_client_order_id: Leg 2 client order ID
             z_score_entry: Z-score at entry
             correlation_entry: Correlation at entry
+            beta: Hedge ratio at entry (symbol1_price = beta * symbol2_price)
             strategy: Strategy name
             session_id: Trading session ID
 
@@ -840,9 +842,9 @@ class ActivePairsCRUD:
                 pair_id, symbol1, symbol2,
                 leg1_side, leg1_quantity, leg1_price, leg1_order_id, leg1_client_order_id,
                 leg2_side, leg2_quantity, leg2_price, leg2_order_id, leg2_client_order_id,
-                z_score_entry, correlation_entry, strategy, session_id, status
+                z_score_entry, correlation_entry, beta, strategy, session_id, status
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, 'OPEN')
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, 'OPEN')
         """
         await pool.execute(
             query,
@@ -861,6 +863,7 @@ class ActivePairsCRUD:
             leg2_client_order_id,
             z_score_entry,
             correlation_entry,
+            beta,
             strategy,
             session_id,
         )

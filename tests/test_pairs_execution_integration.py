@@ -22,6 +22,7 @@ from src.execution.execution_engine import (
     ExecutionEngine,
     ExecutionResult,
 )
+from src.risk.risk_manager import RiskValidationResult
 from src.strategies.base_strategy import PairLeg, SignalType, StrategySignal
 
 
@@ -42,17 +43,16 @@ def mock_config():
 def mock_risk_manager():
     """Create a mock RiskManager for tests."""
     risk_manager = MagicMock()
-
-    # Create an async function that returns the validation result
-    async def mock_validate(*args, **kwargs):
-        return {
-            "approved": True,
-            "violations": [],
-            "reasons": [],
-            "risk_score": 0.5,
-        }
-
-    risk_manager.validate_signal = mock_validate
+    
+    # Return a proper RiskValidationResult object (synchronous, not async)
+    risk_manager.validate_signal.return_value = RiskValidationResult(
+        approved=True,
+        violations=[],
+        required_position_size=1000.0,
+        available_capital=10000.0,
+        risk_score=0.5,
+        reasons=[],
+    )
     return risk_manager
 
 
@@ -639,8 +639,8 @@ class TestPortfolioManagerIntegration:
         assert call_args.kwargs["pair_id"] == "test-pair-portfolio-1"
         assert call_args.kwargs["symbol1"] == "BTCUSDT"
         assert call_args.kwargs["symbol2"] == "ETHUSDT"
-        assert call_args.kwargs["side1"] == "BUY"
-        assert call_args.kwargs["side2"] == "SELL"
+        assert call_args.kwargs["leg1_side"] == "BUY"
+        assert call_args.kwargs["leg2_side"] == "SELL"
         assert call_args.kwargs["z_score_entry"] == 2.5
         assert call_args.kwargs["correlation_entry"] == 0.85
 
@@ -715,10 +715,11 @@ class TestPortfolioManagerIntegration:
         call_args = mock_portfolio.record_pair_exit.call_args
 
         assert call_args.kwargs["pair_id"] == "test-pair-portfolio-2"
-        assert "current_prices" in call_args.kwargs
+        assert "leg1_exit_price" in call_args.kwargs
+        assert "leg2_exit_price" in call_args.kwargs
         # Verify prices were passed
-        assert "BTCUSDT" in call_args.kwargs["current_prices"]
-        assert "ETHUSDT" in call_args.kwargs["current_prices"]
+        assert call_args.kwargs["leg1_exit_price"] == 50500.0
+        assert call_args.kwargs["leg2_exit_price"] == 50500.0
 
     @pytest.mark.asyncio
     async def test_portfolio_manager_not_called_on_entry_failure(

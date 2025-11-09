@@ -638,6 +638,7 @@ class ExecutionEngine:
                 leg2_client_order_id=leg2_result.client_order_id,
                 z_score_entry=float(signal.z_score),
                 correlation_entry=float(signal.correlation),
+                beta=float(beta) if beta is not None else None,
                 strategy="pairs_trading",
                 session_id=self.session_id,
             )
