@@ -182,20 +182,19 @@ class PairsStrategy(BaseStrategy):
 
             # Calculate z-score of the spread
             # Normalize both series and compute spread
-            norm_prices1 = np.array(prices1)
-            norm_prices2 = np.array(prices2)
+            prices1 = np.array(prices1)
+            prices2 = np.array(prices2)
 
-            # Standardize to same scale (z-score normalization)
-            z_prices1 = (norm_prices1 - np.mean(norm_prices1)) / (
-                np.std(norm_prices1) + 1e-10
-            )
-            z_prices2 = (norm_prices2 - np.mean(norm_prices2)) / (
-                np.std(norm_prices2) + 1e-10
-            )
+            # Estimate hedge ratio
+            beta, _ = np.polyfit(prices2, prices1, 1)
 
-            # Calculate spread and its z-score
-            spread = z_prices1 - z_prices2
-            z_score = (spread[-1] - np.mean(spread)) / (np.std(spread) + 1e-10)
+            # Compute spread and rolling z-score
+            spread = prices1 - beta * prices2
+            window = min(len(spread), 100)
+            spread_window = spread[-window:]
+            z_score = (spread_window[-1] - np.mean(spread_window)) / (
+                np.std(spread_window) + 1e-10
+            )
 
             logger.debug(
                 f"Analysis: correlation={correlation:.3f}, "
@@ -230,6 +229,7 @@ class PairsStrategy(BaseStrategy):
                     "spread_mean": float(np.mean(spread)),
                     "spread_std": float(np.std(spread)),
                     "price_ratio": float(prices1[-1] / prices2[-1]),
+                    "beta": float(beta),
                 }
 
                 # Add exit_reason for PAIR_EXIT signals

@@ -529,8 +529,13 @@ class ExecutionEngine:
                 correlation_id=pair_id,
             )
 
+        # Extract beta (hedge ratio) from signal metadata
+        beta = signal.metadata.get("beta") if signal.metadata else None
+        if beta is not None:
+            logger.info(f"Using hedge ratio beta={beta:.4f} for pair {pair_id}")
+
         # Step 3: Execute leg1
-        leg1_order = await self._create_order_from_leg(leg1, pair_id, "leg1")
+        leg1_order = await self._create_order_from_leg(leg1, pair_id, "leg1", beta=None)
         leg1_result = await self.place_order(leg1_order)
 
         if not leg1_result.success:
@@ -546,8 +551,8 @@ class ExecutionEngine:
             f"qty={leg1_result.filled_amount} price={leg1_result.average_price}"
         )
 
-        # Step 4: Execute leg2
-        leg2_order = await self._create_order_from_leg(leg2, pair_id, "leg2")
+        # Step 4: Execute leg2 (with beta hedge ratio)
+        leg2_order = await self._create_order_from_leg(leg2, pair_id, "leg2", beta=beta)
         try:
             leg2_result = await self.place_order(leg2_order)
         except Exception as leg2_error:
@@ -737,12 +742,12 @@ class ExecutionEngine:
 
         # Step 3: Execute closing trades
         leg1_order = await self._create_order_from_leg(
-            leg1_close, pair_id, "leg1_close"
+            leg1_close, pair_id, "leg1_close", beta=None
         )
         leg1_result = await self.place_order(leg1_order)
 
         leg2_order = await self._create_order_from_leg(
-            leg2_close, pair_id, "leg2_close"
+            leg2_close, pair_id, "leg2_close", beta=None
         )
         leg2_result = await self.place_order(leg2_order)
 
@@ -841,7 +846,7 @@ class ExecutionEngine:
 
         # Place reversal order (market order for speed)
         reversal_order = await self._create_order_from_leg(
-            reverse_leg, pair_id, "reversal"
+            reverse_leg, pair_id, "reversal", beta=None
         )
         reversal_order.order_type = "market"  # Force market order
 
@@ -882,7 +887,12 @@ class ExecutionEngine:
         return reversal_result
 
     async def _create_order_from_leg(
-        self, leg: "PairLeg", pair_id: str, leg_label: str, is_pair_trade: bool = True
+        self,
+        leg: "PairLeg",
+        pair_id: str,
+        leg_label: str,
+        is_pair_trade: bool = True,
+        beta: Optional[float] = None,
     ) -> Order:
         """Create Order from PairLeg specification.
 
@@ -891,14 +901,17 @@ class ExecutionEngine:
             pair_id: Pair correlation ID
             leg_label: Label for this leg (e.g., "leg1", "leg2", "reversal")
             is_pair_trade: If True, use half of position_size_usd for this leg
+            beta: Hedge ratio for leg2 quantity adjustment (leg1_price = beta * leg2_price)
 
         Returns:
             Order ready for placement
         """
         # Calculate quantity if not provided
         if leg.quantity is None:
+            # Apply beta only for leg2 during quantity calculation
+            beta_for_calc = beta if "leg2" in leg_label else None
             calculated_qty = await self._calculate_quantity(
-                leg.symbol, is_pair_trade=is_pair_trade
+                leg.symbol, is_pair_trade=is_pair_trade, beta=beta_for_calc
             )
             quantity = calculated_qty  # Fallback
         else:
@@ -1223,7 +1236,7 @@ class ExecutionEngine:
         return order
 
     async def _calculate_quantity(
-        self, symbol: str, is_pair_trade: bool = False
+        self, symbol: str, is_pair_trade: bool = False, beta: Optional[float] = None
     ) -> Optional[float]:
         """Calculate order quantity based on current market price.
 
@@ -1234,6 +1247,7 @@ class ExecutionEngine:
         Args:
             symbol: Trading symbol (e.g., 'BTCUSDT')
             is_pair_trade: If True, use half of position_size_usd
+            beta: Hedge ratio to apply (for leg2 only, multiplies quantity)
 
         Returns:
             Order quantity in base asset, or None if price fetch fails
@@ -1265,6 +1279,17 @@ class ExecutionEngine:
             )
             raw_quantity = effective_position_size / last_price
 
+            # Apply beta (hedge ratio) for leg2 BEFORE rounding
+            # Beta represents: symbol1_price = beta * symbol2_price
+            # To hedge, leg2_quantity should be multiplied by beta
+            if beta is not None:
+                raw_quantity = raw_quantity * abs(beta)
+                logger.debug(
+                    f"Applied beta hedge ratio {beta:.4f} to {symbol}: "
+                    f"base_qty={effective_position_size / last_price:.6f} -> "
+                    f"hedged_qty={raw_quantity:.6f}"
+                )
+
             # Fetch symbol precision if not cached
             if symbol not in self._symbol_precision_cache:
                 await self._fetch_symbol_precision(symbol)
@@ -1275,7 +1300,7 @@ class ExecutionEngine:
             logger.debug(
                 f"Calculated quantity for {symbol}: "
                 f"${effective_position_size} / ${last_price:.2f} = {raw_quantity:.8f} "
-                f"→ rounded to {quantity:.8f} (pair_trade={is_pair_trade})"
+                f"→ rounded to {quantity:.8f} (pair_trade={is_pair_trade}, beta={beta})"
             )
 
             return quantity
