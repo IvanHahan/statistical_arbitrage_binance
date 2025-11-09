@@ -347,7 +347,7 @@ class TestWebSocketStreams:
     """Test WebSocket real-time data streams."""
 
     @pytest.mark.asyncio
-    async def test_watch_ticker(self, mainnet_client_public):
+    async def test_watch_ticker(self, testnet_client):
         """Test watching ticker updates via WebSocket."""
         symbol = "BTCUSDT"
         received_updates = []
@@ -357,7 +357,7 @@ class TestWebSocketStreams:
             print(f"\n✓ Received ticker update: {symbol} @ ${data.get('c', 'N/A')}")
 
         # Subscribe to ticker
-        await mainnet_client_public.watch_ticker(symbol, callback)
+        await testnet_client.watch_ticker(symbol, callback)
 
         # Wait for at least one update (tickers update ~1s interval)
         await asyncio.sleep(3)
