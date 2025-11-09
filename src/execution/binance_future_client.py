@@ -1,12 +1,13 @@
-"""Binance API client with async support, rate limiting, and error handling.
+"""Binance Futures API client with async support, rate limiting, and error handling.
 
-Provides a wrapper around binance-connector for Binance interactions including:
-- REST API calls for market data and order management
+Provides a wrapper around binance-sdk-derivatives-trading-usds-futures for futures interactions:
+- REST API calls for perpetual futures market data and order management
 - Native WebSocket connections for real-time price feeds
 - Rate limiting (1200 req/min per Binance limits)
 - Circuit breaker pattern for API resilience
 - Error handling and retry logic with exponential backoff
 - Prometheus metrics for monitoring API health and performance
+- Leverage configuration and position management for futures trading
 """
 
 import asyncio
@@ -241,16 +242,17 @@ class CircuitBreaker:
         return False
 
 
-class BinanceClient:
-    """Async Binance API client with rate limiting and error handling.
+class BinanceFuturesClient:
+    """Async Binance Futures API client with rate limiting and error handling.
 
     Features:
-    - CCXT-based Binance exchange integration
+    - Binance Perpetual Futures (USDS-M) integration
     - Token bucket rate limiting (1200 req/min)
     - Circuit breaker pattern for resilience
     - Exponential backoff with jitter for retries
     - Comprehensive error handling and logging
     - WebSocket support for real-time price feeds
+    - Leverage configuration and position management
     """
 
     def __init__(
@@ -262,7 +264,7 @@ class BinanceClient:
         retry_config: Optional[RetryConfig] = None,
         circuit_breaker_config: Optional[CircuitBreakerConfig] = None,
     ):
-        """Initialize Binance client.
+        """Initialize Binance Futures client.
 
         Args:
             api_key: Binance API key
@@ -291,10 +293,12 @@ class BinanceClient:
         self.rate_limiter = RateLimiter(self.rate_limit_config)
         self.circuit_breaker = CircuitBreaker(self.circuit_breaker_config)
 
-        # Initialize binance-connector Spot client for REST API
+        # Initialize Binance Futures client for REST API
         # Configure base URL for testnet or mainnet
         base_url = (
-            "https://testnet.binance.vision" if testnet else "https://api.binance.com"
+            "https://testnet.binancefuture.com"
+            if testnet
+            else "https://fapi.binance.com"
         )
         binance_config = ConfigurationRestAPI(
             api_key=api_key,
@@ -311,7 +315,7 @@ class BinanceClient:
         self._ws_connections: Dict[str, Any] = {}  # Track open connections by symbol
         self._ws_lock = asyncio.Lock()
 
-        logger.info(f"BinanceClient initialized (testnet={testnet})")
+        logger.info(f"BinanceFuturesClient initialized (testnet={testnet})")
 
     async def _apply_rate_limit(self) -> None:
         """Apply rate limiting before making API calls."""
@@ -323,7 +327,7 @@ class BinanceClient:
         """Make API request with retry logic.
 
         Args:
-            method: Margin client method name (e.g., 'ticker', 'new_order')
+            method: Futures client method name (e.g., 'ticker24hr', 'new_order')
             params: Method parameters
 
         Returns:
@@ -339,10 +343,10 @@ class BinanceClient:
                 await self._apply_rate_limit()
 
                 start_time = time.time()
-                # Get the method from spot_client.rest_api and execute in thread pool
-                spot_method = getattr(self.client.rest_api, method)
+                # Get the method from client.rest_api and execute in thread pool
+                futures_method = getattr(self.client.rest_api, method)
                 # Run synchronous binance-connector method in thread pool
-                api_response = await asyncio.to_thread(spot_method, **params)
+                api_response = await asyncio.to_thread(futures_method, **params)
                 latency_ms = (time.time() - start_time) * 1000
 
                 # Extract data from ApiResponse object
@@ -431,10 +435,10 @@ class BinanceClient:
         )
 
     async def test_connection(self) -> bool:
-        """Test connection to Binance API.
+        """Test connection to Binance Futures API.
 
         This is useful for verifying that API credentials are valid and the
-        connection to Binance is working correctly.
+        connection to Binance Futures is working correctly.
 
         Returns:
             bool: True if connection is successful, False otherwise
@@ -442,7 +446,7 @@ class BinanceClient:
         try:
             response = await self.fetch_balance()
             if response.success:
-                logger.info("Successfully connected to Binance API")
+                logger.info("Successfully connected to Binance Futures API")
                 return True
             else:
                 logger.error(f"Connection test failed: {response.error}")
@@ -452,19 +456,19 @@ class BinanceClient:
             return False
 
     async def fetch_ticker(self, symbol: str) -> APIResponse:
-        """Fetch ticker information for a symbol.
+        """Fetch ticker information for a perpetual futures symbol.
 
         Args:
-            symbol: Trading pair symbol (e.g., 'BTCUSDT')
+            symbol: Futures pair symbol (e.g., 'BTCUSDT')
 
         Returns:
             APIResponse with ticker data or error information
         """
         start_time = time.time()
 
-        # binance-connector uses 'ticker24hr' for 24hr ticker price
+        # Futures API uses 'ticker24hr_price_change_statistics' for 24hr ticker price
         success, data, error = await self._make_request_with_retry(
-            "ticker24hr", {"symbol": symbol}
+            "ticker24hr_price_change_statistics", {"symbol": symbol}
         )
 
         latency_ms = (time.time() - start_time) * 1000
@@ -477,10 +481,10 @@ class BinanceClient:
         )
 
     async def fetch_order_book(self, symbol: str, limit: int = 20) -> APIResponse:
-        """Fetch order book for a symbol.
+        """Fetch order book for a futures symbol.
 
         Args:
-            symbol: Trading pair symbol (e.g., 'BTCUSDT')
+            symbol: Futures pair symbol (e.g., 'BTCUSDT')
             limit: Number of orders to return (default 20)
 
         Returns:
@@ -488,9 +492,9 @@ class BinanceClient:
         """
         start_time = time.time()
 
-        # binance-connector uses 'depth' for order book
+        # Futures API uses 'order_book' for order book
         success, data, error = await self._make_request_with_retry(
-            "depth", {"symbol": symbol, "limit": limit}
+            "order_book", {"symbol": symbol, "limit": limit}
         )
 
         latency_ms = (time.time() - start_time) * 1000
@@ -505,10 +509,10 @@ class BinanceClient:
     async def fetch_ohlcv(
         self, symbol: str, timeframe: str = "1m", limit: int = 100
     ) -> APIResponse:
-        """Fetch OHLCV (candlestick) data for a symbol.
+        """Fetch OHLCV (candlestick) data for a futures symbol.
 
         Args:
-            symbol: Trading pair symbol (e.g., 'BTCUSDT')
+            symbol: Futures pair symbol (e.g., 'BTCUSDT')
             timeframe: Timeframe (default '1m')
             limit: Number of candles to return (default 100)
 
@@ -517,9 +521,10 @@ class BinanceClient:
         """
         start_time = time.time()
 
-        # binance-connector uses 'klines' for OHLCV data
+        # Futures API uses 'kline_candlestick_data' for OHLCV data
         success, data, error = await self._make_request_with_retry(
-            "klines", {"symbol": symbol, "interval": timeframe, "limit": limit}
+            "kline_candlestick_data",
+            {"symbol": symbol, "interval": timeframe, "limit": limit},
         )
 
         latency_ms = (time.time() - start_time) * 1000
@@ -541,33 +546,37 @@ class BinanceClient:
         price: Optional[float] = None,
         params: Optional[Dict[str, Any]] = None,
     ) -> APIResponse:
-        """Create a new order.
+        """Create a new futures order.
 
         Args:
-            symbol: Trading pair symbol (e.g., 'BTCUSDT')
-            order_type: Order type ('LIMIT', 'MARKET', etc.) - uppercase for binance-connector
-            side: Order side ('BUY' or 'SELL') - uppercase for binance-connector
+            symbol: Futures pair symbol (e.g., 'BTCUSDT')
+            order_type: Order type ('LIMIT', 'MARKET', etc.) - uppercase for binance
+            side: Order side ('BUY' or 'SELL') - uppercase for binance
             amount: Order amount (quantity)
+            quote_amount: Quote order quantity (for MARKET orders)
             price: Order price (required for limit orders)
-            params: Additional parameters
+            params: Additional parameters (e.g., leverage, positionSide)
 
         Returns:
             APIResponse with order information or error details
         """
         start_time = time.time()
 
-        # binance-connector uses 'new_order' and expects uppercase for type/side
+        # Futures API uses 'new_order' and expects uppercase for type/side
         request_params = {
             "symbol": symbol,
             "side": side.upper(),
             "type": order_type.upper(),
-            "quantity": (
-                str(amount) if amount is not None else None
-            ),  # Convert to string for binance API
-            "quote_order_qty": (
-                str(quote_amount) if quote_amount is not None else None
-            ),
         }
+
+        if amount is not None:
+            request_params["quantity"] = str(
+                amount
+            )  # Convert to string for binance API
+
+        if quote_amount is not None:
+            request_params["quoteOrderQty"] = str(quote_amount)
+
         if price is not None:
             request_params["price"] = str(price)  # Convert to string for binance API
 
@@ -585,7 +594,7 @@ class BinanceClient:
         latency_ms = (time.time() - start_time) * 1000
 
         logger.info(
-            f"Order created: {symbol} {side} {amount} {order_type} "
+            f"Futures order created: {symbol} {side} {amount} {order_type} "
             f"(success={success}, latency={latency_ms:.2f}ms)"
         )
 
@@ -597,10 +606,10 @@ class BinanceClient:
         )
 
     async def cancel_order(self, symbol: str, order_id: str) -> APIResponse:
-        """Cancel an existing order.
+        """Cancel an existing futures order.
 
         Args:
-            symbol: Trading pair symbol
+            symbol: Futures pair symbol
             order_id: Order ID to cancel
 
         Returns:
@@ -609,12 +618,12 @@ class BinanceClient:
         start_time = time.time()
 
         success, data, error = await self._make_request_with_retry(
-            "delete_order", {"symbol": symbol, "orderId": order_id}
+            "cancel_order", {"symbol": symbol, "orderId": int(order_id)}
         )
 
         latency_ms = (time.time() - start_time) * 1000
 
-        logger.info(f"Order cancelled: {symbol} {order_id} (success={success})")
+        logger.info(f"Futures order cancelled: {symbol} {order_id} (success={success})")
 
         return APIResponse(
             success=success,
@@ -624,10 +633,10 @@ class BinanceClient:
         )
 
     async def fetch_order(self, symbol: str, order_id: str) -> APIResponse:
-        """Fetch order status and details.
+        """Fetch futures order status and details.
 
         Args:
-            symbol: Trading pair symbol
+            symbol: Futures pair symbol
             order_id: Order ID to fetch
 
         Returns:
@@ -635,18 +644,19 @@ class BinanceClient:
                 - orderId: Order ID
                 - status: Order status (NEW, PARTIALLY_FILLED, FILLED, CANCELED, REJECTED, EXPIRED)
                 - executedQty: Filled quantity
-                - cummulativeQuoteQty: Total quote amount filled
-                - fills: List of fill details with commission info
+                - cumQuote: Total quote amount filled
         """
         start_time = time.time()
 
         success, data, error = await self._make_request_with_retry(
-            "get_order", {"symbol": symbol, "order_id": order_id}
+            "query_order", {"symbol": symbol, "orderId": int(order_id)}
         )
 
         latency_ms = (time.time() - start_time) * 1000
 
-        logger.debug(f"Fetched order status: {symbol} {order_id} (success={success})")
+        logger.debug(
+            f"Fetched futures order status: {symbol} {order_id} (success={success})"
+        )
 
         return APIResponse(
             success=success,
@@ -656,15 +666,17 @@ class BinanceClient:
         )
 
     async def fetch_balance(self) -> APIResponse:
-        """Fetch account balance.
+        """Fetch futures account balance.
 
         Returns:
-            APIResponse with account balance or error details
+            APIResponse with futures account balance or error details
         """
         start_time = time.time()
 
-        # binance-connector uses 'get_account' to get balance info
-        success, data, error = await self._make_request_with_retry("get_account", {})
+        # Futures API uses 'futures_account_balance_v3' to get balance info
+        success, data, error = await self._make_request_with_retry(
+            "futures_account_balance_v3", {}
+        )
 
         latency_ms = (time.time() - start_time) * 1000
 
@@ -676,7 +688,7 @@ class BinanceClient:
         )
 
     async def get_exchange_info(self, symbol: Optional[str] = None) -> APIResponse:
-        """Fetch exchange trading rules and symbol information.
+        """Fetch futures exchange trading rules and symbol information.
 
         Args:
             symbol: Optional symbol to get info for (e.g., 'BTCUSDT').
@@ -687,20 +699,20 @@ class BinanceClient:
                 - symbols: List of symbol info with filters (LOT_SIZE, PRICE_FILTER, etc.)
                 - For each symbol:
                   - filters: Trading rules (stepSize for quantity precision)
-                  - baseAssetPrecision: Precision for base asset
-                  - quotePrecision: Precision for quote asset
+                  - quantityPrecision: Precision for quantity
+                  - pricePrecision: Precision for price
         """
         start_time = time.time()
 
         params = {"symbol": symbol} if symbol else {}
         success, data, error = await self._make_request_with_retry(
-            "exchange_info", params
+            "exchange_information", params
         )
 
         latency_ms = (time.time() - start_time) * 1000
 
         logger.debug(
-            f"Fetched exchange info for {symbol or 'all symbols'} (success={success})"
+            f"Fetched futures exchange info for {symbol or 'all symbols'} (success={success})"
         )
 
         return APIResponse(
@@ -710,8 +722,98 @@ class BinanceClient:
             latency_ms=latency_ms,
         )
 
+    async def set_leverage(self, symbol: str, leverage: int) -> APIResponse:
+        """Set leverage for a futures symbol.
+
+        Args:
+            symbol: Futures pair symbol (e.g., 'BTCUSDT')
+            leverage: Leverage multiplier (1-125, typically 2-5 for pairs trading)
+
+        Returns:
+            APIResponse with leverage configuration result
+        """
+        start_time = time.time()
+
+        success, data, error = await self._make_request_with_retry(
+            "change_initial_leverage", {"symbol": symbol, "leverage": leverage}
+        )
+
+        latency_ms = (time.time() - start_time) * 1000
+
+        logger.info(f"Set leverage for {symbol} to {leverage}x (success={success})")
+
+        return APIResponse(
+            success=success,
+            data=data if success else None,
+            error={"code": "LEVERAGE_ERROR", "message": error} if error else None,
+            latency_ms=latency_ms,
+        )
+
+    async def get_position_info(self, symbol: Optional[str] = None) -> APIResponse:
+        """Get current futures position information.
+
+        Args:
+            symbol: Optional symbol to get position for. If None, returns all positions.
+
+        Returns:
+            APIResponse with position information including:
+                - positionAmt: Current position amount
+                - entryPrice: Average entry price
+                - unrealizedProfit: Unrealized P&L
+                - leverage: Current leverage
+                - liquidationPrice: Liquidation price
+        """
+        start_time = time.time()
+
+        params = {"symbol": symbol} if symbol else {}
+        success, data, error = await self._make_request_with_retry(
+            "position_information_v3", params
+        )
+
+        latency_ms = (time.time() - start_time) * 1000
+
+        logger.debug(
+            f"Fetched position info for {symbol or 'all symbols'} (success={success})"
+        )
+
+        return APIResponse(
+            success=success,
+            data=data if success else None,
+            error={"code": "POSITION_ERROR", "message": error} if error else None,
+            latency_ms=latency_ms,
+        )
+
+    async def get_funding_rate(self, symbol: str, limit: int = 1) -> APIResponse:
+        """Get funding rate history for a futures symbol.
+
+        Args:
+            symbol: Futures pair symbol (e.g., 'BTCUSDT')
+            limit: Number of records to return (default 1 for latest)
+
+        Returns:
+            APIResponse with funding rate data including:
+                - fundingRate: Current funding rate
+                - fundingTime: Next funding time
+        """
+        start_time = time.time()
+
+        success, data, error = await self._make_request_with_retry(
+            "get_funding_rate_history", {"symbol": symbol, "limit": limit}
+        )
+
+        latency_ms = (time.time() - start_time) * 1000
+
+        logger.debug(f"Fetched funding rate for {symbol} (success={success})")
+
+        return APIResponse(
+            success=success,
+            data=data if success else None,
+            error={"code": "FUNDING_RATE_ERROR", "message": error} if error else None,
+            latency_ms=latency_ms,
+        )
+
     async def close(self) -> None:
-        """Close the exchange connection and all WebSocket connections."""
+        """Close the futures client connection and all WebSocket connections."""
         self._ws_active = False
 
         # Close all tracked WebSocket connections
@@ -726,18 +828,18 @@ class BinanceClient:
             except Exception as e:
                 logger.warning(f"Error closing WebSocket connection: {e}")
 
-        logger.info("BinanceClient closed")
+        logger.info("BinanceFuturesClient closed")
 
     async def watch_ticker(
         self, symbol: str, callback: Optional[Callable] = None
     ) -> None:
-        """Watch ticker updates for a symbol via native WebSocket.
+        """Watch ticker updates for a futures symbol via native WebSocket.
 
-        Uses the binance_sdk_spot WebSocket API with proper connection lifecycle.
+        Uses the futures WebSocket API with proper connection lifecycle.
         Tracks the connection in _ws_connections for cleanup.
 
         Args:
-            symbol: Trading pair symbol (e.g., 'BTCUSDT')
+            symbol: Futures pair symbol (e.g., 'BTCUSDT')
             callback: Optional async callback function to receive ticker updates
                      Signature: async def callback(symbol: str, ticker: Dict)
         """
@@ -763,7 +865,7 @@ class BinanceClient:
             def message_handler(data):
                 """Handle incoming ticker message.
 
-                The data parameter is a TickerResponse Pydantic model from binance_sdk_spot.
+                The data parameter is a Pydantic model from the futures SDK.
                 We convert it to a dict for consistency with the callback interface.
                 """
                 try:
@@ -821,7 +923,7 @@ class BinanceClient:
     async def subscribe_ticker_updates(
         self, symbols: List[str], callback: Optional[Callable] = None
     ) -> None:
-        """Subscribe to ticker updates for multiple symbols via native WebSocket.
+        """Subscribe to ticker updates for multiple futures symbols via native WebSocket.
 
         Creates a single WebSocket connection for all symbols.
         Tracks the connection for cleanup.
@@ -855,7 +957,7 @@ class BinanceClient:
             def message_handler(data):
                 """Handle incoming ticker message.
 
-                The data parameter is a TickerResponse Pydantic model from binance_sdk_spot.
+                The data parameter is a Pydantic model from the futures SDK.
                 We convert it to a dict for consistency with the callback interface.
                 """
                 try:
@@ -933,7 +1035,7 @@ class BinanceClient:
 
 
 __all__ = [
-    "BinanceClient",
+    "BinanceFuturesClient",
     "RateLimitConfig",
     "RetryConfig",
     "CircuitBreakerConfig",
@@ -942,40 +1044,3 @@ __all__ = [
     "RateLimiter",
     "CircuitBreaker",
 ]
-
-
-if __name__ == "__main__":
-    import os
-
-    async def main():
-        # Example usage
-        api_key = os.environ.get("BINANCE_API_KEY")
-        api_secret = os.environ.get("BINANCE_SECRET_KEY")
-
-        if not api_key or not api_secret:
-            print(
-                "ERROR: BINANCE_API_KEY and BINANCE_SECRET_KEY environment variables must be set"
-            )
-            return
-
-        binance_client = BinanceClient(
-            api_key,
-            api_secret,
-            testnet=True,
-        )
-
-        # Test connection first
-        print("Testing connection...")
-        connected = await binance_client.test_connection()
-        if connected:
-            print("✓ Connection successful!")
-            account_info = await binance_client.fetch_balance()
-            print("\nAccount Info:")
-            print(account_info)
-        else:
-            print("✗ Connection failed - check your API credentials and system time")
-            print("  - Ensure BINANCE_API_KEY and BINANCE_SECRET_KEY are set correctly")
-            print("  - Verify your system clock is synchronized")
-            print("  - Check that your API key has the required permissions")
-
-    asyncio.run(main())
