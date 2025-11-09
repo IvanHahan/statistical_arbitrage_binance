@@ -662,7 +662,7 @@ class BinanceFuturesClient:
 
         # Weight: 1 for order cancellation (TODO: verify actual weight)
         success, data, error = await self._make_request_with_retry(
-            "cancel_order", {"symbol": symbol, "orderId": int(order_id)}, weight=1
+            "cancel_order", {"symbol": symbol, "order_id": int(order_id)}, weight=1
         )
 
         latency_ms = (time.time() - start_time) * 1000
@@ -694,7 +694,7 @@ class BinanceFuturesClient:
 
         # Weight: 1 for order query (TODO: verify actual weight)
         success, data, error = await self._make_request_with_retry(
-            "query_order", {"symbol": symbol, "orderId": int(order_id)}, weight=1
+            "query_order", {"symbol": symbol, "order_id": int(order_id)}, weight=1
         )
 
         latency_ms = (time.time() - start_time) * 1000

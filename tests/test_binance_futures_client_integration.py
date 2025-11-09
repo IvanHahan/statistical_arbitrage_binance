@@ -267,7 +267,6 @@ class TestOrderManagement:
         symbol = "BTCUSDT"
         side = "BUY"
         order_type = "LIMIT"
-        quantity = 0.001  # Small test order
 
         # Get current price and place order well below market
         ticker_response = await testnet_client.fetch_ticker(symbol)
@@ -275,13 +274,19 @@ class TestOrderManagement:
         current_price = float(ticker_response.data["last_price"])
         limit_price = current_price * 0.8  # 20% below market (won't fill)
 
+        # Round price to tick size (0.1 for BTCUSDT)
+        # Binance requires price to be a multiple of tick size
+        tick_size = 0.1
+        limit_price = limit_price / tick_size * tick_size
+        limit_price = round(limit_price, 1)
+
         # Create limit order
         create_response = await testnet_client.create_order(
             symbol=symbol,
             order_type=order_type,
             side=side,
-            amount=quantity,
-            price=round(limit_price, 2),
+            amount=0.01,
+            price=limit_price,
             params={"time_in_force": "GTC"},  # Good Till Cancel
         )
 
@@ -291,9 +296,7 @@ class TestOrderManagement:
         order_id = create_response.data["order_id"]
         assert create_response.data["status"] in ["NEW", "PARTIALLY_FILLED"]
 
-        print(
-            f"\n✓ Created order {order_id}: {side} {quantity} {symbol} @ ${limit_price:.2f}"
-        )
+        print(f"\n✓ Created order {order_id}: {side} {symbol} @ ${limit_price:.2f}")
 
         # Query the order
         query_response = await testnet_client.fetch_order(symbol, order_id)
@@ -333,10 +336,10 @@ class TestOrderManagement:
             print(f"\n✓ Market order correctly rejected: {response.error}")
         else:
             # If it succeeded, cancel it immediately
-            if "orderId" in response.data:
-                await testnet_client.cancel_order(symbol, response.data["orderId"])
+            if "order_id" in response.data:
+                await testnet_client.cancel_order(symbol, response.data["order_id"])
                 print(
-                    f"\n✓ Market order created and cancelled: {response.data['orderId']}"
+                    f"\n✓ Market order created and cancelled: {response.data['order_id']}"
                 )
 
 
@@ -484,14 +487,25 @@ class TestLeverageAndMargin:
         ticker_response = await testnet_client.fetch_ticker(symbol)
         current_price = float(ticker_response.data["last_price"])
 
+        # Round price to tick size (0.1 for BTCUSDT)
+        tick_size = 0.1
+        limit_price = round(current_price * 0.95 / tick_size) * tick_size
+
+        # Calculate quantity to meet minimum notional requirement ($100 USD)
+        min_notional = 100
+        quantity = min_notional / limit_price
+        # Round to step size (0.001 for BTCUSDT)
+        step_size = 0.001
+        quantity = round(quantity / step_size) * step_size
+
         # Create a small market order (this will open a position)
         # Note: On testnet, small orders may be rejected, so we handle both cases
         order_response = await testnet_client.create_order(
             symbol=symbol,
             order_type="LIMIT",
             side="BUY",
-            amount=0.1,
-            price=current_price * 0.95,  # Below market
+            amount=quantity,
+            price=limit_price,  # Below market
             params={"time_in_force": "GTC"},
         )
 
