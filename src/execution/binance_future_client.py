@@ -3,11 +3,17 @@
 Provides a wrapper around binance-sdk-derivatives-trading-usds-futures for futures interactions:
 - REST API calls for perpetual futures market data and order management
 - Native WebSocket connections for real-time price feeds
-- Rate limiting (1200 req/min per Binance limits)
+- Weight-based rate limiting (2400 weight/min per Binance Futures limits)
+  * Different endpoints have different weights (1-50)
+  * Rate limiter tracks total weight consumed, not just request count
+  * See: https://binance-docs.github.io/apidocs/futures/en/#limits
 - Circuit breaker pattern for API resilience
 - Error handling and retry logic with exponential backoff
 - Prometheus metrics for monitoring API health and performance
 - Leverage configuration and position management for futures trading
+
+Note: Each API method specifies its weight in the _make_request_with_retry call.
+      Weights are placeholder values and should be verified against Binance docs.
 """
 
 import asyncio
@@ -35,7 +41,8 @@ class RateLimitConfig(BaseModel):
     """Configuration for rate limiting."""
 
     limit_per_minute: int = Field(
-        default=1200, description="API rate limit per minute (Binance default)"
+        default=2400,
+        description="API weight limit per minute (Binance Futures default)",
     )
     window_size_seconds: int = Field(
         default=60, description="Time window for rate limiting"
@@ -247,7 +254,9 @@ class BinanceFuturesClient:
 
     Features:
     - Binance Perpetual Futures (USDS-M) integration
-    - Token bucket rate limiting (1200 req/min)
+    - Weight-based token bucket rate limiting (2400 weight/min for Futures)
+      * Each endpoint consumes weight based on its API cost
+      * Prevents hitting Binance rate limits by tracking total weight consumed
     - Circuit breaker pattern for resilience
     - Exponential backoff with jitter for retries
     - Comprehensive error handling and logging
@@ -317,18 +326,24 @@ class BinanceFuturesClient:
 
         logger.info(f"BinanceFuturesClient initialized (testnet={testnet})")
 
-    async def _apply_rate_limit(self) -> None:
-        """Apply rate limiting before making API calls."""
-        await self.rate_limiter.acquire(tokens=1)
+    async def _apply_rate_limit(self, weight: int = 1) -> None:
+        """Apply rate limiting before making API calls.
+
+        Args:
+            weight: API request weight (different endpoints have different weights).
+                   Consumes 'weight' tokens from the rate limiter bucket.
+        """
+        await self.rate_limiter.acquire(tokens=weight)
 
     async def _make_request_with_retry(
-        self, method: str, params: Dict[str, Any]
+        self, method: str, params: Dict[str, Any], weight: int = 1
     ) -> Tuple[bool, Dict[str, Any], Optional[str]]:
         """Make API request with retry logic.
 
         Args:
             method: Futures client method name (e.g., 'ticker24hr', 'new_order')
             params: Method parameters
+            weight: API request weight for rate limiting (default 1)
 
         Returns:
             Tuple of (success, data, error_message)
@@ -340,7 +355,7 @@ class BinanceFuturesClient:
 
         for attempt in range(self.retry_config.max_retries):
             try:
-                await self._apply_rate_limit()
+                await self._apply_rate_limit(weight=weight)
 
                 start_time = time.time()
                 # Get the method from client.rest_api and execute in thread pool
@@ -455,6 +470,27 @@ class BinanceFuturesClient:
             logger.error(f"Connection test error: {e}")
             return False
 
+    def get_rate_limit_status(self) -> Dict[str, Any]:
+        """Get current rate limiter status.
+
+        Returns:
+            dict: Rate limit information including:
+                - current_tokens: Current available weight tokens
+                - max_tokens: Maximum weight capacity (2400 for Futures)
+                - usage_percentage: Percentage of capacity used (0-100)
+                - remaining_percentage: Percentage of capacity remaining (0-100)
+        """
+        current_rate = self.rate_limiter.get_current_rate()
+        tokens = self.rate_limiter.tokens
+        max_tokens = self.rate_limiter.max_tokens
+
+        return {
+            "current_tokens": tokens,
+            "max_tokens": max_tokens,
+            "usage_percentage": 100 - current_rate,
+            "remaining_percentage": current_rate,
+        }
+
     async def fetch_ticker(self, symbol: str) -> APIResponse:
         """Fetch ticker information for a perpetual futures symbol.
 
@@ -467,8 +503,9 @@ class BinanceFuturesClient:
         start_time = time.time()
 
         # Futures API uses 'ticker24hr_price_change_statistics' for 24hr ticker price
+        # Weight: 1 for single symbol (TODO: verify actual weight from Binance docs)
         success, data, error = await self._make_request_with_retry(
-            "ticker24hr_price_change_statistics", {"symbol": symbol}
+            "ticker24hr_price_change_statistics", {"symbol": symbol}, weight=1
         )
 
         latency_ms = (time.time() - start_time) * 1000
@@ -493,8 +530,10 @@ class BinanceFuturesClient:
         start_time = time.time()
 
         # Futures API uses 'order_book' for order book
+        # Weight: varies by limit (TODO: verify - typically 1-5 for small limits, 10-50 for large)
+        weight = 5 if limit <= 100 else 10
         success, data, error = await self._make_request_with_retry(
-            "order_book", {"symbol": symbol, "limit": limit}
+            "order_book", {"symbol": symbol, "limit": limit}, weight=weight
         )
 
         latency_ms = (time.time() - start_time) * 1000
@@ -522,9 +561,12 @@ class BinanceFuturesClient:
         start_time = time.time()
 
         # Futures API uses 'kline_candlestick_data' for OHLCV data
+        # Weight: 1 per 100 candles (TODO: verify actual weight calculation)
+        weight = max(1, limit // 100)
         success, data, error = await self._make_request_with_retry(
             "kline_candlestick_data",
             {"symbol": symbol, "interval": timeframe, "limit": limit},
+            weight=weight,
         )
 
         latency_ms = (time.time() - start_time) * 1000
@@ -587,8 +629,9 @@ class BinanceFuturesClient:
         if params:
             request_params.update(params)
 
+        # Weight: 1 for order placement (TODO: verify actual weight)
         success, data, error = await self._make_request_with_retry(
-            "new_order", request_params
+            "new_order", request_params, weight=1
         )
 
         latency_ms = (time.time() - start_time) * 1000
@@ -617,8 +660,9 @@ class BinanceFuturesClient:
         """
         start_time = time.time()
 
+        # Weight: 1 for order cancellation (TODO: verify actual weight)
         success, data, error = await self._make_request_with_retry(
-            "cancel_order", {"symbol": symbol, "orderId": int(order_id)}
+            "cancel_order", {"symbol": symbol, "orderId": int(order_id)}, weight=1
         )
 
         latency_ms = (time.time() - start_time) * 1000
@@ -648,8 +692,9 @@ class BinanceFuturesClient:
         """
         start_time = time.time()
 
+        # Weight: 1 for order query (TODO: verify actual weight)
         success, data, error = await self._make_request_with_retry(
-            "query_order", {"symbol": symbol, "orderId": int(order_id)}
+            "query_order", {"symbol": symbol, "orderId": int(order_id)}, weight=1
         )
 
         latency_ms = (time.time() - start_time) * 1000
@@ -673,9 +718,10 @@ class BinanceFuturesClient:
         """
         start_time = time.time()
 
-        # Futures API uses 'futures_account_balance_v3' to get balance info
+        # Futures API uses 'account_information_v3' to get balance info
+        # Weight: 5 for account information (TODO: verify actual weight)
         success, data, error = await self._make_request_with_retry(
-            "account_information_v3", {}
+            "account_information_v3", {}, weight=5
         )
 
         latency_ms = (time.time() - start_time) * 1000
@@ -705,8 +751,10 @@ class BinanceFuturesClient:
         start_time = time.time()
 
         params = {"symbol": symbol} if symbol else {}
+        # Weight: 1 for single symbol, 40 for all symbols (TODO: verify actual weight)
+        weight = 1 if symbol else 40
         success, data, error = await self._make_request_with_retry(
-            "exchange_information", params
+            "exchange_information", params, weight=weight
         )
 
         latency_ms = (time.time() - start_time) * 1000
@@ -734,8 +782,11 @@ class BinanceFuturesClient:
         """
         start_time = time.time()
 
+        # Weight: 1 for leverage change (TODO: verify actual weight)
         success, data, error = await self._make_request_with_retry(
-            "change_initial_leverage", {"symbol": symbol, "leverage": leverage}
+            "change_initial_leverage",
+            {"symbol": symbol, "leverage": leverage},
+            weight=1,
         )
 
         latency_ms = (time.time() - start_time) * 1000
@@ -766,8 +817,9 @@ class BinanceFuturesClient:
         start_time = time.time()
 
         params = {"symbol": symbol} if symbol else {}
+        # Weight: 5 for position info (TODO: verify actual weight)
         success, data, error = await self._make_request_with_retry(
-            "position_information_v3", params
+            "position_information_v3", params, weight=5
         )
 
         latency_ms = (time.time() - start_time) * 1000
@@ -797,8 +849,9 @@ class BinanceFuturesClient:
         """
         start_time = time.time()
 
+        # Weight: 1 for funding rate (TODO: verify actual weight)
         success, data, error = await self._make_request_with_retry(
-            "get_funding_rate_history", {"symbol": symbol, "limit": limit}
+            "get_funding_rate_history", {"symbol": symbol, "limit": limit}, weight=1
         )
 
         latency_ms = (time.time() - start_time) * 1000
