@@ -104,7 +104,6 @@ class PairsStrategy(BaseStrategy):
         self.last_signal: Optional[SignalType] = None
         self.last_signal_time: Optional[datetime] = None
         self.signal_count = 0
-        self.active_pair_id: Optional[str] = None  # Track if we have an open pair
 
         logger.info(
             f"PairsStrategy initialized for {self.pair[0]}/{self.pair[1]} "
@@ -186,7 +185,9 @@ class PairsStrategy(BaseStrategy):
             prices2 = np.array(prices2)
 
             # Check for existing active pair and reuse beta if available
-            has_active_pair, entry_time, existing_beta = await self._check_active_pair()
+            has_active_pair, entry_time, existing_beta, pair_id = (
+                await self._check_active_pair()
+            )
 
             # Estimate hedge ratio: use existing beta from active pair if available
             if existing_beta is not None:
@@ -209,7 +210,7 @@ class PairsStrategy(BaseStrategy):
                 f"Analysis: correlation={correlation:.3f}, "
                 f"z_score={z_score:.3f}, "
                 f"last_signal={self.last_signal}, "
-                f"active_pair_id={self.active_pair_id}, "
+                f"pair_id={pair_id}, "
                 f"beta={beta:.4f} (reused={existing_beta is not None})"
             )
 
@@ -252,11 +253,7 @@ class PairsStrategy(BaseStrategy):
                     confidence=confidence,
                     leg1=leg1,
                     leg2=leg2,
-                    pair_id=(
-                        self.active_pair_id
-                        if signal_type == SignalType.PAIR_EXIT
-                        else None
-                    ),
+                    pair_id=pair_id if signal_type == SignalType.PAIR_EXIT else None,
                     metadata=metadata,
                 )
 
@@ -273,12 +270,6 @@ class PairsStrategy(BaseStrategy):
                     self.last_signal = signal_type
                     self.last_signal_time = signal.timestamp
                     self.signal_count += 1
-
-                    # Track active pair ID for entry signals
-                    # Note: For PAIR_EXIT, we keep active_pair_id until _check_active_pair()
-                    # confirms the pair is closed in the database (prevents race conditions)
-                    if signal_type == SignalType.PAIR_ENTRY:
-                        self.active_pair_id = str(signal.pair_id)
 
                     # Emit Prometheus metric
                     try:
@@ -311,14 +302,15 @@ class PairsStrategy(BaseStrategy):
 
     async def _check_active_pair(
         self,
-    ) -> tuple[bool, Optional[datetime], Optional[float]]:
+    ) -> tuple[bool, Optional[datetime], Optional[float], Optional[str]]:
         """Check if an active pair exists for these symbols.
 
         Returns:
-            Tuple of (has_active_pair, entry_time, beta)
+            Tuple of (has_active_pair, entry_time, beta, pair_id)
             - has_active_pair: True if active pair exists
             - entry_time: Entry timestamp if pair exists, None otherwise
             - beta: Hedge ratio from active pair entry, None if no active pair
+            - pair_id: Database pair ID if active pair exists, None otherwise
         """
         try:
             symbol1, symbol2 = self.pair
@@ -326,68 +318,32 @@ class PairsStrategy(BaseStrategy):
                 symbol1, symbol2
             )
 
-            entry_time = None
-            beta = None
-            # Update internal state
-            if active_pair and not self.active_pair_id:
-                # Found active pair we weren't tracking
-                pair_data = await ActivePairsCRUD.get_active_pair_by_symbols(
-                    symbol1, symbol2, status="OPEN"
-                )
-                if pair_data:
-                    self.active_pair_id = str(pair_data["pair_id"])
-                    entry_time = pair_data.get("entry_time")
-                    beta = (
-                        float(pair_data["beta"])
-                        if pair_data.get("beta") is not None
-                        else None
-                    )
-                    logger.info(
-                        f"Found existing active pair: {self.active_pair_id}, beta={beta}"
-                    )
-            elif active_pair and self.active_pair_id:
-                # We're tracking an active pair, verify it still exists with same ID
-                pair_data = await ActivePairsCRUD.get_active_pair_by_symbols(
-                    symbol1, symbol2, status="OPEN"
-                )
-                if pair_data:
-                    db_pair_id = str(pair_data["pair_id"])
-                    if db_pair_id != self.active_pair_id:
-                        logger.warning(
-                            f"Pair ID mismatch: tracking {self.active_pair_id} "
-                            f"but DB has {db_pair_id}. Syncing to DB value."
-                        )
-                        self.active_pair_id = db_pair_id
-                    entry_time = pair_data.get("entry_time")
-                    beta = (
-                        float(pair_data["beta"])
-                        if pair_data.get("beta") is not None
-                        else None
-                    )
-                else:
-                    # Active pair exists per check_active_pair_exists but query returned None
-                    # This shouldn't happen, but handle defensively
-                    logger.warning(
-                        f"Active pair check returned True but query found nothing. "
-                        f"Clearing tracked pair_id {self.active_pair_id}"
-                    )
-                    self.active_pair_id = None
-            elif not active_pair and self.active_pair_id:
-                # Strategy thinks it has an active pair but database says no
-                # This can happen if:
-                # 1. Database insert failed (orphaned pair)
-                # 2. Pair was closed externally
-                # 3. Pair expired/timed out
-                logger.warning(
-                    f"Pair ID {self.active_pair_id} tracked locally but NOT in database. "
-                    f"Possible orphaned pair. Clearing local state."
-                )
-                self.active_pair_id = None
+            if not active_pair:
+                return False, None, None, None
 
-            return active_pair, entry_time, beta
+            # Get pair details from database
+            pair_data = await ActivePairsCRUD.get_active_pair_by_symbols(
+                symbol1, symbol2, status="OPEN"
+            )
+
+            if not pair_data:
+                logger.warning(
+                    f"Active pair check returned True but query found nothing for {symbol1}/{symbol2}"
+                )
+                return False, None, None, None
+
+            entry_time = pair_data.get("entry_time")
+            beta = (
+                float(pair_data["beta"]) if pair_data.get("beta") is not None else None
+            )
+            pair_id = str(pair_data["pair_id"])
+
+            logger.debug(f"Found active pair: {pair_id}, beta={beta}")
+            return True, entry_time, beta, pair_id
+
         except Exception as e:
             logger.error(f"Error checking active pair: {e}")
-            return False, None, None
+            return False, None, None, None
 
     async def _determine_signal(
         self,
