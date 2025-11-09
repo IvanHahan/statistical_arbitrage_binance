@@ -1,8 +1,8 @@
 # design.md
 
-**Version:** 1.2  
-**Last updated:** 2025-11-07  
-**Status:** Living document — updated as architecture evolves; current through T-008+ (Signal Consumer & Production Ready)  
+**Version:** 1.3  
+**Last updated:** 2025-11-09  
+**Status:** Living document — updated as architecture evolves; current through T-014 (Atomic Pairs Trading with Beta Integration & Time-Based Exit)  
 **Authority:** Technical decisions source of truth; must align with `scope.md`
 
 ---
@@ -35,16 +35,60 @@ Diagram:
          │                       │                       │
          ▼                       ▼                       ▼
 ┌─────────────────┐    ┌──────────────────┐    ┌─────────────────┐
-│   Database      │    │   Order Manager  │    │   Portfolio     │
-│   (TimeSeries)  │    │                  │    │   Manager       │
+│   Database      │    │  Execution       │    │   Portfolio     │
+│   (TimeSeries)  │    │   Engine         │────│   Manager       │
 └─────────────────┘    └──────────────────┘    └─────────────────┘
          │                       │                       │
-         └───────────────────────┼───────────────────────┘
+         │              ┌────────┴─────────┐            │
+         │              ▼                  ▼            │
+         │        ┌─────────────┐   ┌──────────────┐   │
+         │        │active_pairs │   │Pair Tracking │   │
+         │        │   Table     │   │(PairPosition)│   │
+         │        └─────────────┘   └──────────────┘   │
+         │                                               │
+         └───────────────────────────────────────────────┘
                                  ▼
                     ┌──────────────────┐
                     │   Binance API    │
                     │   Interface      │
                     └──────────────────┘
+```
+
+**Pair Trading Lifecycle** (Entry → Exit):
+```
+PAIR_ENTRY Signal Generated (PairsStrategy)
+    ├─ z_score < -2.0 OR z_score > 2.0 (entry threshold)
+    ├─ Correlation > 0.7 (statistical significance)
+    └─ No active pair exists (database check)
+        ↓
+RiskManager validates (no active pair, sufficient balance, position limits)
+        ↓
+ExecutionEngine._execute_pair_entry():
+    ├─ Execute leg1 (BUY symbol1 or SELL symbol1) → wait for fill
+    ├─ Execute leg2 (SELL symbol2 or BUY symbol2) → wait for fill
+    ├─ If leg2 fails: _reverse_leg(leg1) immediately (atomic safety)
+    ├─ Record to active_pairs table with beta value
+    └─ Call PortfolioManager.record_pair_entry()
+        ↓
+Pair OPEN (tracked in database + PortfolioManager)
+        ↓
+PairsStrategy monitors for exit signals (3 possible triggers):
+    1. Time-based: (current_time - entry_time) > max_holding_period (default 24h)
+    2. Mean reversion: |z_score| < exit_threshold (0.5 default) 
+    3. Stop-loss: Pair P&L drops below threshold (future enhancement)
+    [Priority: Time-based → Mean reversion → Stop-loss]
+        ↓
+PAIR_EXIT Signal Generated (reuses same beta from active pair)
+        ↓
+ExecutionEngine._execute_pair_exit():
+    ├─ Fetch active pair details + beta from database
+    ├─ Create closing orders (reverse entry sides)
+    ├─ Execute leg1_close + leg2_close
+    ├─ Calculate realized P&L
+    ├─ Update active_pairs status to CLOSED
+    └─ Call PortfolioManager.record_pair_exit()
+        ↓
+Pair CLOSED (P&L recorded, available for analysis)
 ```
 
 **Signal Flow** (Event-Driven):
@@ -312,14 +356,29 @@ Responsibilities:
 - ❌ Should NOT directly place orders
 - ❌ Should NOT access raw market data (use processed data only)
 
-**Implementation** (T-005 - Pairs Trading Strategy):
+**Implementation** (T-005 - Pairs Trading Strategy, enhanced with T-014):
+
+**Entry Signal Generation:**
 - PairsStrategy class analyzes price spread deviation using z-scores and correlation
 - Correlation threshold (0.7) ensures statistical significance before signal generation
 - Z-score calculation: (spread - mean_spread) / std_spread, normalized across both assets independently
-- Signal types: BUY (z_score < -2.0), SELL (z_score > 2.0), HOLD (insufficient deviation)
-- Event publishing: Signals emitted to `market_data:signals` Redis Stream with full metadata (z_score, correlation, confidence, metadata)
+- Beta calculation: `np.polyfit(prices2, prices1, 1)` (linear regression slope)
+  - Beta represents: `symbol1_price = beta * symbol2_price`
+  - Used for leg2 quantity adjustment: `leg2_qty = (position_size_usd / price2) * abs(beta)`
+  - Stored in database for audit trail and exit reuse (T-014 Session 6)
+- Signal types for PAIR_ENTRY: z_score < -2.0 (BUY symbol1, SELL symbol2) or z_score > 2.0 (SELL symbol1, BUY symbol2)
+- Event publishing: Signals emitted to `market_data:signals` Redis Stream with full metadata (z_score, correlation, confidence, beta, metadata)
+
+**Exit Signal Generation** (T-014 Session 7 - Time-Based Exit):
+- Checks active pair status via `_check_active_pair()` → returns (has_active, entry_time, beta)
+- Beta reuse: When active pair exists, reuses stored beta instead of recalculating (avoids redundant polyfit)
+- Three exit triggers (priority order):
+  1. **Time-based exit**: `(current_time - entry_time) > max_holding_period` (default 24h, configurable)
+  2. **Mean reversion exit**: `|z_score| < exit_threshold` (0.5 default) — spread converged
+  3. **Stop-loss exit** (future): Pair P&L drops below threshold — planned enhancement
+- Signal type: PAIR_EXIT with same z_score and beta for consistency
 - Graceful degradation: If Redis unavailable, logs warning but strategy continues
-- Configuration: All thresholds in `config/trading.yaml` (lookback_period, zscore_entry/exit, min_correlation, etc.)
+- Configuration: All thresholds in `config/trading.yaml` (lookback_period, zscore_entry/exit, min_correlation, max_holding_period, etc.)
 
 **Risk Management Layer (risk/):**
 
@@ -337,6 +396,7 @@ Responsibilities:
 **Implementation** (T-006 - Risk Management Framework):
 - Multi-layer validation: 5 layers (per-position stops → position limits → daily VaR → portfolio exposure → circuit breaker)
 - RiskManager class with core methods: validate_signal(), update_portfolio_metrics(), calculate_var()
+- Pair-aware validation: For PAIR_ENTRY signals, validates combined exposure of both legs (2 × position_size_usd)
 - Position limits: max_position_size (10% portfolio default), max_portfolio_exposure (50% default)
 - Daily VaR limit: 2% portfolio limit with 95% confidence historical calculation
 - Circuit breaker: State machine (HEALTHY → WARNING → TRIP) with recovery logic
@@ -355,18 +415,133 @@ Responsibilities:
 - ✅ Support spot margin trading for short positions (borrow/repay operations)
 - ✅ Enforce rate limiting and polling timeouts
 - ✅ Pre-order risk validation gate (no order without approval)
+- ✅ Execute atomic pairs trades with reversal on partial failure
+- ✅ Integrate with PortfolioManager for pair tracking
 - ❌ Should NOT make risk decisions independently
 - ❌ Should NOT generate signals
 
-**Implementation** (T-007 - Order Execution Engine):
-- ExecutionEngine class (580 LOC) with idempotent order operations via UUID4 client_order_id
+**Implementation** (T-007 - Order Execution Engine, enhanced with T-014):
+
+**Single-Leg Execution** (unchanged):
+- ExecutionEngine class with idempotent order operations via UUID4 client_order_id
 - Order lifecycle state machine: PENDING → FILLED/CANCELLED/FAILED/EXPIRED
 - Polling-based order status: 100ms intervals with 50s timeout (achieves <500ms SLO for typical trades)
 - Rate limiting: Token bucket (1 order/sec default, configurable via trading.yaml)
+
+**Atomic Pairs Execution** (T-014):
+- `_execute_pair_entry()` method:
+  - Validates no active pair exists (database check)
+  - Risk validation gate (risk_manager.validate_signal)
+  - Executes leg1 (BUY/SELL symbol1) → wait for fill
+  - Executes leg2 (SELL/BUY symbol2 with beta-adjusted quantity) → wait for fill
+  - **If leg2 fails after leg1 fills**: Immediately calls `_reverse_leg(leg1)` (atomic safety)
+  - Records to active_pairs table with beta value and entry metadata
+  - Calls `portfolio_manager.record_pair_entry(pair_id, symbol1/2, side1/2, qty1/2, entry_price1/2, z_score, correlation)`
+
+- `_execute_pair_exit()` method:
+  - Fetches active pair details from database (including beta)
+  - Creates closing orders (reverses entry sides: BUY→SELL, SELL→BUY)
+  - Executes both closing legs
+  - Calculates realized P&L
+  - Updates active_pairs status to CLOSED
+  - Calls `portfolio_manager.record_pair_exit(pair_id, current_prices)`
+
+- Beta-based quantity adjustment:
+  - `_calculate_quantity()` accepts optional `beta` parameter
+  - For leg1: `quantity = position_size_usd / price` (no adjustment)
+  - For leg2: `quantity = (position_size_usd / price) * abs(beta)` (beta-adjusted)
+  - Beta applied BEFORE `_round_quantity()` to respect Binance precision requirements
+  - `_create_order_from_leg()` passes beta only for leg2, None for leg1
+
 - Margin borrow/repay via MarginManager nested class for short position support
 - RiskManager integration: execute_signal() calls risk_manager.validate_signal() before order placement (fail-safe)
 - Trade persistence: All trades recorded in TimescaleDB with correlation_id for audit trail
-- Configuration: `config/trading.yaml` `execution` section (order_timeout_seconds, poll_interval_ms, margin settings, etc.)
+- Configuration: `config/trading.yaml` `execution` section (order_timeout_seconds, poll_interval_ms, margin settings, max_holding_period, etc.)
+
+**Portfolio Manager Layer** (T-014 - Pair Tracking):
+
+Purpose: Tracks pair positions, calculates P&L per pair, records trade lifecycle
+
+Responsibilities:
+- ✅ Track active pairs separately from individual leg positions
+- ✅ Calculate pair-level unrealized P&L (both legs combined)
+- ✅ Record pair entry/exit with metadata (z_score, correlation, entry_time)
+- ✅ Calculate realized P&L on pair exit
+- ✅ Emit Prometheus metrics: `trading_active_pairs`, `trading_pairs_pnl_unrealized`
+- ❌ Should NOT generate trading signals
+- ❌ Should NOT validate risk limits
+
+**Implementation** (T-014 - Portfolio Manager Pair Tracking):
+
+**Data Structure** - `PairPosition` dataclass:
+```python
+@dataclass
+class PairPosition:
+    pair_id: str                    # Unique pair identifier
+    symbol1: str                    # Primary symbol (e.g., 'BTCUSDT')
+    symbol2: str                    # Secondary symbol (e.g., 'ETHUSDT')
+    
+    # Leg 1 (typically long position)
+    leg1_quantity: float
+    leg1_entry_price: float
+    leg1_side: str                  # 'BUY' or 'SELL'
+    
+    # Leg 2 (typically short position, beta-adjusted)
+    leg2_quantity: float
+    leg2_entry_price: float
+    leg2_side: str                  # 'BUY' or 'SELL'
+    
+    # Pair metadata
+    entry_time: datetime
+    z_score_entry: float            # Entry z-score for signal quality
+    correlation_entry: float        # Entry correlation for statistical significance
+    beta_entry: float               # Beta used for this pair's leg2 quantity
+    
+    # P&L calculation methods
+    def unrealized_pnl_at(self, symbol1_price: float, symbol2_price: float) -> float:
+        """Calculate combined P&L for both legs at current prices"""
+        leg1_pnl = (symbol1_price - leg1_entry_price) * leg1_quantity
+        if leg1_side == 'SELL': leg1_pnl = -leg1_pnl
+        
+        leg2_pnl = (symbol2_price - leg2_entry_price) * leg2_quantity
+        if leg2_side == 'SELL': leg2_pnl = -leg2_pnl
+        
+        return leg1_pnl + leg2_pnl
+    
+    @property
+    def total_exposure(self) -> float:
+        """Total notional value of both legs"""
+        return (leg1_quantity * leg1_entry_price) + (leg2_quantity * leg2_entry_price)
+```
+
+**Methods**:
+- `record_pair_entry(pair_id, symbol1/2, side1/2, qty1/2, entry_price1/2, z_score, correlation, beta)`:
+  - Creates PairPosition instance
+  - Validates no duplicate pair_id (prevents double-opening)
+  - Stores in `active_pairs: Dict[str, PairPosition]`
+  - Emits Prometheus metric: `trading_active_pairs.inc()`
+
+- `record_pair_exit(pair_id, current_prices: Dict[symbol, price])`:
+  - Fetches active pair from `active_pairs` dict
+  - Calculates realized P&L: `unrealized_pnl_at(symbol1_price, symbol2_price)`
+  - Creates ClosedTrade entry with custom P&L
+  - Updates balance and lifetime stats
+  - Removes from active_pairs dict
+  - Emits Prometheus metric: `trading_pnl_total`
+
+- `get_pair_unrealized_pnl(pair_id, symbol1_price, symbol2_price)` → float:
+  - Returns unrealized P&L for specific pair
+
+- `get_all_pairs_unrealized_pnl(current_prices: Dict)` → float:
+  - Returns total unrealized P&L across all active pairs
+
+- `get_pair_summary()` → Dict:
+  - Returns detailed dict with all active pair info (symbols, sides, quantities, prices, z_score, correlation, exposure)
+
+**Prometheus Integration**:
+- `trading_active_pairs`: Gauge metric, updated on pair entry/exit
+- `trading_pairs_pnl_unrealized`: Gauge metric, tracked across all active pairs
+- Both metrics facilitate dashboard monitoring of pair positions
 
 **Signal Consumer Layer (trading/):**
 
@@ -466,6 +641,58 @@ Metrics exported:
 - When to run: Weekly, before strategy deployments
 - Run: `python scripts/run_backtest.py --config config/backtest.yaml`
 
+**T-014: Atomic Pairs Trading Test Coverage** (Session 7, 2025-11-09):
+
+Test suite added for pairs trading lifecycle (entry → hold → exit):
+
+- **Time-Based Exit Tests** (`tests/test_pairs_strategy_time_exit.py`, 8 tests):
+  - `test_time_based_exit_when_period_exceeded`: Pair held 2h, limit 1h → EXIT signal
+  - `test_no_exit_when_within_holding_period`: Pair held 30m, limit 1h → No EXIT
+  - `test_time_exit_takes_priority_over_mean_reversion`: Both conditions met → Time-based triggers first
+  - `test_exactly_at_threshold`: Exactly at limit boundary → EXIT triggered
+  - `test_just_before_threshold`: 1s before limit → No EXIT
+  - `test_no_time_exit_without_active_pair`: No open pair → No time-based EXIT
+  - `test_time_exit_with_no_entry_time`: entry_time=None → Graceful skip
+  - `test_config_with_custom_max_holding_period`: Custom limit respected
+
+- **Integration Tests for Atomic Execution** (`tests/test_pairs_execution_integration.py`, 11 tests):
+  - `test_successful_pair_entry`: Both legs execute, recorded to active_pairs
+  - `test_successful_pair_exit`: Both legs close, pair marked CLOSED
+  - `test_leg2_fails_triggers_reversal`: Leg2 failure → immediate reversal of leg1
+  - `test_both_legs_fail_no_reversal`: Leg1 fails → no reversal attempted
+  - `test_reversal_failure_critical_alert`: Reversal failure → CRITICAL log alert
+  - `test_concurrent_pair_attempts`: Only one pair can be OPEN (UNIQUE constraint)
+  - `test_partial_fill_quantity`: Reversal uses actual filled amount (not requested)
+  - `test_active_pair_exists_validation`: Entry rejected if pair already open
+  - `test_portfolio_manager_records_pair_entry`: PM called with correct metadata
+  - `test_portfolio_manager_records_pair_exit`: PM exit recording with P&L calculation
+  - `test_portfolio_manager_not_called_on_entry_failure`: PM not called if execution fails
+
+- **Portfolio Manager Tests** (`tests/test_pairs_portfolio.py`, 15 tests):
+  - PairPosition dataclass (6 tests):
+    - `test_pair_position_creation`: Dataclass initialization
+    - `test_unrealized_pnl_profit`: BUY leg1 low, SELL leg2 high → profit
+    - `test_unrealized_pnl_loss`: BUY leg1 high, SELL leg2 low → loss
+    - `test_unrealized_pnl_mixed`: One leg profit, one loss → net calculation
+    - `test_total_exposure`: Combined notional value
+    - `test_opposite_sides`: SELL leg1, BUY leg2 configuration
+  - PortfolioManager pairs (9 tests):
+    - `test_record_pair_entry`: Successful entry recording
+    - `test_record_duplicate_pair_entry`: Duplicate pair_id rejected
+    - `test_record_pair_exit_profit`: Profitable exit with P&L
+    - `test_record_pair_exit_loss`: Losing exit with P&L
+    - `test_record_pair_exit_missing_pair`: Missing pair handled gracefully
+    - `test_get_pair_unrealized_pnl`: Single pair unrealized P&L
+    - `test_get_all_pairs_unrealized_pnl`: Total unrealized P&L
+    - `test_get_pair_summary`: Detailed pair information
+    - `test_multiple_pairs_lifecycle`: Full lifecycle (2 pairs open → close)
+
+**Test Results (Session 7)**:
+- Time-based exit: 8/8 passing ✅
+- Integration tests: 11/11 passing ✅
+- Portfolio tests: 15/15 passing ✅
+- **Total**: 34 tests, 100% pass rate ✅
+
 ---
 
 ## 4. Security Guidelines
@@ -483,6 +710,7 @@ Metrics exported:
 - Roles: Trading bot (spot trading only), monitoring (read-only)
 - Permission checks: Validate API permissions on startup
 - IP restrictions: Whitelist deployment server IPs in Binance settings
+
 
 **Implementation:** See `src/execution/binance_client.py` for authentication handling.
 
@@ -522,16 +750,25 @@ class TradeSignal(BaseModel):
 
 ### 4.3 Data Protection
 
-**Secrets:**
-- Storage: Environment variables for local dev, AWS Secrets Manager for production
-- Access: Retrieved once at startup, never logged or exposed
-- Rotation: Automated monthly rotation with zero-downtime deployment
+**Secrets Management** (T-012 - Production Deployment Pipeline):
+- **MVP Strategy**: GitHub Secrets for simple, free, GitHub-native management
+- **Migration Path**: AWS Secrets Manager for enterprise, audit trail, automated rotation
+- **Storage**: Environment variables for local dev, AWS Secrets Manager for production
+- **Access**: Retrieved once at startup, never logged or exposed
+- **Rotation**: 
+  - Monthly API key rotation with zero-downtime deployment (automated via CI/CD)
+  - Quarterly database password rotation (manual approval required)
+  - Procedures documented in `docs/DEPLOYMENT.md`
+- **Masking**: 
+  - GitHub Actions logs automatically mask secrets
+  - loguru filters prevent logging sensitive data in production
 - Per methodology.md §8: Never commit secrets to repository
 
 **Sensitive data:**
 - API keys: Never logged, stored in memory only during execution
 - Account balances: Encrypted at rest, hashed in logs for debugging
 - Trade history: Anonymized symbols in non-production logs
+- Secrets masking: Applied in GitHub Actions, loguru, and all API responses
 
 **Database:**
 - Use parameterized queries (SQLAlchemy ORM prevents SQL injection)
@@ -642,19 +879,87 @@ X-RateLimit-Reset: 1699000800
 
 ### 6.1 Monitoring Metrics
 
-**Key metrics:**
-- **Trading Performance**: P&L, Sharpe ratio, win rate, maximum drawdown
-- **System Performance**: Order execution latency (P50, P95, P99)
-- **API Health**: Binance API response time, error rate by endpoint
-- **Data Quality**: Market data gaps, WebSocket disconnections
-- **Risk Metrics**: Portfolio VaR, position exposure, daily loss
+**T-010 Metrics Catalog** (40+ Prometheus metrics, Session 7):
+
+**Trading Performance Metrics** (6 metrics):
+- `trading_pnl_total`: Gauge - Total cumulative P&L
+- `trading_pnl_unrealized`: Gauge - Current unrealized P&L
+- `trading_win_rate`: Gauge - Percentage of profitable trades
+- `trading_sharpe_ratio`: Gauge - Risk-adjusted return metric
+- `trading_max_drawdown`: Gauge - Maximum portfolio decline
+- `trading_active_pairs`: Gauge - Number of currently open pair positions
+
+**Pair-Specific Metrics** (2 metrics, T-014):
+- `trading_pairs_pnl_unrealized`: Gauge - Total unrealized P&L across all active pairs
+- `trading_pairs_realized_pnl`: Counter - Realized P&L from closed pairs
+
+**Execution Metrics** (8 metrics):
+- `execution_orders_placed`: Counter - Orders submitted to Binance (labels: symbol, order_type)
+- `execution_orders_filled`: Counter - Orders successfully filled (labels: symbol, order_type)
+- `execution_orders_failed`: Counter - Orders that failed (labels: symbol, reason)
+- `execution_order_latency_seconds`: Histogram - Time from placement to fill (P50, P95, P99)
+- `execution_pair_entries_total`: Counter - Successful pair entry executions (labels: symbol1, symbol2)
+- `execution_pair_exits_total`: Counter - Successful pair exit executions (labels: symbol1, symbol2, exit_reason)
+- `execution_pair_reversals_total`: Counter - Emergency leg reversals (labels: symbol, leg)
+- `execution_pair_failures_total`: Counter - Failed pair executions (labels: symbol1, symbol2, reason)
+
+**API Health Metrics** (6 metrics):
+- `binance_api_requests_total`: Counter - Total API calls (labels: endpoint, method)
+- `binance_api_errors_total`: Counter - API errors (labels: endpoint, error_code)
+- `binance_api_latency_seconds`: Histogram - Request latency (labels: endpoint)
+- `binance_api_circuit_breaker_state`: Gauge - State: 0=HEALTHY, 1=WARNING, 2=TRIP
+- `binance_rate_limit_remaining`: Gauge - Remaining API calls in current window
+- `binance_websocket_connections`: Gauge - Active WebSocket connections (labels: symbol)
+
+**Data Quality Metrics** (5 metrics):
+- `market_data_ticks_received`: Counter - Incoming ticks (labels: symbol)
+- `market_data_ticks_stored`: Counter - Ticks stored to database (labels: symbol)
+- `market_data_completeness_percent`: Gauge - Data completeness % (labels: symbol)
+- `market_data_anomalies_detected`: Counter - Outliers/gaps detected (labels: symbol, anomaly_type)
+- `market_data_websocket_errors`: Counter - WebSocket disconnections (labels: symbol)
+
+**Risk Management Metrics** (5 metrics):
+- `risk_portfolio_exposure_percent`: Gauge - Portfolio exposure vs limit
+- `risk_position_size_percent`: Gauge - Individual position vs limit
+- `risk_var_95_percent`: Gauge - Daily Value at Risk at 95% confidence
+- `risk_signals_rejected_total`: Counter - Signals rejected by risk manager (labels: reason)
+- `risk_circuit_breaker_trips_total`: Counter - Circuit breaker trip events (labels: trigger_reason)
+
+**Strategy Metrics** (4 metrics):
+- `strategy_signals_generated_total`: Counter - Signals generated (labels: strategy, signal_type)
+- `strategy_entry_signals_total`: Counter - Entry signals (labels: symbol_pair)
+- `strategy_exit_signals_total`: Counter - Exit signals (labels: symbol_pair, exit_type)
+- `strategy_correlation_values`: Histogram - Correlation distribution for analysis
+
+**System Metrics** (4 metrics):
+- `system_uptime_seconds`: Gauge - System uptime
+- `system_memory_usage_bytes`: Gauge - Memory consumption
+- `system_database_connection_pool_active`: Gauge - Active DB connections
+- `system_redis_connection_status`: Gauge - 1=connected, 0=disconnected
+
+**Decorator-Based Instrumentation** (automatic collection):
+- `@track_latency`: Wraps async/sync functions, emits latency histogram
+- `@track_counter`: Increments counter on function call, with label extraction
+- `@track_gauge_value`: Sets gauge to function return value, with label extraction
+
+**Grafana Dashboard** (T-010, 10 panels):
+1. Portfolio Value (Gauge panel showing real-time account balance)
+2. Realized P&L (Time-series showing cumulative P&L)
+3. Unrealized P&L (Gauge showing current open positions value)
+4. Win Rate (Percentage panel showing profitable trade %)
+5. Order Execution Rate (Time-series showing orders/minute)
+6. Order Latency Percentiles (Multi-series showing P50/P95/P99)
+7. API Error Rate (Time-series showing % errors)
+8. Data Completeness (Gauge showing % of expected ticks received)
+9. Daily Loss % (Gauge with alert threshold at 2%)
+10. Signal Rejection Rate (Time-series showing % rejected signals)
 
 **Tools:** Prometheus for metrics collection, Grafana for visualization
 
 **Dashboards:** 
-- Trading Performance: Real-time P&L, position tracking, trade history
-- System Health: API latencies, error rates, connection status
-- Risk Management: Portfolio exposure, VaR breaches, limit utilization
+- Trading Performance: Real-time P&L, position tracking, trade history, pair positions (T-014)
+- System Health: API latencies, error rates, connection status, WebSocket health
+- Risk Management: Portfolio exposure, VaR breaches, limit utilization, circuit breaker state
 
 ### 6.2 Alerting
 
@@ -686,7 +991,7 @@ X-RateLimit-Reset: 1699000800
 
 **Readiness probe:**
 - Endpoint: `GET /health/ready`
-- Checks: Database connectivity, Binance API reachable, Redis cache available
+- Checks: Database connectivity, Binance API reachable, Redis cache available, market data collector running
 - Response: `200 OK` if all systems ready, `503 Service Unavailable` if not
 
 **Example response:**
@@ -1086,9 +1391,9 @@ Fixes #456
 
 | Date | Version | Changes | Author |
 |------|---------|---------|--------|
+| 2025-11-09 | 1.3 | **CRITICAL SYNC**: Added T-014 (Atomic Pairs Trading) complete implementation details including: beta integration & reuse, time-based exit strategy, PortfolioManager pair tracking layer, 34-test suite (8 time-exit + 11 integration + 15 portfolio). Updated §1.2 architecture diagram for pair lifecycle. Enhanced §3.2 Strategy/Execution/Portfolio layers with complete implementations. Added T-014 test coverage to §3.3. Updated §4.3 with T-012 secrets management. Expanded §6.1 with T-010 40+ metrics catalog and dashboard details. | Ivan Hahanov |
 | 2025-11-05 | 1.1 | Synced T-005 (Pairs Trading Strategy), T-006 (Risk Management), T-007 (Order Execution) implementations; expanded layer responsibilities; added signal flow diagram; added ADRs 004-007 | Ivan Hahanov |
 | 2025-11-02 | 1.0 | Initial design document | Ivan Hahanov |
-| | | | |
 
 ---
 
