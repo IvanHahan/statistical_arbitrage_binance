@@ -200,7 +200,8 @@ class PairsStrategy(BaseStrategy):
                 f"Analysis: correlation={correlation:.3f}, "
                 f"z_score={z_score:.3f}, "
                 f"last_signal={self.last_signal}, "
-                f"active_pair_id={self.active_pair_id}"
+                f"active_pair_id={self.active_pair_id}",
+                f"beta={beta:.4f}",
             )
 
             # Check for existing active pair
