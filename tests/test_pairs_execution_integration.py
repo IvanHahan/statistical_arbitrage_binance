@@ -43,7 +43,7 @@ def mock_config():
 def mock_risk_manager():
     """Create a mock RiskManager for tests."""
     risk_manager = MagicMock()
-    
+
     # Return a proper RiskValidationResult object (synchronous, not async)
     risk_manager.validate_signal.return_value = RiskValidationResult(
         approved=True,
