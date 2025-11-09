@@ -185,8 +185,17 @@ class PairsStrategy(BaseStrategy):
             prices1 = np.array(prices1)
             prices2 = np.array(prices2)
 
-            # Estimate hedge ratio
-            beta, _ = np.polyfit(prices2, prices1, 1)
+            # Check for existing active pair and reuse beta if available
+            has_active_pair, entry_time, existing_beta = await self._check_active_pair()
+
+            # Estimate hedge ratio: use existing beta from active pair if available
+            if existing_beta is not None:
+                beta = existing_beta
+                logger.debug(f"Reusing beta from active pair: {beta:.4f}")
+            else:
+                # Calculate new beta via linear regression
+                beta, _ = np.polyfit(prices2, prices1, 1)
+                logger.debug(f"Calculated new beta: {beta:.4f}")
 
             # Compute spread and rolling z-score
             spread = prices1 - beta * prices2
@@ -200,12 +209,9 @@ class PairsStrategy(BaseStrategy):
                 f"Analysis: correlation={correlation:.3f}, "
                 f"z_score={z_score:.3f}, "
                 f"last_signal={self.last_signal}, "
-                f"active_pair_id={self.active_pair_id}",
-                f"beta={beta:.4f}",
+                f"active_pair_id={self.active_pair_id}, "
+                f"beta={beta:.4f} (reused={existing_beta is not None})"
             )
-
-            # Check for existing active pair
-            has_active_pair, entry_time = await self._check_active_pair()
 
             # Generate signal based on z-score and pair state
             signal_result = await self._determine_signal(
@@ -303,13 +309,16 @@ class PairsStrategy(BaseStrategy):
             and len(self.prices[symbol2]) >= self.lookback_period
         )
 
-    async def _check_active_pair(self) -> tuple[bool, Optional[datetime]]:
+    async def _check_active_pair(
+        self,
+    ) -> tuple[bool, Optional[datetime], Optional[float]]:
         """Check if an active pair exists for these symbols.
 
         Returns:
-            Tuple of (has_active_pair, entry_time)
+            Tuple of (has_active_pair, entry_time, beta)
             - has_active_pair: True if active pair exists
             - entry_time: Entry timestamp if pair exists, None otherwise
+            - beta: Hedge ratio from active pair entry, None if no active pair
         """
         try:
             symbol1, symbol2 = self.pair
@@ -318,6 +327,7 @@ class PairsStrategy(BaseStrategy):
             )
 
             entry_time = None
+            beta = None
             # Update internal state
             if active_pair and not self.active_pair_id:
                 # Found active pair we weren't tracking
@@ -327,7 +337,14 @@ class PairsStrategy(BaseStrategy):
                 if pair_data:
                     self.active_pair_id = str(pair_data["pair_id"])
                     entry_time = pair_data.get("entry_time")
-                    logger.info(f"Found existing active pair: {self.active_pair_id}")
+                    beta = (
+                        float(pair_data["beta"])
+                        if pair_data.get("beta") is not None
+                        else None
+                    )
+                    logger.info(
+                        f"Found existing active pair: {self.active_pair_id}, beta={beta}"
+                    )
             elif active_pair and self.active_pair_id:
                 # We're tracking an active pair, verify it still exists with same ID
                 pair_data = await ActivePairsCRUD.get_active_pair_by_symbols(
@@ -342,6 +359,11 @@ class PairsStrategy(BaseStrategy):
                         )
                         self.active_pair_id = db_pair_id
                     entry_time = pair_data.get("entry_time")
+                    beta = (
+                        float(pair_data["beta"])
+                        if pair_data.get("beta") is not None
+                        else None
+                    )
                 else:
                     # Active pair exists per check_active_pair_exists but query returned None
                     # This shouldn't happen, but handle defensively
@@ -362,10 +384,10 @@ class PairsStrategy(BaseStrategy):
                 )
                 self.active_pair_id = None
 
-            return active_pair, entry_time
+            return active_pair, entry_time, beta
         except Exception as e:
             logger.error(f"Error checking active pair: {e}")
-            return False, None
+            return False, None, None
 
     async def _determine_signal(
         self,

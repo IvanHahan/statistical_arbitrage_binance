@@ -57,11 +57,12 @@ class TestTimeBasedExit:
                     "entry_time": entry_time,
                     "symbol1": "BTCUSDT",
                     "symbol2": "ETHUSDT",
+                    "beta": 1.5,
                 },
             ),
         ):
             # Check active pair (should set entry_time)
-            has_active, entry_time_result = await strategy._check_active_pair()
+            has_active, entry_time_result, beta = await strategy._check_active_pair()
             assert has_active is True
             assert entry_time_result is not None
 
@@ -97,10 +98,11 @@ class TestTimeBasedExit:
                     "entry_time": entry_time,
                     "symbol1": "BTCUSDT",
                     "symbol2": "ETHUSDT",
+                    "beta": 1.5,
                 },
             ),
         ):
-            has_active, entry_time_result = await strategy._check_active_pair()
+            has_active, entry_time_result, beta = await strategy._check_active_pair()
 
             # Determine signal with z-score that wouldn't trigger any exit
             signal_type, leg1, leg2 = await strategy._determine_signal(
@@ -134,10 +136,11 @@ class TestTimeBasedExit:
                     "entry_time": entry_time,
                     "symbol1": "BTCUSDT",
                     "symbol2": "ETHUSDT",
+                    "beta": 1.5,
                 },
             ),
         ):
-            has_active, entry_time_result = await strategy._check_active_pair()
+            has_active, entry_time_result, beta = await strategy._check_active_pair()
 
             # Both conditions satisfied: time exceeded AND z-score at exit threshold
             signal_type, leg1, leg2 = await strategy._determine_signal(
@@ -169,10 +172,11 @@ class TestTimeBasedExit:
                     "entry_time": entry_time,
                     "symbol1": "BTCUSDT",
                     "symbol2": "ETHUSDT",
+                    "beta": 1.5,
                 },
             ),
         ):
-            has_active, entry_time_result = await strategy._check_active_pair()
+            has_active, entry_time_result, beta = await strategy._check_active_pair()
 
             # At exactly the threshold, should trigger (> not >=)
             signal_type, leg1, leg2 = await strategy._determine_signal(
@@ -204,10 +208,11 @@ class TestTimeBasedExit:
                     "entry_time": entry_time,
                     "symbol1": "BTCUSDT",
                     "symbol2": "ETHUSDT",
+                    "beta": 1.5,
                 },
             ),
         ):
-            has_active, entry_time_result = await strategy._check_active_pair()
+            has_active, entry_time_result, beta = await strategy._check_active_pair()
 
             signal_type, leg1, leg2 = await strategy._determine_signal(
                 z_score=1.0,
@@ -227,7 +232,7 @@ class TestTimeBasedExit:
             "check_active_pair_exists",
             return_value=False,
         ):
-            has_active, entry_time_result = await strategy._check_active_pair()
+            has_active, entry_time_result, beta = await strategy._check_active_pair()
 
             # Should not generate any signal (no active pair)
             signal_type, leg1, leg2 = await strategy._determine_signal(
@@ -289,6 +294,7 @@ class TestTimeBasedExit:
                     "entry_time": entry_time,
                     "symbol1": "BTCUSDT",
                     "symbol2": "ETHUSDT",
+                    "beta": 1.5,
                 },
             ),
         ):
