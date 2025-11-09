@@ -5,30 +5,82 @@
 **What's Working**: 
 - ✅ T-014 Atomic Pairs Trading Implementation COMPLETE (100%)
 - ✅ Beta (hedge ratio) integration COMPLETE
+- ✅ Beta reuse optimization COMPLETE (Session 7)
 - ✅ Beta-based quantity adjustment for leg2 in pair trades
 - ✅ Beta tracking in database (active_pairs.beta column)
+- ✅ Beta reused from active pairs for consistent z-score calculations
 - ✅ Time-based exit: max_holding_period check in PairsStrategy (default 24h)
 - ✅ Mean reversion exit: z-score threshold check
 - ✅ ExecutionEngine → PortfolioManager integration for pair entry/exit
-- ✅ All tests passing: 11/11 (execution integration with beta support)
+- ✅ All time-based exit tests passing: 8/8
 - ✅ Database schema, atomic execution, rollback, pair tracking all production-ready
 
 **What's Remaining**:
 - ⚪ Future enhancements: Stop-loss exit based on pair P&L threshold
 - ⚪ Future enhancements: Multiple concurrent pairs (currently limited to 1)
 
-**Start Here**: T-014 complete with beta integration! Ready to move to next task in tracker.md or begin production deployment planning.
+**Start Here**: T-014 complete with beta integration AND beta reuse! Ready to move to next task in tracker.md or begin production deployment planning.
 
 ---
 
 ## Status Summary
 
-**Current Completion**: T-014 COMPLETE ✅ + Beta Integration ✅ (100% complete)  
-**Last Updated**: 2025-11-09 (Session 6)  
-**Active Task**: Beta (Hedge Ratio) Integration — ✅ DONE  
-**Production Readiness**: ✅ Complete implementation with full test coverage (11/11 passing)
+**Current Completion**: T-014 COMPLETE ✅ + Beta Integration ✅ + Beta Reuse ✅ (100% complete)  
+**Last Updated**: 2025-11-09 (Session 7)  
+**Active Task**: Beta Reuse Optimization — ✅ DONE  
+**Production Readiness**: ✅ Complete implementation with full test coverage
 
-## Latest Update: Beta (Hedge Ratio) Integration - Session 6 COMPLETE (2025-11-09)
+## Latest Update: Beta Reuse Optimization - Session 7 COMPLETE (2025-11-09)
+
+**Status**: ✅ COMPLETE — Beta reuse from active pairs for consistent spread calculations
+
+**Session 7 Achievements**: 
+1. Modified `_check_active_pair()` to retrieve and return beta from database
+2. Updated `analyze()` to reuse existing beta when active pair exists
+3. Skip beta recalculation (np.polyfit) when beta already available
+4. Updated all time-based exit tests to handle 3-tuple return from `_check_active_pair()`
+5. All 8 time-based exit tests passing (100% success rate)
+
+**Implementation Details**:
+
+**Beta Reuse Flow** (`src/strategies/pairs_trading.py`):
+- `_check_active_pair()` now returns: `tuple[bool, Optional[datetime], Optional[float]]`
+  - Returns `(has_active_pair, entry_time, beta)` instead of just `(has_active_pair, entry_time)`
+  - Beta retrieved from database via `pair_data["beta"]` when active pair exists
+- `analyze()` method updated:
+  ```python
+  has_active_pair, entry_time, existing_beta = await self._check_active_pair()
+  
+  if existing_beta is not None:
+      beta = existing_beta  # Reuse from database
+      logger.debug(f"Reusing beta from active pair: {beta:.4f}")
+  else:
+      beta, _ = np.polyfit(prices2, prices1, 1)  # Calculate new beta
+      logger.debug(f"Calculated new beta: {beta:.4f}")
+  ```
+
+**Why This Matters**:
+- **Consistency**: Entry and exit use the SAME beta value, ensuring z-score calculations are consistent throughout the pair's lifecycle
+- **Performance**: Avoids unnecessary np.polyfit calculations on every tick when pair is already open
+- **Accuracy**: Beta from entry time represents the market relationship that triggered the position
+- **Audit Trail**: Database beta matches what was used for quantity calculations
+
+**Test Updates** (`tests/test_pairs_strategy_time_exit.py`):
+- Updated all test methods to unpack 3-tuple: `has_active, entry_time, beta = await strategy._check_active_pair()`
+- Updated all mock returns to include `"beta": 1.5` in `get_active_pair_by_symbols` responses
+- Updated `_determine_signal` calls to use `result[:3]` unpacking (handles 3 or 4-tuple returns)
+- All 8 time-based exit tests passing
+
+**Import Fix**:
+- Fixed `tests/test_pairs_trading.py` import: `from src.strategies.base_strategy import StrategySignal` (was incorrectly importing from non-existent `src.strategies.strategy`)
+
+**Benefits**:
+- ✅ Consistent spread and z-score calculations throughout pair lifecycle
+- ✅ Reduced computational overhead (no redundant linear regression)
+- ✅ Exit decisions based on same beta that triggered entry
+- ✅ Better hedging consistency (same beta used for both entry and exit)
+
+## Previous Update: Beta (Hedge Ratio) Integration - Session 6 COMPLETE (2025-11-09)
 
 **Status**: ✅ COMPLETE — Beta integration for proper pair hedging
 
