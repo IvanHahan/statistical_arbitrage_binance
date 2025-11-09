@@ -281,14 +281,14 @@ class TestOrderManagement:
             order_type=order_type,
             side=side,
             amount=quantity,
-            price=limit_price,
-            params={"timeInForce": "GTC"},  # Good Till Cancel
+            price=round(limit_price, 2),
+            params={"time_in_force": "GTC"},  # Good Till Cancel
         )
 
         assert create_response.success is True
         assert create_response.data is not None
-        assert "orderId" in create_response.data
-        order_id = create_response.data["orderId"]
+        assert "order_id" in create_response.data
+        order_id = create_response.data["order_id"]
         assert create_response.data["status"] in ["NEW", "PARTIALLY_FILLED"]
 
         print(
@@ -299,14 +299,14 @@ class TestOrderManagement:
         query_response = await testnet_client.fetch_order(symbol, order_id)
         assert query_response.success is True
         assert query_response.data is not None
-        assert query_response.data["orderId"] == order_id
+        assert query_response.data["order_id"] == order_id
         print(f"✓ Queried order {order_id}: Status={query_response.data['status']}")
 
         # Cancel the order
         cancel_response = await testnet_client.cancel_order(symbol, order_id)
         assert cancel_response.success is True
         assert cancel_response.data is not None
-        assert cancel_response.data["orderId"] == order_id
+        assert cancel_response.data["order_id"] == order_id
 
         print(f"✓ Cancelled order {order_id}")
 
