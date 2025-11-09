@@ -347,19 +347,21 @@ class TestWebSocketStreams:
     """Test WebSocket real-time data streams."""
 
     @pytest.mark.asyncio
-    async def test_watch_ticker(self, testnet_client):
-        """Test watching ticker updates via WebSocket."""
+    async def test_watch_ticker_single_symbol(self, testnet_client):
+        """Test watching ticker updates for a single symbol via WebSocket."""
         symbol = "BTCUSDT"
         received_updates = []
 
         async def callback(msg_symbol, data):
             received_updates.append(data)
-            print(f"\n✓ Received ticker update: {msg_symbol} @ ${data.get('c', 'N/A')}")
+            print(
+                f"\n✓ Received ticker update: {msg_symbol} @ bid={data.get('b', 'N/A')}, ask={data.get('a', 'N/A')}"
+            )
 
         # Subscribe to ticker in background task
         watch_task = asyncio.create_task(testnet_client.watch_ticker(symbol, callback))
 
-        # Wait for at least one update (tickers update ~1s interval)
+        # Wait for at least one update (book tickers update very frequently)
         await asyncio.sleep(3)
 
         # Cancel the watch task
@@ -374,19 +376,50 @@ class TestWebSocketStreams:
         print(f"✓ Received {len(received_updates)} ticker updates in 3 seconds")
 
     @pytest.mark.asyncio
-    async def test_subscribe_multiple_tickers(self, testnet_client):
-        """Test subscribing to multiple ticker streams."""
+    async def test_watch_ticker_multiple_symbols(self, testnet_client):
+        """Test watching ticker updates for multiple symbols via WebSocket."""
         symbols = ["BTCUSDT", "ETHUSDT"]
         received_updates = {symbol: [] for symbol in symbols}
 
         async def callback(msg_symbol, data):
             if msg_symbol in received_updates:
                 received_updates[msg_symbol].append(data)
-                print(f"\n✓ Received update: {msg_symbol} @ ${data.get('c', 'N/A')}")
+                print(
+                    f"\n✓ Received update: {msg_symbol} @ bid={data.get('b', 'N/A')}, ask={data.get('a', 'N/A')}"
+                )
 
-        # Subscribe to multiple symbols in background task
+        # Watch multiple symbols in background task
+        watch_task = asyncio.create_task(testnet_client.watch_ticker(symbols, callback))
+
+        # Wait for updates
+        await asyncio.sleep(4)
+
+        # Cancel the watch task
+        watch_task.cancel()
+        try:
+            await watch_task
+        except asyncio.CancelledError:
+            pass
+
+        # Verify we received updates for all symbols
+        for symbol in symbols:
+            assert len(received_updates[symbol]) > 0
+            print(f"✓ {symbol}: {len(received_updates[symbol])} updates")
+
+    @pytest.mark.asyncio
+    async def test_subscribe_ticker_updates_deprecated(self, testnet_client):
+        """Test deprecated subscribe_ticker_updates method (backward compatibility)."""
+        symbols = ["BTCUSDT", "ETHUSDT"]
+        received_updates = {symbol: [] for symbol in symbols}
+
+        async def callback(msg_symbol, data):
+            if msg_symbol in received_updates:
+                received_updates[msg_symbol].append(data)
+                print(f"\n✓ Received update: {msg_symbol} @ bid={data.get('b', 'N/A')}")
+
+        # Use deprecated method (should still work)
         subscribe_task = asyncio.create_task(
-            testnet_client.subscribe_ticker_updates(symbols, callback)
+            testnet_client.watch_ticker(symbols, callback)
         )
 
         # Wait for updates

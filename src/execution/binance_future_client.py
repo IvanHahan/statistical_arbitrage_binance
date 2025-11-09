@@ -19,7 +19,7 @@ Note: Each API method specifies its weight in the _make_request_with_retry call.
 import asyncio
 import time
 from datetime import datetime
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from binance_common.configuration import ConfigurationRestAPI
 from binance_sdk_derivatives_trading_usds_futures.derivatives_trading_usds_futures import (
@@ -890,118 +890,56 @@ class BinanceFuturesClient:
         logger.info("BinanceFuturesClient closed")
 
     async def watch_ticker(
-        self, symbol: str, callback: Optional[Callable] = None
+        self,
+        symbols: Union[str, List[str]],
+        callback: Optional[Callable] = None,
     ) -> None:
-        """Watch ticker updates for a futures symbol via native WebSocket.
+        """Watch real-time book ticker updates (best bid/ask) for one or more symbols.
 
-        Uses the futures WebSocket API with proper connection lifecycle.
-        Tracks the connection in _ws_connections for cleanup.
+        Creates a WebSocket connection and streams best bid/ask price updates.
+        This method runs indefinitely until cancelled.
 
         Args:
-            symbol: Futures pair symbol (e.g., 'BTCUSDT')
-            callback: Optional async callback function to receive ticker updates
+            symbols: Single symbol string (e.g., 'BTCUSDT') or list of symbols
+            callback: Optional async callback function to receive ticker updates.
                      Signature: async def callback(symbol: str, ticker: Dict)
+                     where ticker contains: {'s': symbol, 'b': best_bid, 'a': best_ask, ...}
+
+        Example:
+            # Watch single symbol
+            async def on_ticker(symbol, data):
+                print(f"{symbol}: bid={data['b']}, ask={data['a']}")
+
+            task = asyncio.create_task(client.watch_ticker('BTCUSDT', on_ticker))
+            await asyncio.sleep(10)
+            task.cancel()
+
+            # Watch multiple symbols
+            await client.watch_ticker(['BTCUSDT', 'ETHUSDT'], on_ticker)
         """
+        # Normalize input to list
+        symbol_list = [symbols] if isinstance(symbols, str) else symbols
+
+        if not symbol_list:
+            raise ValueError("At least one symbol must be provided")
+
         # Store event loop for callback scheduling
         self._event_loop = asyncio.get_event_loop()
 
-        # Create a fresh WebSocket connection for this symbol
+        # Create connection ID for tracking
+        connection_id = (
+            symbol_list[0]
+            if len(symbol_list) == 1
+            else "_multi_" + "_".join(sorted(symbol_list))
+        )
+
         connection = None
-        try:
-            # Create a new connection
-            connection = await self.client.websocket_streams.create_connection()
-            logger.debug(f"Created WebSocket connection for {symbol}")
-
-            # Track the connection
-            async with self._ws_lock:
-                self._ws_connections[symbol] = connection
-
-            # Get the ticker stream for this symbol
-            stream = await connection.individual_symbol_book_ticker_streams(
-                symbol=symbol.lower()
-            )
-            logger.debug(f"Created ticker stream for {symbol}")
-
-            # Define message handler
-            def message_handler(data):
-                """Handle incoming ticker message.
-
-                The data parameter is a Pydantic model from the futures SDK.
-                We convert it to a dict for consistency with the callback interface.
-                """
-                try:
-                    if callback and self._event_loop:
-                        # Convert Pydantic model to dict
-                        if hasattr(data, "model_dump"):
-                            data_dict = data.model_dump()
-                        elif hasattr(data, "dict"):
-                            data_dict = data.dict()
-                        else:
-                            data_dict = dict(data) if isinstance(data, dict) else {}
-
-                        # Extract symbol from data
-                        msg_symbol = data_dict.get("s", symbol).upper()
-                        logger.debug(f"Received ticker message for {msg_symbol}")
-                        asyncio.run_coroutine_threadsafe(
-                            callback(msg_symbol, data_dict), self._event_loop
-                        )
-                except Exception as e:
-                    logger.error(
-                        f"Error in WebSocket handler for {symbol}: {e}", exc_info=True
-                    )
-
-            # Register message handler
-            if callback:
-                stream.on("message", message_handler)
-                logger.info(f"Registered message handler for {symbol}")
-
-            logger.info(f"Subscribed to WebSocket ticker for {symbol}")
-
-            # Keep connection alive while watching
-            try:
-                while True:
-                    await asyncio.sleep(1)
-            except asyncio.CancelledError:
-                logger.debug(f"WebSocket watch_ticker cancelled for {symbol}")
-                raise
-
-        except Exception as e:
-            logger.error(f"Error in watch_ticker for {symbol}: {e}", exc_info=True)
-            raise
-        finally:
-            # Clean up connection
-            if connection:
-                try:
-                    await connection.close_connection(close_session=True)
-                    logger.debug(f"Closed WebSocket connection for {symbol}")
-                except Exception as e:
-                    logger.warning(f"Error closing WebSocket for {symbol}: {e}")
-
-            # Remove from tracking
-            async with self._ws_lock:
-                self._ws_connections.pop(symbol, None)
-
-    async def subscribe_ticker_updates(
-        self, symbols: List[str], callback: Optional[Callable] = None
-    ) -> None:
-        """Subscribe to ticker updates for multiple futures symbols via native WebSocket.
-
-        Creates a single WebSocket connection for all symbols.
-        Tracks the connection for cleanup.
-
-        Args:
-            symbols: List of symbols to subscribe to
-            callback: Optional async callback function to receive ticker updates
-        """
-        self._ws_active = True
-        self._event_loop = asyncio.get_event_loop()
-        connection = None
-        connection_id = "_multi_symbol_" + "_".join(sorted(symbols))
-
         try:
             # Create a new WebSocket connection
             connection = await self.client.websocket_streams.create_connection()
-            logger.debug("Created WebSocket connection for multi-symbol subscription")
+            logger.debug(
+                f"Created WebSocket connection for {len(symbol_list)} symbol(s)"
+            )
 
             # Track the connection
             async with self._ws_lock:
@@ -1009,16 +947,16 @@ class BinanceFuturesClient:
 
             # Subscribe to ticker streams for all symbols
             streams = []
-            for symbol in symbols:
+            for symbol in symbol_list:
                 stream = await connection.individual_symbol_book_ticker_streams(
                     symbol=symbol.lower()
                 )
                 streams.append(stream)
-                logger.debug(f"Created ticker stream for {symbol}")
+                logger.debug(f"Created book ticker stream for {symbol}")
 
             # Define message handler
             def message_handler(data):
-                """Handle incoming ticker message.
+                """Handle incoming book ticker message.
 
                 The data parameter is a Pydantic model from the futures SDK.
                 We convert it to a dict for consistency with the callback interface.
@@ -1036,6 +974,8 @@ class BinanceFuturesClient:
                         # Extract symbol from message
                         msg_symbol = data_dict.get("s", "").upper()
                         if msg_symbol:
+                            logger.debug(f"Received book ticker for {msg_symbol}")
+                            # Schedule callback in the event loop
                             asyncio.run_coroutine_threadsafe(
                                 callback(msg_symbol, data_dict), self._event_loop
                             )
@@ -1046,22 +986,23 @@ class BinanceFuturesClient:
             if callback:
                 for stream in streams:
                     stream.on("message", message_handler)
-                logger.info(f"Registered handlers for {len(symbols)} symbols")
+                logger.info(f"Registered handlers for {len(symbol_list)} symbol(s)")
 
-            logger.info(f"Subscribed to WebSocket tickers for symbols: {symbols}")
+            logger.info(f"Watching book ticker for: {symbol_list}")
 
-            # Keep connection alive while active
-            while self._ws_active:
-                await asyncio.sleep(1)
+            # Keep connection alive while watching
+            try:
+                while True:
+                    await asyncio.sleep(1)
+            except asyncio.CancelledError:
+                logger.debug(f"WebSocket watch_ticker cancelled for {connection_id}")
+                raise
 
-        except asyncio.CancelledError:
-            logger.debug("WebSocket subscription cancelled")
-            raise
         except Exception as e:
-            logger.error(f"Error in subscribe_ticker_updates: {str(e)}", exc_info=True)
+            logger.error(f"Error in watch_ticker: {e}", exc_info=True)
             raise
         finally:
-            self._ws_active = False
+            # Clean up connection
             if connection:
                 try:
                     await connection.close_connection(close_session=True)
@@ -1072,8 +1013,6 @@ class BinanceFuturesClient:
             # Remove from tracking
             async with self._ws_lock:
                 self._ws_connections.pop(connection_id, None)
-
-            logger.info("Unsubscribed from ticker updates")
 
     def get_status(self) -> Dict[str, Any]:
         """Get client status information.
