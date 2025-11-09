@@ -675,7 +675,7 @@ class BinanceFuturesClient:
 
         # Futures API uses 'futures_account_balance_v3' to get balance info
         success, data, error = await self._make_request_with_retry(
-            "futures_account_balance_v3", {}
+            "account_information_v3", {}
         )
 
         latency_ms = (time.time() - start_time) * 1000
