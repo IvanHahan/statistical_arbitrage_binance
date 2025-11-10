@@ -20,20 +20,19 @@ from enum import Enum
 from typing import Any, Dict, List, Optional
 
 from src.data.operations import ActivePairsCRUD
-from src.execution.binance_future_client import BinanceFuturesClient
+from src.integration import BinanceFuturesClient
 from src.monitoring.metrics import (
-    execution_order_latency_seconds,
-    execution_orders_failed,
-    execution_orders_filled,
-    execution_orders_placed,
     execution_pair_reversals_total,
     execution_pairs_closed,
     execution_pairs_failed,
     execution_pairs_opened,
 )
 from src.risk.risk_manager import RiskManager
-from src.strategies.base_strategy import PairLeg, SignalType, StrategySignal
+from src.strategies.base_strategy import SignalAction, SignalType, StrategySignal
+from src.strategies.pairs_trading import PairLeg, PairStrategySignal
 from src.utils.logging import logger
+
+from .base_execution_engine import BaseExecutionEngine, ExecutionConfig
 
 
 class OrderStatus(Enum):
@@ -47,43 +46,9 @@ class OrderStatus(Enum):
     EXPIRED = "EXPIRED"  # Order expired
 
 
-class BorrowStatus(Enum):
-    """Margin borrow status."""
-
-    PENDING = "PENDING"
-    CONFIRMED = "CONFIRMED"
-    FAILED = "FAILED"
-    REPAID = "REPAID"
-
-
-@dataclass
-class ExecutionConfig:
+class ExecutionConfig(ExecutionConfig):
     """Configuration for order execution engine."""
 
-    order_timeout_seconds: int = field(
-        default=50, metadata={"description": "Max time to wait for order fill"}
-    )
-    poll_interval_ms: int = field(
-        default=100, metadata={"description": "Order status poll interval in ms"}
-    )
-    max_order_retries: int = field(default=3, metadata={"description": "Max retries"})
-    use_market_orders: bool = field(
-        default=False,
-        metadata={"description": "Use market orders (faster, less control)"},
-    )
-    default_order_type: str = field(
-        default="limit", metadata={"description": "Default order type"}
-    )
-    latency_target_ms: float = field(
-        default=500, metadata={"description": "Target execution latency"}
-    )
-    max_orders_per_second: float = field(
-        default=1, metadata={"description": "Rate limiting for order placement"}
-    )
-    position_size_usd: float = field(
-        default=1000.0, metadata={"description": "Default position size in USD"}
-    )
-    # Futures-specific configuration
     leverage_ratio: float = field(
         default=3.0,
         metadata={
@@ -146,7 +111,7 @@ class Trade:
     session_id: str = ""
 
 
-class FuturesExecutionEngine:
+class PairTradingEngine(BaseExecutionEngine):
     """Main order execution engine for futures trading.
 
     Responsibilities:
@@ -201,105 +166,7 @@ class FuturesExecutionEngine:
             f"margin_mode={config.margin_mode}"
         )
 
-    async def execute_signal(self, signal: StrategySignal) -> ExecutionResult:
-        """Execute a strategy signal (main entry point).
-
-        Routes to pair execution for PAIR_ENTRY/PAIR_EXIT signals,
-        otherwise uses legacy single-leg execution.
-
-        Flow:
-        1. Check if pair signal -> route to execute_pair_signal()
-        2. Validate signal with RiskManager
-        3. Create Order from signal
-        4. Setup margin (if short)
-        5. Place order
-        6. Track status
-        7. Record to database
-
-        Args:
-            signal: StrategySignal from strategy layer
-
-        Returns:
-            ExecutionResult with success/failure details
-        """
-        # Route pair signals to atomic pair execution
-        if signal.is_pair_signal():
-            return await self.execute_pair_signal(signal)
-
-        # Legacy single-leg execution
-        start_time = time.time()
-        try:
-            # Step 1: Risk validation gate
-            risk_result = self.risk_manager.validate_signal(signal)
-            if not risk_result.approved:
-                logger.warning(
-                    f"Signal rejected by risk manager: {risk_result.reasons}"
-                )
-                return ExecutionResult(
-                    success=False,
-                    error=f"Risk validation failed: {risk_result.reasons}",
-                    correlation_id=signal.metadata.get("correlation_id", ""),
-                )
-
-            # Step 2: Create order from signal
-            order = self._create_order_from_signal(signal)
-
-            # Step 3: Set leverage for the symbol (futures-specific)
-            try:
-                await self._ensure_leverage_set(order.symbol)
-            except Exception as e:
-                logger.error(f"Failed to set leverage for {order.symbol}: {e}")
-                # Continue anyway - leverage may already be set
-
-            # Step 4: Place order
-            execution_result = await self.place_order(order)
-
-            # Track latency
-            latency_seconds = time.time() - start_time
-            try:
-                execution_order_latency_seconds.labels(
-                    symbol=order.symbol, order_type=order.order_type
-                ).observe(latency_seconds)
-            except Exception as e:
-                logger.warning(f"Failed to record order latency metric: {e}")
-
-            # Track order placement result
-            try:
-                if execution_result.success:
-                    execution_orders_placed.labels(
-                        symbol=order.symbol, order_type=order.order_type
-                    ).inc()
-                    if execution_result.filled_amount > 0:
-                        execution_orders_filled.labels(
-                            symbol=order.symbol, order_type=order.order_type
-                        ).inc()
-                else:
-                    execution_orders_failed.labels(
-                        symbol=order.symbol, order_type=order.order_type
-                    ).inc()
-            except Exception as e:
-                logger.warning(f"Failed to record order status metric: {e}")
-
-            # Step 5: Update risk manager if successful
-            if execution_result.success:
-                self.risk_manager.record_trade(
-                    pair=(order.symbol, "USDT"),
-                    side=order.side,
-                    quantity=execution_result.filled_amount,
-                    price=execution_result.average_price,
-                )
-
-            return execution_result
-
-        except Exception as e:
-            logger.exception(f"Error executing signal: {e}")
-            return ExecutionResult(
-                success=False,
-                error=str(e),
-                correlation_id=signal.metadata.get("correlation_id", ""),
-            )
-
-    async def execute_pair_signal(self, signal: StrategySignal) -> ExecutionResult:
+    async def execute_signal(self, signal: PairStrategySignal) -> ExecutionResult:
         """Execute a pair trading signal atomically (both legs together).
 
         Flow for PAIR_ENTRY:
@@ -324,14 +191,14 @@ class FuturesExecutionEngine:
         start_time = time.time()
 
         try:
-            if signal.signal == SignalType.PAIR_ENTRY:
+            if signal.action == SignalAction.ENTRY:
                 return await self._execute_pair_entry(signal, start_time)
-            elif signal.signal == SignalType.PAIR_EXIT:
+            elif signal.action == SignalAction.EXIT:
                 return await self._execute_pair_exit(signal, start_time)
             else:
                 return ExecutionResult(
                     success=False,
-                    error=f"Invalid pair signal type: {signal.signal}",
+                    error=f"Invalid pair signal type: {signal.action}",
                     correlation_id=str(signal.pair_id),
                 )
 
@@ -344,7 +211,7 @@ class FuturesExecutionEngine:
             )
 
     async def _execute_pair_entry(
-        self, signal: StrategySignal, start_time: float
+        self, signal: PairStrategySignal, start_time: float
     ) -> ExecutionResult:
         """Execute pair entry (open new pair position).
 
@@ -568,7 +435,7 @@ class FuturesExecutionEngine:
         )
 
     async def _execute_pair_exit(
-        self, signal: StrategySignal, start_time: float
+        self, signal: PairStrategySignal, start_time: float
     ) -> ExecutionResult:
         """Execute pair exit (close existing pair position).
 
@@ -597,8 +464,6 @@ class FuturesExecutionEngine:
         # If we entered BUY leg1, we exit with SELL leg1
         leg1_close_side = "SELL" if pair_data["leg1_side"] == "BUY" else "BUY"
         leg2_close_side = "SELL" if pair_data["leg2_side"] == "BUY" else "BUY"
-
-        from src.strategies.base_strategy import PairLeg
 
         leg1_close = PairLeg(
             symbol=pair_data["symbol1"],
@@ -700,7 +565,6 @@ class FuturesExecutionEngine:
         Returns:
             ExecutionResult for the reversal trade
         """
-        from src.strategies.base_strategy import PairLeg
 
         # Create opposite order
         reverse_side = "SELL" if leg.side == "BUY" else "BUY"

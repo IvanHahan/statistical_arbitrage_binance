@@ -20,7 +20,7 @@ from enum import Enum
 from typing import Any, Dict, List, Optional
 
 from src.data.operations import ActivePairsCRUD
-from src.execution.binance_client import BinanceClient
+from src.integration import BinanceClient
 from src.monitoring.metrics import (
     execution_order_latency_seconds,
     execution_orders_failed,
@@ -422,14 +422,8 @@ class ExecutionEngine:
             except Exception as e:
                 logger.warning(f"Failed to record order status metric: {e}")
 
-            # Step 5: Update risk manager if successful
-            if execution_result.success:
-                self.risk_manager.record_trade(
-                    pair=(order.symbol, "USDT"),
-                    side=order.side,
-                    quantity=execution_result.filled_amount,
-                    price=execution_result.average_price,
-                )
+            # Step 5: Position tracking delegated to PortfolioManager
+            # (risk_manager.record_trade() removed - no longer tracks positions)
 
             return execution_result
 

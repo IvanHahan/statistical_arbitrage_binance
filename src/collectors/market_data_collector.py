@@ -9,13 +9,15 @@ Handles:
 """
 
 import asyncio
+import json
+from abc import abstractmethod
 from collections import deque
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Callable, Dict, List, Optional
 
 from src.data.db import get_db_pool
-from src.execution.binance_future_client import BinanceFuturesClient
+from src.data.redis_client import RedisClient
 from src.monitoring.metrics import (
     market_data_anomalies_detected,
     market_data_ticks_received,
@@ -224,31 +226,51 @@ class DataValidator:
         return None
 
 
+class WebsocketExchangeClient:
+
+    @abstractmethod
+    async def watch_ticker(
+        self, symbols: List[str], callback: Callable[[str, Dict], None]
+    ) -> None:
+        """Watch ticker updates for given symbols.
+
+        Args:
+            symbols: List of trading pair symbols
+            callback: Async callback function to handle ticker updates
+        """
+        raise NotImplementedError("This method should be overridden by subclasses.")
+
+    @abstractmethod
+    async def close(self) -> None:
+        """Close all WebSocket connections."""
+        raise NotImplementedError("This method should be overridden by subclasses.")
+
+
 class MarketDataCollector:
-    """Collects real-time market data from Binance WebSocket."""
+    """Collects real-time market data from exchange WebSocket and publishes to Redis Streams."""
 
     def __init__(
         self,
         symbols: List[str],
-        binance_client: BinanceFuturesClient,
+        exchange_client: WebsocketExchangeClient,
         validator: Optional[DataValidator] = None,
-        redis_client: Optional[object] = None,
-        strategy: Optional[object] = None,
+        redis_client: Optional[RedisClient] = None,
+        stream_prefix: str = "market_data",
     ):
         """Initialize market data collector.
 
         Args:
             symbols: List of symbols to collect (e.g., ['BTCUSDT', 'ETHUSDT'])
-            binance_client: BinanceClient instance for WebSocket connections
+            exchange_client: WebsocketExchangeClient instance for WebSocket connections
             validator: DataValidator instance (created if not provided)
-            redis_client: Optional Redis client for event publishing
-            strategy: Optional trading strategy instance to process ticks
+            redis_client: RedisClient instance for publishing to streams
+            stream_prefix: Prefix for Redis stream keys (default: "market_data")
         """
         self.symbols = symbols
-        self.binance_client = binance_client
+        self.exchange_client = exchange_client
         self.validator = validator or DataValidator()
         self.redis_client = redis_client
-        self.strategy = strategy
+        self.stream_prefix = stream_prefix
 
         # State management
         self.is_running = False
@@ -261,8 +283,10 @@ class MarketDataCollector:
         self._on_data_callbacks: List[Callable[[TickData], None]] = []
 
         logger.info(f"MarketDataCollector initialized for symbols: {symbols}")
-        if self.strategy:
-            logger.info("Strategy attached to collector")
+        if self.redis_client:
+            logger.info(f"Redis Streams enabled with prefix: {stream_prefix}")
+        else:
+            logger.warning("Redis client not provided - stream publishing disabled")
 
     async def start(self) -> None:
         """Start collecting market data from WebSocket."""
@@ -271,13 +295,13 @@ class MarketDataCollector:
             return
 
         self.is_running = True
-        self._start_time = datetime.utcnow()
+        self._start_time = datetime.now(timezone.utc).replace(tzinfo=None)
         self.metrics.connection_state = "connecting"
 
         logger.info(f"Starting data collection for {len(self.symbols)} symbols")
 
         try:
-            await self.binance_client.watch_ticker(
+            await self.exchange_client.watch_ticker(
                 self.symbols, callback=self._on_ticker_update
             )
         except Exception as e:
@@ -294,9 +318,7 @@ class MarketDataCollector:
         self.is_running = False
         self.metrics.connection_state = "disconnected"
 
-        # Close BinanceClient connections
-        if hasattr(self.binance_client, "close"):
-            await self.binance_client.close()
+        await self.exchange_client.close()
 
     async def _on_ticker_update(self, symbol: str, ticker: Dict) -> None:
         """Handle incoming ticker update from WebSocket.
@@ -339,23 +361,9 @@ class MarketDataCollector:
             # Store in database (regardless of anomalies)
             await self._store_tick(tick, validation_result)
 
-            # Call strategy with tick data (if strategy is attached)
-            if self.strategy:
-                try:
-                    await self.strategy.on_tick(
-                        symbol,
-                        {
-                            "price": tick.price,
-                            "volume": tick.volume,
-                            "bid": tick.bid,
-                            "ask": tick.ask,
-                            "timestamp": tick.timestamp.isoformat(),
-                        },
-                    )
-                except Exception as e:
-                    logger.error(
-                        f"Error calling strategy.on_tick: {str(e)}", exc_info=True
-                    )
+            # Publish to Redis Stream (if Redis client is available)
+            if self.redis_client:
+                await self._publish_to_stream(tick, validation_result)
 
             # Invoke callbacks
             for callback in self._on_data_callbacks:
@@ -368,18 +376,12 @@ class MarketDataCollector:
             logger.error(f"Error processing ticker update: {str(e)}", exc_info=True)
 
     def _parse_ticker(self, symbol: str, ticker: Dict) -> TickData:
-        """Convert CCXT ticker to TickData.
 
-        Args:
-            symbol: Trading pair symbol
-            ticker: CCXT ticker dict
-
-        Returns:
-            TickData instance
-        """
-        timestamp = datetime.utcfromtimestamp(ticker.get("timestamp", 0) / 1000)
+        timestamp = datetime.fromtimestamp(
+            ticker.get("timestamp", 0) / 1000, tz=timezone.utc
+        ).replace(tzinfo=None)
         if not timestamp or timestamp.year < 2020:
-            timestamp = datetime.utcnow()
+            timestamp = datetime.now(timezone.utc).replace(tzinfo=None)
 
         price = float(ticker.get("c", 0))  # Last trade price
         volume = float(ticker.get("v", 0))  # Total traded base asset volume
@@ -437,6 +439,50 @@ class MarketDataCollector:
 
         except Exception as e:
             logger.error(f"Error storing tick data for {tick.symbol}: {str(e)}")
+
+    async def _publish_to_stream(
+        self, tick: TickData, validation_result: ValidationResult
+    ) -> None:
+        """Publish tick data to Redis Stream.
+
+        Args:
+            tick: Tick data to publish
+            validation_result: Validation result with quality flags
+        """
+        try:
+            stream_key = f"{self.stream_prefix}:{tick.symbol}"
+
+            # Prepare data for Redis Stream
+            stream_data = {
+                "timestamp": tick.timestamp.isoformat(),
+                "symbol": tick.symbol,
+                "price": str(tick.price),
+                "volume": str(tick.volume),
+                "bid": str(tick.bid),
+                "ask": str(tick.ask),
+                "bid_volume": str(tick.bid_volume),
+                "ask_volume": str(tick.ask_volume),
+                "is_valid": str(validation_result.is_valid),
+                "anomalies": json.dumps(validation_result.anomalies),
+                "quality_flags": json.dumps(validation_result.quality_flags),
+            }
+
+            # Publish to stream with max length of 10000 entries per symbol
+            entry_id = await self.redis_client.xadd(
+                stream_key, stream_data, max_len=10000
+            )
+
+            if entry_id:
+                logger.debug(
+                    f"Published tick to stream {stream_key} with ID {entry_id}"
+                )
+            else:
+                logger.warning(f"Failed to publish tick to stream {stream_key}")
+
+        except Exception as e:
+            logger.error(
+                f"Error publishing to Redis stream for {tick.symbol}: {str(e)}"
+            )
 
     def register_callback(self, callback: Callable[[TickData], None]) -> None:
         """Register a callback to be invoked on each tick.

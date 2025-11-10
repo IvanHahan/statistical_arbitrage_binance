@@ -246,11 +246,12 @@ async def startup_event():
 
         # Initialize signal consumer for automated trading
         try:
-            from src.execution.execution_engine_futures import (
+            from src.execution.pair_trading_engine import (
                 ExecutionConfig,
                 FuturesExecutionEngine,
             )
-            from src.risk.risk_manager import RiskConfig, RiskManager
+            from src.risk.base_risk_manager import RiskConfig
+            from src.risk.pair_trading_risk_manager import PairTradingRiskManager
             from src.trading.signal_consumer import SignalConsumer, SignalConsumerConfig
 
             # Check if trading is enabled
@@ -260,11 +261,12 @@ async def startup_event():
                     "Trading is DISABLED (TRADING_ENABLED env var not set to true)"
                 )
 
-            risk_manager = RiskManager(
+            risk_manager = PairTradingRiskManager(
                 config=RiskConfig(
                     max_position_size=0.1,  # 10% of portfolio per position
                     min_signal_confidence=0.5,
-                )
+                ),
+                portfolio_manager=pm,  # Pass PortfolioManager instance
             )
             execution_engine = FuturesExecutionEngine(
                 binance_client=binance_client,

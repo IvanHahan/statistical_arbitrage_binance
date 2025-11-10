@@ -239,7 +239,7 @@ class CircuitBreaker:
         return False
 
 
-class BinanceClient:
+class BinanceSpotClient:
     """Async Binance API client with rate limiting and error handling.
 
     Features:

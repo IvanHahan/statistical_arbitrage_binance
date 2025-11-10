@@ -8,8 +8,10 @@ from uuid import UUID
 
 import numpy as np
 
+from src.consumers.market_consumer import MarketDataStreamConsumer, StreamTickData
 from src.data.operations import ActivePairsCRUD
-from src.data.redis_client import get_redis_client
+from src.data.redis_client import RedisClient
+from src.execution.pair_trading_engine import PairTradingEngine
 from src.monitoring.metrics import trading_signal_count
 from src.strategies.base_strategy import BaseStrategy, SignalAction, StrategySignal
 from src.utils.logging import logger
@@ -43,8 +45,36 @@ class PairStrategySignal(StrategySignal):
     metadata: Dict = None
     pair_id: Optional[UUID] = None
 
+    @classmethod
+    def from_dict(cls, data: Dict) -> "PairStrategySignal":
+        """Create PairStrategySignal from dictionary data."""
+        leg1 = PairLeg(
+            symbol=data["leg1_symbol"],
+            side=data["leg1_side"],
+            quantity=float(data["leg1_quantity"]) if "leg1_quantity" in data else None,
+            price=float(data["leg1_price"]) if "leg1_price" in data else None,
+        )
+        leg2 = PairLeg(
+            symbol=data["leg2_symbol"],
+            side=data["leg2_side"],
+            quantity=float(data["leg2_quantity"]) if "leg2_quantity" in data else None,
+            price=float(data["leg2_price"]) if "leg2_price" in data else None,
+        )
+        return cls(
+            pair=tuple(data["pair"].split("/")),
+            z_score=float(data["z_score"]),
+            correlation=float(data["correlation"]),
+            timestamp=datetime.fromisoformat(data["timestamp"]),
+            confidence=float(data["confidence"]),
+            action=SignalAction[data["action"]],
+            leg1=leg1,
+            leg2=leg2,
+            pair_id=UUID(data["pair_id"]) if "pair_id" in data else None,
+            metadata=data.get("metadata", {}),
+        )
 
-class PairsStrategy(BaseStrategy):
+
+class PairsStrategy(BaseStrategy, MarketDataStreamConsumer):
     """Statistical arbitrage pairs trading strategy.
 
     Implements mean reversion trading on correlated pairs (BTCUSDT/ETHUSDT).
@@ -76,6 +106,8 @@ class PairsStrategy(BaseStrategy):
 
     def __init__(
         self,
+        redis_client: RedisClient,
+        execution_engine: PairTradingEngine,
         pair,
         lookback_period,
         zscore_entry,
@@ -86,12 +118,24 @@ class PairsStrategy(BaseStrategy):
         """Initialize pairs trading strategy.
 
         Args:
-            config: Strategy config with pair, lookback, thresholds, etc.
+            pair: Tuple of (symbol1, symbol2) trading pair
+            lookback_period: Number of ticks for rolling window
+            zscore_entry: Z-score threshold for entry
+            zscore_exit: Z-score threshold for exit
+            min_correlation: Minimum correlation to generate signals
+            max_holding_period: Maximum holding period in seconds (default 24h)
+            redis_client: RedisClient for consuming market data streams
 
         Raises:
             ValueError: If config missing required fields
         """
         super().__init__()
+        MarketDataStreamConsumer.__init__(
+            self,
+            redis_client=redis_client,
+            symbols=list(pair),
+            stream_prefix="market_data",
+        )
 
         self.pair = tuple(pair)  # e.g., ("BTCUSDT", "ETHUSDT")
         self.lookback_period = lookback_period
@@ -99,6 +143,9 @@ class PairsStrategy(BaseStrategy):
         self.zscore_exit = zscore_exit
         self.min_correlation = min_correlation
         self.max_holding_period = max_holding_period  # Default 24h
+        self.redis_client = redis_client
+        self.execution_engine = execution_engine
+
         # Validate thresholds
         if self.zscore_exit >= self.zscore_entry:
             raise ValueError(
@@ -116,6 +163,9 @@ class PairsStrategy(BaseStrategy):
         self.last_signal_time: Optional[datetime] = None
         self.signal_count = 0
 
+        # Stream consumer (initialized when start() is called)
+        self._stream_consumer: Optional[MarketDataStreamConsumer] = None
+
         logger.info(
             f"PairsStrategy initialized for {self.pair[0]}/{self.pair[1]} "
             f"with lookback={self.lookback_period}, "
@@ -124,39 +174,36 @@ class PairsStrategy(BaseStrategy):
             f"min_correlation={self.min_correlation}"
         )
 
-    async def on_tick(self, symbol: str, tick_data: Dict) -> None:
-        """Process incoming tick data.
+        self.register_callback(self._on_stream_tick)
 
-        Updates price buffers and analyzes for trading signals.
-
-        Args:
-            symbol: Symbol with new tick (e.g., "BTCUSDT")
-            tick_data: Tick data with 'price' and 'timestamp' keys
-        """
-        if symbol not in self.pair:
-            logger.debug(f"Ignoring tick for non-tracked symbol: {symbol}")
+    async def _on_stream_tick(self, tick: StreamTickData) -> None:
+        if tick.symbol not in self.pair:
+            logger.debug(f"Ignoring tick for non-tracked symbol: {tick.symbol}")
             return
 
         try:
-            price = float(tick_data.get("price"))
-            timestamp = tick_data.get("timestamp", datetime.now(timezone.utc))
+            price = float(tick.price)
+            timestamp = tick.timestamp
 
             # Add to price history
-            self.prices[symbol].append(price)
-
+            self.prices[tick.symbol].append(price)
             logger.debug(
-                f"Updated price buffer for {symbol}: "
-                f"{len(self.prices[symbol])}/{self.lookback_period} ticks"
+                f"Updated price buffer for {tick.symbol}: "
+                f"{len(self.prices[tick.symbol])}/{self.lookback_period} ticks"
             )
 
             # Only analyze once we have enough data for both symbols
             if self._has_sufficient_data():
-                await self.analyze(tick_data)
+                signal = await self.analyze(tick)
+                if signal:
+                    execution_result = await self.execution_engine.execute_signal(
+                        signal
+                    )
 
         except (ValueError, KeyError) as e:
-            logger.error(f"Error processing tick for {symbol}: {e}")
+            logger.error(f"Error processing tick for {tick.symbol}: {e}")
 
-    async def analyze(self, market_data: Dict) -> Optional[PairStrategySignal]:
+    async def analyze(self, tick: StreamTickData) -> Optional[PairStrategySignal]:
         """Analyze current market state and generate signal.
 
         Args:
@@ -255,26 +302,16 @@ class PairsStrategy(BaseStrategy):
                 if exit_reason is not None:
                     metadata["exit_reason"] = exit_reason
 
-                # Determine action based on signal type
-                action = (
-                    SignalAction.EXIT
-                    if signal_type == PairSignalType.PAIR_EXIT
-                    else SignalAction.ENTRY
-                )
-
                 signal = PairStrategySignal(
-                    signal=signal_type,
                     pair=self.pair,
                     z_score=z_score,
                     correlation=correlation,
                     timestamp=datetime.now(timezone.utc),
                     confidence=confidence,
-                    action=action,
+                    action=signal_type,
                     leg1=leg1,
                     leg2=leg2,
-                    pair_id=(
-                        pair_id if signal_type == PairSignalType.PAIR_EXIT else None
-                    ),
+                    pair_id=(pair_id if signal_type == SignalAction.EXIT else None),
                     metadata=metadata,
                 )
 
@@ -287,7 +324,7 @@ class PairsStrategy(BaseStrategy):
                         f"leg1={leg1.symbol if leg1 else None}:{leg1.side if leg1 else None}, "
                         f"leg2={leg2.symbol if leg2 else None}:{leg2.side if leg2 else None}"
                     )
-                    await self._publish_signal(signal)
+
                     self.last_signal = signal_type
                     self.last_signal_time = signal.timestamp
                     self.signal_count += 1
@@ -457,61 +494,13 @@ class PairsStrategy(BaseStrategy):
         # No signal
         return None, None, None
 
-    async def _publish_signal(self, signal: PairStrategySignal) -> None:
-        """Publish signal to Redis Streams.
-
-        Args:
-            signal: StrategySignal to publish
-        """
-        try:
-            redis_client = await get_redis_client()
-            if redis_client is None:
-                logger.warning("Redis not available, signal not published")
-                return
-
-            # Format signal data
-            signal_data = {
-                "action": signal.action.value,
-                "pair": f"{signal.pair[0]}/{signal.pair[1]}",
-                "z_score": str(signal.z_score),
-                "correlation": str(signal.correlation),
-                "confidence": str(signal.confidence),
-                "timestamp": signal.timestamp.isoformat(),
-                "metadata": str(signal.metadata),
-            }
-
-            # Add pair-specific fields
-            signal_data["pair_id"] = str(signal.pair_id)
-            if signal.leg1:
-                signal_data["leg1_symbol"] = signal.leg1.symbol
-                signal_data["leg1_side"] = signal.leg1.side
-                if signal.leg1.quantity:
-                    signal_data["leg1_quantity"] = str(signal.leg1.quantity)
-                if signal.leg1.price:
-                    signal_data["leg1_price"] = str(signal.leg1.price)
-            if signal.leg2:
-                signal_data["leg2_symbol"] = signal.leg2.symbol
-                signal_data["leg2_side"] = signal.leg2.side
-                if signal.leg2.quantity:
-                    signal_data["leg2_quantity"] = str(signal.leg2.quantity)
-                if signal.leg2.price:
-                    signal_data["leg2_price"] = str(signal.leg2.price)
-
-            # Publish to Redis Stream
-            stream_key = f"market_data:signals"
-            await redis_client.xadd(stream_key, signal_data)
-            logger.debug(f"Published {signal.signal.value} signal to {stream_key}")
-
-        except Exception as e:
-            logger.error(f"Error publishing signal: {e}")
-
     def get_metrics(self) -> Dict:
         """Get strategy metrics and state.
 
         Returns:
             Dict with metrics including signal counts, buffers, state
         """
-        return {
+        metrics = {
             "strategy": self.strategy_name,
             "pair": self.pair,
             "buffer_sizes": {symbol: len(self.prices[symbol]) for symbol in self.pair},
@@ -520,4 +509,8 @@ class PairsStrategy(BaseStrategy):
             "last_signal_time": (
                 self.last_signal_time.isoformat() if self.last_signal_time else None
             ),
+            "stream_consumer_active": self._stream_consumer is not None
+            and self._stream_consumer.is_running,
         }
+
+        return metrics

@@ -1,7 +1,7 @@
 """Market data collection modules.
 
 Handles real-time data ingestion from Binance WebSocket feeds,
-data validation, and persistence to TimescaleDB.
+data validation, persistence to TimescaleDB, and stream-based consumption.
 """
 
 from src.collectors.market_data_collector import (
@@ -11,6 +11,12 @@ from src.collectors.market_data_collector import (
     TickData,
     ValidationResult,
 )
+from src.consumers.stream_consumer import (
+    MarketDataStreamConsumer,
+    RedisStreamConsumer,
+    StreamTickData,
+    parse_market_data_tick,
+)
 
 __all__ = [
     "DataValidator",
@@ -18,4 +24,8 @@ __all__ = [
     "TickData",
     "ValidationResult",
     "CollectorMetrics",
+    "RedisStreamConsumer",
+    "MarketDataStreamConsumer",
+    "StreamTickData",
+    "parse_market_data_tick",
 ]
