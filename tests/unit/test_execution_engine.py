@@ -18,7 +18,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from src.execution.binance_client import APIResponse, BinanceClient
+from src.execution.binance_future_client import APIResponse, BinanceFuturesClient
 from src.execution.execution_engine import (
     BorrowStatus,
     ExecutionConfig,
@@ -51,7 +51,7 @@ def execution_config():
 @pytest.fixture
 def mock_binance_client():
     """Mock BinanceClient."""
-    client = AsyncMock(spec=BinanceClient)
+    client = AsyncMock(spec=BinanceFuturesClient)
     return client
 
 
@@ -232,9 +232,21 @@ class TestOrderPlacement:
         # Mock successful response from BinanceClient
         mock_binance_client.create_order.return_value = APIResponse(
             success=True,
-            data={"id": "order_123456"},
+            data={"order_id": "order_123456"},
             error=None,
             latency_ms=50.0,
+        )
+        mock_binance_client.fetch_order.return_value = APIResponse(
+            success=True,
+            data={
+                "status": OrderStatus.FILLED.value,
+                "filled_amount": 0.01,
+                "average_price": 50000.0,
+                "executed_qty": 0.01,
+                "cummulative_quote_qty": 500.0,
+            },
+            error=None,
+            latency_ms=30.0,
         )
 
         order = Order(
@@ -366,7 +378,20 @@ class TestExecuteSignal:
     ):
         """Test successful BUY signal execution."""
         mock_binance_client.create_order.return_value = APIResponse(
-            success=True, data={"id": "order_001"}, error=None, latency_ms=50.0
+            success=True, data={"order_id": "order_001"}, error=None, latency_ms=50.0
+        )
+
+        mock_binance_client.fetch_order.return_value = APIResponse(
+            success=True,
+            data={
+                "status": OrderStatus.FILLED.value,
+                "filled_amount": 0.01,
+                "average_price": 50000.0,
+                "executed_qty": 0.01,
+                "cummulative_quote_qty": 500.0,
+            },
+            error=None,
+            latency_ms=30.0,
         )
 
         result = await execution_engine.execute_signal(sample_signal)
@@ -378,7 +403,7 @@ class TestExecuteSignal:
         mock_risk_manager.record_trade.assert_called_once()
 
     @pytest.mark.asyncio
-    async def test_execute_sell_signal_with_margin(
+    async def test_execute_sell_signal(
         self,
         execution_engine,
         mock_risk_manager,
@@ -387,7 +412,20 @@ class TestExecuteSignal:
     ):
         """Test SELL signal execution with margin borrow."""
         mock_binance_client.create_order.return_value = APIResponse(
-            success=True, data={"id": "order_002"}, error=None, latency_ms=50.0
+            success=True, data={"order_id": "order_002"}, error=None, latency_ms=50.0
+        )
+
+        mock_binance_client.fetch_order.return_value = APIResponse(
+            success=True,
+            data={
+                "status": OrderStatus.FILLED.value,
+                "filled_amount": 0.01,
+                "average_price": 50000.0,
+                "executed_qty": 0.01,
+                "cummulative_quote_qty": 500.0,
+            },
+            error=None,
+            latency_ms=30.0,
         )
 
         result = await execution_engine.execute_signal(sample_sell_signal)
@@ -604,7 +642,22 @@ class TestIntegration:
         """Test end-to-end BUY order flow."""
         # Setup mocks
         mock_binance_client.create_order.return_value = APIResponse(
-            success=True, data={"id": "order_e2e_001"}, error=None, latency_ms=45.0
+            success=True,
+            data={"order_id": "order_e2e_001"},
+            error=None,
+            latency_ms=45.0,
+        )
+        mock_binance_client.fetch_order.return_value = APIResponse(
+            success=True,
+            data={
+                "status": OrderStatus.FILLED.value,
+                "filled_amount": 0.01,
+                "average_price": 50000.0,
+                "executed_qty": 0.01,
+                "cummulative_quote_qty": 500.0,
+            },
+            error=None,
+            latency_ms=30.0,
         )
         mock_risk_manager.validate_signal.return_value = RiskValidationResult(
             approved=True
@@ -632,9 +685,23 @@ class TestIntegration:
     ):
         """Test pairs trading with long (BUY) and short (SELL) legs."""
         mock_binance_client.create_order.return_value = APIResponse(
-            success=True, data={"id": "order_pair_001"}, error=None, latency_ms=50.0
+            success=True,
+            data={"order_id": "order_pair_001"},
+            error=None,
+            latency_ms=50.0,
         )
-
+        mock_binance_client.fetch_order.return_value = APIResponse(
+            success=True,
+            data={
+                "status": OrderStatus.FILLED.value,
+                "filled_amount": 0.01,
+                "average_price": 50000.0,
+                "executed_qty": 0.01,
+                "cummulative_quote_qty": 500.0,
+            },
+            error=None,
+            latency_ms=30.0,
+        )
         # Execute BUY leg
         buy_result = await execution_engine.execute_signal(sample_signal)
         assert buy_result.success is True

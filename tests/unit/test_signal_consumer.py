@@ -162,7 +162,7 @@ class TestQuantityCalculation:
     async def test_calculate_quantity_default(self, signal_consumer):
         """Test quantity calculation with default position size."""
         # Mock ticker response on execution_engine's binance_client
-        from src.execution.binance_client import APIResponse
+        from src.execution.binance_spot_client import APIResponse
 
         mock_ticker = APIResponse(
             success=True, data={"lastPrice": "50000.00"}, latency_ms=100.0
@@ -179,7 +179,7 @@ class TestQuantityCalculation:
     @pytest.mark.asyncio
     async def test_calculate_quantity_different_symbols(self, signal_consumer):
         """Test quantity calculation with different symbol prices."""
-        from src.execution.binance_client import APIResponse
+        from src.execution.binance_spot_client import APIResponse
 
         # Mock different prices for different symbols
         async def mock_fetch_ticker(symbol):
@@ -209,7 +209,7 @@ class TestQuantityCalculation:
     @pytest.mark.asyncio
     async def test_calculate_quantity_failed_ticker_fetch(self, signal_consumer):
         """Test quantity calculation handles ticker fetch failure."""
-        from src.execution.binance_client import APIResponse
+        from src.execution.binance_spot_client import APIResponse
 
         # Mock failed ticker response
         mock_ticker = APIResponse(
@@ -227,7 +227,7 @@ class TestQuantityCalculation:
     @pytest.mark.asyncio
     async def test_calculate_quantity_invalid_price(self, signal_consumer):
         """Test quantity calculation handles invalid price."""
-        from src.execution.binance_client import APIResponse
+        from src.execution.binance_spot_client import APIResponse
 
         # Mock ticker with invalid price
         mock_ticker = APIResponse(
