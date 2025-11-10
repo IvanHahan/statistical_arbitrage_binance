@@ -83,6 +83,16 @@ class ExecutionConfig:
     position_size_usd: float = field(
         default=1000.0, metadata={"description": "Default position size in USD"}
     )
+    # Futures-specific configuration
+    leverage_ratio: float = field(
+        default=3.0,
+        metadata={
+            "description": "Leverage multiplier for futures trading (1-20x, conservative 2-5x)"
+        },
+    )
+    margin_mode: str = field(
+        default="ISOLATED", metadata={"description": "Margin mode: ISOLATED or CROSSED"}
+    )
 
 
 @dataclass
@@ -184,10 +194,11 @@ class FuturesExecutionEngine:
         self._symbol_precision_cache: Dict[str, Dict[str, Any]] = {}
 
         logger.info(
-            f"ExecutionEngine initialized with config: "
+            f"FuturesExecutionEngine initialized with config: "
             f"timeout={config.order_timeout_seconds}s, "
             f"poll_interval={config.poll_interval_ms}ms, "
-            f"margin_enabled={config.margin_enabled}"
+            f"leverage={config.leverage_ratio}x, "
+            f"margin_mode={config.margin_mode}"
         )
 
     async def execute_signal(self, signal: StrategySignal) -> ExecutionResult:
@@ -233,9 +244,12 @@ class FuturesExecutionEngine:
             # Step 2: Create order from signal
             order = self._create_order_from_signal(signal)
 
-            # Step 3: Setup margin if needed (short position)
-            if order.side == "SELL" and self.config.margin_enabled:
-                symbol_base = order.symbol.replace("USDT", "")  # "ETHUSDT" -> "ETH"
+            # Step 3: Set leverage for the symbol (futures-specific)
+            try:
+                await self._ensure_leverage_set(order.symbol)
+            except Exception as e:
+                logger.error(f"Failed to set leverage for {order.symbol}: {e}")
+                # Continue anyway - leverage may already be set
 
             # Step 4: Place order
             execution_result = await self.place_order(order)
@@ -378,7 +392,19 @@ class FuturesExecutionEngine:
         if beta is not None:
             logger.info(f"Using hedge ratio beta={beta:.4f} for pair {pair_id}")
 
-        # Step 3: Execute leg1
+        # Step 3: Set leverage for both symbols (futures-specific)
+        try:
+            await self._ensure_leverage_set(leg1.symbol)
+            await self._ensure_leverage_set(leg2.symbol)
+        except Exception as e:
+            logger.error(f"Failed to set leverage for pair: {e}")
+            return ExecutionResult(
+                success=False,
+                error=f"Leverage configuration failed: {e}",
+                correlation_id=pair_id,
+            )
+
+        # Step 4: Execute leg1
         leg1_order = await self._create_order_from_leg(leg1, pair_id, "leg1", beta=None)
         leg1_result = await self.place_order(leg1_order)
 
@@ -395,7 +421,7 @@ class FuturesExecutionEngine:
             f"qty={leg1_result.filled_amount} price={leg1_result.average_price}"
         )
 
-        # Step 4: Execute leg2 (with beta hedge ratio)
+        # Step 5: Execute leg2 (with beta hedge ratio)
         leg2_order = await self._create_order_from_leg(leg2, pair_id, "leg2", beta=beta)
         try:
             leg2_result = await self.place_order(leg2_order)
@@ -464,7 +490,7 @@ class FuturesExecutionEngine:
             f"qty={leg2_result.filled_amount} price={leg2_result.average_price}"
         )
 
-        # Step 5: Record to active_pairs table
+        # Step 6: Record to active_pairs table
         try:
             await ActivePairsCRUD.create_active_pair(
                 pair_id=pair_id,
@@ -508,7 +534,7 @@ class FuturesExecutionEngine:
         except Exception as e:
             logger.warning(f"Failed to record pair opened metric: {e}")
 
-        # Step 6: Record to PortfolioManager
+        # Step 7: Record to PortfolioManager
         if self.portfolio_manager:
             try:
                 await self.portfolio_manager.record_pair_entry(
@@ -730,6 +756,41 @@ class FuturesExecutionEngine:
             logger.warning(f"Failed to record reversal metric: {e}")
 
         return reversal_result
+
+    async def _ensure_leverage_set(self, symbol: str) -> None:
+        """Ensure leverage is set for the symbol before trading.
+
+        This is futures-specific and must be called before placing orders.
+        Uses the leverage_ratio from ExecutionConfig.
+
+        Args:
+            symbol: Trading symbol (e.g., 'BTCUSDT')
+
+        Raises:
+            Exception: If leverage setting fails
+        """
+        try:
+            # Check if leverage is already set to the desired value
+            # For now, always attempt to set (idempotent operation in Binance)
+            response = await self.binance_client.set_leverage(
+                symbol=symbol, leverage=int(self.config.leverage_ratio)
+            )
+
+            if response.success:
+                logger.info(
+                    f"Leverage set to {self.config.leverage_ratio}x for {symbol} "
+                    f"(margin_mode={self.config.margin_mode})"
+                )
+            else:
+                logger.warning(
+                    f"Failed to set leverage for {symbol}: {response.error}. "
+                    f"May already be set or invalid parameter."
+                )
+
+        except Exception as e:
+            logger.error(f"Error setting leverage for {symbol}: {e}")
+            # Re-raise to let caller decide whether to proceed
+            raise
 
     async def _create_order_from_leg(
         self,

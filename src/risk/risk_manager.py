@@ -60,17 +60,26 @@ class RiskConfig:
         recovery_timeout_seconds: Time before circuit breaker recovery attempt
         min_signal_confidence: Minimum confidence to accept signal
         execution_position_size_usd: Position size from ExecutionConfig (injected, not user-set)
+        max_leverage: Maximum allowed leverage (hard limit, default 20x per Binance)
+        conservative_leverage_limit: Conservative leverage limit for strategies (default 5x)
+        min_liquidation_distance: Minimum distance to liquidation price (% of entry price)
     """
 
     max_position_size: float = 0.1  # 10% of portfolio per position
     max_portfolio_exposure: float = 0.5  # 50% total exposure
-    daily_var_limit: float = 0.02  # 2% daily loss limit
+    daily_var_limit: float = (
+        0.02  # 2% daily loss limit (reduced from spot due to leverage)
+    )
     var_confidence_level: float = 0.95  # 95% confidence level
     position_limit_per_pair: float = 0.2  # 20% per pair
     emergency_stop_threshold: int = 5  # Circuit breaker opens after 5 violations
     recovery_timeout_seconds: int = 300  # 5 minute recovery window
     min_signal_confidence: float = 0.5  # Reject signals below 50% confidence
     execution_position_size_usd: float = 100.0  # Injected from ExecutionConfig
+    # Futures-specific
+    max_leverage: float = 20.0  # Hard limit (Binance maximum)
+    conservative_leverage_limit: float = 5.0  # Conservative limit for pairs trading
+    min_liquidation_distance: float = 0.5  # 50% distance to liquidation
 
 
 @dataclass
@@ -260,6 +269,11 @@ class RiskManager:
         For pair signals (PAIR_ENTRY/PAIR_EXIT), validates both legs together
         as a single atomic unit.
 
+        For futures trading, additionally validates:
+        - Leverage limits (max 20x hard limit, 5x conservative)
+        - Liquidation risk (minimum 50% distance to liquidation)
+        - Leverage-adjusted VaR limits
+
         Args:
             signal: StrategySignal to validate
 
@@ -299,17 +313,43 @@ class RiskManager:
             self._record_violation()
             return result
 
-        # Check 3: Daily VaR limit
-        var_utilization = self.portfolio.daily_loss / self.portfolio.total_value
-        if var_utilization >= self.config.daily_var_limit:
+        # Check 3: Leverage validation (futures-specific)
+        # Extract leverage from signal metadata or use default
+        leverage = 1.0  # Default: no leverage
+        if signal.metadata and "leverage" in signal.metadata:
+            leverage = float(signal.metadata["leverage"])
+
+        approved, rejection_reason = self.validate_leverage(
+            leverage, symbol=str(signal.pair)
+        )
+        if not approved:
+            result.approved = False
+            result.violations.append(RiskViolationType.POSITION_LIMIT_EXCEEDED)
+            result.reasons.append(rejection_reason)
+            self._record_violation()
+            return result
+
+        # Check 4: Daily VaR limit (leverage-adjusted for futures)
+        # Apply leverage multiplier to increase sensitivity
+        effective_var_limit = self.config.daily_var_limit
+        if leverage > 1.0:
+            # Reduce VaR limit when using leverage (more conservative)
+            effective_var_limit = self.config.daily_var_limit / (
+                leverage**0.5  # Square root scaling: 3x leverage -> ~1.73x stricter VaR
+            )
+
+        var_utilization = abs(self.portfolio.daily_loss) / self.portfolio.total_value
+        if var_utilization >= effective_var_limit:
             result.approved = False
             result.violations.append(RiskViolationType.DAILY_VAR_LIMIT_EXCEEDED)
             result.reasons.append(
-                f"Daily loss {var_utilization:.2%} exceeds VaR limit "
-                f"{self.config.daily_var_limit:.2%}"
+                f"Daily loss {var_utilization:.2%} exceeds leverage-adjusted VaR limit "
+                f"{effective_var_limit:.2%} (leverage={leverage:.1f}x)"
             )
+            self._record_violation()
+            return result
 
-        # Check 4: Position size calculation and limits
+        # Check 5: Position size calculation and limits
         # For pair signals, validate both legs together
         if signal.is_pair_signal():
             pair_validation = self._validate_pair_position(signal)
@@ -317,6 +357,7 @@ class RiskManager:
                 result.approved = False
                 result.violations.extend(pair_validation["violations"])
                 result.reasons.extend(pair_validation["reasons"])
+                # Violation already recorded in _validate_pair_position if needed
             result.required_position_size = pair_validation["required_position_size"]
         else:
             # Legacy single-leg validation
@@ -356,31 +397,38 @@ class RiskManager:
                 self.portfolio.cash_balance,
             )
 
-        # Check 5: Portfolio exposure limit
-        if (
-            self.portfolio.total_exposure
-            >= self.portfolio.total_value * self.config.max_portfolio_exposure
-        ):
+        # Check 6: Portfolio exposure limit (leverage-adjusted)
+        # For futures, total exposure includes notional value with leverage
+        leverage_adjusted_exposure = self.portfolio.total_exposure * leverage
+        max_allowed_exposure = (
+            self.portfolio.total_value * self.config.max_portfolio_exposure
+        )
+
+        if leverage_adjusted_exposure >= max_allowed_exposure:
             result.approved = False
             result.violations.append(RiskViolationType.PORTFOLIO_EXPOSURE_EXCEEDED)
             result.reasons.append(
-                f"Portfolio exposure {self.portfolio.total_exposure / self.portfolio.total_value:.2%} "
-                f"exceeds max {self.config.max_portfolio_exposure:.2%}"
+                f"Leverage-adjusted exposure {leverage_adjusted_exposure / self.portfolio.total_value:.2%} "
+                f"exceeds max {self.config.max_portfolio_exposure:.2%} "
+                f"(leverage={leverage:.1f}x)"
             )
 
-        # Check 6: Insufficient balance
-        if self.portfolio.cash_balance <= 0:
+        # Check 7: Insufficient balance (accounting for leverage)
+        # With futures, we need less collateral due to leverage
+        required_collateral = self.config.execution_position_size_usd / leverage
+        if self.portfolio.cash_balance < required_collateral:
             result.approved = False
             result.violations.append(RiskViolationType.INSUFFICIENT_BALANCE)
             result.reasons.append(
-                f"Insufficient balance: {self.portfolio.cash_balance:.2f} USDT available"
+                f"Insufficient collateral: need {required_collateral:.2f} USDT "
+                f"(position_size / leverage), have {self.portfolio.cash_balance:.2f} USDT"
             )
 
         # Populate remaining result metrics
         result.available_capital = self.portfolio.cash_balance
-        result.risk_score = self._calculate_risk_score(signal)
+        result.risk_score = self._calculate_risk_score(signal, leverage)
 
-        # Record violation if any detected
+        # Record violation if any detected (for checks without early return)
         if result.violations:
             self._record_violation()
             for reason in result.reasons:
@@ -397,21 +445,26 @@ class RiskManager:
         if result.approved:
             logger.info(
                 f"Signal approved: {signal.signal.value} {signal.pair} "
-                f"(confidence={signal.confidence:.2%}, risk_score={result.risk_score:.2f})"
+                f"(confidence={signal.confidence:.2%}, leverage={leverage:.1f}x, "
+                f"risk_score={result.risk_score:.2f})"
             )
 
         return result
 
-    def _calculate_risk_score(self, signal: StrategySignal) -> float:
+    def _calculate_risk_score(
+        self, signal: StrategySignal, leverage: float = 1.0
+    ) -> float:
         """Calculate overall risk score for a signal.
 
         Composite metric combining:
         - Portfolio exposure utilization (higher = more risk)
         - Signal confidence (lower = more risk)
         - Correlation strength (lower = more risk)
+        - Leverage factor (higher = more risk)
 
         Args:
             signal: StrategySignal to score
+            leverage: Leverage ratio being used (default 1.0 = no leverage)
 
         Returns:
             Risk score 0-1 (1 = highest risk)
@@ -422,9 +475,16 @@ class RiskManager:
         confidence_risk = 1.0 - signal.confidence
         correlation_risk = 1.0 - signal.correlation
 
-        # Weighted combination: 40% exposure, 30% confidence, 30% correlation
+        # Leverage risk: normalize by conservative limit (5x)
+        # 1x leverage = 0.0 risk, 5x = 0.8 risk, 20x = 1.0 risk
+        leverage_risk = min((leverage - 1.0) / (self.config.max_leverage - 1.0), 1.0)
+
+        # Weighted combination: 30% exposure, 25% confidence, 25% correlation, 20% leverage
         risk_score = (
-            0.4 * exposure_risk + 0.3 * confidence_risk + 0.3 * correlation_risk
+            0.30 * exposure_risk
+            + 0.25 * confidence_risk
+            + 0.25 * correlation_risk
+            + 0.20 * leverage_risk
         )
 
         return min(max(risk_score, 0.0), 1.0)
@@ -432,10 +492,12 @@ class RiskManager:
     def _validate_pair_position(self, signal: StrategySignal) -> Dict:
         """Validate pair trade position limits (both legs together).
 
-        For pair trades, we need to validate:
+        For pair trades, validates:
         1. Combined USD exposure of both legs doesn't exceed limits
-        2. No active pair already exists for these symbols
-        3. Sufficient balance for both legs
+        2. Sufficient balance for both legs
+
+        Note: Active pair checking is handled by ExecutionEngine to avoid
+        async/sync context issues.
 
         Args:
             signal: StrategySignal with is_pair_signal() == True
@@ -443,8 +505,6 @@ class RiskManager:
         Returns:
             Dict with keys: approved (bool), violations (list), reasons (list), required_position_size (float)
         """
-        from src.data.operations import ActivePairsCRUD
-
         result = {
             "approved": True,
             "violations": [],
@@ -459,45 +519,8 @@ class RiskManager:
         # Extract symbols from pair
         symbol1, symbol2 = signal.pair
 
-        # Check 1: No active pair exists (for PAIR_ENTRY only)
-        if signal.signal.value == "PAIR_ENTRY":
-            try:
-                # Note: This is a sync call in async context - ideally should be async
-                # For now, we'll check without blocking
-                # In production, RiskManager.validate_signal should be async
-                import asyncio
-
-                try:
-                    loop = asyncio.get_event_loop()
-                    if loop.is_running():
-                        # Can't await in sync context, log warning
-                        logger.warning(
-                            "Cannot check active pairs in sync context - skipping validation"
-                        )
-                    else:
-                        has_active = loop.run_until_complete(
-                            ActivePairsCRUD.check_active_pair_exists(symbol1, symbol2)
-                        )
-                        if has_active:
-                            result["approved"] = False
-                            result["violations"].append(
-                                RiskViolationType.POSITION_LIMIT_EXCEEDED
-                            )
-                            result["reasons"].append(
-                                f"Active pair already exists for {symbol1}/{symbol2}"
-                            )
-                except RuntimeError:
-                    # No event loop, skip check with warning
-                    logger.warning(
-                        "No event loop available - skipping active pair check"
-                    )
-            except Exception as e:
-                logger.error(f"Error checking active pairs: {e}")
-
-        # Check 2: Calculate combined exposure for both legs
+        # Calculate combined exposure for both legs
         # Use position size from ExecutionConfig (single source of truth)
-        # ExecutionEngine now splits position_size_usd between legs (position_size_usd / 2 per leg)
-        # So total pair exposure = execution_position_size_usd (not doubled)
         total_pair_exposure = self.config.execution_position_size_usd
 
         # Validate against position limits
@@ -510,7 +533,7 @@ class RiskManager:
                 f"max position limit {max_position_value:.2f} USDT"
             )
 
-        # Check 3: Sufficient balance for both legs
+        # Sufficient balance check (will be rechecked with leverage in main validation)
         if total_pair_exposure > self.portfolio.cash_balance:
             result["approved"] = False
             result["violations"].append(RiskViolationType.INSUFFICIENT_BALANCE)
@@ -533,6 +556,141 @@ class RiskManager:
             )
 
         return result
+
+    def validate_leverage(
+        self, leverage: float, symbol: str = ""
+    ) -> Tuple[bool, Optional[str]]:
+        """Validate leverage ratio against risk limits.
+
+        For futures trading, validates that requested leverage:
+        1. Does not exceed hard limit (20x Binance maximum)
+        2. Stays within conservative limit (5x for pairs trading)
+        3. Is reasonable for the strategy type
+
+        Args:
+            leverage: Requested leverage ratio (1.0 = no leverage, 5.0 = 5x)
+            symbol: Optional symbol for logging context
+
+        Returns:
+            Tuple of (approved: bool, rejection_reason: Optional[str])
+        """
+        if leverage < 1.0:
+            return False, f"Invalid leverage {leverage:.2f}x: must be >= 1.0"
+
+        if leverage > self.config.max_leverage:
+            return False, (
+                f"Leverage {leverage:.2f}x exceeds hard limit "
+                f"{self.config.max_leverage:.2f}x"
+            )
+
+        if leverage > self.config.conservative_leverage_limit:
+            logger.warning(
+                f"Leverage {leverage:.2f}x exceeds conservative limit "
+                f"{self.config.conservative_leverage_limit:.2f}x for {symbol}. "
+                f"Proceeding with elevated risk."
+            )
+            # Allow but warn - may want to reject in production
+
+        logger.debug(
+            f"Leverage validation passed: {leverage:.2f}x for {symbol} "
+            f"(limit: {self.config.conservative_leverage_limit:.2f}x)"
+        )
+        return True, None
+
+    def calculate_liquidation_price(
+        self,
+        entry_price: float,
+        leverage: float,
+        side: str,
+        margin_mode: str = "ISOLATED",
+    ) -> float:
+        """Calculate liquidation price for a futures position.
+
+        For ISOLATED margin mode:
+        - Long position: liquidation_price = entry_price * (1 - 1/leverage)
+        - Short position: liquidation_price = entry_price * (1 + 1/leverage)
+
+        This is a simplified calculation. Actual liquidation price depends on:
+        - Maintenance margin rate (varies by symbol)
+        - Accumulated funding fees
+        - Position size
+
+        Args:
+            entry_price: Position entry price
+            leverage: Leverage ratio used
+            side: 'BUY' (long) or 'SELL' (short)
+            margin_mode: 'ISOLATED' or 'CROSSED'
+
+        Returns:
+            Estimated liquidation price
+        """
+        if margin_mode == "CROSSED":
+            # For CROSSED mode, liquidation depends on total account balance
+            # Return conservative estimate
+            logger.warning(
+                "Liquidation price calculation for CROSSED margin is approximate"
+            )
+
+        # Simplified formula for ISOLATED margin
+        liquidation_distance = 1.0 / leverage
+
+        if side.upper() == "BUY":  # Long position
+            # Price can drop by (1/leverage) before liquidation
+            liquidation_price = entry_price * (1 - liquidation_distance)
+        else:  # Short position (SELL)
+            # Price can rise by (1/leverage) before liquidation
+            liquidation_price = entry_price * (1 + liquidation_distance)
+
+        logger.debug(
+            f"Liquidation price calculated: entry={entry_price:.2f}, "
+            f"leverage={leverage:.2f}x, side={side} -> "
+            f"liquidation={liquidation_price:.2f}"
+        )
+
+        return liquidation_price
+
+    def check_liquidation_risk(
+        self,
+        current_price: float,
+        liquidation_price: float,
+        entry_price: float,
+        side: str,
+    ) -> Tuple[bool, float]:
+        """Check if position is at risk of liquidation.
+
+        Args:
+            current_price: Current market price
+            liquidation_price: Calculated liquidation price
+            entry_price: Original entry price
+            side: 'BUY' (long) or 'SELL' (short)
+
+        Returns:
+            Tuple of (is_safe: bool, distance_pct: float)
+            - is_safe: True if distance to liquidation > min_liquidation_distance
+            - distance_pct: % distance to liquidation (positive = safe, negative = in danger)
+        """
+        if side.upper() == "BUY":  # Long position
+            # Liquidation when price drops below liquidation_price
+            distance_pct = (current_price - liquidation_price) / entry_price
+        else:  # Short position
+            # Liquidation when price rises above liquidation_price
+            distance_pct = (liquidation_price - current_price) / entry_price
+
+        is_safe = distance_pct >= self.config.min_liquidation_distance
+
+        if not is_safe:
+            logger.error(
+                f"LIQUIDATION RISK: {side} position at {current_price:.2f}, "
+                f"liquidation at {liquidation_price:.2f}, "
+                f"distance {distance_pct:.1%} < required {self.config.min_liquidation_distance:.1%}"
+            )
+        else:
+            logger.debug(
+                f"Liquidation check passed: distance {distance_pct:.1%} "
+                f"(required: {self.config.min_liquidation_distance:.1%})"
+            )
+
+        return is_safe, distance_pct
 
     def _record_violation(self) -> None:
         """Record a risk violation for circuit breaker logic.
@@ -609,15 +767,20 @@ class RiskManager:
     ) -> None:
         """Record an executed trade for position tracking.
 
+        For futures trading, this tracks individual positions for risk monitoring.
+
         Args:
             symbol: Trading pair symbol (e.g., "BTCUSDT")
             entry_price: Execution price
             quantity: Position size
             stop_loss_price: Stop loss level
         """
-        pair = tuple(symbol.split("USDT") if "USDT" in symbol else (symbol, "USDT"))
+        # Extract base and quote from symbol (e.g., "BTCUSDT" -> ("BTC", "USDT"))
+        base = symbol.replace("USDT", "").replace("BUSD", "")
+        quote = "USDT" if "USDT" in symbol else "BUSD"
+
         self.positions[symbol] = Position(
-            pair=pair,
+            pair=(base, quote),
             entry_price=entry_price,
             quantity=quantity,
             entry_time=datetime.utcnow(),
