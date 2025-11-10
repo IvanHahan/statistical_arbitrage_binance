@@ -152,6 +152,46 @@ class BaseRiskManager(ABC):
         if common_result is not None:
             return common_result
 
+    def _finalize_validation_result(
+        self, result: RiskValidationResult, signal: StrategySignal
+    ) -> RiskValidationResult:
+        """Finalize validation result with violation recording and logging.
+
+        Call this at the end of validate_signal() in all subclasses.
+
+        Args:
+            result: Validation result to finalize
+            signal: Signal that was validated
+
+        Returns:
+            Same result (for convenience)
+        """
+        # Record violations for circuit breaker
+        if result.violations:
+            self._record_violation()
+            for reason in result.reasons:
+                logger.warning(f"Risk validation failed: {reason}")
+                try:
+                    from src.monitoring.metrics import risk_signal_rejections
+
+                    violation_type = (
+                        result.violations[0].value if result.violations else "UNKNOWN"
+                    )
+                    risk_signal_rejections.labels(reason=violation_type).inc()
+                except Exception as e:
+                    logger.warning(f"Failed to record signal rejection metric: {e}")
+
+        # Log approval
+        if result.approved:
+            leverage = signal.leverage if hasattr(signal, "leverage") else 1.0
+            logger.info(
+                f"Signal approved: {signal.signal.value} "
+                f"(confidence={signal.confidence:.2%}, leverage={leverage:.1f}x, "
+                f"risk_score={result.risk_score:.2f})"
+            )
+
+        return result
+
     def _validate_common_checks(
         self, signal: StrategySignal
     ) -> Optional[RiskValidationResult]:

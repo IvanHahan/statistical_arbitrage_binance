@@ -12,7 +12,6 @@ Refactored: Delegates portfolio tracking to PortfolioManager.
 
 from typing import Dict
 
-from src.monitoring.metrics import risk_signal_rejections
 from src.portfolio.portfolio_manager import PortfolioManager
 from src.risk.base_risk_manager import (
     BaseRiskManager,
@@ -82,6 +81,26 @@ class FuturesRiskManager(BaseRiskManager):
         if common_result is not None:
             return common_result
 
+        # Perform futures-specific validation (without finalizing)
+        result = self._perform_futures_validation(signal)
+
+        # Finalize result (records violations, logs, emits metrics)
+        return self._finalize_validation_result(result, signal)
+
+    def _perform_futures_validation(
+        self, signal: FuturesStrategySignal
+    ) -> RiskValidationResult:
+        """Perform futures-specific validation checks.
+
+        Separated from validate_signal() to allow subclasses to add checks
+        before finalization.
+
+        Args:
+            signal: Signal to validate
+
+        Returns:
+            Validation result (not finalized)
+        """
         # Create result for strategy-specific checks
         result = RiskValidationResult(approved=True)
 
@@ -127,26 +146,6 @@ class FuturesRiskManager(BaseRiskManager):
         result.available_capital = portfolio_metrics.cash_balance
         result.risk_score = self._calculate_risk_score(signal)
 
-        # Record violations
-        if result.violations:
-            self._record_violation()
-            for reason in result.reasons:
-                logger.warning(f"Risk validation failed: {reason}")
-                try:
-                    violation_type = (
-                        result.violations[0].value if result.violations else "UNKNOWN"
-                    )
-                    risk_signal_rejections.labels(reason=violation_type).inc()
-                except Exception as e:
-                    logger.warning(f"Failed to record signal rejection metric: {e}")
-
-        if result.approved:
-            logger.info(
-                f"Signal approved: {signal.signal.value} "
-                f"(confidence={signal.confidence:.2%}, leverage={signal.leverage:.1f}x, "
-                f"risk_score={result.risk_score:.2f})"
-            )
-
         return result
 
     def _validate_single_position(
@@ -172,14 +171,22 @@ class FuturesRiskManager(BaseRiskManager):
         # Get symbol from signal
         symbol = signal.symbol if hasattr(signal, "symbol") else str(signal.pair)
 
-        # Get current exposure
+        # Get current portfolio metrics and positions from PortfolioManager
+        portfolio_metrics = self.portfolio_manager.get_portfolio_metrics(
+            symbol_prices={}
+        )
+        positions = self.portfolio_manager.open_positions
+
+        # Get current exposure for this symbol
         current_exposure = 0.0
-        if symbol in self.positions:
-            position = self.positions[symbol]
+        if symbol in positions:
+            position = positions[symbol]
             current_exposure = position.quantity * position.entry_price
 
         # Check position limit
-        max_position_value = self.portfolio.total_value * self.config.max_position_size
+        max_position_value = (
+            portfolio_metrics.total_balance * self.config.max_position_size
+        )
 
         if current_exposure >= max_position_value:
             result["approved"] = False
@@ -192,7 +199,11 @@ class FuturesRiskManager(BaseRiskManager):
 
         # Calculate available size
         result["required_position_size"] = max(
-            0, min(max_position_value - current_exposure, self.portfolio.cash_balance)
+            0,
+            min(
+                max_position_value - current_exposure,
+                portfolio_metrics.cash_balance,
+            ),
         )
 
         return result
@@ -213,10 +224,15 @@ class FuturesRiskManager(BaseRiskManager):
         Returns:
             Risk score from 0 (lowest risk) to 1 (highest risk)
         """
+        # Get current portfolio metrics from PortfolioManager
+        portfolio_metrics = self.portfolio_manager.get_portfolio_metrics(
+            symbol_prices={}
+        )
+
         # Factor 1: Portfolio exposure (30% weight)
         exposure_ratio = (
-            self.portfolio.total_exposure / self.portfolio.total_value
-            if self.portfolio.total_value > 0
+            portfolio_metrics.total_exposure / portfolio_metrics.total_balance
+            if portfolio_metrics.total_balance > 0
             else 0
         )
         exposure_score = min(1.0, exposure_ratio / self.config.max_portfolio_exposure)

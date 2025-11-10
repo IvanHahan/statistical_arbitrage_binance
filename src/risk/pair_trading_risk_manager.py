@@ -53,18 +53,33 @@ class PairTradingRiskManager(FuturesRiskManager):
         Returns:
             RiskValidationResult with approval decision and reasoning
         """
-        # Perform common checks
-        result = super().validate_signal(signal)
+        # Perform common checks (from BaseRiskManager)
+        common_result = self._validate_common_checks(signal)
+        if common_result is not None:
+            return common_result
 
-        # Strategy-specific validation based on signal type
+        # Perform futures-specific validation (without finalizing)
+        result = self._perform_futures_validation(signal)
+
+        # If futures checks already rejected, finalize and return
+        if not result.approved:
+            return self._finalize_validation_result(result, signal)
+
+        # Add pair-specific validation
         pair_validation = self._validate_pair_position(signal)
         if not pair_validation["approved"]:
             result.approved = False
             result.violations.extend(pair_validation["violations"])
             result.reasons.extend(pair_validation["reasons"])
-        result.required_position_size = pair_validation["required_position_size"]
 
-        return result
+        # Use minimum of futures and pair position size (most conservative)
+        result.required_position_size = min(
+            result.required_position_size,
+            pair_validation["required_position_size"],
+        )
+
+        # Finalize result (records violations, logs, emits metrics)
+        return self._finalize_validation_result(result, signal)
 
     def _validate_pair_position(self, signal: PairStrategySignal) -> Dict:
         """Validate pair trading position against risk limits.
@@ -87,16 +102,22 @@ class PairTradingRiskManager(FuturesRiskManager):
 
         symbol1, symbol2 = signal.pair
 
+        # Get current portfolio metrics and positions from PortfolioManager
+        portfolio_metrics = self.portfolio_manager.get_portfolio_metrics(
+            symbol_prices={}
+        )
+        positions = self.portfolio_manager.open_positions
+
         # Calculate total pair exposure (both legs)
         total_pair_exposure = 0.0
         for symbol in [symbol1, symbol2]:
-            if symbol in self.positions:
-                position = self.positions[symbol]
+            if symbol in positions:
+                position = positions[symbol]
                 total_pair_exposure += position.quantity * position.entry_price
 
         # Check pair position limit (use position_limit_per_pair config)
         max_pair_value = (
-            self.portfolio.total_value * self.config.position_limit_per_pair
+            portfolio_metrics.total_balance * self.config.position_limit_per_pair
         )
 
         if total_pair_exposure >= max_pair_value:
@@ -111,7 +132,7 @@ class PairTradingRiskManager(FuturesRiskManager):
         # Calculate available position size for this pair
         available_for_pair = min(
             max_pair_value - total_pair_exposure,
-            self.portfolio.cash_balance,
+            portfolio_metrics.cash_balance,
         )
         result["required_position_size"] = max(0, available_for_pair)
 
