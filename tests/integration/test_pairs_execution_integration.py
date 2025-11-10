@@ -17,7 +17,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from src.data.operations import ActivePairsCRUD
-from src.execution.execution_engine import (
+from src.execution.execution_engine_spot import (
     ExecutionConfig,
     ExecutionEngine,
     ExecutionResult,

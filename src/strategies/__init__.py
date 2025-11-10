@@ -8,11 +8,21 @@ Available strategies:
     - PairsStrategy: Statistical arbitrage on correlated pairs
 """
 
-from src.strategies.base_strategy import BaseStrategy, SignalType, StrategySignal
+from src.strategies.base_strategy import (
+    BaseStrategy,
+    PairLeg,
+    PairSignalType,
+    PairStrategySignal,
+    SignalType,
+    StrategySignal,
+)
 from src.strategies.pairs_trading import PairsStrategy
 
 __all__ = [
     "BaseStrategy",
+    "PairLeg",
+    "PairSignalType",
+    "PairStrategySignal",
     "SignalType",
     "StrategySignal",
     "PairsStrategy",

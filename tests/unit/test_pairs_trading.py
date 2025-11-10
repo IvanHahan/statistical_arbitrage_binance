@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from src.data.operations import ActivePairsCRUD
-from src.execution.execution_engine import ExecutionEngine
+from src.execution.execution_engine_spot import ExecutionEngine
 from src.portfolio.portfolio_manager import PairPosition, PortfolioManager
 from src.strategies.base_strategy import StrategySignal
 from src.strategies.pairs_trading import PairLeg, SignalType

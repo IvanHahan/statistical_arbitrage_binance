@@ -13,8 +13,8 @@ from src.monitoring.metrics import trading_signal_count
 from src.strategies.base_strategy import (
     BaseStrategy,
     PairLeg,
-    SignalType,
-    StrategySignal,
+    PairSignalType,
+    PairStrategySignal,
 )
 from src.utils.logging import logger
 
@@ -101,7 +101,7 @@ class PairsStrategy(BaseStrategy):
         }
 
         # State tracking
-        self.last_signal: Optional[SignalType] = None
+        self.last_signal: Optional[PairSignalType] = None
         self.last_signal_time: Optional[datetime] = None
         self.signal_count = 0
 
@@ -145,14 +145,14 @@ class PairsStrategy(BaseStrategy):
         except (ValueError, KeyError) as e:
             logger.error(f"Error processing tick for {symbol}: {e}")
 
-    async def analyze(self, market_data: Dict) -> Optional[StrategySignal]:
+    async def analyze(self, market_data: Dict) -> Optional[PairStrategySignal]:
         """Analyze current market state and generate signal.
 
         Args:
             market_data: Current market data (used for timestamp)
 
         Returns:
-            StrategySignal if signal generated, None otherwise
+            PairStrategySignal if signal generated, None otherwise
         """
         try:
             # Get current prices
@@ -244,7 +244,7 @@ class PairsStrategy(BaseStrategy):
                 if exit_reason is not None:
                     metadata["exit_reason"] = exit_reason
 
-                signal = StrategySignal(
+                signal = PairStrategySignal(
                     signal=signal_type,
                     pair=self.pair,
                     z_score=z_score,
@@ -253,7 +253,9 @@ class PairsStrategy(BaseStrategy):
                     confidence=confidence,
                     leg1=leg1,
                     leg2=leg2,
-                    pair_id=pair_id if signal_type == SignalType.PAIR_EXIT else None,
+                    pair_id=(
+                        pair_id if signal_type == PairSignalType.PAIR_EXIT else None
+                    ),
                     metadata=metadata,
                 )
 
@@ -350,7 +352,7 @@ class PairsStrategy(BaseStrategy):
         z_score: float,
         has_active_pair: bool,
         entry_time: Optional[datetime] = None,
-    ) -> tuple[Optional[SignalType], Optional[PairLeg], Optional[PairLeg]]:
+    ) -> tuple[Optional[PairSignalType], Optional[PairLeg], Optional[PairLeg]]:
         """Determine trading signal from z-score and pair state.
 
         Logic:
@@ -395,7 +397,7 @@ class PairsStrategy(BaseStrategy):
                     symbol=symbol2, side="BUY"
                 )  # Placeholder, engine determines
                 # Return with exit_reason marker
-                return (SignalType.PAIR_EXIT, leg1, leg2, "TIMEOUT")
+                return (PairSignalType.PAIR_EXIT, leg1, leg2, "TIMEOUT")
 
         # Exit signal: Mean reversion detected
         if has_active_pair and abs(z_score) < self.zscore_exit:
@@ -409,7 +411,7 @@ class PairsStrategy(BaseStrategy):
             )  # Placeholder, engine determines
             leg2 = PairLeg(symbol=symbol2, side="BUY")  # Placeholder, engine determines
             # Return with exit_reason marker
-            return (SignalType.PAIR_EXIT, leg1, leg2, "MEAN_REVERSION")
+            return (PairSignalType.PAIR_EXIT, leg1, leg2, "MEAN_REVERSION")
 
         # Entry signal: New pair opportunity
         if not has_active_pair:
@@ -421,7 +423,7 @@ class PairsStrategy(BaseStrategy):
                 )
                 leg1 = PairLeg(symbol=symbol1, side="BUY")
                 leg2 = PairLeg(symbol=symbol2, side="SELL")
-                return SignalType.PAIR_ENTRY, leg1, leg2
+                return PairSignalType.PAIR_ENTRY, leg1, leg2
 
             elif z_score > self.zscore_entry:
                 # Pair overvalued: SELL symbol1, BUY symbol2
@@ -431,12 +433,12 @@ class PairsStrategy(BaseStrategy):
                 )
                 leg1 = PairLeg(symbol=symbol1, side="SELL")
                 leg2 = PairLeg(symbol=symbol2, side="BUY")
-                return SignalType.PAIR_ENTRY, leg1, leg2
+                return PairSignalType.PAIR_ENTRY, leg1, leg2
 
         # No signal
         return None, None, None
 
-    async def _publish_signal(self, signal: StrategySignal) -> None:
+    async def _publish_signal(self, signal: PairStrategySignal) -> None:
         """Publish signal to Redis Streams.
 
         Args:

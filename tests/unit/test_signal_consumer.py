@@ -8,7 +8,11 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from src.execution.execution_engine import ExecutionConfig, ExecutionResult, OrderStatus
+from src.execution.execution_engine_spot import (
+    ExecutionConfig,
+    ExecutionResult,
+    OrderStatus,
+)
 from src.strategies.base_strategy import SignalType
 from src.trading.signal_consumer import SignalConsumer, SignalConsumerConfig
 

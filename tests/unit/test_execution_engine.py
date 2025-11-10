@@ -19,7 +19,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from src.execution.binance_future_client import APIResponse, BinanceFuturesClient
-from src.execution.execution_engine import (
+from src.execution.execution_engine_spot import (
     BorrowStatus,
     ExecutionConfig,
     ExecutionEngine,
