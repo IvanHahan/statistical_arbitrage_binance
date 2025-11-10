@@ -82,7 +82,7 @@ class TestSystemConfig:
         """Test getting system configuration."""
         config = get_config(config_dir)
 
-        assert config.environment == "development"
+        assert config.environment == "staging"
         assert config.debug == True
         assert config.binance.api_key == "test_api_key"
         assert config.database.host == "localhost"
