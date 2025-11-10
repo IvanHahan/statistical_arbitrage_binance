@@ -12,7 +12,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, REGISTRY, generate_latest
 from src.collectors import MarketDataCollector
 from src.data.db import close_db, get_db_pool, init_db
 from src.data.redis_client import close_redis, get_redis_client, init_redis
-from src.execution.binance_client import BinanceClient
+from src.execution.binance_future_client import BinanceFuturesClient
 from src.monitoring import metrics
 from src.portfolio.portfolio_manager import PortfolioManager
 from src.trading.signal_consumer import SignalConsumer
@@ -188,7 +188,7 @@ async def startup_event():
 
     # Initialize market data collector
     try:
-        from src.execution.binance_client import (
+        from src.execution.binance_future_client import (
             CircuitBreakerConfig,
             RateLimitConfig,
             RetryConfig,
@@ -202,7 +202,7 @@ async def startup_event():
         symbols = trading_config.symbols
 
         # Create BinanceClient with proper configuration
-        binance_client = BinanceClient(
+        binance_client = BinanceFuturesClient(
             api_key=binance_config.api_key,
             secret_key=binance_config.secret_key,
             testnet=binance_config.testnet,
@@ -246,8 +246,11 @@ async def startup_event():
 
         # Initialize signal consumer for automated trading
         try:
-            from src.execution.execution_engine import ExecutionConfig
-            from src.risk.risk_manager import RiskConfig
+            from src.execution.execution_engine_futures import (
+                ExecutionConfig,
+                FuturesExecutionEngine,
+            )
+            from src.risk.risk_manager import RiskConfig, RiskManager
             from src.trading.signal_consumer import SignalConsumer, SignalConsumerConfig
 
             # Check if trading is enabled
@@ -257,24 +260,31 @@ async def startup_event():
                     "Trading is DISABLED (TRADING_ENABLED env var not set to true)"
                 )
 
-            signal_consumer = SignalConsumer(
+            risk_manager = RiskManager(
+                config=RiskConfig(
+                    max_position_size=0.1,  # 10% of portfolio per position
+                    min_signal_confidence=0.5,
+                )
+            )
+            execution_engine = FuturesExecutionEngine(
                 binance_client=binance_client,
-                portfolio_manager=pm,
-                redis_client=redis_client,
-                execution_config=ExecutionConfig(
+                risk_manager=risk_manager,
+                config=ExecutionConfig(
                     order_timeout_seconds=50,
                     margin_enabled=True,
                     auto_borrow=True,
-                    position_size_usd=100.0,  # Single source of truth for position sizing
+                    position_size_usd=100.0,
                 ),
-                risk_config=RiskConfig(
-                    max_position_size=0.1,  # 10% of portfolio per position
-                    min_signal_confidence=0.5,
-                ),
+                portfolio_manager=pm,
+            )
+            signal_consumer = SignalConsumer(
+                redis_client=redis_client,
+                execution_engine=execution_engine,
                 consumer_config=SignalConsumerConfig(
                     enable_trading=trading_enabled,
                 ),
             )
+
             set_signal_consumer(signal_consumer)
 
             # Start signal consumer task
@@ -486,7 +496,7 @@ async def health_ready():
 
     # Check Binance API connectivity (quick endpoint)
     try:
-        from src.execution.binance_client import BinanceClient
+        from src.execution.binance_spot_client import BinanceClient
 
         binance_client = BinanceClient()
         status = await binance_client.get_status()
