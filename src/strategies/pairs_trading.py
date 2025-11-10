@@ -3,80 +3,45 @@
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from enum import Enum
 from typing import Dict, Optional, Tuple
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import numpy as np
 
 from src.data.operations import ActivePairsCRUD
 from src.data.redis_client import get_redis_client
 from src.monitoring.metrics import trading_signal_count
-from src.strategies.base_strategy import BaseStrategy, PairLeg, PairSignalType
+from src.strategies.base_strategy import BaseStrategy, SignalAction, StrategySignal
 from src.utils.logging import logger
 
 
-class PairSignalType(Enum):
-    """Pair trading signal types."""
-
-    PAIR_ENTRY = "PAIR_ENTRY"  # Open a new pair position (both legs)
-    PAIR_EXIT = "PAIR_EXIT"  # Close an existing pair position (both legs)
-
-
 @dataclass
-class PairStrategySignal:
-    """Pair trading signal for statistical arbitrage strategies.
+class PairLeg:
 
-    Specifically designed for pairs trading with cointegration/correlation analysis.
+    symbol: str
+    side: str  # "BUY" or "SELL"
+    quantity: Optional[float] = None  # Engine calculates if None
+    price: Optional[float] = None  # Market order if None
 
-    Attributes:
-        signal: Pair signal type (PAIR_ENTRY/PAIR_EXIT)
-        pair: Trading pair as tuple (symbol1, symbol2)
-        z_score: Z-score that triggered the signal
-        correlation: Current correlation coefficient
-        timestamp: When signal was generated
-        confidence: Confidence level 0-1
-        metadata: Additional signal context
-        leg1: First leg of pair trade
-        leg2: Second leg of pair trade
-        pair_id: UUID linking both legs together
-    """
+    def __post_init__(self):
+        """Validate leg data."""
+        if self.side not in ("BUY", "SELL"):
+            raise ValueError(f"Invalid side: {self.side}, must be BUY or SELL")
+        if self.quantity is not None and self.quantity <= 0:
+            raise ValueError(f"Quantity must be positive, got {self.quantity}")
+        if self.price is not None and self.price <= 0:
+            raise ValueError(f"Price must be positive, got {self.price}")
 
-    signal: PairSignalType
+
+class PairStrategySignal(StrategySignal):
+
     pair: Tuple[str, str]
     z_score: float
     correlation: float
-    timestamp: datetime
-    confidence: float
     leg1: PairLeg
     leg2: PairLeg
     metadata: Dict = None
     pair_id: Optional[UUID] = None
-
-    def __post_init__(self):
-        """Validate signal data."""
-        if not isinstance(self.signal, PairSignalType):
-            raise ValueError(f"Invalid signal type: {self.signal}")
-        if not 0 <= self.confidence <= 1:
-            raise ValueError(f"Confidence must be 0-1, got {self.confidence}")
-        if self.metadata is None:
-            self.metadata = {}
-
-        # Validate both legs are present
-        if self.leg1 is None or self.leg2 is None:
-            raise ValueError("PairStrategySignal must have both leg1 and leg2")
-
-        # Auto-generate pair_id if not provided
-        if self.pair_id is None:
-            self.pair_id = uuid4()
-
-    def is_pair_signal(self) -> bool:
-        """Check if this is a pair trade signal.
-
-        For PairStrategySignal, this always returns True.
-        Provides compatibility with code checking signal type.
-        """
-        return True
 
 
 class PairsStrategy(BaseStrategy):
@@ -147,7 +112,7 @@ class PairsStrategy(BaseStrategy):
         }
 
         # State tracking
-        self.last_signal: Optional[PairSignalType] = None
+        self.last_signal: Optional[SignalAction] = None
         self.last_signal_time: Optional[datetime] = None
         self.signal_count = 0
 
@@ -290,6 +255,13 @@ class PairsStrategy(BaseStrategy):
                 if exit_reason is not None:
                     metadata["exit_reason"] = exit_reason
 
+                # Determine action based on signal type
+                action = (
+                    SignalAction.EXIT
+                    if signal_type == PairSignalType.PAIR_EXIT
+                    else SignalAction.ENTRY
+                )
+
                 signal = PairStrategySignal(
                     signal=signal_type,
                     pair=self.pair,
@@ -297,6 +269,7 @@ class PairsStrategy(BaseStrategy):
                     correlation=correlation,
                     timestamp=datetime.now(timezone.utc),
                     confidence=confidence,
+                    action=action,
                     leg1=leg1,
                     leg2=leg2,
                     pair_id=(
@@ -398,7 +371,7 @@ class PairsStrategy(BaseStrategy):
         z_score: float,
         has_active_pair: bool,
         entry_time: Optional[datetime] = None,
-    ) -> tuple[Optional[PairSignalType], Optional[PairLeg], Optional[PairLeg]]:
+    ) -> tuple[Optional[SignalAction], Optional[PairLeg], Optional[PairLeg]]:
         """Determine trading signal from z-score and pair state.
 
         Logic:
@@ -443,7 +416,7 @@ class PairsStrategy(BaseStrategy):
                     symbol=symbol2, side="BUY"
                 )  # Placeholder, engine determines
                 # Return with exit_reason marker
-                return (PairSignalType.PAIR_EXIT, leg1, leg2, "TIMEOUT")
+                return (SignalAction.EXIT, leg1, leg2, "TIMEOUT")
 
         # Exit signal: Mean reversion detected
         if has_active_pair and abs(z_score) < self.zscore_exit:
@@ -457,7 +430,7 @@ class PairsStrategy(BaseStrategy):
             )  # Placeholder, engine determines
             leg2 = PairLeg(symbol=symbol2, side="BUY")  # Placeholder, engine determines
             # Return with exit_reason marker
-            return (PairSignalType.PAIR_EXIT, leg1, leg2, "MEAN_REVERSION")
+            return (SignalAction.EXIT, leg1, leg2, "MEAN_REVERSION")
 
         # Entry signal: New pair opportunity
         if not has_active_pair:
@@ -469,7 +442,7 @@ class PairsStrategy(BaseStrategy):
                 )
                 leg1 = PairLeg(symbol=symbol1, side="BUY")
                 leg2 = PairLeg(symbol=symbol2, side="SELL")
-                return PairSignalType.PAIR_ENTRY, leg1, leg2
+                return SignalAction.ENTRY, leg1, leg2
 
             elif z_score > self.zscore_entry:
                 # Pair overvalued: SELL symbol1, BUY symbol2
@@ -479,7 +452,7 @@ class PairsStrategy(BaseStrategy):
                 )
                 leg1 = PairLeg(symbol=symbol1, side="SELL")
                 leg2 = PairLeg(symbol=symbol2, side="BUY")
-                return PairSignalType.PAIR_ENTRY, leg1, leg2
+                return SignalAction.ENTRY, leg1, leg2
 
         # No signal
         return None, None, None
@@ -498,7 +471,7 @@ class PairsStrategy(BaseStrategy):
 
             # Format signal data
             signal_data = {
-                "signal": signal.signal.value,
+                "action": signal.action.value,
                 "pair": f"{signal.pair[0]}/{signal.pair[1]}",
                 "z_score": str(signal.z_score),
                 "correlation": str(signal.correlation),
@@ -508,22 +481,21 @@ class PairsStrategy(BaseStrategy):
             }
 
             # Add pair-specific fields
-            if signal.is_pair_signal():
-                signal_data["pair_id"] = str(signal.pair_id)
-                if signal.leg1:
-                    signal_data["leg1_symbol"] = signal.leg1.symbol
-                    signal_data["leg1_side"] = signal.leg1.side
-                    if signal.leg1.quantity:
-                        signal_data["leg1_quantity"] = str(signal.leg1.quantity)
-                    if signal.leg1.price:
-                        signal_data["leg1_price"] = str(signal.leg1.price)
-                if signal.leg2:
-                    signal_data["leg2_symbol"] = signal.leg2.symbol
-                    signal_data["leg2_side"] = signal.leg2.side
-                    if signal.leg2.quantity:
-                        signal_data["leg2_quantity"] = str(signal.leg2.quantity)
-                    if signal.leg2.price:
-                        signal_data["leg2_price"] = str(signal.leg2.price)
+            signal_data["pair_id"] = str(signal.pair_id)
+            if signal.leg1:
+                signal_data["leg1_symbol"] = signal.leg1.symbol
+                signal_data["leg1_side"] = signal.leg1.side
+                if signal.leg1.quantity:
+                    signal_data["leg1_quantity"] = str(signal.leg1.quantity)
+                if signal.leg1.price:
+                    signal_data["leg1_price"] = str(signal.leg1.price)
+            if signal.leg2:
+                signal_data["leg2_symbol"] = signal.leg2.symbol
+                signal_data["leg2_side"] = signal.leg2.side
+                if signal.leg2.quantity:
+                    signal_data["leg2_quantity"] = str(signal.leg2.quantity)
+                if signal.leg2.price:
+                    signal_data["leg2_price"] = str(signal.leg2.price)
 
             # Publish to Redis Stream
             stream_key = f"market_data:signals"

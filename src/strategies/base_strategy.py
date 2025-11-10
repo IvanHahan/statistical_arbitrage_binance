@@ -9,38 +9,26 @@ from typing import Dict, Optional
 from src.utils.logging import logger
 
 
+class SignalAction(Enum):
+    """Universal signal action for risk management.
+
+    Indicates whether the signal is opening a new position (adding risk)
+    or closing an existing position (reducing risk).
+
+    This is separate from signal type to allow risk managers to apply
+    appropriate validation without knowing strategy-specific signal types.
+    """
+
+    ENTRY = "ENTRY"  # Opening new position or adding to existing (increases risk)
+    EXIT = "EXIT"  # Closing position or reducing exposure (decreases risk)
+
+
 class SignalType(Enum):
     """Trading signal types."""
 
     BUY = "BUY"  # Single-leg buy
     SELL = "SELL"  # Single-leg sell
     HOLD = "HOLD"  # No action
-
-
-@dataclass
-class PairLeg:
-    """Represents one leg of a pair trade.
-
-    Attributes:
-        symbol: Trading symbol (e.g., "BTCUSDT")
-        side: Trade side ("BUY" or "SELL")
-        quantity: Optional pre-calculated quantity (if None, engine calculates)
-        price: Optional limit price (if None, uses market price)
-    """
-
-    symbol: str
-    side: str  # "BUY" or "SELL"
-    quantity: Optional[float] = None  # Engine calculates if None
-    price: Optional[float] = None  # Market order if None
-
-    def __post_init__(self):
-        """Validate leg data."""
-        if self.side not in ("BUY", "SELL"):
-            raise ValueError(f"Invalid side: {self.side}, must be BUY or SELL")
-        if self.quantity is not None and self.quantity <= 0:
-            raise ValueError(f"Quantity must be positive, got {self.quantity}")
-        if self.price is not None and self.price <= 0:
-            raise ValueError(f"Price must be positive, got {self.price}")
 
 
 @dataclass
@@ -54,21 +42,21 @@ class StrategySignal:
         symbol: Trading symbol (e.g., "BTCUSDT")
         timestamp: When signal was generated
         confidence: Confidence level 0-1
+        action: Risk action (ENTRY/EXIT) for risk management
         metadata: Additional signal context
     """
 
-    signal: SignalType
-    symbol: str
     timestamp: datetime
     confidence: float
+    action: SignalAction
     metadata: Dict = None
 
     def __post_init__(self):
         """Validate signal data."""
-        if not isinstance(self.signal, SignalType):
-            raise ValueError(f"Invalid signal type: {self.signal}")
         if not 0 <= self.confidence <= 1:
             raise ValueError(f"Confidence must be 0-1, got {self.confidence}")
+        if not isinstance(self.action, SignalAction):
+            raise ValueError(f"Invalid action type: {self.action}")
         if self.metadata is None:
             self.metadata = {}
 

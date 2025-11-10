@@ -201,12 +201,16 @@ class BaseRiskManager(ABC):
 
         Args:
             signal: Signal to validate
-            leverage: Leverage multiplier
 
         Returns:
             RiskValidationResult if validation fails, None if passes
         """
+        from src.strategies.base_strategy import SignalAction
+
         result = RiskValidationResult(approved=True)
+
+        # Determine if this is an exit signal (reduce risk) vs entry signal (add risk)
+        is_exit_signal = signal.action == SignalAction.EXIT
 
         # Get current portfolio metrics from PortfolioManager
         portfolio_metrics = self.portfolio_manager.get_portfolio_metrics(
@@ -223,17 +227,23 @@ class BaseRiskManager(ABC):
             return result
 
         # Check 1: Circuit breaker state
-        if self.circuit_breaker_state == CircuitBreakerState.OPEN:
+        # CRITICAL: Allow exits even when circuit breaker is OPEN (to reduce risk)
+        if (
+            self.circuit_breaker_state == CircuitBreakerState.OPEN
+            and not is_exit_signal
+        ):
             result.approved = False
             result.violations.append(RiskViolationType.PRICE_IMPACT_EXCESSIVE)
             result.reasons.append(
                 f"Circuit breaker OPEN: {self.violation_count} violations detected. "
-                f"Recovery attempted after {self.config.recovery_timeout_seconds}s"
+                f"Recovery attempted after {self.config.recovery_timeout_seconds}s. "
+                f"Only EXIT signals allowed."
             )
             return result
 
         # Check 2: Signal confidence threshold
-        if signal.confidence < self.config.min_signal_confidence:
+        # CRITICAL: Skip confidence check for exits (emergency exits may have low confidence)
+        if not is_exit_signal and signal.confidence < self.config.min_signal_confidence:
             result.approved = False
             result.violations.append(RiskViolationType.CORRELATION_TOO_LOW)
             result.reasons.append(
