@@ -281,9 +281,7 @@ class TestTickerProcessing:
         assert tick.timestamp.year >= 2020
         assert (datetime.utcnow() - tick.timestamp).total_seconds() < 1.0
 
-    async def test_on_ticker_update_success(
-        self, collector, mock_binance_client, sample_ticker_data
-    ):
+    async def test_on_ticker_update_success(self, collector, sample_ticker_data):
         """Verify ticker update is processed successfully."""
         collector.is_running = True
         ticker_data = sample_ticker_data("BTCUSDT", price=45000.0)
