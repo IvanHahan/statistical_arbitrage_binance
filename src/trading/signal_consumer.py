@@ -24,16 +24,13 @@ from dataclasses import dataclass
 from typing import Dict, Optional
 
 from src.data.redis_client import RedisClient
-from src.execution.binance_client import BinanceClient
-from src.execution.execution_engine import ExecutionConfig, ExecutionEngine
+from src.execution.execution_engine_futures import FuturesExecutionEngine
 from src.monitoring.metrics import (
     signal_consumer_ack_failures,
     signal_consumer_orders_executed,
     signal_consumer_orders_failed,
     signal_consumer_signals_processed,
 )
-from src.portfolio.portfolio_manager import PortfolioManager
-from src.risk.risk_manager import RiskConfig, RiskManager
 from src.strategies.base_strategy import PairLeg, SignalType, StrategySignal
 from src.utils.logging import logger
 
@@ -55,11 +52,8 @@ class SignalConsumer:
 
     def __init__(
         self,
-        binance_client: BinanceClient,
-        portfolio_manager: PortfolioManager,
         redis_client: RedisClient,
-        execution_config: Optional[ExecutionConfig] = None,
-        risk_config: Optional[RiskConfig] = None,
+        execution_engine: FuturesExecutionEngine,
         consumer_config: Optional[SignalConsumerConfig] = None,
     ):
         """Initialize signal consumer.
@@ -72,27 +66,10 @@ class SignalConsumer:
             risk_config: RiskManager configuration
             consumer_config: SignalConsumer configuration
         """
-        self.binance_client = binance_client
-        self.portfolio_manager = portfolio_manager
         self.redis_client = redis_client
 
         self.consumer_config = consumer_config or SignalConsumerConfig()
-        self.execution_config = execution_config or ExecutionConfig()
-        self.risk_config = risk_config or RiskConfig()
-
-        # Inject execution position size into risk config (single source of truth)
-        self.risk_config.execution_position_size_usd = (
-            self.execution_config.position_size_usd
-        )
-
-        # Initialize execution and risk components
-        self.risk_manager = RiskManager(config=self.risk_config)
-        self.execution_engine = ExecutionEngine(
-            binance_client=binance_client,
-            risk_manager=self.risk_manager,
-            config=self.execution_config,
-            portfolio_manager=portfolio_manager,
-        )
+        self.execution_engine = execution_engine
 
         # State tracking
         self.running = False

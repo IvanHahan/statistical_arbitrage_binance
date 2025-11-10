@@ -173,7 +173,7 @@ class MarginAccount:
 class MarginManager:
     """Manages margin account operations (borrow, repay, limits)."""
 
-    def __init__(self, binance_client: BinanceClient):
+    def __init__(self, binance_client: BinanceFuturesClient):
         """Initialize margin manager.
 
         Args:
