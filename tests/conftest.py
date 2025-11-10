@@ -6,14 +6,6 @@ import sys
 from pathlib import Path
 
 import pytest
-import pytest_asyncio
-
-from src.execution.binance_future_client import (
-    BinanceFuturesClient,
-    CircuitBreakerConfig,
-    RateLimitConfig,
-    RetryConfig,
-)
 
 # Add src directory to Python path for tests
 sys.path.insert(0, str(Path(__file__).parent / "src"))
@@ -59,18 +51,3 @@ def test_env():
             os.environ.pop(key, None)
         else:
             os.environ[key] = original_value
-
-
-@pytest_asyncio.fixture
-async def testnet_binance_futures_client(skip_if_no_credentials):
-    """Create a BinanceFuturesClient instance connected to testnet."""
-    client = BinanceFuturesClient(
-        api_key=os.getenv("BINANCE_FUTURES_API_KEY"),
-        secret_key=os.getenv("BINANCE_FUTURES_SECRET_KEY"),
-        testnet=True,  # Use testnet
-        rate_limit_config=RateLimitConfig(limit_per_minute=1200),
-        retry_config=RetryConfig(max_retries=3),
-        circuit_breaker_config=CircuitBreakerConfig(failure_threshold=5),
-    )
-    yield client
-    await client.close()
