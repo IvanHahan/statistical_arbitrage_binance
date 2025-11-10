@@ -74,15 +74,6 @@ class ExecutionConfig:
     default_order_type: str = field(
         default="limit", metadata={"description": "Default order type"}
     )
-    margin_enabled: bool = field(
-        default=True, metadata={"description": "Enable margin trading"}
-    )
-    auto_borrow: bool = field(
-        default=True, metadata={"description": "Auto-borrow for short positions"}
-    )
-    auto_repay: bool = field(
-        default=True, metadata={"description": "Auto-repay when closing position"}
-    )
     latency_target_ms: float = field(
         default=500, metadata={"description": "Target execution latency"}
     )
