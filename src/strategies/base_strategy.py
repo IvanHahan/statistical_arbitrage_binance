@@ -4,8 +4,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
-from typing import Dict, Optional, Tuple
-from uuid import UUID, uuid4
+from typing import Dict, Optional
 
 from src.utils.logging import logger
 
@@ -16,13 +15,6 @@ class SignalType(Enum):
     BUY = "BUY"  # Single-leg buy
     SELL = "SELL"  # Single-leg sell
     HOLD = "HOLD"  # No action
-
-
-class PairSignalType(Enum):
-    """Pair trading signal types."""
-
-    PAIR_ENTRY = "PAIR_ENTRY"  # Open a new pair position (both legs)
-    PAIR_EXIT = "PAIR_EXIT"  # Close an existing pair position (both legs)
 
 
 @dataclass
@@ -81,62 +73,6 @@ class StrategySignal:
             self.metadata = {}
 
 
-@dataclass
-class PairStrategySignal:
-    """Pair trading signal for statistical arbitrage strategies.
-
-    Specifically designed for pairs trading with cointegration/correlation analysis.
-
-    Attributes:
-        signal: Pair signal type (PAIR_ENTRY/PAIR_EXIT)
-        pair: Trading pair as tuple (symbol1, symbol2)
-        z_score: Z-score that triggered the signal
-        correlation: Current correlation coefficient
-        timestamp: When signal was generated
-        confidence: Confidence level 0-1
-        metadata: Additional signal context
-        leg1: First leg of pair trade
-        leg2: Second leg of pair trade
-        pair_id: UUID linking both legs together
-    """
-
-    signal: PairSignalType
-    pair: Tuple[str, str]
-    z_score: float
-    correlation: float
-    timestamp: datetime
-    confidence: float
-    leg1: PairLeg
-    leg2: PairLeg
-    metadata: Dict = None
-    pair_id: Optional[UUID] = None
-
-    def __post_init__(self):
-        """Validate signal data."""
-        if not isinstance(self.signal, PairSignalType):
-            raise ValueError(f"Invalid signal type: {self.signal}")
-        if not 0 <= self.confidence <= 1:
-            raise ValueError(f"Confidence must be 0-1, got {self.confidence}")
-        if self.metadata is None:
-            self.metadata = {}
-
-        # Validate both legs are present
-        if self.leg1 is None or self.leg2 is None:
-            raise ValueError("PairStrategySignal must have both leg1 and leg2")
-
-        # Auto-generate pair_id if not provided
-        if self.pair_id is None:
-            self.pair_id = uuid4()
-
-    def is_pair_signal(self) -> bool:
-        """Check if this is a pair trade signal.
-
-        For PairStrategySignal, this always returns True.
-        Provides compatibility with code checking signal type.
-        """
-        return True
-
-
 class BaseStrategy(ABC):
     """Abstract base class for all trading strategies.
 
@@ -156,15 +92,13 @@ class BaseStrategy(ABC):
     - Access raw market data (use only processed inputs)
     """
 
-    def __init__(self, config: Dict):
+    def __init__(self):
         """Initialize strategy with configuration.
 
         Args:
             config: Strategy configuration dict from YAML
         """
-        self.config = config
         self.strategy_name = self.__class__.__name__
-        logger.info(f"Initialized {self.strategy_name} with config: {config}")
 
     @abstractmethod
     async def analyze(self, market_data: Dict) -> Optional[StrategySignal]:
@@ -204,11 +138,5 @@ class BaseStrategy(ABC):
         if signal.confidence < 0 or signal.confidence > 1:
             logger.warning(f"Invalid signal: confidence out of range")
             return False
-
-        # Pair-specific validation
-        if isinstance(signal, PairStrategySignal):
-            if signal.z_score is None or signal.correlation is None:
-                logger.warning(f"Invalid pair signal: missing z_score or correlation")
-                return False
 
         return True

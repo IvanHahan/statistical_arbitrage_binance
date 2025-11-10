@@ -3,29 +3,80 @@
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Dict, Optional
+from enum import Enum
+from typing import Dict, Optional, Tuple
+from uuid import UUID, uuid4
 
 import numpy as np
 
 from src.data.operations import ActivePairsCRUD
 from src.data.redis_client import get_redis_client
 from src.monitoring.metrics import trading_signal_count
-from src.strategies.base_strategy import (
-    BaseStrategy,
-    PairLeg,
-    PairSignalType,
-    PairStrategySignal,
-)
+from src.strategies.base_strategy import BaseStrategy, PairLeg, PairSignalType
 from src.utils.logging import logger
 
 
-@dataclass
-class PairPrice:
-    """Price data for a trading pair."""
+class PairSignalType(Enum):
+    """Pair trading signal types."""
 
-    symbol: str
-    price: float
+    PAIR_ENTRY = "PAIR_ENTRY"  # Open a new pair position (both legs)
+    PAIR_EXIT = "PAIR_EXIT"  # Close an existing pair position (both legs)
+
+
+@dataclass
+class PairStrategySignal:
+    """Pair trading signal for statistical arbitrage strategies.
+
+    Specifically designed for pairs trading with cointegration/correlation analysis.
+
+    Attributes:
+        signal: Pair signal type (PAIR_ENTRY/PAIR_EXIT)
+        pair: Trading pair as tuple (symbol1, symbol2)
+        z_score: Z-score that triggered the signal
+        correlation: Current correlation coefficient
+        timestamp: When signal was generated
+        confidence: Confidence level 0-1
+        metadata: Additional signal context
+        leg1: First leg of pair trade
+        leg2: Second leg of pair trade
+        pair_id: UUID linking both legs together
+    """
+
+    signal: PairSignalType
+    pair: Tuple[str, str]
+    z_score: float
+    correlation: float
     timestamp: datetime
+    confidence: float
+    leg1: PairLeg
+    leg2: PairLeg
+    metadata: Dict = None
+    pair_id: Optional[UUID] = None
+
+    def __post_init__(self):
+        """Validate signal data."""
+        if not isinstance(self.signal, PairSignalType):
+            raise ValueError(f"Invalid signal type: {self.signal}")
+        if not 0 <= self.confidence <= 1:
+            raise ValueError(f"Confidence must be 0-1, got {self.confidence}")
+        if self.metadata is None:
+            self.metadata = {}
+
+        # Validate both legs are present
+        if self.leg1 is None or self.leg2 is None:
+            raise ValueError("PairStrategySignal must have both leg1 and leg2")
+
+        # Auto-generate pair_id if not provided
+        if self.pair_id is None:
+            self.pair_id = uuid4()
+
+    def is_pair_signal(self) -> bool:
+        """Check if this is a pair trade signal.
+
+        For PairStrategySignal, this always returns True.
+        Provides compatibility with code checking signal type.
+        """
+        return True
 
 
 class PairsStrategy(BaseStrategy):
@@ -58,7 +109,15 @@ class PairsStrategy(BaseStrategy):
         - Logs all signal calculations for audit trail
     """
 
-    def __init__(self, config: Dict):
+    def __init__(
+        self,
+        pair,
+        lookback_period,
+        zscore_entry,
+        zscore_exit,
+        min_correlation=0.7,
+        max_holding_period=86400,
+    ):
         """Initialize pairs trading strategy.
 
         Args:
@@ -67,27 +126,14 @@ class PairsStrategy(BaseStrategy):
         Raises:
             ValueError: If config missing required fields
         """
-        super().__init__(config)
+        super().__init__()
 
-        # Validate config
-        required_fields = [
-            "pair",
-            "lookback_period",
-            "zscore_entry",
-            "zscore_exit",
-            "min_correlation",
-        ]
-        for field in required_fields:
-            if field not in config:
-                raise ValueError(f"Missing required config field: {field}")
-
-        self.pair = tuple(config["pair"])  # e.g., ("BTCUSDT", "ETHUSDT")
-        self.lookback_period = config["lookback_period"]
-        self.zscore_entry = config["zscore_entry"]
-        self.zscore_exit = config["zscore_exit"]
-        self.min_correlation = config.get("min_correlation", 0.7)
-        self.max_holding_period = config.get("max_holding_period", 86400)  # Default 24h
-
+        self.pair = tuple(pair)  # e.g., ("BTCUSDT", "ETHUSDT")
+        self.lookback_period = lookback_period
+        self.zscore_entry = zscore_entry
+        self.zscore_exit = zscore_exit
+        self.min_correlation = min_correlation
+        self.max_holding_period = max_holding_period  # Default 24h
         # Validate thresholds
         if self.zscore_exit >= self.zscore_entry:
             raise ValueError(

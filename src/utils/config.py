@@ -8,9 +8,32 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 import yaml
-from pydantic import ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field
 from pydantic_settings import BaseSettings as PydanticBaseSettings
 from pydantic_settings import SettingsConfigDict
+
+
+class PairTradingConfig(BaseModel):
+    """Pairs trading strategy configuration settings."""
+
+    pair: tuple[str, str] = Field(
+        default=("BTCUSDT", "ETHUSDT"), description="Trading pair symbols"
+    )
+    lookback_period: int = Field(
+        default=50, description="Lookback period for calculating spread statistics"
+    )
+    zscore_entry: float = Field(
+        default=2.0, description="Z-score threshold to enter a pair trade"
+    )
+    zscore_exit: float = Field(
+        default=0.5, description="Z-score threshold to exit a pair trade"
+    )
+    max_positions: int = Field(
+        default=5, description="Maximum number of concurrent pair positions"
+    )
+    max_holding_period: int = Field(
+        default=86400, description="Maximum holding period for a pair trade in seconds"
+    )
 
 
 class DatabaseConfig(PydanticBaseSettings):
