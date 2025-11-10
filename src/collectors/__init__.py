@@ -11,12 +11,7 @@ from src.collectors.market_data_collector import (
     TickData,
     ValidationResult,
 )
-from src.consumers.stream_consumer import (
-    MarketDataStreamConsumer,
-    RedisStreamConsumer,
-    StreamTickData,
-    parse_market_data_tick,
-)
+from src.consumers.stream_consumer import RedisStreamConsumer
 
 __all__ = [
     "DataValidator",
@@ -25,7 +20,4 @@ __all__ = [
     "ValidationResult",
     "CollectorMetrics",
     "RedisStreamConsumer",
-    "MarketDataStreamConsumer",
-    "StreamTickData",
-    "parse_market_data_tick",
 ]

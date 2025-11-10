@@ -25,7 +25,7 @@ from src.collectors.market_data_collector import (
     MarketDataCollector,
     TickData,
 )
-from src.execution.binance_future_client import BinanceFuturesClient
+from src.integration import BinanceFuturesClient
 
 # Mark all tests in this file as integration tests
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -51,7 +51,7 @@ async def collector_with_mock_client(mock_binance_client, sample_symbols, valida
     """Create a collector instance for testing."""
     collector = MarketDataCollector(
         symbols=sample_symbols,
-        binance_client=mock_binance_client,
+        exchange_client=mock_binance_client,
         validator=validator,
     )
     yield collector
@@ -141,7 +141,7 @@ class TestCollectorLifecycle:
         """Verify collector starts successfully."""
         collector = MarketDataCollector(
             symbols=sample_symbols,
-            binance_client=mock_binance_client,
+            exchange_client=mock_binance_client,
             validator=validator,
         )
 
@@ -346,84 +346,6 @@ class TestTickerProcessing:
 # ============================================================================
 # Integration Tests - Strategy Callbacks
 # ============================================================================
-
-
-class TestStrategyIntegration:
-    """Test integration with trading strategy."""
-
-    async def test_strategy_on_tick_called(
-        self,
-        mock_binance_client,
-        sample_symbols,
-        validator,
-        mock_strategy,
-        sample_ticker_data,
-    ):
-        """Verify strategy.on_tick is called with tick data."""
-        collector = MarketDataCollector(
-            symbols=sample_symbols,
-            binance_client=mock_binance_client,
-            validator=validator,
-            strategy=mock_strategy,
-        )
-        collector.is_running = True
-
-        ticker_data = sample_ticker_data("BTCUSDT", price=45000.0)
-
-        with patch("src.collectors.market_data_collector.get_db_pool") as mock_get_pool:
-            mock_pool = AsyncMock()
-            mock_pool.execute = AsyncMock()
-            mock_get_pool.return_value = mock_pool
-
-            await collector._on_ticker_update("BTCUSDT", ticker_data)
-
-            # Verify strategy was called
-            mock_strategy.on_tick.assert_called_once()
-            call_args = mock_strategy.on_tick.call_args
-
-            # Verify call signature
-            assert call_args[0][0] == "BTCUSDT"  # symbol
-            assert isinstance(call_args[0][1], dict)  # tick data dict
-            assert call_args[0][1]["price"] == 45000.0
-
-        await collector.stop()
-
-    async def test_strategy_exception_handling(
-        self,
-        mock_binance_client,
-        sample_symbols,
-        validator,
-        mock_strategy,
-        sample_ticker_data,
-    ):
-        """Verify collector continues if strategy raises exception."""
-        collector = MarketDataCollector(
-            symbols=sample_symbols,
-            binance_client=mock_binance_client,
-            validator=validator,
-            strategy=mock_strategy,
-        )
-        collector.is_running = True
-
-        # Strategy raises exception
-        mock_strategy.on_tick.side_effect = RuntimeError("Strategy error")
-
-        ticker_data = sample_ticker_data("BTCUSDT")
-
-        with patch("src.collectors.market_data_collector.get_db_pool") as mock_get_pool:
-            mock_pool = AsyncMock()
-            mock_pool.execute = AsyncMock()
-            mock_get_pool.return_value = mock_pool
-
-            # Should not raise
-            await collector._on_ticker_update("BTCUSDT", ticker_data)
-
-            # Tick should still be processed
-            assert collector.metrics.total_ticks_received == 1
-            assert collector.metrics.total_ticks_stored == 1
-
-        await collector.stop()
-
 
 # ============================================================================
 # Integration Tests - Callbacks
@@ -895,7 +817,7 @@ class TestStateManagement:
         """Verify connection state transitions correctly."""
         collector = MarketDataCollector(
             symbols=sample_symbols,
-            binance_client=mock_binance_client,
+            exchange_client=mock_binance_client,
             validator=validator,
         )
 

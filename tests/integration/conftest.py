@@ -6,7 +6,7 @@ import pytest
 import pytest_asyncio
 
 from src.collectors.market_data_collector import MarketDataCollector
-from src.execution.binance_future_client import (
+from src.integration import (
     BinanceFuturesClient,
     CircuitBreakerConfig,
     RateLimitConfig,
@@ -47,7 +47,7 @@ async def collector(testnet_binance_futures_client, sample_symbols, validator):
     """Create a collector instance for testing."""
     collector = MarketDataCollector(
         symbols=sample_symbols,
-        binance_client=testnet_binance_futures_client,
+        exchange_client=testnet_binance_futures_client,
         validator=validator,
     )
     yield collector

@@ -12,7 +12,7 @@ Refactored: RiskManager delegates portfolio tracking to PortfolioManager.
 RiskManager is responsible ONLY for validation, circuit breaker, and risk checks.
 """
 
-from abc import ABC, abstractmethod
+from abc import ABC
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -136,7 +136,6 @@ class BaseRiskManager(ABC):
             f"daily_var_limit={config.daily_var_limit:.2%}"
         )
 
-    @abstractmethod
     def validate_signal(self, signal: StrategySignal) -> RiskValidationResult:
         """Validate a strategy signal against risk constraints.
 

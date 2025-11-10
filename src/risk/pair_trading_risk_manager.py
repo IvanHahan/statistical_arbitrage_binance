@@ -92,7 +92,7 @@ class PairTradingRiskManager(FuturesRiskManager):
         Returns:
             Validation result (not finalized)
         """
-        from src.strategies.pairs_trading import PairSignalType
+        from src.strategies.pairs_trading import SignalAction
 
         result = RiskValidationResult(approved=True)
 
@@ -102,7 +102,7 @@ class PairTradingRiskManager(FuturesRiskManager):
         )
 
         # For EXIT signals, skip most checks (we're reducing risk, not adding it)
-        if signal.signal == PairSignalType.PAIR_EXIT:
+        if signal.signal == SignalAction.EXIT:
             result.available_capital = portfolio_metrics.cash_balance
             result.risk_score = 0.0  # Exits reduce risk
             return result
