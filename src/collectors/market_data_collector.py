@@ -15,7 +15,7 @@ from datetime import datetime
 from typing import Callable, Dict, List, Optional
 
 from src.data.db import get_db_pool
-from src.execution.binance_client import BinanceClient
+from src.execution.binance_future_client import BinanceFuturesClient
 from src.monitoring.metrics import (
     market_data_anomalies_detected,
     market_data_ticks_received,
@@ -230,7 +230,7 @@ class MarketDataCollector:
     def __init__(
         self,
         symbols: List[str],
-        binance_client: BinanceClient,
+        binance_client: BinanceFuturesClient,
         validator: Optional[DataValidator] = None,
         redis_client: Optional[object] = None,
         strategy: Optional[object] = None,
@@ -277,7 +277,7 @@ class MarketDataCollector:
         logger.info(f"Starting data collection for {len(self.symbols)} symbols")
 
         try:
-            await self.binance_client.subscribe_ticker_updates(
+            await self.binance_client.watch_ticker(
                 self.symbols, callback=self._on_ticker_update
             )
         except Exception as e:

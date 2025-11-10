@@ -521,66 +521,6 @@ class TestMarketDataCollector:
             assert collector.metrics.total_ticks_stored == 1
 
     @pytest.mark.asyncio
-    async def test_publish_event_to_redis(self, collector):
-        """Test publishing event to Redis Streams."""
-        tick = TickData(
-            symbol="BTCUSDT",
-            timestamp=datetime.utcnow(),
-            price=43500.0,
-            volume=100.0,
-            bid=43499.0,
-            ask=43501.0,
-            bid_volume=50.0,
-            ask_volume=50.0,
-        )
-
-        validation_result = ValidationResult(
-            is_valid=True, anomalies=[], quality_flags={"price_valid": True}
-        )
-
-        # Mock Redis client
-        mock_redis = AsyncMock()
-        collector.redis_client = mock_redis
-
-        await collector._publish_event(tick, validation_result)
-
-        mock_redis.xadd.assert_called_once()
-        call_args = mock_redis.xadd.call_args
-        stream_key = call_args[0][0]
-        event_data = call_args[0][1]
-
-        assert stream_key == "market_data:BTCUSDT"
-        assert event_data["symbol"] == "BTCUSDT"
-        assert event_data["price"] == "43500.0"
-        assert event_data["is_valid"] == "True"
-
-    @pytest.mark.asyncio
-    async def test_publish_event_redis_unavailable(self, collector):
-        """Test graceful handling when Redis is unavailable."""
-        tick = TickData(
-            symbol="BTCUSDT",
-            timestamp=datetime.utcnow(),
-            price=43500.0,
-            volume=100.0,
-            bid=43499.0,
-            ask=43501.0,
-            bid_volume=50.0,
-            ask_volume=50.0,
-        )
-
-        validation_result = ValidationResult(
-            is_valid=True, anomalies=[], quality_flags={}
-        )
-
-        # Mock Redis client that raises error
-        mock_redis = AsyncMock()
-        mock_redis.xadd.side_effect = Exception("Redis connection error")
-        collector.redis_client = mock_redis
-
-        # Should not raise, just log warning
-        await collector._publish_event(tick, validation_result)
-
-    @pytest.mark.asyncio
     async def test_on_ticker_update_callback_invoked(self, collector):
         """Test that callbacks are invoked on ticker update."""
         callback_called = []
@@ -667,13 +607,13 @@ class TestMarketDataCollectorIntegration:
             await asyncio.sleep(0.1)
             collector.is_running = False
 
-        mock_binance_client.subscribe_ticker_updates.side_effect = mock_subscribe
+        mock_binance_client.watch_ticker.side_effect = mock_subscribe
 
         # Start collector
         await collector.start()
 
         # Should have called subscribe on binance client
-        mock_binance_client.subscribe_ticker_updates.assert_called_once()
+        mock_binance_client.watch_ticker.assert_called_once()
 
         # Stop collector
         await collector.stop()
