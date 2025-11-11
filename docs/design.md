@@ -28,6 +28,29 @@ Configurable for any exchange client (Futures/Spot). Normalizes tickers → Redi
 - 1 instance per market type, multiple symbols supported
 - Output: `market:futures:tickers` or `market:spot:tickers`
 
+```python
+# collectors/market_data.py
+class MarketDataCollector:
+    def __init__(self, client: BinanceClient, publisher: StreamPublisher, symbols: List[str]):
+        self.client = client
+        self.publisher = publisher
+        self.symbols = symbols
+    
+    async def on_ticker(self, raw_ticker: dict):
+        # Normalize exchange-specific format
+        market_data = MarketData(
+            symbol=raw_ticker['symbol'],
+            bid=float(raw_ticker['bid']),
+            ask=float(raw_ticker['ask']),
+            last=float(raw_ticker['last']),
+            volume=float(raw_ticker['volume']),
+            timestamp=int(raw_ticker['timestamp']),
+            source=self.client.source_name
+        )
+        # Publish to Redis Stream
+        await self.publisher.publish('market:futures:tickers', market_data)
+```
+
 ### Strategy Layer (Stateless)
 
 **PairArbitrageStrategy:**
@@ -36,16 +59,146 @@ Configurable for any exchange client (Futures/Spot). Normalizes tickers → Redi
 - Entry: |z| > threshold, Exit: |z| < threshold
 - Output: `Signal(OPEN/CLOSE)` with multi-leg support → `signals:pair_arbitrage`
 
+```python
+# strategies/pairs_trading.py
+class PairArbitrageStrategy:
+    def __init__(self, config: dict, publisher: StreamPublisher):
+        self.pair_a = config['pair_a']
+        self.pair_b = config['pair_b']
+        self.entry_z = config['entry_z_score']
+        self.exit_z = config['exit_z_score']
+        self.publisher = publisher
+        self.prices = {}  # In-memory price cache
+    
+    async def on_market_data(self, data: MarketData) -> Optional[Signal]:
+        self.prices[data.symbol] = data.last
+        
+        if self.pair_a not in self.prices or self.pair_b not in self.prices:
+            return None
+        
+        # Calculate spread & z-score
+        spread = self.prices[self.pair_a] - self.hedge_ratio * self.prices[self.pair_b]
+        z_score = (spread - self.mean) / self.std
+        
+        # Generate signal
+        if abs(z_score) > self.entry_z and not self.in_position:
+            signal = Signal(
+                signal_id=uuid4(),
+                strategy=StrategyMetadata(strategy_id='pair_btc_eth', strategy_type='pair_arbitrage'),
+                signal_type='OPEN',
+                legs=[
+                    TradeLeg(symbol=self.pair_a, side='BUY' if z_score > 0 else 'SELL', target_size_usd=10000),
+                    TradeLeg(symbol=self.pair_b, side='SELL' if z_score > 0 else 'BUY', target_size_usd=10000)
+                ],
+                confidence=min(abs(z_score) / self.entry_z, 1.0),
+                metadata={'z_score': z_score}
+            )
+            await self.publisher.publish('signals:pair_arbitrage', signal)
+            return signal
+        
+        return None
+```
+
 ### Signal Validator (Stateful)
 Pre-execution validation: max pairs, capital limits, cooldowns, correlation.
 - Queries Position Manager for state
 - Output: `VALIDATED_SIGNAL` or `REJECTION`
+
+```python
+# validators/signal_validator.py
+class SignalValidator:
+    def __init__(self, config: dict, position_manager: IPositionManager, publisher: StreamPublisher):
+        self.max_pairs = config['max_pairs']
+        self.max_capital = config['max_capital_usd']
+        self.cooldown_seconds = config['cooldown_seconds']
+        self.position_manager = position_manager
+        self.publisher = publisher
+        self.last_signal_time = {}  # strategy_id -> timestamp
+    
+    async def validate(self, signal: Signal) -> bool:
+        # Check active position count
+        active_positions = await self.position_manager.get_active_positions(signal.strategy.strategy_id)
+        if len(active_positions) >= self.max_pairs:
+            logger.warning(f"Max pairs limit reached: {len(active_positions)}/{self.max_pairs}")
+            return False
+        
+        # Check capital limits
+        total_exposure = sum(leg.target_size_usd for leg in signal.legs)
+        if total_exposure > self.max_capital:
+            logger.warning(f"Capital limit exceeded: {total_exposure}/{self.max_capital}")
+            return False
+        
+        # Check cooldown
+        last_time = self.last_signal_time.get(signal.strategy.strategy_id, 0)
+        if (signal.timestamp - last_time) < self.cooldown_seconds * 1000:
+            logger.warning(f"Cooldown active for {signal.strategy.strategy_id}")
+            return False
+        
+        # All checks passed
+        self.last_signal_time[signal.strategy.strategy_id] = signal.timestamp
+        await self.publisher.publish('signals:validated', signal)
+        return True
+```
 
 ### Execution Engine (Stateless)
 Client-agnostic order execution with atomic guarantees.
 - Configurable for futures (leverage, margin mode) or spot
 - Atomic multi-leg execution, rollback on partial fills
 - Order lifecycle: retries, timeouts, partial fill handling
+
+```python
+# execution/futures.py
+class FuturesExecutionEngine:
+    def __init__(self, client: BinanceFuturesClient, config: ExecutionConfig, publisher: StreamPublisher):
+        self.client = client
+        self.config = config
+        self.publisher = publisher
+    
+    async def execute(self, signal: Signal) -> ExecutionResult:
+        execution_id = str(uuid4())
+        filled_orders = []
+        
+        try:
+            # Execute all legs atomically
+            for idx, leg in enumerate(signal.legs):
+                order = await self._execute_leg(leg, idx)
+                filled_orders.append(order)
+            
+            # All legs successful
+            result = ExecutionResult(
+                execution_id=execution_id,
+                signal_id=signal.signal_id,
+                success=True,
+                orders=filled_orders,
+                total_latency_ms=sum(o.latency_ms for o in filled_orders)
+            )
+        except Exception as e:
+            # Rollback all filled orders
+            logger.error(f"Execution failed, rolling back {len(filled_orders)} orders")
+            await self._rollback(filled_orders)
+            
+            result = ExecutionResult(
+                execution_id=execution_id,
+                signal_id=signal.signal_id,
+                success=False,
+                orders=filled_orders,
+                error=str(e),
+                total_latency_ms=0
+            )
+        
+        await self.publisher.publish('execution:results', result)
+        return result
+    
+    async def _execute_leg(self, leg: TradeLeg, idx: int) -> OrderInfo:
+        # Place market order with retries
+        order = await self.client.place_order(
+            symbol=leg.symbol,
+            side=leg.side,
+            quantity=leg.target_size_usd / leg.expected_price,
+            leverage=self.config.leverage_ratio
+        )
+        return OrderInfo(leg_index=idx, symbol=leg.symbol, ...)
+```
 
 **Config:**
 ```python
@@ -62,6 +215,54 @@ Single source of truth for positions.
 - **Storage:** PostgreSQL (ACID), Redis cache (fast lookups)
 - **Operations:** Create on execution success, close on exit, track P&L
 - **Interface:** Query for active positions (Signal Validator, Risk Manager)
+
+```python
+# managers/position.py
+class PositionManager:
+    def __init__(self, db: Database, cache: RedisClient):
+        self.db = db
+        self.cache = cache
+    
+    async def create_position(self, execution_result: ExecutionResult) -> Position:
+        position = Position(
+            position_id=str(uuid4()),
+            strategy=execution_result.strategy,
+            legs=[PositionLeg(
+                symbol=order.symbol,
+                side='LONG' if order.side == 'BUY' else 'SHORT',
+                entry_price=order.avg_price,
+                quantity=order.filled_qty
+            ) for order in execution_result.orders],
+            entry_time=datetime.now(),
+            status='OPEN'
+        )
+        
+        # Write to DB (source of truth)
+        await self.db.insert_position(position)
+        
+        # Cache for fast lookups
+        await self.cache.set(f"position:{position.position_id}", position, ttl=3600)
+        
+        return position
+    
+    async def get_active_positions(self, strategy_id: str) -> List[Position]:
+        # Try cache first
+        cached = await self.cache.get(f"positions:active:{strategy_id}")
+        if cached:
+            return cached
+        
+        # Fallback to DB
+        positions = await self.db.query_positions(strategy_id=strategy_id, status='OPEN')
+        await self.cache.set(f"positions:active:{strategy_id}", positions, ttl=60)
+        return positions
+    
+    async def close_position(self, position_id: str, execution_result: ExecutionResult):
+        # Update DB
+        await self.db.update_position(position_id, status='CLOSED', close_time=datetime.now())
+        
+        # Invalidate cache
+        await self.cache.delete(f"position:{position_id}")
+```
 
 **Schema:**
 ```sql
@@ -96,6 +297,69 @@ Monitors positions via market data for risk breaches.
 - **Queries:** Position Manager for active positions
 - **Checks:** Stop loss, portfolio drawdown, consecutive losses, daily loss limits
 - **Output:** `RiskSignal(FORCE_CLOSE, CLOSE_ALL, PAUSE_TRADING)` to `signals:risk_manager`
+
+```python
+# managers/risk.py
+class RiskManager:
+    def __init__(self, config: dict, position_manager: IPositionManager, publisher: StreamPublisher):
+        self.stop_loss_pct = config['stop_loss_pct']
+        self.max_drawdown_usd = config['max_drawdown_usd']
+        self.position_manager = position_manager
+        self.publisher = publisher
+        self.current_prices = {}  # symbol -> price
+    
+    async def on_market_data(self, data: MarketData):
+        self.current_prices[data.symbol] = data.last
+        
+        # Get all active positions
+        positions = await self.position_manager.get_active_positions(strategy_id=None)
+        
+        for position in positions:
+            # Calculate unrealized P&L
+            unrealized_pnl = self._calculate_pnl(position)
+            
+            # Check stop loss
+            entry_value = sum(leg.entry_price * leg.quantity for leg in position.legs)
+            if unrealized_pnl < -entry_value * self.stop_loss_pct:
+                await self._emit_force_close(
+                    position.position_id,
+                    reason='stop_loss_breach',
+                    metadata={'unrealized_pnl': unrealized_pnl, 'threshold': -entry_value * self.stop_loss_pct}
+                )
+            
+            # Check drawdown
+            if abs(unrealized_pnl) > self.max_drawdown_usd:
+                await self._emit_force_close(
+                    position.position_id,
+                    reason='max_drawdown_breach',
+                    metadata={'unrealized_pnl': unrealized_pnl, 'threshold': self.max_drawdown_usd}
+                )
+    
+    def _calculate_pnl(self, position: Position) -> float:
+        pnl = 0.0
+        for leg in position.legs:
+            current_price = self.current_prices.get(leg.symbol)
+            if not current_price:
+                continue
+            
+            if leg.side == 'LONG':
+                pnl += (current_price - leg.entry_price) * leg.quantity
+            else:  # SHORT
+                pnl += (leg.entry_price - current_price) * leg.quantity
+        
+        return pnl
+    
+    async def _emit_force_close(self, position_id: str, reason: str, metadata: dict):
+        signal = RiskSignal(
+            signal_id=str(uuid4()),
+            signal_type='FORCE_CLOSE',
+            position_id=position_id,
+            reason=reason,
+            metadata=metadata,
+            priority='HIGH'
+        )
+        await self.publisher.publish('signals:risk_manager', signal)
+```
 
 **Config:**
 ```yaml
