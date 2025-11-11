@@ -4,10 +4,9 @@ This module defines the protocol that all exchange clients must implement
 to work with the ExecutionEngine and other trading system components.
 """
 
-from typing import TYPE_CHECKING, Any, Dict, Literal, Protocol
+from typing import Any, Dict, Protocol
 
-if TYPE_CHECKING:
-    from src.execution.models import OrderInfo
+from src.domain import Order
 
 
 class IExchangeClient(Protocol):
@@ -22,9 +21,7 @@ class IExchangeClient(Protocol):
     All methods are async to support non-blocking I/O operations.
     """
 
-    async def place_order(
-        self, symbol: str, side: Literal["BUY", "SELL"], quantity: float, **kwargs: Any
-    ) -> "OrderInfo":
+    async def place_order(self, order: Order) -> Order:
         """Place a market order and return filled order details.
 
         This method handles the complete order lifecycle:
