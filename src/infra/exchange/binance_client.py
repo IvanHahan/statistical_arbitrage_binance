@@ -546,7 +546,7 @@ class BinanceClient:
             latency_ms=latency_ms,
         )
 
-    async def get_symbol_info(self, symbol: str) -> Dict[str, Any]:
+    async def get_symbol_info(self, symbol: str) -> SymbolInfo:
         """Get trading rules and metadata for a symbol (implements IExchangeClient).
 
         Retrieves exchange-specific information about a trading pair, including:
