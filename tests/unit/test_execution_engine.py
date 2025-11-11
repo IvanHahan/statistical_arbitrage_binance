@@ -89,14 +89,14 @@ class TestExecutionConfigValidation:
 
     def test_futures_config_valid(self, futures_config):
         """Futures config with leverage and margin mode should be valid."""
-        engine = ExecutionEngine(mock_client=AsyncMock(), config=futures_config)
+        engine = ExecutionEngine(client=AsyncMock(), config=futures_config)
         assert engine.config.client_type == "futures"
         assert engine.config.leverage_ratio == 3.0
         assert engine.config.margin_mode == "ISOLATED"
 
     def test_spot_config_valid(self, spot_config):
         """Spot config without leverage should be valid."""
-        engine = ExecutionEngine(mock_client=AsyncMock(), config=spot_config)
+        engine = ExecutionEngine(client=AsyncMock(), config=spot_config)
         assert engine.config.client_type == "spot"
         assert engine.config.leverage_ratio is None
 
@@ -109,7 +109,7 @@ class TestExecutionConfigValidation:
             margin_mode="ISOLATED",
         )
         with pytest.raises(ConfigurationError, match="leverage_ratio"):
-            ExecutionEngine(mock_client=AsyncMock(), config=config)
+            ExecutionEngine(client=AsyncMock(), config=config)
 
     def test_futures_config_missing_margin_mode(self):
         """Futures config without margin_mode should raise error."""
@@ -120,19 +120,20 @@ class TestExecutionConfigValidation:
             leverage_ratio=3.0,
         )
         with pytest.raises(ConfigurationError, match="margin_mode"):
-            ExecutionEngine(mock_client=AsyncMock(), config=config)
+            ExecutionEngine(client=AsyncMock(), config=config)
 
     def test_futures_config_invalid_margin_mode(self):
-        """Futures config with invalid margin_mode should raise error."""
-        config = ExecutionConfig(
-            client_type="futures",
-            order_timeout_seconds=30,
-            max_retries=3,
-            leverage_ratio=3.0,
-            margin_mode="INVALID",
-        )
-        with pytest.raises(ConfigurationError, match="margin_mode"):
-            ExecutionEngine(mock_client=AsyncMock(), config=config)
+        """Futures config with invalid margin_mode should raise error at Pydantic validation."""
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError, match="margin_mode"):
+            ExecutionConfig(
+                client_type="futures",
+                order_timeout_seconds=30,
+                max_retries=3,
+                leverage_ratio=3.0,
+                margin_mode="INVALID",
+            )
 
     def test_spot_config_with_leverage_rejected(self):
         """Spot config with leverage_ratio should raise error."""
@@ -143,7 +144,7 @@ class TestExecutionConfigValidation:
             leverage_ratio=3.0,
         )
         with pytest.raises(ConfigurationError, match="leverage"):
-            ExecutionEngine(mock_client=AsyncMock(), config=config)
+            ExecutionEngine(client=AsyncMock(), config=config)
 
     def test_spot_config_with_margin_mode_rejected(self):
         """Spot config with margin_mode should raise error."""
@@ -154,7 +155,7 @@ class TestExecutionConfigValidation:
             margin_mode="ISOLATED",
         )
         with pytest.raises(ConfigurationError, match="margin_mode"):
-            ExecutionEngine(mock_client=AsyncMock(), config=config)
+            ExecutionEngine(client=AsyncMock(), config=config)
 
 
 class TestExecutionEngineSingleLeg:
