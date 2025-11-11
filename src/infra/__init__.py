@@ -1,6 +1,5 @@
-from .binance_clients.binance_futures import BinanceFuturesClient
-from .binance_clients.binance_spot import BinanceSpotClient
-from .binance_clients.utils import (
+from .exchange import BinanceClient
+from .exchange.utils import (
     APIResponse,
     CircuitBreaker,
     CircuitBreakerConfig,
@@ -10,8 +9,7 @@ from .binance_clients.utils import (
 )
 
 __all__ = [
-    "BinanceFuturesClient",
-    "BinanceSpotClient",
+    "BinanceClient",
     "APIResponse",
     "CircuitBreaker",
     "CircuitBreakerConfig",

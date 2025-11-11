@@ -15,7 +15,7 @@ class Order(BaseModel):
     price: Optional[float] = None  # Required for limit orders
     client_order_id: str = Field(
         default_factory=lambda: str(uuid.uuid4()),
-        metadata={"description": "GUID for idempotency"},
+        json_schema_extra={"description": "GUID for idempotency"},
     )
     status: Literal["NEW", "FILLED", "PARTIAL", "CANCELED", "REJECTED"] = "NEW"
     order_id: Optional[str] = None  # Exchange-assigned order ID
@@ -23,3 +23,4 @@ class Order(BaseModel):
     avg_price: float = 0.0
     commission: float = 0.0
     latency_ms: int = 0
+    market: Literal["spot", "futures"] = "futures"  # Market type

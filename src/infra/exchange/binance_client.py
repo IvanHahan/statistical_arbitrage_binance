@@ -27,6 +27,7 @@ from binance_common.configuration import ConfigurationRestAPI
 from binance_sdk_derivatives_trading_usds_futures.derivatives_trading_usds_futures import (
     DerivativesTradingUsdsFutures,
 )
+from binance_sdk_spot.spot import Spot
 
 from src.domain import Order
 
@@ -49,64 +50,20 @@ from .utils import (
 )
 
 
-class BinanceFuturesError(Exception):
-    """Base exception for Binance Futures API errors."""
-
-    def __init__(
-        self,
-        message: str,
-        error_code: Optional[str] = None,
-        status_code: Optional[int] = None,
-        response_data: Optional[Dict[str, Any]] = None,
-    ):
-        """Initialize BinanceFuturesError.
-
-        Args:
-            message: Error message
-            error_code: Binance error code (e.g., '-1000', '-2015')
-            status_code: HTTP status code
-            response_data: Full response data from API
-        """
-        self.message = message
-        self.error_code = error_code
-        self.status_code = status_code
-        self.response_data = response_data
-        super().__init__(self.message)
-
-    def __str__(self) -> str:
-        """String representation of error."""
-        if self.error_code:
-            return f"[{self.error_code}] {self.message}"
-        if self.status_code:
-            return f"[HTTP {self.status_code}] {self.message}"
-        return self.message
-
-
-class RateLimitError(BinanceFuturesError):
-    """Raised when rate limit is exceeded."""
+class BinanceClientError(Exception):
+    """Base exception for Binance API errors."""
 
     pass
 
 
-class CircuitBreakerError(BinanceFuturesError):
-    """Raised when circuit breaker is open."""
-
-    pass
-
-
-class OrderError(BinanceFuturesError):
-    """Raised when order operation fails."""
-
-    pass
-
-
-class BinanceFuturesClient:
+class BinanceClient:
 
     def __init__(
         self,
         api_key: str,
         secret_key: str,
         testnet: bool = False,
+        sdk: str = "futures",
         rate_limit_config: Optional[RateLimitConfig] = None,
         retry_config: Optional[RetryConfig] = None,
         circuit_breaker_config: Optional[CircuitBreakerConfig] = None,
@@ -142,19 +99,11 @@ class BinanceFuturesClient:
 
         # Initialize Binance Futures client for REST API
         # Configure base URL for testnet or mainnet
-        base_url = (
-            "https://testnet.binancefuture.com"
-            if testnet
-            else "https://fapi.binance.com"
-        )
-        binance_config = ConfigurationRestAPI(
-            api_key=api_key,
-            api_secret=secret_key,
-            base_path=base_url,
-        )
-        self.client = DerivativesTradingUsdsFutures(
-            config_rest_api=binance_config,
-        )
+        self.sdk = sdk
+        if sdk == "futures":
+            self._setup_futures()
+        else:
+            self._setup_spot()
 
         # WebSocket state
         self._ws_active = False
@@ -163,6 +112,36 @@ class BinanceFuturesClient:
         self._ws_lock = asyncio.Lock()
 
         logger.info(f"BinanceFuturesClient initialized (testnet={testnet})")
+
+    def _setup_futures(self) -> None:
+        base_url = (
+            "https://testnet.binancefuture.com"
+            if self.testnet
+            else "https://fapi.binance.com"
+        )
+        binance_config = ConfigurationRestAPI(
+            api_key=self.api_key,
+            api_secret=self.secret_key,
+            base_path=base_url,
+        )
+        self._client = DerivativesTradingUsdsFutures(
+            config_rest_api=binance_config,
+        )
+
+    def _setup_spot(self) -> None:
+        base_url = (
+            "https://testnet.binance.vision"
+            if self.testnet
+            else "https://api.binance.com"
+        )
+        binance_config = ConfigurationRestAPI(
+            api_key=self.api_key,
+            api_secret=self.secret_key,
+            base_path=base_url,
+        )
+        self._client = Spot(
+            config_rest_api=binance_config,
+        )
 
     async def _apply_rate_limit(self, weight: int = 1) -> None:
         """Apply rate limiting before making API calls.
@@ -174,7 +153,11 @@ class BinanceFuturesClient:
         await self.rate_limiter.acquire(tokens=weight)
 
     async def _make_request_with_retry(
-        self, method: str, params: Dict[str, Any], weight: int = 1
+        self,
+        method: str,
+        params: Dict[str, Any],
+        weight: int = 1,
+        market: str = "futures",
     ) -> Tuple[bool, Dict[str, Any], Optional[str]]:
         """Make API request with retry logic.
 
@@ -197,7 +180,7 @@ class BinanceFuturesClient:
 
                 start_time = time.time()
                 # Get the method from client.rest_api and execute in thread pool
-                futures_method = getattr(self.client.rest_api, method)
+                futures_method = getattr(self._client.rest_api, method)
                 # Run synchronous binance-connector method in thread pool
                 api_response = await asyncio.to_thread(futures_method, **params)
                 latency_ms = (time.time() - start_time) * 1000
@@ -451,7 +434,7 @@ class BinanceFuturesClient:
         latency_ms = (time.time() - start_time) * 1000
 
         if not success:
-            raise BinanceFuturesError(
+            raise BinanceClientError(
                 message=f"Failed to place order: {error}",
             )
 
@@ -535,7 +518,7 @@ class BinanceFuturesClient:
                 latency_ms=int(latency_ms),
             )
         else:
-            raise BinanceFuturesError(
+            raise BinanceClientError(
                 message=f"Failed to fetch order: {error}",
             )
 
@@ -595,16 +578,16 @@ class BinanceFuturesClient:
         )
 
         if not success:
-            raise BinanceFuturesError(f"Failed to get symbol info: {error}")
+            raise BinanceClientError(f"Failed to get symbol info: {error}")
 
         # Extract info for the specific symbol
         if "symbols" not in data:
-            raise BinanceFuturesError(f"Unexpected response format: {data}")
+            raise BinanceClientError(f"Unexpected response format: {data}")
 
         symbol_info = next((s for s in data["symbols"] if s["symbol"] == symbol), None)
 
         if not symbol_info:
-            raise BinanceFuturesError(f"Symbol {symbol} not found")
+            raise BinanceClientError(f"Symbol {symbol} not found")
 
         latency_ms = (time.time() - start_time) * 1000
 
@@ -774,7 +757,7 @@ class BinanceFuturesClient:
         connection = None
         try:
             # Create a new WebSocket connection
-            connection = await self.client.websocket_streams.create_connection()
+            connection = await self._client.websocket_streams.create_connection()
             logger.debug(
                 f"Created WebSocket connection for {len(symbol_list)} symbol(s)"
             )
@@ -786,9 +769,14 @@ class BinanceFuturesClient:
             # Subscribe to ticker streams for all symbols
             streams = []
             for symbol in symbol_list:
-                stream = await connection.individual_symbol_book_ticker_streams(
-                    symbol=symbol.lower()
-                )
+                if self.sdk == "futures":
+                    stream = await connection.individual_symbol_book_ticker_streams(
+                        symbol=symbol.lower()
+                    )
+                else:
+                    stream = await connection.ticker(  # type: ignore
+                        symbol=symbol.upper()
+                    )
                 streams.append(stream)
                 logger.debug(f"Created book ticker stream for {symbol}")
 
