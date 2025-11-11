@@ -1,13 +1,16 @@
 import asyncio
 import time
 import uuid
-from typing import List, Literal
+from typing import TYPE_CHECKING, List, Literal
 
 from pydantic import BaseModel
 
 from src.domain import ExecutionResult, Order, Signal, TradeLeg
 from src.infra.exchange import BinanceClient
 from src.utils.logging import logger
+
+if TYPE_CHECKING:
+    from src.domain import SymbolInfo
 
 
 class ExecutionConfig(BaseModel):
@@ -180,7 +183,6 @@ class ExecutionEngine:
         """
         # Calculate quantity from USD target and expected price
         quantity = leg.target_size_usd / leg.expected_price
-        quantity = await self._round_quantity(quantity, leg.symbol)
 
         logger.debug(
             f"Executing leg {idx}: {leg.side} {quantity} {leg.symbol} "
@@ -195,6 +197,8 @@ class ExecutionEngine:
             order_type="market",
             market="futures" if self.config.client_type == "futures" else "spot",
         )
+
+        order = await self.calibrate_order(order)
 
         # Place market order via client
         order = await self.client.place_order(order)
@@ -268,56 +272,60 @@ class ExecutionEngine:
 
         return order
 
-    async def _round_quantity(self, quantity: float, symbol: str) -> float:
-        """Round quantity to appropriate precision for Binance.
-
-        Binance has different step sizes for different symbols to avoid
-        "Filter failure: LOT_SIZE" errors. This method fetches precision
-        from cached exchange info or uses conservative defaults.
-
-        Args:
-            quantity: Raw calculated quantity
-            symbol: Trading symbol (e.g., 'BTCUSDT')
-
-        Returns:
-            Rounded quantity that meets Binance precision requirements
-        """
-        from decimal import ROUND_DOWN, Decimal
-
-        # Try to get precision from cache
-        symbol_info = self._symbol_info_cache.get(symbol)
-        if not symbol_info:
-            # Fetch and cache symbol precision if not present
-            await self._fetch_symbol_precision(symbol)
-            symbol_info = self._symbol_info_cache.get(symbol)
-
-        if symbol_info:
-            # Use stepSize from LOT_SIZE filter
-            step_size = symbol_info.lot_size_filter.step_size
-            # Round down to nearest step size
-            decimal_qty = Decimal(str(quantity))
-            decimal_step = Decimal(str(step_size))
-
-            # Calculate: floor(quantity / stepSize) * stepSize
-            rounded = float((decimal_qty // decimal_step) * decimal_step)
-
-            logger.debug(
-                f"Rounded quantity for {symbol}: {quantity:.8f} → {rounded:.8f} "
-                f"(stepSize={step_size})"
-            )
-        else:
-            # Fallback: use conservative default (2 decimals)
-            # This will be used on first order, then cache will be populated
-            logger.warning(
-                f"No precision info cached for {symbol}, using default 2 decimals. "
-                f"Consider calling _fetch_symbol_precision() first."
-            )
-            decimal_qty = Decimal(str(quantity))
-            rounded = float(decimal_qty.quantize(Decimal("0.01"), rounding=ROUND_DOWN))
-
-        return rounded
-
     async def _fetch_symbol_precision(self, symbol: str) -> None:
 
         symbol_info = await self.client.get_symbol_info(symbol=symbol)
         self._symbol_info_cache[symbol] = symbol_info
+
+    async def calibrate_order(self, order: Order) -> Order:
+        """Calibrate order to meet Binance precision requirements.
+
+        Adjusts qty to LOT_SIZE step_size and price to quote precision.
+
+        Args:
+            order: Order with qty and price to calibrate
+
+        Returns:
+            Order with calibrated qty and price
+        """
+        from decimal import ROUND_DOWN, Decimal
+
+        # Get symbol info
+        symbol_info = self._symbol_info_cache.get(order.symbol)
+        if not symbol_info:
+            await self._fetch_symbol_precision(order.symbol)
+            symbol_info = self._symbol_info_cache.get(order.symbol)
+
+        if not symbol_info:
+            return order
+
+        # Calibrate quantity to step_size
+        if order.qty and order.qty > 0:
+            lot_size = symbol_info.lot_size_filter
+            decimal_qty = Decimal(str(order.qty))
+            decimal_step = Decimal(str(lot_size.step_size))
+
+            # Round down to step_size
+            calibrated_qty = float((decimal_qty // decimal_step) * decimal_step)
+
+            # Clamp to min/max bounds
+            calibrated_qty = max(
+                lot_size.min_qty, min(calibrated_qty, lot_size.max_qty)
+            )
+            order.qty = calibrated_qty
+
+        # Calibrate price (limit orders only)
+        if order.order_type == "limit" and order.price and order.price > 0:
+            decimal_price = Decimal(str(order.price))
+            precision = symbol_info.price_precision
+
+            # Build quantize string: "0.XX" where X count = precision
+            quantize_str = "1" if precision == 0 else "0." + "0" * precision
+
+            # Round down to precision
+            calibrated_price = float(
+                decimal_price.quantize(Decimal(quantize_str), rounding=ROUND_DOWN)
+            )
+            order.price = calibrated_price
+
+        return order

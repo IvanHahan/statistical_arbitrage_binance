@@ -77,6 +77,33 @@ class TestExecutionEngineIntegration:
             f"{order.symbol} @ {order.avg_price} (latency: {order.latency_ms}ms)"
         )
 
+        # Close the position
+        close_signal = Signal(
+            signal_id=str(uuid4()),
+            strategy=StrategyMetadata(
+                strategy_id="integration_test",
+                strategy_type="test",
+            ),
+            signal_type="CLOSE",
+            legs=[
+                TradeLeg(
+                    symbol="BTCUSDT",
+                    side="SELL",
+                    target_size_usd=100,
+                    expected_price=50000,
+                )
+            ],
+            confidence=0.95,
+        )
+
+        close_result = await engine.execute(close_signal)
+        assert close_result.success is True, f"Close failed: {close_result.error}"
+        close_order = close_result.orders[0]
+        print(
+            f"✓ Position closed: {close_order.side} {close_order.filled_qty} "
+            f"{close_order.symbol} @ {close_order.avg_price}"
+        )
+
     async def test_multi_leg_execution_with_real_client(
         self, testnet_binance_futures_client
     ):
@@ -152,6 +179,41 @@ class TestExecutionEngineIntegration:
             f"@ {btc_order.avg_price}\n"
             f"  Leg 2: {eth_order.side} {eth_order.filled_qty} {eth_order.symbol} "
             f"@ {eth_order.avg_price}"
+        )
+
+        # Close both positions
+        close_signal = Signal(
+            signal_id=str(uuid4()),
+            strategy=StrategyMetadata(
+                strategy_id="integration_test_multi_leg",
+                strategy_type="test_arbitrage",
+            ),
+            signal_type="CLOSE",
+            legs=[
+                TradeLeg(
+                    symbol="BTCUSDT",
+                    side="SELL",
+                    target_size_usd=100,
+                    expected_price=50000,
+                ),
+                TradeLeg(
+                    symbol="ETHUSDT",
+                    side="BUY",
+                    target_size_usd=100,
+                    expected_price=3000,
+                ),
+            ],
+            confidence=0.95,
+        )
+
+        close_result = await engine.execute(close_signal)
+        assert close_result.success is True, f"Close failed: {close_result.error}"
+        close_btc_order = close_result.orders[0]
+        close_eth_order = close_result.orders[1]
+        print(
+            f"✓ Positions closed:\n"
+            f"  Leg 1: {close_btc_order.side} {close_btc_order.filled_qty} {close_btc_order.symbol}\n"
+            f"  Leg 2: {close_eth_order.side} {close_eth_order.filled_qty} {close_eth_order.symbol}"
         )
 
     async def test_close_position_with_real_client(
@@ -294,6 +356,33 @@ class TestExecutionEngineIntegration:
 
         print(f"✓ {symbol} execution: {side} {order.filled_qty} @ {order.avg_price}")
 
+        # Close the position
+        close_side = "SELL" if side == "BUY" else "BUY"
+        close_signal = Signal(
+            signal_id=str(uuid4()),
+            strategy=StrategyMetadata(
+                strategy_id="integration_test_symbols",
+                strategy_type="test",
+            ),
+            signal_type="CLOSE",
+            legs=[
+                TradeLeg(
+                    symbol=symbol,
+                    side=close_side,
+                    target_size_usd=target_usd,
+                    expected_price=expected_price,
+                )
+            ],
+            confidence=0.95,
+        )
+
+        close_result = await engine.execute(close_signal)
+        assert (
+            close_result.success is True
+        ), f"Failed to close {symbol}: {close_result.error}"
+        close_order = close_result.orders[0]
+        print(f"✓ {symbol} closed: {close_side} {close_order.filled_qty}")
+
     async def test_execution_with_expected_price_mismatch(
         self, testnet_binance_futures_client
     ):
@@ -350,6 +439,32 @@ class TestExecutionEngineIntegration:
             f"  Actual qty (@ {order.avg_price}): {order.filled_qty:.8f}"
         )
 
+        # Close the position
+        close_signal = Signal(
+            signal_id=str(uuid4()),
+            strategy=StrategyMetadata(
+                strategy_id="integration_test_price",
+                strategy_type="test",
+            ),
+            signal_type="CLOSE",
+            legs=[
+                TradeLeg(
+                    symbol="BTCUSDT",
+                    side="SELL",
+                    target_size_usd=100,
+                    expected_price=60000,
+                )
+            ],
+            confidence=0.95,
+        )
+
+        close_result = await engine.execute(close_signal)
+        assert close_result.success is True
+        close_order = close_result.orders[0]
+        print(
+            f"✓ Position closed: {close_order.filled_qty} BTC @ {close_order.avg_price}"
+        )
+
 
 @pytest.mark.asyncio
 class TestExecutionEngineRobustness:
@@ -397,6 +512,30 @@ class TestExecutionEngineRobustness:
                 f"✓ Small order executed: {result.orders[0].filled_qty} "
                 f"{result.orders[0].symbol}"
             )
+
+            # Close the small position
+            close_signal = Signal(
+                signal_id=str(uuid4()),
+                strategy=StrategyMetadata(
+                    strategy_id="integration_test_small",
+                    strategy_type="test",
+                ),
+                signal_type="CLOSE",
+                legs=[
+                    TradeLeg(
+                        symbol="BTCUSDT",
+                        side="SELL",
+                        target_size_usd=100,
+                        expected_price=50000,
+                    )
+                ],
+                confidence=0.95,
+            )
+
+            close_result = await engine.execute(close_signal)
+            if close_result.success:
+                close_order = close_result.orders[0]
+                print(f"✓ Small position closed: {close_order.filled_qty} BTC")
         else:
             print(
                 f"✓ Small order rejected as expected (minimum order size): {result.error}"
@@ -460,3 +599,27 @@ class TestExecutionEngineRobustness:
             f"  Status: {order.status}\n"
             f"  Latency: {order.latency_ms}ms"
         )
+
+        # Close the position
+        close_signal = Signal(
+            signal_id=str(uuid4()),
+            strategy=StrategyMetadata(
+                strategy_id="integration_test_details",
+                strategy_type="test",
+            ),
+            signal_type="CLOSE",
+            legs=[
+                TradeLeg(
+                    symbol="BTCUSDT",
+                    side="SELL",
+                    target_size_usd=100,
+                    expected_price=50000,
+                )
+            ],
+            confidence=0.95,
+        )
+
+        close_result = await engine.execute(close_signal)
+        assert close_result.success is True
+        close_order = close_result.orders[0]
+        print(f"✓ Position closed with details accuracy verified")
