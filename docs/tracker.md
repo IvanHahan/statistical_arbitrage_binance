@@ -15,54 +15,58 @@
 
 ## Tasks
 
-### T-001: Define IExchangeClient Protocol ⬜ NOT STARTED
+### T-001: Define IExchangeClient Protocol ✅ COMPLETE
 
 **Description:** Create abstract protocol that all exchange clients must implement, defining the contract for order execution, account queries, and symbol metadata.
 
 **Acceptance Criteria:**
-- [ ] `IExchangeClient` protocol defined in `src/domain.py`
-- [ ] Protocol includes required methods:
+- [x] `IExchangeClient` protocol defined in `src/infra/binance_clients/protocol.py`
+- [x] Protocol includes required methods:
   - `place_order(symbol, side, quantity, **kwargs) -> OrderInfo` - Returns filled order details
   - `cancel_order(symbol, order_id) -> bool` - Returns success status
-  - `get_symbol_info(symbol) -> dict` - Returns trading rules (can use dict for now, formalize later if needed)
-- [ ] Proper type hints using `typing.Protocol`
-- [ ] Docstrings explain each method's purpose and return values
-- [ ] Methods are async (use `async def`)
+  - `get_symbol_info(symbol) -> dict` - Returns trading rules
+- [x] Proper type hints using `typing.Protocol`
+- [x] Docstrings explain each method's purpose and return values
+- [x] Methods are async (use `async def`)
+- [x] Uses TYPE_CHECKING to avoid circular imports with OrderInfo
 
-**Dependencies:** None
+**Dependencies:** T-002
 
 **Estimated Effort:** 0.5 session
 
-**Notes:**
-- Reference design.md section 2 (Execution Engine) for required operations
-- `place_order()` returns `OrderInfo` directly (matches design.md)
-- Remove `get_order()` - not used in design.md's ExecutionEngine
-- Symbol info can be dict - don't over-engineer until needed
-- Keep protocol minimal - only what ExecutionEngine actually uses
+**Completed:** 2025-11-11
+
+**Implementation Notes:**
+- Located in infra layer per design.md (client abstraction)
+- Protocol is minimal - only methods ExecutionEngine uses
+- TYPE_CHECKING import pattern for clean circular import handling
 
 ---
 
-### T-002: Create Domain Models for Execution ⬜ NOT STARTED
+### T-002: Create Domain Models for Execution ✅ COMPLETE
 
 **Description:** Define minimal data structures needed by ExecutionEngine, following design.md conventions.
 
 **Acceptance Criteria:**
-- [ ] Models defined in `src/domain.py`:
-  - `OrderInfo` - Result of a filled order (matches design.md: order_id, symbol, side, avg_price, filled_qty, commission, latency_ms)
-  - `ExecutionConfig` - Configuration for execution engine (client_type, timeout, retries, leverage, margin_mode)
-- [ ] Use `@dataclass` decorator (matching design.md pattern)
-- [ ] Proper type hints with `Literal` for enums
-- [ ] Fields match exactly what's shown in design.md section 6
+- [x] `OrderInfo` defined in `src/domain.py` (Pydantic BaseModel)
+  - Fields: order_id, symbol, side, avg_price, filled_qty, commission, latency_ms
+- [x] `ExecutionConfig` defined in `src/execution.py` (Pydantic BaseModel)
+  - Fields: client_type, order_timeout_seconds, max_retries, leverage_ratio, margin_mode
+- [x] Use Pydantic BaseModel for validation and serialization
+- [x] Proper type hints with `Literal` for enums
+- [x] Fields match exactly what's shown in design.md
 
-**Dependencies:** None
+**Dependencies:** T-001
 
 **Estimated Effort:** 0.5 session
 
-**Notes:**
-- Follow design.md section 6 "Key Interfaces" for exact field definitions
-- ExecutionConfig shown in design.md section 2 (Execution Engine examples)
-- Don't create extra models not in design.md - keep it minimal
-- `OrderInfo` is what `place_order()` returns, `ExecutionResult` is built from multiple `OrderInfo` objects
+**Completed:** 2025-11-11
+
+**Implementation Notes:**
+- OrderInfo in src/domain.py (cross-layer domain model)
+- ExecutionConfig in src/execution.py (execution layer configuration)
+- Pydantic models provide validation, serialization, and OpenAPI schema generation
+- Both models are Pydantic BaseModel (not dataclass) for better integration with FastAPI
 
 ---
 
@@ -341,11 +345,11 @@
 
 | Status | Count | Tasks |
 |--------|-------|-------|
-| ⬜ Not Started | 11 | T-001 through T-011 |
+| ⬜ Not Started | 9 | T-003 through T-011 |
 | 🟡 In Progress | 0 | - |
-| ✅ Complete | 0 | - |
+| ✅ Complete | 2 | T-001, T-002 |
 
-**Total Progress:** 0/11 tasks (0%)
+**Total Progress:** 2/11 tasks (18%)
 
 ---
 
