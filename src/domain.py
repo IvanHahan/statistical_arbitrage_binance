@@ -1,5 +1,6 @@
+import time
 import uuid
-from typing import Literal, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -24,3 +25,82 @@ class Order(BaseModel):
     commission: float = 0.0
     latency_ms: int = 0
     market: Literal["spot", "futures"] = "futures"  # Market type
+
+
+class TradeLeg(BaseModel):
+    """Represents a single leg of a multi-leg trade signal.
+
+    Attributes:
+        symbol: Trading pair (e.g., 'BTCUSDT')
+        side: Order side ('BUY' or 'SELL')
+        target_size_usd: Target position size in USD
+        expected_price: Expected price for sizing calculation
+    """
+
+    symbol: str
+    side: Literal["BUY", "SELL"]
+    target_size_usd: float
+    expected_price: float = Field(
+        default=1.0, description="Used to calculate quantity from USD amount"
+    )
+
+
+class StrategyMetadata(BaseModel):
+    """Metadata about the strategy that generated a signal.
+
+    Attributes:
+        strategy_id: Unique identifier for the strategy instance
+        strategy_type: Type of strategy (e.g., 'pair_arbitrage')
+    """
+
+    strategy_id: str
+    strategy_type: str
+
+
+class Signal(BaseModel):
+    """Trading signal with multi-leg support.
+
+    Represents a complete trade opportunity that may require multiple legs
+    (e.g., buy one symbol, sell another for pair arbitrage).
+
+    Attributes:
+        signal_id: Unique identifier for this signal
+        strategy: Metadata about the generating strategy
+        signal_type: Type of signal ('OPEN' for entry, 'CLOSE' for exit, etc.)
+        legs: List of individual trade legs to execute atomically
+        confidence: Confidence score (0.0 to 1.0)
+        metadata: Additional signal-specific data
+        timestamp: Signal creation time in milliseconds since epoch
+    """
+
+    signal_id: str
+    strategy: StrategyMetadata
+    signal_type: Literal["OPEN", "CLOSE", "FORCE_CLOSE", "REBALANCE"]
+    legs: List[TradeLeg]
+    confidence: float = Field(ge=0.0, le=1.0)
+    metadata: Dict[str, Any] = Field(default_factory=dict)
+    timestamp: int = Field(default_factory=lambda: int(time.time() * 1000))
+
+
+class ExecutionResult(BaseModel):
+    """Result of executing a signal across all legs.
+
+    Tracks success/failure and all filled orders for audit and position tracking.
+
+    Attributes:
+        execution_id: Unique identifier for this execution attempt
+        signal_id: Reference to the source signal
+        success: Whether execution succeeded (all legs filled)
+        orders: List of filled OrderInfo for each leg
+        total_latency_ms: Sum of latencies across all orders
+        error: Error message if execution failed
+        timestamp: Execution completion time in milliseconds since epoch
+    """
+
+    execution_id: str
+    signal_id: str
+    success: bool
+    orders: List[Order]
+    total_latency_ms: int
+    error: Optional[str] = None
+    timestamp: int = Field(default_factory=lambda: int(time.time() * 1000))
