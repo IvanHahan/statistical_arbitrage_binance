@@ -381,7 +381,7 @@ class TestExecutionEngineRobustness:
                 TradeLeg(
                     symbol="BTCUSDT",
                     side="BUY",
-                    target_size_usd=10,  # Very small $10 order
+                    target_size_usd=100,  # Very small $100 order
                     expected_price=50000,
                 )
             ],

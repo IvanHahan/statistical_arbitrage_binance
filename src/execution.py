@@ -1,13 +1,13 @@
+import asyncio
+import time
 import uuid
-from typing import TYPE_CHECKING, List, Literal
+from typing import List, Literal
 
 from pydantic import BaseModel
 
 from src.domain import ExecutionResult, Order, Signal, TradeLeg
+from src.infra.exchange import BinanceClient
 from src.utils.logging import logger
-
-if TYPE_CHECKING:
-    from src.infra.exchange import BinanceClient
 
 
 class ExecutionConfig(BaseModel):
@@ -30,6 +30,7 @@ class ExecutionConfig(BaseModel):
     max_retries: int
     leverage_ratio: float | None = None
     margin_mode: Literal["ISOLATED", "CROSSED"] | None = None
+    poll_interval_ms: int = 500  # Interval between order status polls
 
 
 class ConfigurationError(Exception):
@@ -65,6 +66,7 @@ class ExecutionEngine:
         """
         self.client = client
         self.config = config
+        self._symbol_info_cache = {}
         self._validate_config()
         logger.info(
             f"ExecutionEngine initialized with {config.client_type} client "
@@ -178,6 +180,7 @@ class ExecutionEngine:
         """
         # Calculate quantity from USD target and expected price
         quantity = leg.target_size_usd / leg.expected_price
+        quantity = await self._round_quantity(quantity, leg.symbol)
 
         logger.debug(
             f"Executing leg {idx}: {leg.side} {quantity} {leg.symbol} "
@@ -194,7 +197,9 @@ class ExecutionEngine:
         )
 
         # Place market order via client
-        filled_order = await self.client.place_order(order)
+        order = await self.client.place_order(order)
+
+        filled_order = await self._poll_order_status(order.order_id, order.symbol)
 
         return filled_order
 
@@ -234,3 +239,85 @@ class ExecutionEngine:
                     f"Execution {execution_id}: Rollback leg {idx} FAILED - {str(e)}. "
                     f"Manual intervention may be required."
                 )
+
+    async def _poll_order_status(self, order_id: str, symbol: str) -> Order:
+        """Poll order status until filled or timeout.
+
+        Args:
+            order_id: Order ID to track
+            symbol: Trading symbol
+
+        Returns:
+            Dict with status, filled_amount, average_price, commission
+        """
+        start_time = time.time()
+        poll_interval = self.config.poll_interval_ms / 1000.0  # Convert to seconds
+
+        while time.time() - start_time < self.config.order_timeout_seconds:
+            await asyncio.sleep(poll_interval)
+
+            # Fetch order status from Binance API
+            order = await self.client.fetch_order(symbol, order_id)
+
+            if order.status in ["PARTIALLY_FILLED", "NEW"]:
+                # Continue polling for partial fills
+                logger.debug(f"Order {order_id} partially filled: {order.filled_qty}")
+                continue
+            else:
+                return order
+
+        return order
+
+    async def _round_quantity(self, quantity: float, symbol: str) -> float:
+        """Round quantity to appropriate precision for Binance.
+
+        Binance has different step sizes for different symbols to avoid
+        "Filter failure: LOT_SIZE" errors. This method fetches precision
+        from cached exchange info or uses conservative defaults.
+
+        Args:
+            quantity: Raw calculated quantity
+            symbol: Trading symbol (e.g., 'BTCUSDT')
+
+        Returns:
+            Rounded quantity that meets Binance precision requirements
+        """
+        from decimal import ROUND_DOWN, Decimal
+
+        # Try to get precision from cache
+        symbol_info = self._symbol_info_cache.get(symbol)
+        if not symbol_info:
+            # Fetch and cache symbol precision if not present
+            await self._fetch_symbol_precision(symbol)
+            symbol_info = self._symbol_info_cache.get(symbol)
+
+        if symbol_info:
+            # Use stepSize from LOT_SIZE filter
+            step_size = symbol_info.lot_size_filter.step_size
+            # Round down to nearest step size
+            decimal_qty = Decimal(str(quantity))
+            decimal_step = Decimal(str(step_size))
+
+            # Calculate: floor(quantity / stepSize) * stepSize
+            rounded = float((decimal_qty // decimal_step) * decimal_step)
+
+            logger.debug(
+                f"Rounded quantity for {symbol}: {quantity:.8f} → {rounded:.8f} "
+                f"(stepSize={step_size})"
+            )
+        else:
+            # Fallback: use conservative default (2 decimals)
+            # This will be used on first order, then cache will be populated
+            logger.warning(
+                f"No precision info cached for {symbol}, using default 2 decimals. "
+                f"Consider calling _fetch_symbol_precision() first."
+            )
+            decimal_qty = Decimal(str(quantity))
+            rounded = float(decimal_qty.quantize(Decimal("0.01"), rounding=ROUND_DOWN))
+
+        return rounded
+
+    async def _fetch_symbol_precision(self, symbol: str) -> None:
+
+        symbol_info = await self.client.get_symbol_info(symbol=symbol)
+        self._symbol_info_cache[symbol] = symbol_info

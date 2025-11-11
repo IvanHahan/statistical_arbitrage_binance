@@ -104,3 +104,22 @@ class ExecutionResult(BaseModel):
     total_latency_ms: int
     error: Optional[str] = None
     timestamp: int = Field(default_factory=lambda: int(time.time() * 1000))
+
+
+class SymbolInfo(BaseModel):
+    """Information about a trading symbol."""
+
+    symbol: str
+    base_asset_precision: int
+    quantity_precision: int
+    quote_precision: int
+    price_precision: int
+    lot_size_filter: "LotSizeFilter"
+
+
+class LotSizeFilter(BaseModel):
+    """Lot size filter for a trading symbol."""
+
+    min_qty: float
+    max_qty: float
+    step_size: float

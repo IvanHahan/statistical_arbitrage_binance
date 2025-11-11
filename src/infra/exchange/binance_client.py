@@ -29,7 +29,7 @@ from binance_sdk_derivatives_trading_usds_futures.derivatives_trading_usds_futur
 )
 from binance_sdk_spot.spot import Spot
 
-from src.domain import Order
+from src.domain import LotSizeFilter, Order, SymbolInfo
 
 # Import metrics
 from src.monitoring.metrics import (
@@ -435,7 +435,7 @@ class BinanceClient:
 
         if not success:
             raise BinanceClientError(
-                message=f"Failed to place order: {error}",
+                f"Failed to place order: {error}",
             )
 
         # Parse Binance response into OrderInfo using snake_case
@@ -513,13 +513,14 @@ class BinanceClient:
                 order_id=str(data["order_id"]),
                 status=data["status"],
                 filled_qty=float(data["executed_qty"]),
+                avg_price=float(data["avg_price"]),
                 side=data["side"],
-                order_type=data["type"],
+                order_type=data["type"].lower(),
                 latency_ms=int(latency_ms),
             )
         else:
             raise BinanceClientError(
-                message=f"Failed to fetch order: {error}",
+                f"Failed to fetch order: {error}",
             )
 
     async def fetch_balance(self) -> APIResponse:
@@ -591,11 +592,28 @@ class BinanceClient:
 
         latency_ms = (time.time() - start_time) * 1000
 
+        filters = symbol_info.get("filters", [])
+        lot_size_filter = next(
+            (f for f in filters if f["filter_type"] == "LOT_SIZE"),
+            None,
+        )
+
         logger.debug(
             f"Fetched futures symbol info for {symbol} (latency={latency_ms:.2f}ms)"
         )
 
-        return symbol_info
+        return SymbolInfo(
+            symbol=symbol_info["symbol"],
+            base_asset_precision=symbol_info["base_asset_precision"],
+            quantity_precision=symbol_info["quantity_precision"],
+            quote_precision=symbol_info["quote_precision"],
+            price_precision=symbol_info["price_precision"],
+            lot_size_filter=LotSizeFilter(
+                min_qty=lot_size_filter["min_qty"],
+                max_qty=lot_size_filter["max_qty"],
+                step_size=lot_size_filter["step_size"],
+            ),
+        )
 
     async def set_leverage(self, symbol: str, leverage: int) -> APIResponse:
         """Set leverage for a futures symbol.
