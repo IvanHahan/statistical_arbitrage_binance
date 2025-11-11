@@ -5,12 +5,8 @@ import os
 import pytest
 import pytest_asyncio
 
-from src.infra.binance_clients.binance_futures import BinanceFuturesClient
-from src.infra.binance_clients.utils import (
-    CircuitBreakerConfig,
-    RateLimitConfig,
-    RetryConfig,
-)
+from src.infra.exchange import BinanceClient
+from src.infra.exchange.utils import CircuitBreakerConfig, RateLimitConfig, RetryConfig
 
 
 @pytest.fixture(scope="module")
@@ -29,7 +25,7 @@ def skip_if_no_credentials():
 @pytest_asyncio.fixture
 async def testnet_binance_futures_client(skip_if_no_credentials):
     """Create a BinanceFuturesClient instance connected to testnet."""
-    client = BinanceFuturesClient(
+    client = BinanceClient(
         api_key=os.getenv("BINANCE_FUTURES_API_KEY"),
         secret_key=os.getenv("BINANCE_FUTURES_SECRET_KEY"),
         testnet=True,  # Use testnet

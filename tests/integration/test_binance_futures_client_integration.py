@@ -20,7 +20,8 @@ import asyncio
 
 import pytest
 
-from src.infra.binance_clients.binance_futures import BinanceFuturesError, Order
+from src.domain import Order
+from src.infra.exchange import BinanceClientError
 
 # Mark all tests in this file as integration tests
 pytestmark = pytest.mark.integration
@@ -254,7 +255,7 @@ class TestOrderManagement:
         side = "BUY"
 
         # Try placing an order with small quantity
-        with pytest.raises(BinanceFuturesError) as exc_info:
+        with pytest.raises(BinanceClientError) as exc_info:
             order_info = await testnet_binance_futures_client.place_order(
                 Order(
                     symbol=symbol,
@@ -399,7 +400,7 @@ class TestErrorHandling:
         symbol = "BTCUSDT"
         invalid_order_id = 999999999999999
 
-        with pytest.raises(BinanceFuturesError) as exc_info:
+        with pytest.raises(BinanceClientError) as exc_info:
             response = await testnet_binance_futures_client.fetch_order(
                 symbol, invalid_order_id
             )
