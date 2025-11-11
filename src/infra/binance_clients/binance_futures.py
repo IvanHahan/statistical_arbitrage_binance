@@ -12,6 +12,9 @@ Provides a wrapper around binance-sdk-derivatives-trading-usds-futures for futur
 - Prometheus metrics for monitoring API health and performance
 - Leverage configuration and position management for futures trading
 
+Implements IExchangeClient protocol to provide a uniform interface for order execution,
+cancellation, and symbol metadata retrieval.
+
 Note: Each API method specifies its weight in the _make_request_with_retry call.
       Weights are placeholder values and should be verified against Binance docs.
 """
@@ -24,6 +27,8 @@ from binance_common.configuration import ConfigurationRestAPI
 from binance_sdk_derivatives_trading_usds_futures.derivatives_trading_usds_futures import (
     DerivativesTradingUsdsFutures,
 )
+
+from src.domain import Order
 
 # Import metrics
 from src.monitoring.metrics import (
@@ -44,20 +49,58 @@ from .utils import (
 )
 
 
-class BinanceFuturesClient:
-    """Async Binance Futures API client with rate limiting and error handling.
+class BinanceFuturesError(Exception):
+    """Base exception for Binance Futures API errors."""
 
-    Features:
-    - Binance Perpetual Futures (USDS-M) integration
-    - Weight-based token bucket rate limiting (2400 weight/min for Futures)
-      * Each endpoint consumes weight based on its API cost
-      * Prevents hitting Binance rate limits by tracking total weight consumed
-    - Circuit breaker pattern for resilience
-    - Exponential backoff with jitter for retries
-    - Comprehensive error handling and logging
-    - WebSocket support for real-time price feeds
-    - Leverage configuration and position management
-    """
+    def __init__(
+        self,
+        message: str,
+        error_code: Optional[str] = None,
+        status_code: Optional[int] = None,
+        response_data: Optional[Dict[str, Any]] = None,
+    ):
+        """Initialize BinanceFuturesError.
+
+        Args:
+            message: Error message
+            error_code: Binance error code (e.g., '-1000', '-2015')
+            status_code: HTTP status code
+            response_data: Full response data from API
+        """
+        self.message = message
+        self.error_code = error_code
+        self.status_code = status_code
+        self.response_data = response_data
+        super().__init__(self.message)
+
+    def __str__(self) -> str:
+        """String representation of error."""
+        if self.error_code:
+            return f"[{self.error_code}] {self.message}"
+        if self.status_code:
+            return f"[HTTP {self.status_code}] {self.message}"
+        return self.message
+
+
+class RateLimitError(BinanceFuturesError):
+    """Raised when rate limit is exceeded."""
+
+    pass
+
+
+class CircuitBreakerError(BinanceFuturesError):
+    """Raised when circuit breaker is open."""
+
+    pass
+
+
+class OrderError(BinanceFuturesError):
+    """Raised when order operation fails."""
+
+    pass
+
+
+class BinanceFuturesClient:
 
     def __init__(
         self,
@@ -373,16 +416,7 @@ class BinanceFuturesClient:
             latency_ms=latency_ms,
         )
 
-    async def create_order(
-        self,
-        symbol: str,
-        order_type: str,
-        side: str,
-        amount: Optional[float] = None,
-        quote_amount: Optional[float] = None,
-        price: Optional[float] = None,
-        params: Optional[Dict[str, Any]] = None,
-    ) -> APIResponse:
+    async def place_order(self, order: Order) -> Order:
         """Create a new futures order.
 
         Args:
@@ -399,79 +433,71 @@ class BinanceFuturesClient:
         """
         start_time = time.time()
 
-        # Futures API uses 'new_order' and expects uppercase for type/side
-        request_params = {
-            "symbol": symbol,
-            "side": side.upper(),
-            "type": order_type.upper(),
+        request_params: Dict[str, Any] = {
+            "symbol": order.symbol,
+            "side": order.side.upper(),
+            "type": order.order_type.upper(),
+            "quantity": order.qty,
+            "new_client_order_id": order.client_order_id,
+            "price": order.price,
         }
-
-        if amount is not None:
-            request_params["quantity"] = str(
-                amount
-            )  # Convert to string for binance API
-
-        if quote_amount is not None:
-            request_params["quote_order_qty"] = str(quote_amount)
-
-        if price is not None:
-            request_params["price"] = str(price)  # Convert to string for binance API
-
-        # For LIMIT orders, timeInForce is mandatory
-        if order_type.upper() == "LIMIT":
-            request_params["time_in_force"] = "GTC"  # Good Till Cancel (default)
-
-        if params:
-            request_params.update(params)
-
-        # Weight: 1 for order placement (TODO: verify actual weight)
+        if order.order_type == "limit":
+            request_params["time_in_force"] = "GTC"  # Good Till Cancel by default
+        # Weight: 1 for order placement
         success, data, error = await self._make_request_with_retry(
             "new_order", request_params, weight=1
         )
 
         latency_ms = (time.time() - start_time) * 1000
 
+        if not success:
+            raise BinanceFuturesError(
+                message=f"Failed to place order: {error}",
+            )
+
+        # Parse Binance response into OrderInfo using snake_case
+        order.order_id = str(data["order_id"])
+        order.filled_qty = float(data["executed_qty"])
+        order.avg_price = float(data["avg_price"])
+        order.latency_ms = int(latency_ms)
+        order.status = data["status"]
+
         logger.info(
-            f"Futures order created: {symbol} {side} {amount} {order_type} "
-            f"(success={success}, latency={latency_ms:.2f}ms)"
+            f"Futures order placed: {order.symbol} {order.side} {order.qty} "
+            f"(avg_price={order.avg_price}, filled={order.filled_qty})"
         )
 
-        return APIResponse(
-            success=success,
-            data=data if success else None,
-            error={"code": "ORDER_ERROR", "message": error} if error else None,
-            latency_ms=latency_ms,
-        )
+        return order
 
-    async def cancel_order(self, symbol: str, order_id: str) -> APIResponse:
-        """Cancel an existing futures order.
+    async def cancel_order(self, symbol: str, order_id: str) -> bool:
+        """Cancel an existing futures order (implements IExchangeClient).
 
         Args:
-            symbol: Futures pair symbol
+            symbol: Futures pair symbol (e.g., 'BTCUSDT')
             order_id: Order ID to cancel
 
         Returns:
-            APIResponse with cancellation result or error details
+            True if cancellation succeeded, False otherwise
+
+        Raises:
+            Exception: On API errors or if order not found
         """
         start_time = time.time()
 
-        # Weight: 1 for order cancellation (TODO: verify actual weight)
+        # Weight: 1 for order cancellation
         success, data, error = await self._make_request_with_retry(
             "cancel_order", {"symbol": symbol, "order_id": int(order_id)}, weight=1
         )
 
         latency_ms = (time.time() - start_time) * 1000
 
-        logger.info(f"Futures order cancelled: {symbol} {order_id} (success={success})")
-
-        return APIResponse(
-            success=success,
-            data=data if success else None,
-            error={"code": "CANCEL_ERROR", "message": error} if error else None,
-            latency_ms=latency_ms,
+        logger.info(
+            f"Futures order cancelled: {symbol} {order_id} (success={success}, latency={latency_ms:.2f}ms)"
         )
 
-    async def fetch_order(self, symbol: str, order_id: str) -> APIResponse:
+        return success
+
+    async def fetch_order(self, symbol: str, order_id: str) -> Order:
         """Fetch futures order status and details.
 
         Args:
@@ -498,12 +524,20 @@ class BinanceFuturesClient:
             f"Fetched futures order status: {symbol} {order_id} (success={success})"
         )
 
-        return APIResponse(
-            success=success,
-            data=data if success else None,
-            error={"code": "FETCH_ORDER_ERROR", "message": error} if error else None,
-            latency_ms=latency_ms,
-        )
+        if success:
+            return Order(
+                symbol=symbol,
+                order_id=str(data["order_id"]),
+                status=data["status"],
+                filled_qty=float(data["executed_qty"]),
+                side=data["side"],
+                order_type=data["type"],
+                latency_ms=int(latency_ms),
+            )
+        else:
+            raise BinanceFuturesError(
+                message=f"Failed to fetch order: {error}",
+            )
 
     async def fetch_balance(self) -> APIResponse:
         """Fetch futures account balance.
@@ -528,48 +562,57 @@ class BinanceFuturesClient:
             latency_ms=latency_ms,
         )
 
-    async def get_exchange_info(self, symbol: Optional[str] = None) -> APIResponse:
-        """Fetch futures exchange trading rules and symbol information.
+    async def get_symbol_info(self, symbol: str) -> Dict[str, Any]:
+        """Get trading rules and metadata for a symbol (implements IExchangeClient).
+
+        Retrieves exchange-specific information about a trading pair, including:
+        - Minimum notional value
+        - Lot size (step size for quantities)
+        - Price tick size
+        - Trading status (active/inactive)
 
         Args:
-            symbol: Optional symbol to get info for (e.g., 'BTCUSDT').
-                   If None, returns info for all symbols.
+            symbol: Trading pair symbol (e.g., 'BTCUSDT')
 
         Returns:
-            APIResponse with exchange info including:
-                - symbols: List of symbol info with filters (LOT_SIZE, PRICE_FILTER, etc.)
-                - For each symbol:
-                  - filters: Trading rules (stepSize for quantity precision)
-                  - quantityPrecision: Precision for quantity
-                  - pricePrecision: Precision for price
+            Dictionary containing symbol metadata including:
+            - symbol: Trading pair name
+            - status: Trading status ('TRADING', 'HALTED', etc.)
+            - baseAsset: Base currency (e.g., 'BTC')
+            - quoteAsset: Quote currency (e.g., 'USDT')
+            - filters: Trading rules (min/max quantities, prices, etc.)
+            - quantityPrecision: Precision for quantity
+            - pricePrecision: Precision for price
+
+        Raises:
+            Exception: If symbol not found or API error
         """
         start_time = time.time()
 
-        params = {}
-        # Weight: 1 for single symbol, 40 for all symbols (TODO: verify actual weight)
-        weight = 1 if symbol else 40
+        # Weight: 1 for single symbol query
         success, data, error = await self._make_request_with_retry(
-            "exchange_information", params, weight=weight
+            "exchange_information", {}, weight=1
         )
 
-        data = (
-            next((s for s in data["symbols"] if s["symbol"] == symbol), data)
-            if symbol and success
-            else data
-        )
+        if not success:
+            raise BinanceFuturesError(f"Failed to get symbol info: {error}")
+
+        # Extract info for the specific symbol
+        if "symbols" not in data:
+            raise BinanceFuturesError(f"Unexpected response format: {data}")
+
+        symbol_info = next((s for s in data["symbols"] if s["symbol"] == symbol), None)
+
+        if not symbol_info:
+            raise BinanceFuturesError(f"Symbol {symbol} not found")
 
         latency_ms = (time.time() - start_time) * 1000
 
         logger.debug(
-            f"Fetched futures exchange info for {symbol or 'all symbols'} (success={success})"
+            f"Fetched futures symbol info for {symbol} (latency={latency_ms:.2f}ms)"
         )
 
-        return APIResponse(
-            success=success,
-            data=data if success else None,
-            error={"code": "EXCHANGE_INFO_ERROR", "message": error} if error else None,
-            latency_ms=latency_ms,
-        )
+        return symbol_info
 
     async def set_leverage(self, symbol: str, leverage: int) -> APIResponse:
         """Set leverage for a futures symbol.

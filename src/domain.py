@@ -1,28 +1,25 @@
-from typing import Literal
+import uuid
+from typing import Literal, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
-class OrderInfo(BaseModel):
-    """Information about a filled order returned by exchange clients.
+class Order(BaseModel):
+    """Represents a trading order."""
 
-    This is the return value from IExchangeClient.place_order() and represents
-    the actual execution details from the exchange.
-
-    Attributes:
-        order_id: Unique order identifier from the exchange
-        symbol: Trading pair symbol (e.g., 'BTCUSDT')
-        side: Order side ('BUY' or 'SELL')
-        avg_price: Average fill price for the order
-        filled_qty: Quantity that was filled
-        commission: Trading fee paid for this order
-        latency_ms: Time taken from order submission to fill confirmation (milliseconds)
-    """
-
-    order_id: str
     symbol: str
     side: Literal["BUY", "SELL"]
-    avg_price: float
-    filled_qty: float
-    commission: float
-    latency_ms: int
+    qty: Optional[float] = None  # Quantity to trade
+    quote_qty: Optional[float] = None  # Quote amount for the trade
+    order_type: Literal["limit", "market"]  # 'limit' or 'market'
+    price: Optional[float] = None  # Required for limit orders
+    client_order_id: str = Field(
+        default_factory=lambda: str(uuid.uuid4()),
+        metadata={"description": "GUID for idempotency"},
+    )
+    status: Literal["NEW", "FILLED", "PARTIAL", "CANCELED", "REJECTED"] = "NEW"
+    order_id: Optional[str] = None  # Exchange-assigned order ID
+    filled_qty: float = 0.0
+    avg_price: float = 0.0
+    commission: float = 0.0
+    latency_ms: int = 0
