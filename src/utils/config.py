@@ -146,13 +146,6 @@ class TradingConfig(PydanticBaseSettings):
     )
     stop_loss_threshold: float = Field(default=0.05, description="Stop loss threshold")
 
-    # Strategy parameters
-    pairs_trading_lookback: int = Field(
-        default=50, description="Lookback period for pairs trading"
-    )
-    zscore_entry: float = Field(default=2.0, description="Z-score threshold for entry")
-    zscore_exit: float = Field(default=0.5, description="Z-score threshold for exit")
-
     # Trading symbols and pairs
     symbols: list[str] = Field(
         default=["BTCUSDT", "ETHUSDT"], description="Symbols to trade"

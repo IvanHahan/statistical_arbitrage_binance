@@ -7,8 +7,7 @@ and pub/sub functionality.
 from typing import Any, Callable, Dict, Optional
 
 import redis.asyncio as redis
-
-from src.utils.logging import logger
+from loguru import logger
 
 
 class RedisClient:

@@ -1,6 +1,6 @@
-from .binance_future_client import BinanceFuturesClient
-from .binance_spot_client import BinanceSpotClient
-from .utils import (
+from .binance_clients.binance_futures import BinanceFuturesClient
+from .binance_clients.binance_spot import BinanceSpotClient
+from .binance_clients.utils import (
     APIResponse,
     CircuitBreaker,
     CircuitBreakerConfig,

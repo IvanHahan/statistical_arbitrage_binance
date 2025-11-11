@@ -33,7 +33,7 @@ from src.monitoring.metrics import (
 )
 from src.utils.logging import logger
 
-from .mixins import WebsocketExchangeClient
+from .data_model import APIRequest, APIResponse
 from .utils import (
     APIResponse,
     CircuitBreaker,
@@ -44,7 +44,7 @@ from .utils import (
 )
 
 
-class BinanceFuturesClient(WebsocketExchangeClient):
+class BinanceFuturesClient:
     """Async Binance Futures API client with rate limiting and error handling.
 
     Features:
@@ -412,7 +412,7 @@ class BinanceFuturesClient(WebsocketExchangeClient):
             )  # Convert to string for binance API
 
         if quote_amount is not None:
-            request_params["quoteOrderQty"] = str(quote_amount)
+            request_params["quote_order_qty"] = str(quote_amount)
 
         if price is not None:
             request_params["price"] = str(price)  # Convert to string for binance API

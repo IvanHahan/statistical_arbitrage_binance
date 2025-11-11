@@ -3,13 +3,11 @@ import time
 from datetime import datetime
 from typing import Any, Dict, Optional
 
+from loguru import logger
 from pydantic import BaseModel, Field
 
 # Import metrics
-from src.monitoring.metrics import (
-    binance_circuit_breaker_state,
-)
-from src.utils.logging import logger
+from src.monitoring.metrics import binance_circuit_breaker_state
 
 
 class RateLimitConfig(BaseModel):

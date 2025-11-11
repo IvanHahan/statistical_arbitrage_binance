@@ -4,15 +4,13 @@ Provides asyncpg connection pool with async context managers and health checks.
 """
 
 import asyncio
-import logging
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator, Optional
 
 import asyncpg
+from loguru import logger
 
 from src.utils.config import DatabaseConfig
-
-logger = logging.getLogger(__name__)
 
 
 class DatabasePool:

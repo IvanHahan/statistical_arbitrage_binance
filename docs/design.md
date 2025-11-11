@@ -141,18 +141,34 @@ class SignalValidator:
 ```
 
 ### Execution Engine (Stateless)
-Client-agnostic order execution with atomic guarantees.
-- Configurable for futures (leverage, margin mode) or spot
+Single unified engine configurable by client type (Futures/Spot).
+- Client-agnostic abstraction over BinanceFuturesClient or BinanceSpotClient
 - Atomic multi-leg execution, rollback on partial fills
 - Order lifecycle: retries, timeouts, partial fill handling
+- Configuration determines futures-specific params (leverage, margin mode) or spot behavior
 
 ```python
-# execution/futures.py
-class FuturesExecutionEngine:
-    def __init__(self, client: BinanceFuturesClient, config: ExecutionConfig, publisher: StreamPublisher):
+# execution/engine.py
+class ExecutionEngine:
+    def __init__(self, client: BinanceClient, config: ExecutionConfig, publisher: StreamPublisher):
+        """
+        Args:
+            client: BinanceFuturesClient or BinanceSpotClient
+            config: Execution configuration (contains client_type, leverage_ratio, etc.)
+            publisher: Redis stream publisher
+        """
         self.client = client
         self.config = config
         self.publisher = publisher
+        self._validate_config()
+    
+    def _validate_config(self):
+        """Validate config matches client type"""
+        if self.config.client_type == "futures":
+            assert self.config.leverage_ratio is not None, "Futures requires leverage_ratio"
+            assert self.config.margin_mode in ["ISOLATED", "CROSSED"], "Invalid margin mode"
+        elif self.config.client_type == "spot":
+            assert self.config.leverage_ratio is None, "Spot does not support leverage"
     
     async def execute(self, signal: Signal) -> ExecutionResult:
         execution_id = str(uuid4())
@@ -190,23 +206,50 @@ class FuturesExecutionEngine:
         return result
     
     async def _execute_leg(self, leg: TradeLeg, idx: int) -> OrderInfo:
+        # Build order params based on client type
+        order_params = {
+            'symbol': leg.symbol,
+            'side': leg.side,
+            'quantity': leg.target_size_usd / leg.expected_price,
+        }
+        
+        # Add futures-specific params
+        if self.config.client_type == "futures":
+            order_params['leverage'] = self.config.leverage_ratio
+            order_params['margin_mode'] = self.config.margin_mode
+        
         # Place market order with retries
-        order = await self.client.place_order(
-            symbol=leg.symbol,
-            side=leg.side,
-            quantity=leg.target_size_usd / leg.expected_price,
-            leverage=self.config.leverage_ratio
-        )
+        order = await self.client.place_order(**order_params)
         return OrderInfo(leg_index=idx, symbol=leg.symbol, ...)
+    
+    async def _rollback(self, filled_orders: List[OrderInfo]):
+        """Reverse all filled orders"""
+        for order in filled_orders:
+            await self.client.place_order(
+                symbol=order.symbol,
+                side='SELL' if order.side == 'BUY' else 'BUY',
+                quantity=order.filled_qty
+            )
 ```
 
 **Config:**
 ```python
+# Futures configuration
 ExecutionConfig(
+    client_type="futures",
     order_timeout_seconds=30,
     max_retries=3,
-    leverage_ratio=3.0,  # None for spot
+    leverage_ratio=3.0,
     margin_mode="ISOLATED"
+)
+
+# Spot configuration
+ExecutionConfig(
+    client_type="spot",
+    order_timeout_seconds=30,
+    max_retries=3,
+    leverage_ratio=None,
+    margin_mode=None
 )
 ```
 
@@ -639,8 +682,7 @@ statistical_arbitrage_binance/
 │   │   └── signal_validator.py # Capital limits, max pairs, cooldowns
 │   │
 │   ├── execution/              # Stateless: Order placement
-│   │   ├── base.py
-│   │   └── futures.py
+│   │   └── engine.py           # Single configurable engine (futures/spot)
 │   │
 │   ├── managers/               # Stateful: State tracking
 │   │   ├── position.py         # Position & P&L (DB + cache)
@@ -688,7 +730,7 @@ statistical_arbitrage_binance/
 | `collectors/` | Market data ingestion & normalization | No |
 | `strategies/` | Signal generation | No |
 | `validators/` | Pre-execution validation (max pairs, capital, cooldowns) | Yes |
-| `execution/` | Order execution (client-agnostic, atomic) | No |
+| `execution/engine.py` | Single configurable order execution (futures/spot, atomic) | No |
 | `managers/position.py` | Position & P&L tracking (DB + cache) | Yes |
 | `managers/risk.py` | Market-driven risk monitoring & breaches | Yes |
 | `infra/` | External integrations (Binance, DB, Redis) | No |
