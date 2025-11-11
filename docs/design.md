@@ -39,15 +39,17 @@ The system follows an **event-driven, layered architecture** with clear separati
             │                             │
 ┌───────────┼─────────────────────────────┼──────────────────────┐
 │           ▼                             ▼                       │
-│  ┌─────────────────┐          ┌─────────────────┐              │
-│  │ Future Market   │          │  Spot Market    │              │
-│  │   Collector     │          │   Collector     │              │
-│  └────────┬────────┘          └────────┬────────┘              │
-│  MARKET   │                            │                        │
-│  DATA     │         Redis Streams      │                        │
-│  LAYER    └────────────┬───────────────┘                        │
-│  (Stateless)           │                                        │
-└────────────────────────┼─────────────────────────────────────────┘
+│  ┌──────────────────────────────────────────────────┐          │
+│  │           Market Collector                        │          │
+│  │  (Configurable: Futures or Spot)                 │          │
+│  │  - Can run multiple instances                    │          │
+│  │  - Each configured for specific market type      │          │
+│  └────────────────────┬─────────────────────────────┘          │
+│  MARKET               │                                         │
+│  DATA                 │         Redis Streams                   │
+│  LAYER                │                                         │
+│  (Stateless)          │                                         │
+└───────────────────────┼──────────────────────────────────────────┘
                          ▼
 ┌─────────────────────────────────────────────────────────────────┐
 │  STRATEGY LAYER (Stateless)                                     │
@@ -91,16 +93,33 @@ The system follows an **event-driven, layered architecture** with clear separati
 │  │  - Persist positions to database                         │  │
 │  │  - Maintain in-memory cache of active positions         │  │
 │  │  - Track P&L, entry prices, quantities                  │  │
-│  │  - Provide query interface for Signal Validator         │  │
-│  └────────────────────────┬─────────────────────────────────┘  │
-│                            │                                    │
-│  ┌────────────────────────┴─────────────────────────────────┐  │
-│  │  RISK MANAGER (Co-located)                               │  │
-│  │  - Monitor drawdown, stop-loss conditions               │  │
-│  │  - Check position concentration                         │  │
-│  │  - Emit FORCE_CLOSE signals on breach                   │  │
+│  │  - Provide query interface for Signal Validator & Risk  │  │
 │  └──────────────────────────────────────────────────────────┘  │
-└─────────────────────────────────────────────────────────────────┘
+└───────────────────────┬─────────────────────────────────────────┘
+                        │ (queries positions)
+           ┌────────────┴────────────┐
+           ▼                         ▼
+┌────────────────────┐    ┌──────────────────────────┐
+│  RISK MANAGER      │    │  (Signal Validator       │
+│  (Stateful)        │    │   queries PM - see above)│
+│  ┌──────────────┐  │    └──────────────────────────┘
+│  │ Consumes:    │  │
+│  │ - Market data│  │
+│  │ Queries:     │  │
+│  │ - Position   │  │
+│  │   Manager    │  │
+│  │ Actions:     │  │
+│  │ - Calculate  │  │
+│  │   unrealized │  │
+│  │   P&L        │  │
+│  │ - Check stop │  │
+│  │   loss       │  │
+│  │ - Monitor    │  │
+│  │   drawdown   │  │
+│  │ - Emit       │  │
+│  │   FORCE_CLOSE│  │
+│  └──────────────┘  │
+└────────────────────┘
 ```
 
 ### Key Architectural Principles
@@ -158,21 +177,40 @@ The system follows an **event-driven, layered architecture** with clear separati
 #### **MarketCollector**
 **Responsibility:** Subscribe to exchange feeds, normalize data, publish to Redis
 
+**Architecture:** Single configurable collector class that can be instantiated multiple times, each configured for a specific market type (futures or spot).
+
 **Configuration:**
 ```yaml
 collectors:
-  futures_collector:
-    client: "futures"
+  - name: "futures_collector"
+    market_type: "futures"  # or "spot"
+    client_class: "BinanceFutureClient"  # or "BinanceSpotClient"
     symbols: ["BTCUSDT", "ETHUSDT"]
     stream_name: "market:futures:tickers"
     update_interval_ms: 100
+  
+  - name: "spot_collector"
+    market_type: "spot"
+    client_class: "BinanceSpotClient"
+    symbols: ["BTCUSDT", "ETHUSDT"]
+    stream_name: "market:spot:tickers"
+    update_interval_ms: 100
 ```
 
+**Implementation Notes:**
+- Existing implementation already supports pluggable client configuration
+- Can run 1 or 2 instances depending on strategies used:
+  - Futures-only strategies → 1 futures collector
+  - Spot-only strategies → 1 spot collector
+  - Mixed strategies → 2 collectors (1 futures + 1 spot)
+- Each instance is independent and stateless
+
 **Data Flow:**
-1. Subscribe to exchange WebSocket
-2. Receive ticker updates: `{ symbol, bid, ask, last, volume, timestamp }`
-3. Normalize format
-4. Publish to Redis Stream with `XADD`
+1. Initialize with configured client (FutureClient or SpotClient)
+2. Subscribe to exchange WebSocket via client
+3. Receive ticker updates: `{ symbol, bid, ask, last, volume, timestamp }`
+4. Normalize format
+5. Publish to Redis Stream with `XADD`
 
 **Redis Message Schema:**
 ```json
@@ -183,7 +221,7 @@ collectors:
   "last": 43250.75,
   "volume": 123.45,
   "timestamp": 1705001234567,
-  "source": "binance_futures"
+  "source": "binance_futures"  // or "binance_spot"
 }
 ```
 
@@ -266,7 +304,6 @@ class Signal:
 
 **Data Dependencies:**
 - Queries Position Manager: `get_active_positions()`, `get_position_by_symbol()`
-- Queries Risk Manager: `check_drawdown()`, `check_concentration()`
 
 **Output:**
 - `VALIDATED_SIGNAL` → Forward to Execution Engine
@@ -417,39 +454,97 @@ CREATE INDEX idx_positions_strategy ON positions(strategy_id, status);
 
 3. **P&L Calculation:**
    - **Realized P&L:** Calculated on position close
-   - **Unrealized P&L:** Updated periodically from market data
    - Stored in `positions` table, aggregated for reporting
 
-**Risk Manager (Co-located):**
+---
+
+### 2.6 Risk Manager (Stateful)
 
 **Responsibility:** Monitor positions for risk breaches, emit force-close signals
 
-**Checks (runs every 1 second):**
-1. **Per-Position Stop Loss:**
+**Architecture:** Separate component that consumes market data (like strategies) and queries Position Manager for position state.
+
+**Data Dependencies:**
+- **Consumes:** Market data from Redis Streams (`market:futures:tickers`, `market:spot:tickers`)
+- **Queries:** Position Manager for active positions via `get_active_positions()`
+
+**Why Separate & Market Data Driven:**
+- **Real-time P&L:** Needs current market prices to calculate unrealized P&L
+- **Independent:** Can monitor positions without modifying Position Manager
+- **Responsive:** Market-driven triggers (not polling) for immediate risk response
+- **Stateful:** Maintains internal state for drawdown tracking, consecutive losses, etc.
+
+**Core Logic:**
+
+1. **On Market Data Update:**
    ```python
-   if position.unrealized_pnl_usd < -position.size_usd * stop_loss_pct:
-       emit_signal(Signal(type="FORCE_CLOSE", position_id=position.id))
+   async def on_market_data(self, market_data: MarketData):
+       # Get active positions from Position Manager
+       positions = await position_manager.get_active_positions()
+       
+       # Calculate unrealized P&L for each position
+       for position in positions:
+           current_price_long = market_data.get(position.symbol_long)
+           current_price_short = market_data.get(position.symbol_short)
+           
+           unrealized_pnl = calculate_unrealized_pnl(
+               position, current_price_long, current_price_short
+           )
+           
+           # Check stop loss
+           if unrealized_pnl < -position.size_usd * self.config.stop_loss_pct:
+               await self.emit_force_close(position.id, reason="stop_loss")
+       
+       # Check portfolio-level drawdown
+       total_unrealized_pnl = sum(p.unrealized_pnl for p in positions)
+       if total_unrealized_pnl < -self.config.max_drawdown_usd:
+           await self.emit_close_all(reason="max_drawdown")
    ```
 
-2. **Portfolio Drawdown:**
+2. **Risk Checks:**
+   - **Per-Position Stop Loss:** Close if unrealized P&L < -X% of position size
+   - **Portfolio Drawdown:** Close all if total unrealized P&L exceeds threshold
+   - **Position Concentration:** (Used by Signal Validator for pre-trade checks)
+   - **Consecutive Losses:** Pause trading after N losing trades in a row
+   - **Max Daily Loss:** Stop trading if daily loss exceeds limit
+
+3. **Signal Emission:**
    ```python
-   total_pnl = sum(p.unrealized_pnl for p in active_positions)
-   if total_pnl < -max_drawdown_usd:
-       emit_signal(Signal(type="CLOSE_ALL"))
+   # High-priority signals bypass normal validation
+   await emit_signal(
+       Signal(
+           type="FORCE_CLOSE",
+           position_id=position.id,
+           priority="HIGH",
+           reason="stop_loss_breach",
+           metadata={"unrealized_pnl": -523.45, "threshold": -500.0}
+       ),
+       stream="signals:risk_manager"
+   )
    ```
 
-3. **Position Concentration:**
-   - Check if any single pair > 50% of total capital
-   - Reject new positions if breached
+**Redis Streams:**
+- **Consumes:** `market:futures:tickers`, `market:spot:tickers`
+- **Produces:** `signals:risk_manager` (FORCE_CLOSE, CLOSE_ALL, PAUSE_TRADING)
 
 **Configuration:**
 ```yaml
 risk_manager:
   stop_loss_pct: 0.05  # 5% per position
   max_drawdown_usd: 5000
+  max_daily_loss_usd: 2000
   max_position_concentration: 0.5
-  check_interval_seconds: 1
+  consecutive_loss_limit: 3  # Pause after 3 losses in a row
+  market_data_streams:
+    - "market:futures:tickers"
+    - "market:spot:tickers"
 ```
+
+**Integration with Signal Validator:**
+- Signal Validator can query Risk Manager for pre-trade checks:
+  - `check_concentration(new_position_size)` → bool
+  - `is_trading_paused()` → bool (due to consecutive losses or daily limit)
+- Risk Manager provides read-only interface, doesn't modify positions directly
 
 ---
 
@@ -473,8 +568,8 @@ risk_manager:
 5. Position Tracking
    PositionManager (consumes execution results) → Update DB → Update Redis cache → Emit PositionUpdate
 
-6. Risk Monitoring (Continuous Loop)
-   RiskManager → Query active positions → Check P&L/drawdown → Emit FORCE_CLOSE if breach
+6. Risk Monitoring (Market-Driven)
+   RiskManager (consumes market data) → Query active positions → Calculate unrealized P&L → Check thresholds → Emit FORCE_CLOSE if breach
 ```
 
 ### 3.2 Error Flow: Partial Fill Rollback
@@ -493,11 +588,12 @@ risk_manager:
 ### 3.3 Risk-Triggered Close
 
 ```
-1. RiskManager detects position P&L < -5% stop loss
-2. Emit Signal(type="FORCE_CLOSE", position_id=123)
-3. Signal bypasses normal validation (high priority)
-4. ExecutionEngine closes position (market orders for speed)
-5. PositionManager updates position status to CLOSED, records realized P&L
+1. RiskManager receives market data update → Calculates unrealized P&L
+2. Detects position P&L < -5% stop loss threshold
+3. Emit Signal(type="FORCE_CLOSE", position_id=123, priority="HIGH") → Redis Stream (signals:risk_manager)
+4. ExecutionEngine consumes high-priority signal (bypasses normal validation)
+5. ExecutionEngine closes position using market orders (for speed)
+6. PositionManager receives execution result → Updates position status to CLOSED, records realized P&L
 ```
 
 ---
@@ -509,8 +605,8 @@ risk_manager:
 | Component | State Type | Storage | Cache | Recovery Strategy |
 |-----------|-----------|---------|-------|-------------------|
 | **Signal Validator** | Active positions, cooldowns | In-memory (query PM) | N/A | Query Position Manager on startup |
-| **Position Manager** | Open/closed positions, P&L | PostgreSQL | Redis (active positions) | Load from DB on startup |
-| **Risk Manager** | Portfolio metrics | Computed from PM | N/A | Recompute from Position Manager |
+| **Position Manager** | Open/closed positions, realized P&L | PostgreSQL | Redis (active positions) | Load from DB on startup |
+| **Risk Manager** | Unrealized P&L, drawdown metrics, trading state | In-memory (computed from market data + PM positions) | N/A | Query Position Manager + wait for market data |
 
 ### 4.2 Consistency Guarantees
 
