@@ -282,12 +282,14 @@ class TestWebSocketStreams:
         """Test watching ticker updates for a single symbol via WebSocket."""
         symbol = "BTCUSDT"
         received_updates = []
+        event = asyncio.Event()
 
         async def callback(msg_symbol, data):
             received_updates.append(data)
             print(
                 f"\n✓ Received ticker update: {msg_symbol} @ bid={data.get('b', 'N/A')}, ask={data.get('a', 'N/A')}"
             )
+            event.set()
 
         # Subscribe to ticker in background task
         watch_task = asyncio.create_task(
@@ -295,7 +297,7 @@ class TestWebSocketStreams:
         )
 
         # Wait for at least one update (book tickers update very frequently)
-        await asyncio.sleep(3)
+        await asyncio.wait_for(event.wait(), timeout=10)
 
         # Cancel the watch task
         watch_task.cancel()
@@ -313,6 +315,7 @@ class TestWebSocketStreams:
         """Test watching ticker updates for multiple symbols via WebSocket."""
         symbols = ["BTCUSDT", "ETHUSDT"]
         received_updates = {symbol: [] for symbol in symbols}
+        event = asyncio.Event()
 
         async def callback(msg_symbol, data):
             if msg_symbol in received_updates:
@@ -320,6 +323,8 @@ class TestWebSocketStreams:
                 print(
                     f"\n✓ Received update: {msg_symbol} @ bid={data.get('b', 'N/A')}, ask={data.get('a', 'N/A')}"
                 )
+            if all(len(updates) > 0 for updates in received_updates.values()):
+                event.set()
 
         # Watch multiple symbols in background task
         watch_task = asyncio.create_task(
@@ -327,7 +332,7 @@ class TestWebSocketStreams:
         )
 
         # Wait for updates
-        await asyncio.sleep(4)
+        await asyncio.wait_for(event.wait(), timeout=20)
 
         # Cancel the watch task
         watch_task.cancel()

@@ -7,6 +7,8 @@ import pytest_asyncio
 
 from src.infra.exchange import BinanceClient
 from src.infra.exchange.utils import CircuitBreakerConfig, RateLimitConfig, RetryConfig
+from src.infra.redis_client import RedisClient
+from src.market_collector import MarketDataCollector
 
 
 @pytest.fixture(scope="module")
@@ -35,3 +37,23 @@ async def testnet_binance_futures_client(skip_if_no_credentials):
     )
     yield client
     await client.close()
+
+
+@pytest_asyncio.fixture
+async def redis_client():
+    client = RedisClient(host="localhost", port=6379, db=0)
+    yield client
+    await client.disconnect()
+
+
+@pytest_asyncio.fixture
+async def market_collector(testnet_binance_futures_client):
+    """Create a collector instance for testing."""
+    collector = MarketDataCollector(
+        symbols=["BTCUSDT", "ETHUSDT"],
+        exchange_client=testnet_binance_futures_client,
+    )
+    yield collector
+    # Cleanup
+    if collector.is_running:
+        await collector.stop()

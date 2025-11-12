@@ -1,5 +1,6 @@
 import time
 import uuid
+from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
@@ -123,3 +124,16 @@ class LotSizeFilter(BaseModel):
     min_qty: float
     max_qty: float
     step_size: float
+
+
+class TickData(BaseModel):
+    """Represents a single tick of market data."""
+
+    symbol: str
+    timestamp: datetime
+    price: float
+    volume: float
+    bid: float
+    ask: float
+    bid_volume: float
+    ask_volume: float
