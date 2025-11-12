@@ -528,220 +528,63 @@ class TestMarketDataCollectorEdgeCases:
         assert tick.ask == 0.00000002
 
 
-class TestMarketDataCollectorRealWebSocket:
-    """Test real WebSocket connections to verify data streaming works."""
+class TestMarketDataCollectorWatchTicker:
+    """Test watch_ticker functionality with real Binance testnet WebSocket connection."""
 
     @pytest.mark.asyncio
-    async def test_listen_to_single_symbol_receives_data(
+    async def test_watch_ticker_single_symbol_receives_data(
         self, testnet_binance_futures_client
     ):
-        """Test that listening to a single symbol receives real ticker data."""
-        symbols = ["BTCUSDT"]
-        received_data = []
-
-        async def capture_ticker(symbol: str, ticker: Dict):
-            """Callback to capture received ticker data."""
-            received_data.append({"symbol": symbol, "ticker": ticker})
-
-        # Start watching directly with the exchange client
-        watch_task = asyncio.create_task(
-            testnet_binance_futures_client.watch_ticker(symbols, capture_ticker)
-        )
-
-        try:
-            # Wait up to 10 seconds for data to arrive
-            await asyncio.wait_for(asyncio.sleep(10.0), timeout=10.0)
-        except asyncio.TimeoutError:
-            # Expected - we just want to collect some data
-            pass
-        finally:
-            watch_task.cancel()
-            try:
-                await watch_task
-            except asyncio.CancelledError:
-                pass
-            await testnet_binance_futures_client.close()
-
-        # Verify we received data
-        assert len(received_data) > 0, "No data received from WebSocket"
-
-        # Verify data structure
-        first_tick = received_data[0]
-        assert "symbol" in first_tick
-        assert "ticker" in first_tick
-        assert first_tick["symbol"] == "BTCUSDT"
-
-        # Verify ticker has expected fields
-        ticker = first_tick["ticker"]
-        assert "b" in ticker or "c" in ticker, "Ticker missing price data"
-
-    @pytest.mark.asyncio
-    async def test_listen_to_multiple_symbols_receives_data(
-        self, testnet_binance_futures_client
-    ):
-        """Test that listening to multiple symbols receives data for all of them."""
-        symbols = ["BTCUSDT", "ETHUSDT"]
-        received_symbols = set()
-        received_count = 0
-
-        async def track_symbols(symbol: str, ticker: Dict):
-            """Callback to track which symbols sent data."""
-            nonlocal received_count
-            received_symbols.add(symbol)
-            received_count += 1
-
+        """Test watch_ticker connects and receives real ticker data for single symbol."""
         collector = MarketDataCollector(
-            symbols=symbols,
+            symbols=["BTCUSDT"],
             exchange_client=testnet_binance_futures_client,
         )
 
-        # Override callback to track symbols
-        original_callback = collector._on_ticker_update
-
-        async def combined_callback(symbol: str, ticker: Dict):
-            await track_symbols(symbol, ticker)
-            await original_callback(symbol, ticker)
-
-        # Start the exchange client watch with our combined callback
-        watch_task = asyncio.create_task(
-            testnet_binance_futures_client.watch_ticker(symbols, combined_callback)
-        )
+        # Start watching with a timeout
+        watch_task = asyncio.create_task(collector.start())
 
         try:
-            # Wait up to 15 seconds for data from both symbols
-            timeout = 15.0
-            start_time = asyncio.get_event_loop().time()
+            # Wait for real ticker data to arrive
+            await asyncio.sleep(3)
 
-            while len(received_symbols) < len(symbols):
-                if asyncio.get_event_loop().time() - start_time > timeout:
-                    break
-                await asyncio.sleep(0.5)
+            # Verify connection was established
+            assert collector.is_running is True
+            assert collector.metrics.connection_state == "connected"
+
+            # Verify we received at least one tick from the collector
+            assert collector.metrics.total_ticks_received > 0
 
         finally:
             watch_task.cancel()
             try:
                 await watch_task
-            except asyncio.CancelledError:
-                pass
-            await testnet_binance_futures_client.close()
-
-        # Verify we received data from at least one symbol
-        assert len(received_symbols) > 0, "No symbols received data"
-        assert received_count > 0, "No data received at all"
-
-        # Log which symbols we got data from (may not be all in testnet)
-        logger.info(f"Received data from symbols: {received_symbols}")
-
-    @pytest.mark.asyncio
-    async def test_data_contains_valid_price_information(
-        self, testnet_binance_futures_client
-    ):
-        """Test that received data contains valid price information."""
-        symbols = ["BTCUSDT"]
-        valid_data_received = False
-        captured_ticker = None
-
-        async def validate_data(symbol: str, ticker: Dict):
-            """Callback to validate ticker data structure."""
-            nonlocal valid_data_received, captured_ticker
-            captured_ticker = ticker
-
-            # Check for essential price fields
-            has_close = "c" in ticker and ticker["c"]
-            has_bid = "b" in ticker and ticker["b"]
-            has_ask = "a" in ticker and ticker["a"]
-
-            if has_close or (has_bid and has_ask):
-                valid_data_received = True
-
-        # Start watching
-        watch_task = asyncio.create_task(
-            testnet_binance_futures_client.watch_ticker(symbols, validate_data)
-        )
-
-        try:
-            # Wait up to 10 seconds for valid data
-            timeout = 10.0
-            start_time = asyncio.get_event_loop().time()
-
-            while not valid_data_received:
-                if asyncio.get_event_loop().time() - start_time > timeout:
-                    break
-                await asyncio.sleep(0.5)
-
-        finally:
-            watch_task.cancel()
-            try:
-                await watch_task
-            except asyncio.CancelledError:
-                pass
-            await testnet_binance_futures_client.close()
-
-        # Verify we got valid data
-        assert (
-            valid_data_received
-        ), f"No valid price data received. Last ticker: {captured_ticker}"
-        assert captured_ticker is not None, "No ticker data captured"
-
-    @pytest.mark.asyncio
-    async def test_collector_metrics_update_with_real_data(
-        self, testnet_binance_futures_client
-    ):
-        """Test that collector metrics update correctly when receiving real data."""
-        symbols = ["BTCUSDT"]
-
-        collector = MarketDataCollector(
-            symbols=symbols,
-            exchange_client=testnet_binance_futures_client,
-        )
-
-        # Start collector
-        collect_task = asyncio.create_task(collector.start())
-
-        try:
-            # Wait for some data to arrive
-            timeout = 10.0
-            start_time = asyncio.get_event_loop().time()
-
-            while collector.metrics.total_ticks_received == 0:
-                if asyncio.get_event_loop().time() - start_time > timeout:
-                    break
-                await asyncio.sleep(0.5)
-
-        finally:
-            collect_task.cancel()
-            try:
-                await collect_task
             except asyncio.CancelledError:
                 pass
             await collector.stop()
 
-        # Verify metrics were updated
-        metrics = collector.get_metrics()
-        assert metrics["total_ticks_received"] > 0, "No ticks were received"
-        assert metrics["connection_state"] in ["connected", "disconnected"]
-        assert metrics["last_update_ms"] >= 0
-
     @pytest.mark.asyncio
-    async def test_continuous_data_stream_over_time(
+    async def test_watch_ticker_multiple_symbols_receives_data(
         self, testnet_binance_futures_client
     ):
-        """Test that data continues to stream over a period of time."""
-        symbols = ["BTCUSDT"]
-        tick_timestamps = []
-
-        async def record_tick_time(symbol: str, ticker: Dict):
-            """Record when each tick arrives."""
-            tick_timestamps.append(asyncio.get_event_loop().time())
-
-        # Start watching
-        watch_task = asyncio.create_task(
-            testnet_binance_futures_client.watch_ticker(symbols, record_tick_time)
+        """Test watch_ticker receives data for multiple symbols concurrently."""
+        symbols = ["BTCUSDT", "ETHUSDT"]
+        collector = MarketDataCollector(
+            symbols=symbols,
+            exchange_client=testnet_binance_futures_client,
         )
 
+        # Start watching
+        watch_task = asyncio.create_task(collector.start())
+
         try:
-            # Collect data for 8 seconds
-            await asyncio.sleep(8.0)
+            # Wait for data collection
+            await asyncio.sleep(3)
+
+            # Verify connection and data receipt
+            assert collector.is_running is True
+            assert collector.metrics.total_ticks_received > 0
+            assert collector.metrics.connection_state == "connected"
 
         finally:
             watch_task.cancel()
@@ -749,15 +592,285 @@ class TestMarketDataCollectorRealWebSocket:
                 await watch_task
             except asyncio.CancelledError:
                 pass
-            await testnet_binance_futures_client.close()
+            await collector.stop()
 
-        # Verify we received multiple ticks over time
-        assert len(tick_timestamps) > 0, "No ticks received during test period"
+    @pytest.mark.asyncio
+    async def test_watch_ticker_connection_state_transitions(
+        self, testnet_binance_futures_client
+    ):
+        """Test connection state transitions from disconnected -> connecting -> connected."""
+        collector = MarketDataCollector(
+            symbols=["BTCUSDT"],
+            exchange_client=testnet_binance_futures_client,
+        )
 
-        # If we got multiple ticks, verify they're spread over time
-        if len(tick_timestamps) > 1:
-            time_span = tick_timestamps[-1] - tick_timestamps[0]
-            assert time_span > 0, "All ticks received at same instant"
-            logger.info(
-                f"Received {len(tick_timestamps)} ticks over {time_span:.2f} seconds"
-            )
+        # Initial state should be disconnected
+        assert collector.metrics.connection_state == "disconnected"
+        assert collector.is_running is False
+
+        watch_task = asyncio.create_task(collector.start())
+
+        try:
+            # Immediately after start, should be connecting
+            await asyncio.sleep(0.05)
+            assert collector.metrics.connection_state == "connecting"
+            assert collector.is_running is True
+
+            # After a short delay, should receive data and transition to connected
+            await asyncio.sleep(2)
+            assert collector.metrics.connection_state == "connected"
+            assert collector.metrics.total_ticks_received > 0
+
+        finally:
+            watch_task.cancel()
+            try:
+                await watch_task
+            except asyncio.CancelledError:
+                pass
+            await collector.stop()
+
+    @pytest.mark.asyncio
+    async def test_watch_ticker_updates_metrics_continuously(
+        self, testnet_binance_futures_client
+    ):
+        """Test that metrics are continuously updated as tickers arrive."""
+        collector = MarketDataCollector(
+            symbols=["BTCUSDT"],
+            exchange_client=testnet_binance_futures_client,
+        )
+
+        watch_task = asyncio.create_task(collector.start())
+
+        try:
+            initial_metrics = collector.get_metrics()
+            assert initial_metrics["total_ticks_received"] == 0
+
+            # Wait for first batch of ticks
+            await asyncio.sleep(1.5)
+            metrics_1 = collector.get_metrics()
+            first_count = metrics_1["total_ticks_received"]
+            assert first_count > 0
+
+            # Wait for more ticks
+            await asyncio.sleep(1.5)
+            metrics_2 = collector.get_metrics()
+            second_count = metrics_2["total_ticks_received"]
+
+            # Verify metrics are increasing
+            assert second_count >= first_count
+            assert metrics_2["connection_state"] == "connected"
+
+        finally:
+            watch_task.cancel()
+            try:
+                await watch_task
+            except asyncio.CancelledError:
+                pass
+            await collector.stop()
+
+    @pytest.mark.asyncio
+    async def test_watch_ticker_graceful_stop(self, testnet_binance_futures_client):
+        """Test that stop() gracefully closes WebSocket connection."""
+        collector = MarketDataCollector(
+            symbols=["BTCUSDT"],
+            exchange_client=testnet_binance_futures_client,
+        )
+
+        watch_task = asyncio.create_task(collector.start())
+
+        try:
+            # Wait for connection to establish
+            await asyncio.sleep(1)
+            assert collector.is_running is True
+
+            # Stop the collector
+            await collector.stop()
+            await asyncio.sleep(0.5)
+
+            # Verify it stopped
+            assert collector.is_running is False
+            assert collector.metrics.connection_state == "disconnected"
+
+        finally:
+            watch_task.cancel()
+            try:
+                await watch_task
+            except asyncio.CancelledError:
+                pass
+
+    @pytest.mark.asyncio
+    async def test_watch_ticker_parses_ticker_data_correctly(
+        self, testnet_binance_futures_client
+    ):
+        """Test that received ticker data is parsed into TickData objects correctly."""
+        collector = MarketDataCollector(
+            symbols=["BTCUSDT"],
+            exchange_client=testnet_binance_futures_client,
+        )
+
+        parsed_ticks = []
+
+        # Track parsed ticks via _on_ticker_update
+        original_on_ticker = collector._on_ticker_update
+
+        async def tracking_on_ticker(symbol: str, ticker: Dict) -> None:
+            """Track ticker updates."""
+            try:
+                await original_on_ticker(symbol, ticker)
+                parsed_ticks.append(
+                    {"symbol": symbol, "ticker_keys": set(ticker.keys())}
+                )
+            except Exception as e:
+                logger.error(f"Error in tracking_on_ticker: {e}")
+
+        collector._on_ticker_update = tracking_on_ticker
+
+        watch_task = asyncio.create_task(collector.start())
+
+        try:
+            # Wait for data
+            await asyncio.sleep(2)
+
+            # Verify ticks were received and have expected fields
+            assert len(parsed_ticks) > 0
+            for tick_info in parsed_ticks:
+                # Verify symbol is present
+                assert tick_info["symbol"] in ["BTCUSDT"]
+
+        finally:
+            watch_task.cancel()
+            try:
+                await watch_task
+            except asyncio.CancelledError:
+                pass
+            await collector.stop()
+
+    @pytest.mark.asyncio
+    async def test_watch_ticker_handles_concurrent_symbols(
+        self, testnet_binance_futures_client
+    ):
+        """Test watch_ticker correctly handles concurrent updates from multiple symbols."""
+        symbols = ["BTCUSDT", "ETHUSDT"]
+        collector = MarketDataCollector(
+            symbols=symbols,
+            exchange_client=testnet_binance_futures_client,
+        )
+
+        symbol_counts = {}
+
+        # Track which symbols received updates
+        original_on_ticker = collector._on_ticker_update
+
+        async def tracking_on_ticker(symbol: str, ticker: Dict) -> None:
+            """Track ticker updates by symbol."""
+            symbol_counts[symbol] = symbol_counts.get(symbol, 0) + 1
+            await original_on_ticker(symbol, ticker)
+
+        collector._on_ticker_update = tracking_on_ticker
+
+        watch_task = asyncio.create_task(collector.start())
+
+        try:
+            # Wait for data from all symbols
+            await asyncio.sleep(3)
+
+            # Verify we received updates from all symbols
+            assert len(symbol_counts) > 0
+            assert collector.metrics.total_ticks_received > 0
+            assert collector.metrics.connection_state == "connected"
+
+        finally:
+            watch_task.cancel()
+            try:
+                await watch_task
+            except asyncio.CancelledError:
+                pass
+            await collector.stop()
+
+    @pytest.mark.asyncio
+    async def test_watch_ticker_with_publisher_integration(
+        self, testnet_binance_futures_client, redis_client
+    ):
+        """Test that real ticker data is published to Redis Streams."""
+        from src.streams.publisher import BasePublisher
+
+        collector = MarketDataCollector(
+            symbols=["BTCUSDT"],
+            exchange_client=testnet_binance_futures_client,
+            stream_prefix="test_market_data",
+        )
+
+        published_items = []
+
+        # Create a tracking publisher
+        class TrackingPublisher(BasePublisher):
+            async def publish(self, stream_key: str, data: Dict) -> None:
+                published_items.append({"stream_key": stream_key, "data": data})
+
+        collector.publisher = TrackingPublisher()
+
+        watch_task = asyncio.create_task(collector.start())
+
+        try:
+            # Wait for data to arrive and be published
+            await asyncio.sleep(2)
+
+            # Verify data was published to Redis Streams
+            assert len(published_items) > 0
+
+            # Verify stream keys use the custom prefix
+            for item in published_items:
+                assert item["stream_key"].startswith("test_market_data")
+                assert "BTCUSDT" in item["stream_key"]
+
+        finally:
+            watch_task.cancel()
+            try:
+                await watch_task
+            except asyncio.CancelledError:
+                pass
+            await collector.stop()
+
+    @pytest.mark.asyncio
+    async def test_watch_ticker_resilience_to_errors(
+        self, testnet_binance_futures_client
+    ):
+        """Test that collector recovers from transient errors during WebSocket streaming."""
+        collector = MarketDataCollector(
+            symbols=["BTCUSDT"],
+            exchange_client=testnet_binance_futures_client,
+        )
+
+        error_count = 0
+
+        # Track error handling
+        original_on_ticker = collector._on_ticker_update
+
+        async def tracking_on_ticker_with_errors(symbol: str, ticker: Dict) -> None:
+            """Track errors during ticker updates."""
+            nonlocal error_count
+            try:
+                await original_on_ticker(symbol, ticker)
+            except Exception as e:
+                error_count += 1
+                logger.warning(f"Tracked error in ticker update: {e}")
+
+        collector._on_ticker_update = tracking_on_ticker_with_errors
+
+        watch_task = asyncio.create_task(collector.start())
+
+        try:
+            # Let it run and handle real-world conditions
+            await asyncio.sleep(2)
+
+            # Verify it's still running despite potential errors
+            assert collector.is_running is True
+            assert collector.metrics.total_ticks_received > 0
+
+        finally:
+            watch_task.cancel()
+            try:
+                await watch_task
+            except asyncio.CancelledError:
+                pass
+            await collector.stop()

@@ -112,23 +112,17 @@ class MarketDataCollector:
         if not timestamp or timestamp.year < 2000:
             timestamp = datetime.now(timezone.utc).replace(tzinfo=None)
 
-        price = float(ticker.get("c", 0))  # Last trade price
-        volume = float(ticker.get("v", 0))  # Total traded base asset volume
-        bid = float(ticker.get("b", price))  # Best bid price
-        ask = float(ticker.get("a", price))  # Best ask price
-        bid_volume = float(ticker.get("B", 0))  # Best bid quantity
-        ask_volume = float(ticker.get("A", 0))  # Best ask quantity
-
-        return TickData(
-            symbol=symbol,
-            timestamp=timestamp,
-            price=price,
-            volume=volume,
-            bid=bid,
-            ask=ask,
-            bid_volume=bid_volume,
-            ask_volume=ask_volume,
+        tick = TickData(
+            symbol=ticker["s"],
+            best_bid=float(ticker["b"]),
+            best_ask=float(ticker["a"]),
+            timestamp=int(ticker["E"] or datetime.now().timestamp()),
+            bid_volume=float(ticker["B"]),
+            ask_volume=float(ticker["A"]),
+            price=(float(ticker["b"]) + float(ticker["a"])) / 2,
         )
+
+        return tick
 
     def get_metrics(self) -> Dict:
         """Get collector metrics and health status.
