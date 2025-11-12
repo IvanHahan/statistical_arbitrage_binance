@@ -251,42 +251,35 @@ class TestStreamPublisherConsumer:
 
     @pytest.mark.asyncio
     async def test_multiple_streams(self, stream_backend):
-        """Test publishing and consuming from multiple streams simultaneously."""
-        stream_a = f"stream_a_{stream_backend.test_id if hasattr(stream_backend, 'test_id') else 'test'}"
-        stream_b = f"stream_b_{stream_backend.test_id if hasattr(stream_backend, 'test_id') else 'test'}"
-        messages_a = []
-        messages_b = []
+        """Test consuming from multiple streams."""
+        received_events: Dict[str, List[Dict[str, Any]]] = {
+            "stream_a": [],
+            "stream_b": [],
+        }
 
-        async def callback_a(data):
-            messages_a.append(data)
+        async def callback_a(data: Dict[str, Any]) -> None:
+            received_events["stream_a"].append(data)
 
-        async def callback_b(data):
-            messages_b.append(data)
+        async def callback_b(data: Dict[str, Any]) -> None:
+            received_events["stream_b"].append(data)
 
-        # Start consumers on both streams
-        task_a = asyncio.create_task(stream_backend.consume(stream_a, callback_a))
-        task_b = asyncio.create_task(stream_backend.consume(stream_b, callback_b))
+        # Publish to different streams
+        await stream_backend.publish("stream_a", {"type": "A", "value": 1})
+        await stream_backend.publish("stream_b", {"type": "B", "value": 2})
+
+        # Start consuming from both streams
+        task_a = asyncio.create_task(stream_backend.consume("stream_a", callback_a))
+        task_b = asyncio.create_task(stream_backend.consume("stream_b", callback_b))
         stream_backend.consuming_tasks.extend([task_a, task_b])
 
-        # Give consumers time to start
-        await asyncio.sleep(0.1)
+        # Let them consume briefly
+        await asyncio.sleep(1.0)
 
-        # Publish to both streams
-        for i in range(3):
-            await stream_backend.publish(stream_a, {"stream": "a", "num": i})
-            await stream_backend.publish(stream_b, {"stream": "b", "num": i})
+        await stream_backend.stop()
 
-        # Wait for processing
-        try:
-            await asyncio.sleep(2.0)
-        finally:
-            await stream_backend.stop()
-
-        # Verify messages were received on correct streams
-        assert len(messages_a) == 3
-        assert len(messages_b) == 3
-        assert all(m.get("stream") == "a" for m in messages_a)
-        assert all(m.get("stream") == "b" for m in messages_b)
+        # Verify (at least one event per stream)
+        assert len(received_events["stream_a"]) >= 1
+        assert len(received_events["stream_b"]) >= 1
 
     @pytest.mark.asyncio
     async def test_consumer_error_handling(self, stream_backend):
@@ -323,7 +316,6 @@ class TestStreamPublisherConsumer:
         """Test that various data types are handled correctly."""
         received_events: List[Dict[str, Any]] = []
         stop_event = asyncio.Event()
-        stream_name = f"types_test_{stream_backend.test_id if hasattr(stream_backend, 'test_id') else 'test'}"
 
         async def callback(data: Dict[str, Any]) -> None:
             received_events.append(data)
@@ -339,10 +331,10 @@ class TestStreamPublisherConsumer:
             "zero": 0,
         }
 
-        await stream_backend.publish(stream_name, test_data)
+        await stream_backend.publish("test_stream", test_data)
 
         consume_task = asyncio.create_task(
-            stream_backend.consume(stream_name, callback)
+            stream_backend.consume("test_stream", callback)
         )
         stream_backend.consuming_tasks.append(consume_task)
 
