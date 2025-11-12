@@ -157,7 +157,6 @@ class BinanceClient:
         method: str,
         params: Dict[str, Any],
         weight: int = 1,
-        market: str = "futures",
     ) -> Tuple[bool, Dict[str, Any], Optional[str]]:
         """Make API request with retry logic.
 

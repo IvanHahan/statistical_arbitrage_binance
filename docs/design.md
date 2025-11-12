@@ -516,114 +516,135 @@ risk_manager:
 }
 ```
 
-### Python Protocols
+### Domain Models
+
+Core data models defined in `src/domain.py` using Pydantic for validation and serialization:
 
 ```python
-from dataclasses import dataclass, field
-from typing import List, Dict, Optional, Literal
-from datetime import datetime
+from typing import Any, Dict, List, Literal, Optional
+from pydantic import BaseModel, Field
 
-@dataclass
-class MarketData:
-    symbol: str
-    bid: float
-    ask: float
-    last: float
-    volume: float
-    timestamp: int
-    source: str  # "binance_futures" or "binance_spot"
-
-@dataclass
-class StrategyMetadata:
-    strategy_id: str
-    strategy_type: str  # "pair_arbitrage", "momentum", "triangular"
-    parameters: Dict[str, any] = field(default_factory=dict)
-
-@dataclass
-class TradeLeg:
+class Order(BaseModel):
+    """Represents a trading order with execution details."""
     symbol: str
     side: Literal["BUY", "SELL"]
-    target_size_usd: float
-    hedge_ratio: Optional[float] = None
-    expected_price: Optional[float] = None
-    metadata: Dict[str, any] = field(default_factory=dict)
+    qty: Optional[float] = None  # Quantity to trade
+    quote_qty: Optional[float] = None  # Quote amount for the trade
+    order_type: Literal["limit", "market"]
+    price: Optional[float] = None  # Required for limit orders
+    client_order_id: str  # GUID for idempotency (auto-generated)
+    status: Literal["NEW", "FILLED", "PARTIAL", "CANCELED", "REJECTED"] = "NEW"
+    order_id: Optional[str] = None  # Exchange-assigned order ID
+    filled_qty: float = 0.0
+    avg_price: float = 0.0
+    commission: float = 0.0
+    latency_ms: int = 0
+    market: Literal["spot", "futures"] = "futures"
 
-@dataclass
-class Signal:
+class TradeLeg(BaseModel):
+    """Represents a single leg of a multi-leg trade signal."""
+    symbol: str
+    side: Literal["BUY", "SELL"]
+    target_size_usd: float  # Target position size in USD
+    expected_price: float = 1.0  # Used to calculate quantity from USD amount
+
+class StrategyMetadata(BaseModel):
+    """Metadata about the strategy that generated a signal."""
+    strategy_id: str
+    strategy_type: str  # e.g., 'pair_arbitrage'
+
+class Signal(BaseModel):
+    """Trading signal with multi-leg support.
+    
+    Represents a complete trade opportunity that may require multiple legs
+    (e.g., buy one symbol, sell another for pair arbitrage).
+    """
     signal_id: str
     strategy: StrategyMetadata
     signal_type: Literal["OPEN", "CLOSE", "FORCE_CLOSE", "REBALANCE"]
-    legs: List[TradeLeg]
-    confidence: float
-    metadata: Dict[str, any] = field(default_factory=dict)
-    timestamp: int = field(default_factory=lambda: int(time.time() * 1000))
+    legs: List[TradeLeg]  # Atomic multi-leg execution
+    confidence: float = Field(ge=0.0, le=1.0)
+    metadata: Dict[str, Any] = Field(default_factory=dict)
+    timestamp: int  # Milliseconds since epoch (auto-generated)
 
-@dataclass
-class OrderInfo:
-    leg_index: int
-    symbol: str
-    side: Literal["BUY", "SELL"]
-    order_id: str
-    avg_price: float
-    filled_qty: float
-    commission: float
-    latency_ms: int
-
-@dataclass
-class ExecutionResult:
+class ExecutionResult(BaseModel):
+    """Result of executing a signal across all legs.
+    
+    Tracks success/failure and all filled orders for audit and position tracking.
+    """
     execution_id: str
     signal_id: str
     success: bool
-    orders: List[OrderInfo]
+    orders: List[Order]  # List of filled OrderInfo for each leg
     total_latency_ms: int
     error: Optional[str] = None
-    timestamp: int = field(default_factory=lambda: int(time.time() * 1000))
+    timestamp: int  # Milliseconds since epoch (auto-generated)
 
-@dataclass
-class PositionLeg:
+class SymbolInfo(BaseModel):
+    """Information about a trading symbol."""
     symbol: str
-    side: Literal["LONG", "SHORT"]
-    entry_price: float
-    quantity: float
-    exit_price: Optional[float] = None
-    realized_pnl: Optional[float] = None
-    unrealized_pnl: Optional[float] = None
+    base_asset_precision: int
+    quantity_precision: int
+    quote_precision: int
+    price_precision: int
+    lot_size_filter: "LotSizeFilter"
 
-@dataclass
-class Position:
-    position_id: str
-    strategy: StrategyMetadata
-    legs: List[PositionLeg]
-    entry_time: datetime
-    close_time: Optional[datetime] = None
-    status: Literal["OPEN", "CLOSED", "FAILED"] = "OPEN"
-    total_realized_pnl: Optional[float] = None
-    total_unrealized_pnl: Optional[float] = None
-    metadata: Dict[str, any] = field(default_factory=dict)
+class LotSizeFilter(BaseModel):
+    """Lot size filter for a trading symbol."""
+    min_qty: float
+    max_qty: float
+    step_size: float
+```
 
-@dataclass
-class RiskSignal:
-    signal_id: str
-    signal_type: Literal["FORCE_CLOSE", "CLOSE_ALL", "PAUSE_TRADING"]
-    position_id: Optional[str]
-    reason: str
-    metadata: Dict[str, any] = field(default_factory=dict)
-    priority: str = "HIGH"
-    timestamp: int = field(default_factory=lambda: int(time.time() * 1000))
+**Key Design Decisions:**
+- **Pydantic Models:** All domain models use Pydantic for automatic validation, serialization, and JSON schema generation.
+- **Timestamps in Milliseconds:** All timestamp fields are in milliseconds since epoch for consistency with Binance API.
+- **Multi-leg Signals:** `Signal.legs` enables atomic execution of complex strategies (pair arbitrage, triangular arbitrage, etc.).
+- **Order and ExecutionResult:** Separate concerns—`Order` represents individual orders, `ExecutionResult` tracks the outcome of atomic multi-leg execution.
+- **Confidence Scoring:** All signals include a 0.0-1.0 confidence score for risk management and strategy backtesting.
 
-class BaseStrategy(Protocol):
-    async def on_market_data(self, data: MarketData) -> Optional[Signal]: ...
-    def get_required_symbols(self) -> List[str]: ...
+**Usage Example:**
+```python
+# Creating a pair arbitrage signal
+signal = Signal(
+    signal_id=str(uuid.uuid4()),
+    strategy=StrategyMetadata(strategy_id="pair_btc_eth", strategy_type="pair_arbitrage"),
+    signal_type="OPEN",
+    legs=[
+        TradeLeg(symbol="BTCUSDT", side="BUY", target_size_usd=10000, expected_price=43250.0),
+        TradeLeg(symbol="ETHUSDT", side="SELL", target_size_usd=10000, expected_price=2845.0),
+    ],
+    confidence=0.85,
+    metadata={"z_score": 2.7, "spread": 125.3}
+)
 
-class IPositionManager(Protocol):
-    async def get_active_positions(self, strategy_id: str) -> List[Position]: ...
-    async def create_position(self, execution_result: ExecutionResult) -> Position: ...
-    async def close_position(self, position_id: str, execution_result: ExecutionResult) -> None: ...
+# After execution
+result = ExecutionResult(
+    execution_id=str(uuid.uuid4()),
+    signal_id=signal.signal_id,
+    success=True,
+    orders=[
+        Order(symbol="BTCUSDT", side="BUY", qty=0.231, order_type="market", 
+              filled_qty=0.231, avg_price=43251.0, commission=0.00023, latency_ms=450, market="futures"),
+        Order(symbol="ETHUSDT", side="SELL", qty=3.51, order_type="market",
+              filled_qty=3.51, avg_price=2845.5, commission=0.0035, latency_ms=480, market="futures"),
+    ],
+    total_latency_ms=480
+)
 ```
 
 ---
 
-## 7. Error Handling
+## 7. Position & Risk Management
+
+**Position State Models** (tracked in Position Manager):
+- **Position:** Aggregates multiple legs from an execution, tracks entry/exit, P&L
+- **PositionLeg:** Individual leg state (symbol, side, entry_price, quantity, P&L)
+- **RiskSignal:** Emitted by Risk Manager for stop loss, drawdown, or circuit breaker breaches
+
+---
+
+## 8. Error Handling
 
 | Error | Mitigation |
 |-------|-----------|
@@ -635,7 +656,7 @@ class IPositionManager(Protocol):
 
 ---
 
-## 8. Security
+## 9. Security
 
 - **API Keys:** AWS Secrets Manager (prod), .env (dev), 90-day rotation, IP whitelist
 - **Validation:** Max order size, min notional, symbol validation
@@ -643,7 +664,7 @@ class IPositionManager(Protocol):
 
 ---
 
-## 9. Performance
+## 10. Performance
 
 **Latency Targets (p99):**
 - Market ingestion: <50ms | Signal gen: <100ms | Validation: <50ms | Execution: <500ms
@@ -657,7 +678,7 @@ class IPositionManager(Protocol):
 
 ---
 
-## 10. Project Structure
+## 11. Project Structure
 
 ```
 statistical_arbitrage_binance/
@@ -722,7 +743,7 @@ statistical_arbitrage_binance/
 
 ---
 
-## 11. Module Responsibilities
+## 12. Module Responsibilities
 
 | Module | Responsibility | Stateful? |
 |--------|---------------|-----------|
@@ -745,7 +766,7 @@ statistical_arbitrage_binance/
 
 ---
 
-## 12. Observability
+## 13. Observability
 
 **Prometheus Metrics:**
 - Counters: `signals_generated_total`, `orders_executed_total`, `positions_opened_total`
@@ -758,7 +779,7 @@ statistical_arbitrage_binance/
 
 ---
 
-## 13. Risks & Future Work
+## 14. Risks & Future Work
 
 **Key Risks:**
 - Exchange downtime → Multi-exchange support (future)
