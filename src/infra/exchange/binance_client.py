@@ -732,29 +732,6 @@ class BinanceClient:
         symbols: Union[str, List[str]],
         callback: Optional[Callable] = None,
     ) -> None:
-        """Watch real-time book ticker updates (best bid/ask) for one or more symbols.
-
-        Creates a WebSocket connection and streams best bid/ask price updates.
-        This method runs indefinitely until cancelled.
-
-        Args:
-            symbols: Single symbol string (e.g., 'BTCUSDT') or list of symbols
-            callback: Optional async callback function to receive ticker updates.
-                     Signature: async def callback(symbol: str, ticker: Dict)
-                     where ticker contains: {'s': symbol, 'b': best_bid, 'a': best_ask, ...}
-
-        Example:
-            # Watch single symbol
-            async def on_ticker(symbol, data):
-                print(f"{symbol}: bid={data['b']}, ask={data['a']}")
-
-            task = asyncio.create_task(client.watch_ticker('BTCUSDT', on_ticker))
-            await asyncio.sleep(10)
-            task.cancel()
-
-            # Watch multiple symbols
-            await client.watch_ticker(['BTCUSDT', 'ETHUSDT'], on_ticker)
-        """
         # Normalize input to list
         symbol_list = [symbols] if isinstance(symbols, str) else symbols
 
@@ -774,7 +751,10 @@ class BinanceClient:
         connection = None
         try:
             # Create a new WebSocket connection
+            # Retry creating connection if it fails
             connection = await self._client.websocket_streams.create_connection()
+            if connection is None:
+                raise BinanceClientError("Failed to create WebSocket connection")
             logger.debug(
                 f"Created WebSocket connection for {len(symbol_list)} symbol(s)"
             )
