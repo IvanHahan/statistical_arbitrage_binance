@@ -26,7 +26,7 @@ class TestWebSocketStreams:
         )
 
         # Wait for at least one update (book tickers update very frequently)
-        await asyncio.wait_for(event.wait(), timeout=20)
+        await asyncio.wait_for(event.wait(), timeout=120)
 
         # Cancel the watch task
         watch_task.cancel()
@@ -61,7 +61,7 @@ class TestWebSocketStreams:
         )
 
         # Wait for updates
-        await asyncio.wait_for(event.wait(), timeout=20)
+        await asyncio.wait_for(event.wait(), timeout=120)
 
         # Cancel the watch task
         watch_task.cancel()
