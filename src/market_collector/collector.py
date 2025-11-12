@@ -12,7 +12,7 @@ from datetime import datetime
 from typing import Callable, Dict, List, Optional
 
 from src.domain import TickData
-from src.infra.exchange import BinanceClient
+from src.infra.exchange import BinanceWebSocketClient
 from src.monitoring.metrics import market_data_ticks_received
 from src.streams.publisher import BasePublisher
 from src.utils.logging import logger
@@ -26,7 +26,7 @@ class MarketDataCollector:
     def __init__(
         self,
         symbols: List[str],
-        exchange_client: BinanceClient,
+        exchange_client: BinanceWebSocketClient,
         publisher: Optional[BasePublisher] = None,
         stream_prefix: str = "market_data",
     ):
@@ -79,9 +79,9 @@ class MarketDataCollector:
             logger.error(f"Error starting collector: {str(e)}", exc_info=True)
             self.metrics.connection_state = "error"
             raise
-        finally:
-            self.is_running = False
-            self.metrics.connection_state = "disconnected"
+        # finally:
+        #     self.is_running = False
+        #     self.metrics.connection_state = "disconnected"
 
     async def stop(self) -> None:
         """Stop collecting market data."""

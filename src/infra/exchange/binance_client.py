@@ -21,7 +21,7 @@ Note: Each API method specifies its weight in the _make_request_with_retry call.
 
 import asyncio
 import time
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, Optional, Tuple
 
 from binance_common.configuration import ConfigurationRestAPI
 from binance_sdk_derivatives_trading_usds_futures.derivatives_trading_usds_futures import (
@@ -708,134 +708,6 @@ class BinanceClient:
             error={"code": "FUNDING_RATE_ERROR", "message": error} if error else None,
             latency_ms=latency_ms,
         )
-
-    async def close(self) -> None:
-        """Close the futures client connection and all WebSocket connections."""
-        self._ws_active = False
-
-        # Close all tracked WebSocket connections
-        async with self._ws_lock:
-            connections_to_close = list(self._ws_connections.values())
-            self._ws_connections.clear()
-
-        for connection in connections_to_close:
-            try:
-                await connection.close_connection(close_session=True)
-                logger.debug("Closed WebSocket connection during cleanup")
-            except Exception as e:
-                logger.warning(f"Error closing WebSocket connection: {e}")
-
-        logger.info("BinanceFuturesClient closed")
-
-    async def watch_ticker(
-        self,
-        symbols: Union[str, List[str]],
-        callback: Optional[Callable] = None,
-    ) -> None:
-        # Normalize input to list
-        symbol_list = [symbols] if isinstance(symbols, str) else symbols
-
-        if not symbol_list:
-            raise ValueError("At least one symbol must be provided")
-
-        # Store event loop for callback scheduling
-        self._event_loop = asyncio.get_event_loop()
-
-        # Create connection ID for tracking
-        connection_id = (
-            symbol_list[0]
-            if len(symbol_list) == 1
-            else "_multi_" + "_".join(sorted(symbol_list))
-        )
-
-        connection = None
-        try:
-            # Create a new WebSocket connection
-            # Retry creating connection if it fails
-            connection = await self._client.websocket_streams.create_connection()
-            if connection is None:
-                raise BinanceClientError("Failed to create WebSocket connection")
-            logger.debug(
-                f"Created WebSocket connection for {len(symbol_list)} symbol(s)"
-            )
-
-            # Track the connection
-            async with self._ws_lock:
-                self._ws_connections[connection_id] = connection
-
-            # Subscribe to ticker streams for all symbols
-            streams = []
-            for symbol in symbol_list:
-                if self.sdk == "futures":
-                    stream = await connection.individual_symbol_book_ticker_streams(
-                        symbol=symbol.lower()
-                    )
-                else:
-                    stream = await connection.ticker(  # type: ignore
-                        symbol=symbol.upper()
-                    )
-                streams.append(stream)
-                logger.debug(f"Created book ticker stream for {symbol}")
-
-            # Define message handler
-            def message_handler(data):
-                """Handle incoming book ticker message.
-
-                The data parameter is a Pydantic model from the futures SDK.
-                We convert it to a dict for consistency with the callback interface.
-                """
-                try:
-                    if callback and self._event_loop:
-                        # Convert Pydantic model to dict
-                        if hasattr(data, "model_dump"):
-                            data_dict = data.model_dump()
-                        elif hasattr(data, "dict"):
-                            data_dict = data.dict()
-                        else:
-                            data_dict = dict(data) if isinstance(data, dict) else {}
-
-                        # Extract symbol from message
-                        msg_symbol = data_dict.get("s", "").upper()
-                        if msg_symbol:
-                            logger.debug(f"Received book ticker for {msg_symbol}")
-                            # Schedule callback in the event loop
-                            asyncio.run_coroutine_threadsafe(
-                                callback(msg_symbol, data_dict), self._event_loop
-                            )
-                except Exception as e:
-                    logger.error(f"Error in WebSocket handler: {e}", exc_info=True)
-
-            # Register message handler on all streams
-            if callback:
-                for stream in streams:
-                    stream.on("message", message_handler)
-                logger.info(f"Registered handlers for {len(symbol_list)} symbol(s)")
-
-            logger.info(f"Watching book ticker for: {symbol_list}")
-
-            # Keep connection alive while watching
-            try:
-                while True:
-                    await asyncio.sleep(1)
-            except asyncio.CancelledError:
-                logger.debug(f"WebSocket watch_ticker cancelled for {connection_id}")
-                raise
-
-        except Exception as e:
-            logger.error(f"Error in watch_ticker: {e}", exc_info=True)
-            raise
-        finally:
-            # Clean up connection
-            if connection:
-                try:
-                    await connection.close_connection(close_session=True)
-                    logger.debug("Closed WebSocket connection")
-                except Exception as e:
-                    logger.warning(f"Error closing WebSocket: {e}")
-
-            # Remove from tracking
-            async with self._ws_lock:
-                self._ws_connections.pop(connection_id, None)
 
     def get_status(self) -> Dict[str, Any]:
         """Get client status information.

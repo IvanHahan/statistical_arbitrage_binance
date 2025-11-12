@@ -102,6 +102,29 @@ class BinanceWebSocketClient:
             config_rest_api=binance_config,
         )
 
+    async def create_connection_with_retry(self, max_retries=60, delay=1.0) -> Any:
+        """
+        Create websocket connection with retry logic.
+
+        The SDK's create_connection() method returns None when connection fails,
+        AND it leaks the aiohttp session. We need to clean it up.
+        """
+        for attempt in range(max_retries):
+            logger.debug(f"Attempt {attempt + 1}/{max_retries} to create connection...")
+            conn = await self._client.websocket_streams.create_connection()
+
+            if conn is not None:
+                logger.debug("✅ Connection successful")
+                return conn
+
+            if attempt < max_retries - 1:
+                logger.debug(f"   Retrying in {delay}s...")
+                await asyncio.sleep(delay)
+
+        raise ConnectionError(
+            f"Failed to create connection after {max_retries} attempts"
+        )
+
     async def close(self) -> None:
         """Close the futures client connection and all WebSocket connections."""
         self._ws_active = False
@@ -145,7 +168,7 @@ class BinanceWebSocketClient:
         try:
             # Create a new WebSocket connection
             # Retry creating connection if it fails
-            connection = await self._client.websocket_streams.create_connection()
+            connection = await self.create_connection_with_retry()
             if connection is None:
                 raise BinanceWebSocketClientError(
                     "Failed to create WebSocket connection"
@@ -208,19 +231,9 @@ class BinanceWebSocketClient:
 
             logger.info(f"Watching book ticker for: {symbol_list}")
 
-            # Keep connection alive while watching
-            # try:
-            #     while True:
-            #         await asyncio.sleep(1)
-            # except asyncio.CancelledError:
-            #     logger.debug(f"WebSocket watch_ticker cancelled for {connection_id}")
-            #     raise
-
         except Exception as e:
             logger.error(f"Error in watch_ticker: {e}", exc_info=True)
             raise
-        # finally:
-        #     self.close()
 
     def get_status(self) -> Dict[str, Any]:
         """Get current WebSocket client status.
