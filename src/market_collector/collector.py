@@ -8,8 +8,8 @@ Handles:
 - Graceful reconnection and error recovery
 """
 
-from datetime import datetime, timezone
-from typing import Dict, List, Optional
+from datetime import datetime
+from typing import Callable, Dict, List, Optional
 
 from src.domain import TickData
 from src.infra.exchange import BinanceClient
@@ -43,12 +43,22 @@ class MarketDataCollector:
         self.exchange_client = exchange_client
         self.publisher = publisher
         self.stream_prefix = stream_prefix
+        self._on_data_callbacks: List[Callable[[TickData], None]] = []
 
         # State management
         self.is_running = False
         self.metrics = CollectorMetrics()
 
         logger.info(f"MarketDataCollector initialized for symbols: {symbols}")
+
+    def register_callback(self, callback: Callable[[TickData], None]) -> None:
+        """Register a callback to be invoked on each tick.
+
+        Args:
+            callback: Async callback function accepting TickData
+        """
+        self._on_data_callbacks.append(callback)
+        logger.debug(f"Registered callback: {callback.__name__}")
 
     async def start(self) -> None:
         """Start collecting market data from WebSocket."""
@@ -101,16 +111,16 @@ class MarketDataCollector:
                     f"{self.stream_prefix}:{tick.symbol}", tick.model_dump()
                 )
 
+            for callback in self._on_data_callbacks:
+                try:
+                    await callback(tick)
+                except Exception as e:
+                    logger.error(f"Error in data callback: {str(e)}", exc_info=True)
+
         except Exception as e:
             logger.error(f"Error processing ticker update: {str(e)}", exc_info=True)
 
     def _parse_ticker(self, symbol: str, ticker: Dict) -> TickData:
-
-        timestamp = datetime.fromtimestamp(
-            ticker.get("timestamp", 0) / 1000, tz=timezone.utc
-        ).replace(tzinfo=None)
-        if not timestamp or timestamp.year < 2000:
-            timestamp = datetime.now(timezone.utc).replace(tzinfo=None)
 
         tick = TickData(
             symbol=ticker["s"],
@@ -120,6 +130,9 @@ class MarketDataCollector:
             bid_volume=float(ticker["B"]),
             ask_volume=float(ticker["A"]),
             price=(float(ticker["b"]) + float(ticker["a"])) / 2,
+            volume=float(ticker["B"]) + float(ticker["A"]),
+            bid=float(ticker["b"]),
+            ask=float(ticker["a"]),
         )
 
         return tick

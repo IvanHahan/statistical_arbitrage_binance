@@ -533,27 +533,29 @@ class TestMarketDataCollectorWatchTicker:
 
     @pytest.mark.asyncio
     async def test_watch_ticker_single_symbol_receives_data(
-        self, testnet_binance_futures_client
+        self, market_collector: MarketDataCollector
     ):
-        """Test watch_ticker connects and receives real ticker data for single symbol."""
-        collector = MarketDataCollector(
-            symbols=["BTCUSDT"],
-            exchange_client=testnet_binance_futures_client,
-        )
+        market_collector.symbols = ["BTCUSDT"]
+        event = asyncio.Event()
 
+        def callback(tick: TickData) -> None:
+            """Callback to process received tick data."""
+            logger.info(f"Received tick: {tick}")
+            event.set()
+
+        market_collector.register_callback(callback)
         # Start watching with a timeout
-        watch_task = asyncio.create_task(collector.start())
-
+        watch_task = asyncio.create_task(market_collector.start())
         try:
             # Wait for real ticker data to arrive
-            await asyncio.sleep(3)
+            await asyncio.wait_for(event.wait(), timeout=20)
 
             # Verify connection was established
-            assert collector.is_running is True
-            assert collector.metrics.connection_state == "connected"
+            assert market_collector.is_running is True
+            assert market_collector.metrics.connection_state == "connected"
 
             # Verify we received at least one tick from the collector
-            assert collector.metrics.total_ticks_received > 0
+            assert market_collector.metrics.total_ticks_received > 0
 
         finally:
             watch_task.cancel()
@@ -561,7 +563,7 @@ class TestMarketDataCollectorWatchTicker:
                 await watch_task
             except asyncio.CancelledError:
                 pass
-            await collector.stop()
+            await market_collector.stop()
 
     @pytest.mark.asyncio
     async def test_watch_ticker_multiple_symbols_receives_data(
