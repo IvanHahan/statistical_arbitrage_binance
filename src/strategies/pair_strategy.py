@@ -12,6 +12,7 @@ from src.domain import Position, Signal, TickData, TradeLeg
 from src.monitoring.metrics import trading_signal_count
 from src.position_manager import PositionManager
 from src.strategies.base_strategy import BaseStrategy
+from src.streams.publisher import BasePublisher
 from src.utils.logging import logger
 
 
@@ -30,7 +31,12 @@ class PairsStrategyConfig(BaseModel):
 
 class PairsStrategy(BaseStrategy):
 
-    def __init__(self, config: PairsStrategyConfig, position_manager: PositionManager):
+    def __init__(
+        self,
+        config: PairsStrategyConfig,
+        position_manager: PositionManager,
+        publisher: BasePublisher,
+    ):
         super().__init__(config)
 
         self.pair = tuple(config.pair)  # e.g., ("BTCUSDT", "ETHUSDT")
@@ -42,6 +48,7 @@ class PairsStrategy(BaseStrategy):
         self.max_positions = config.max_positions  # Maximum concurrent active pairs
         self.drift_threshold = config.drift_threshold  # Max allowed drift in ratio
         self.position_manager = position_manager
+        self.publisher = publisher
 
         # Price history buffers (FIFO)
         self.prices: Dict[str, deque] = {
@@ -252,6 +259,28 @@ class PairsStrategy(BaseStrategy):
             len(self.prices[symbol1]) >= self.lookback_period
             and len(self.prices[symbol2]) >= self.lookback_period
         )
+
+    async def _publish_signal(self, signal: Signal) -> None:
+        """Publish signal to Redis stream.
+
+        Args:
+            signal: Signal to publish
+        """
+        stream_name = f"signals:{self.strategy_name.lower()}"
+
+        # Convert signal to dict for Redis
+        signal_data = signal.model_dump()
+
+        entry_id = await self.publisher.publish(stream_name, signal_data)
+
+        if entry_id:
+            logger.debug(
+                f"Published signal {signal.signal_id} to {stream_name} with entry_id {entry_id}"
+            )
+        else:
+            logger.error(
+                f"Failed to publish signal {signal.signal_id} to {stream_name}"
+            )
 
     def get_metrics(self) -> Dict:
         """Get strategy metrics and state.

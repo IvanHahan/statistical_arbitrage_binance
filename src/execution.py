@@ -1,12 +1,15 @@
 import asyncio
 import time
 import uuid
-from typing import TYPE_CHECKING, List, Literal
+from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel
 
 from src.domain import ExecutionResult, Order, Signal, TradeLeg
 from src.infra.exchange import BinanceClient
+from src.position_manager import PositionManager
+from src.streams.consumer import BaseConsumer
+from src.streams.publisher import BasePublisher
 from src.utils.logging import logger
 
 if TYPE_CHECKING:
@@ -57,12 +60,18 @@ class ExecutionEngine:
         self,
         client: "BinanceClient",
         config: ExecutionConfig,
+        position_manager: Optional[PositionManager] = None,
+        consumer: Optional[BaseConsumer] = None,
+        publisher: Optional[BasePublisher] = None,
     ):
         """Initialize ExecutionEngine.
 
         Args:
             client: BinanceClient instance (supports both futures and spot)
             config: ExecutionConfig with validation parameters
+            position_manager: Optional PositionManager for syncing positions
+            consumer: Optional BaseConsumer for listening to signal streams
+            publisher: Optional BasePublisher for publishing execution results
 
         Raises:
             ConfigurationError: If config doesn't match client type
@@ -75,6 +84,9 @@ class ExecutionEngine:
             f"ExecutionEngine initialized with {config.client_type} client "
             f"(timeout={config.order_timeout_seconds}s, retries={config.max_retries})"
         )
+        self.position_manager = position_manager
+        self.consumer = consumer
+        self.publisher = publisher
 
     def _validate_config(self) -> None:
         """Validate configuration matches expected constraints.
@@ -147,6 +159,9 @@ class ExecutionEngine:
                 f"{len(filled_orders)} legs filled in {total_latency_ms}ms"
             )
 
+            # Publish execution result
+            await self._publish_result(result)
+
         except Exception as e:
             # Rollback all filled orders on any failure
             logger.error(
@@ -164,7 +179,34 @@ class ExecutionEngine:
                 error=str(e),
             )
 
+            # Publish failed execution result
+            await self._publish_result(result)
+
         return result
+
+    async def sync_position(self, signal: Signal, execution_result: ExecutionResult):
+        """Sync position to database after successful execution.
+
+        Args:
+            signal: Signal that was executed
+            execution_result: Result of the execution
+        """
+        if not self.position_manager:
+            logger.warning("PositionManager not provided; skipping position sync.")
+            return
+
+        if execution_result.success:
+            if signal.signal_type == "OPEN":
+                position = await self.position_manager.create_position(
+                    signal, execution_result
+                )
+            elif signal.signal_type == "CLOSE":
+                position = await self.position_manager.close_position(
+                    signal.signal_id, execution_result
+                )
+            logger.info(f"Synchronized position {position.position_id} to database.")
+        else:
+            logger.info("Execution failed; no position to sync.")
 
     async def _execute_leg(self, leg: TradeLeg, idx: int) -> Order:
         """Execute a single trade leg.
@@ -329,3 +371,73 @@ class ExecutionEngine:
             order.price = calibrated_price
 
         return order
+
+    async def _publish_result(self, result: ExecutionResult) -> None:
+        """Publish execution result to Redis stream.
+
+        Args:
+            result: ExecutionResult to publish
+        """
+        if not self.publisher:
+            logger.debug("Publisher not configured; skipping result publishing.")
+            return
+
+        stream_name = "execution:results"
+
+        # Convert result to dict for Redis
+        result_data = result.model_dump()
+
+        entry_id = await self.publisher.publish(stream_name, result_data)
+
+        if entry_id:
+            logger.debug(
+                f"Published execution result {result.execution_id} to {stream_name} "
+                f"with entry_id {entry_id}"
+            )
+        else:
+            logger.error(
+                f"Failed to publish execution result {result.execution_id} to {stream_name}"
+            )
+
+    async def _on_signal(self, signal_data: Dict[str, Any]) -> None:
+        """Process incoming signal from stream.
+
+        Args:
+            signal_data: Signal data from Redis stream
+        """
+        try:
+            # Convert stream data to Signal object
+            signal = Signal(**signal_data)
+
+            logger.info(
+                f"Received signal {signal.signal_id} from stream: "
+                f"type={signal.signal_type}, legs={len(signal.legs)}"
+            )
+
+            # Execute the signal
+            result = await self.execute(signal)
+
+            # Sync position if position_manager is available
+            await self.sync_position(signal, result)
+
+        except Exception as e:
+            logger.error(f"Error processing signal from stream: {e}")
+
+    async def start_listening(self, stream: str = "signals:pairsstrategy") -> None:
+        """Start listening for signals from Redis stream.
+
+        Args:
+            stream: Redis stream name to consume from (default: signals:pairsstrategy)
+        """
+        if not self.consumer:
+            logger.error("Consumer not configured; cannot start listening.")
+            return
+
+        logger.info(f"ExecutionEngine starting to listen for signals on {stream}")
+
+        # Start consuming signals
+        await self.consumer.consume(
+            stream=stream,
+            callback=self._on_signal,
+            last_id="$",  # Start from new messages
+        )
