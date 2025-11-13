@@ -133,7 +133,7 @@ class ExecutionEngine:
         try:
             logger.info(
                 f"Execution {execution_id}: Starting with {len(signal.legs)} legs "
-                f"from signal {signal.signal_id}"
+                f"from signal {signal.id}"
             )
 
             # Execute each leg sequentially
@@ -148,8 +148,8 @@ class ExecutionEngine:
             # All legs successful
             total_latency_ms = sum(order.latency_ms for order in filled_orders)
             result = ExecutionResult(
-                execution_id=execution_id,
-                signal_id=signal.signal_id,
+                id=execution_id,
+                signal_id=signal.id,
                 success=True,
                 orders=filled_orders,
                 total_latency_ms=total_latency_ms,
@@ -171,8 +171,8 @@ class ExecutionEngine:
             await self._rollback(filled_orders, execution_id)
 
             result = ExecutionResult(
-                execution_id=execution_id,
-                signal_id=signal.signal_id,
+                id=execution_id,
+                signal_id=signal.id,
                 success=False,
                 orders=filled_orders,
                 total_latency_ms=sum(order.latency_ms for order in filled_orders),
@@ -202,9 +202,9 @@ class ExecutionEngine:
                 )
             elif signal.signal_type == "CLOSE":
                 position = await self.position_manager.close_position(
-                    signal.signal_id, execution_result
+                    signal.id, execution_result
                 )
-            logger.info(f"Synchronized position {position.position_id} to database.")
+            logger.info(f"Synchronized position {position.id} to database.")
         else:
             logger.info("Execution failed; no position to sync.")
 
@@ -391,12 +391,12 @@ class ExecutionEngine:
 
         if entry_id:
             logger.debug(
-                f"Published execution result {result.execution_id} to {stream_name} "
+                f"Published execution result {result.id} to {stream_name} "
                 f"with entry_id {entry_id}"
             )
         else:
             logger.error(
-                f"Failed to publish execution result {result.execution_id} to {stream_name}"
+                f"Failed to publish execution result {result.id} to {stream_name}"
             )
 
     async def _on_signal(self, signal_data: Dict[str, Any]) -> None:
@@ -410,7 +410,7 @@ class ExecutionEngine:
             signal = Signal(**signal_data)
 
             logger.info(
-                f"Received signal {signal.signal_id} from stream: "
+                f"Received signal {signal.id} from stream: "
                 f"type={signal.signal_type}, legs={len(signal.legs)}"
             )
 

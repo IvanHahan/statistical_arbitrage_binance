@@ -10,6 +10,7 @@ from src.infra.exchange.binance_ws_client_off import BinanceWebSocketClient
 from src.infra.exchange.utils import CircuitBreakerConfig, RateLimitConfig, RetryConfig
 from src.infra.redis_client import RedisClient
 from src.market_collector import MarketDataCollector
+from src.streams.publisher import AsyncQueuePublisher
 
 
 @pytest.fixture(scope="module")
@@ -59,6 +60,20 @@ async def redis_client():
 
 
 @pytest_asyncio.fixture
+async def db_pool():
+    from src.infra.db import DatabaseConfig, init_db
+
+    try:
+        pool = await init_db(DatabaseConfig())
+    except Exception as e:
+        pytest.skip(f"Skipping test: could not connect to database ({e})")
+        return
+
+    yield pool
+    await pool.close()
+
+
+@pytest_asyncio.fixture
 async def market_collector(binance_ws_client):
     """Create a collector instance for testing."""
     collector = MarketDataCollector(
@@ -69,3 +84,30 @@ async def market_collector(binance_ws_client):
     # Cleanup
     if collector.is_running:
         await collector.stop()
+
+
+@pytest_asyncio.fixture
+async def market_collector_with_asyncio_publisher(binance_ws_client):
+    """Create a collector instance for testing."""
+    collector = MarketDataCollector(
+        symbols=["BTCUSDT", "ETHUSDT"],
+        exchange_client=binance_ws_client,
+        publisher=AsyncQueuePublisher(),
+    )
+    yield collector
+    # Cleanup
+    if collector.is_running:
+        await collector.stop()
+
+
+@pytest_asyncio.fixture
+async def position_manager(
+    db_pool,
+):
+    """Create a PositionManager instance for testing."""
+    from src.position_manager import PositionManager
+
+    manager = PositionManager(
+        db_pool=db_pool,
+    )
+    yield manager

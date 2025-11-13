@@ -38,6 +38,7 @@ class TradeLeg(BaseModel):
         expected_price: Expected price for sizing calculation
     """
 
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     symbol: str
     side: Literal["BUY", "SELL"]
     target_size_usd: float
@@ -62,7 +63,7 @@ class Signal(BaseModel):
         timestamp: Signal creation time in milliseconds since epoch
     """
 
-    signal_id: str
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     strategy: str
     signal_type: Literal["OPEN", "CLOSE", "FORCE_CLOSE", "REBALANCE"]
     legs: List[TradeLeg]
@@ -88,7 +89,7 @@ class ExecutionResult(BaseModel):
         timestamp: Execution completion time in milliseconds since epoch
     """
 
-    execution_id: str
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     signal_id: str
     success: bool
     orders: List[Order]
@@ -130,7 +131,7 @@ class TickData(BaseModel):
 
 
 class Position(BaseModel):
-    position_id: str
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     strategy_id: str
     strategy_type: str
     legs: List["PositionLeg"]
@@ -143,7 +144,7 @@ class Position(BaseModel):
 
 
 class PositionLeg(BaseModel):
-    leg_id: str = ""
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     position_id: str = ""
     symbol: str
     side: Literal["LONG", "SHORT"]  # LONG, SHORT

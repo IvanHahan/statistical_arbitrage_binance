@@ -76,7 +76,6 @@ class PositionCRUD:
 
                 # Insert position legs
                 for leg in legs:
-                    leg_id = str(uuid4())
                     await conn.execute(
                         """
                         INSERT INTO position_legs (
@@ -85,7 +84,7 @@ class PositionCRUD:
                         )
                         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
                         """,
-                        leg_id,
+                        leg.id,
                         position_id,
                         leg.symbol,
                         leg.side,
@@ -96,7 +95,6 @@ class PositionCRUD:
                         leg.unrealized_pnl,
                     )
                     # Update leg with generated ID
-                    leg.leg_id = leg_id
                     leg.position_id = position_id
 
         logger.info(
@@ -104,7 +102,7 @@ class PositionCRUD:
         )
 
         return Position(
-            position_id=position_id,
+            id=position_id,
             strategy_id=strategy_id,
             strategy_type=strategy_type,
             legs=legs,
@@ -155,7 +153,7 @@ class PositionCRUD:
 
             legs = [
                 PositionLeg(
-                    leg_id=leg_row["leg_id"],
+                    id=leg_row["leg_id"],
                     position_id=leg_row["position_id"],
                     symbol=leg_row["symbol"],
                     side=leg_row["side"],
@@ -169,7 +167,7 @@ class PositionCRUD:
             ]
 
             return Position(
-                position_id=row["position_id"],
+                id=row["position_id"],
                 strategy_id=row["strategy_id"],
                 strategy_type=row["strategy_type"],
                 legs=legs,
@@ -231,7 +229,7 @@ class PositionCRUD:
 
                 legs = [
                     PositionLeg(
-                        leg_id=leg_row["leg_id"],
+                        id=leg_row["leg_id"],
                         position_id=leg_row["position_id"],
                         symbol=leg_row["symbol"],
                         side=leg_row["side"],
@@ -246,7 +244,7 @@ class PositionCRUD:
 
                 positions.append(
                     Position(
-                        position_id=row["position_id"],
+                        id=row["position_id"],
                         strategy_id=row["strategy_id"],
                         strategy_type=row["strategy_type"],
                         legs=legs,
@@ -299,7 +297,7 @@ class PositionCRUD:
 
                 legs = [
                     PositionLeg(
-                        leg_id=leg_row["leg_id"],
+                        id=leg_row["leg_id"],
                         position_id=leg_row["position_id"],
                         symbol=leg_row["symbol"],
                         side=leg_row["side"],
@@ -314,7 +312,7 @@ class PositionCRUD:
 
                 positions.append(
                     Position(
-                        position_id=row["position_id"],
+                        id=row["position_id"],
                         strategy_id=row["strategy_id"],
                         strategy_type=row["strategy_type"],
                         legs=legs,

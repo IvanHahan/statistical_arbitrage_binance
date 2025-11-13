@@ -204,7 +204,7 @@ class PairsStrategy(BaseStrategy):
         )
 
         signal = Signal(
-            signal_id=str(uuid4()),
+            id=str(uuid4()),
             strategy=self.strategy_name,
             signal_type="OPEN",
             legs=(leg1, leg2),
@@ -235,7 +235,7 @@ class PairsStrategy(BaseStrategy):
             legs.append(closing_leg)
 
         signal = Signal(
-            signal_id=str(uuid4()),
+            id=str(uuid4()),
             strategy=self.strategy_name,
             signal_type="CLOSE",
             legs=tuple(legs),
@@ -244,9 +244,7 @@ class PairsStrategy(BaseStrategy):
 
         await self._publish_signal(signal)
         trading_signal_count.inc()
-        logger.info(
-            f"Closed pairs position: {position.position_id} for pair {self.pair}"
-        )
+        logger.info(f"Closed pairs position: {position.id} for pair {self.pair}")
 
     def _has_sufficient_data(self) -> bool:
         """Check if we have enough price data to analyze.
@@ -275,12 +273,10 @@ class PairsStrategy(BaseStrategy):
 
         if entry_id:
             logger.debug(
-                f"Published signal {signal.signal_id} to {stream_name} with entry_id {entry_id}"
+                f"Published signal {signal.id} to {stream_name} with entry_id {entry_id}"
             )
         else:
-            logger.error(
-                f"Failed to publish signal {signal.signal_id} to {stream_name}"
-            )
+            logger.error(f"Failed to publish signal {signal.id} to {stream_name}")
 
     def get_metrics(self) -> Dict:
         """Get strategy metrics and state.

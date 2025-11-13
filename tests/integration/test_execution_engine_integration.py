@@ -4,7 +4,7 @@ from uuid import uuid4
 
 import pytest
 
-from src.domain import Signal, StrategyMetadata, TradeLeg
+from src.domain import Signal, TradeLeg
 from src.execution import ExecutionConfig, ExecutionEngine
 
 
@@ -37,11 +37,8 @@ class TestExecutionEngineIntegration:
 
         # Create a small test order (0.001 BTC ≈ $50 at typical prices)
         signal = Signal(
-            signal_id=str(uuid4()),
-            strategy=StrategyMetadata(
-                strategy_id="integration_test",
-                strategy_type="test",
-            ),
+            id=str(uuid4()),
+            strategy="test",
             signal_type="OPEN",
             legs=[
                 TradeLeg(
@@ -59,8 +56,8 @@ class TestExecutionEngineIntegration:
 
         # Verify execution succeeded
         assert result.success is True, f"Execution failed: {result.error}"
-        assert result.execution_id is not None
-        assert result.signal_id == signal.signal_id
+        assert result.id is not None
+        assert result.signal_id == signal.id
         assert len(result.orders) == 1
 
         # Verify order details
@@ -79,11 +76,8 @@ class TestExecutionEngineIntegration:
 
         # Close the position
         close_signal = Signal(
-            signal_id=str(uuid4()),
-            strategy=StrategyMetadata(
-                strategy_id="integration_test",
-                strategy_type="test",
-            ),
+            id=str(uuid4()),
+            strategy="test",
             signal_type="CLOSE",
             legs=[
                 TradeLeg(
@@ -129,11 +123,8 @@ class TestExecutionEngineIntegration:
 
         # Create a 2-leg test signal
         signal = Signal(
-            signal_id=str(uuid4()),
-            strategy=StrategyMetadata(
-                strategy_id="integration_test_multi_leg",
-                strategy_type="test_arbitrage",
-            ),
+            id=str(uuid4()),
+            strategy="test",
             signal_type="OPEN",
             legs=[
                 TradeLeg(
@@ -183,11 +174,8 @@ class TestExecutionEngineIntegration:
 
         # Close both positions
         close_signal = Signal(
-            signal_id=str(uuid4()),
-            strategy=StrategyMetadata(
-                strategy_id="integration_test_multi_leg",
-                strategy_type="test_arbitrage",
-            ),
+            id=str(uuid4()),
+            strategy="test",
             signal_type="CLOSE",
             legs=[
                 TradeLeg(
@@ -241,11 +229,8 @@ class TestExecutionEngineIntegration:
 
         # Open position: BUY BTC
         open_signal = Signal(
-            signal_id=str(uuid4()),
-            strategy=StrategyMetadata(
-                strategy_id="integration_test_close",
-                strategy_type="test",
-            ),
+            id=str(uuid4()),
+            strategy="test",
             signal_type="OPEN",
             legs=[
                 TradeLeg(
@@ -266,11 +251,8 @@ class TestExecutionEngineIntegration:
 
         # Close position: SELL the same quantity
         close_signal = Signal(
-            signal_id=str(uuid4()),
-            strategy=StrategyMetadata(
-                strategy_id="integration_test_close",
-                strategy_type="test",
-            ),
+            id=str(uuid4()),
+            strategy="test",
             signal_type="CLOSE",
             legs=[
                 TradeLeg(
@@ -329,11 +311,8 @@ class TestExecutionEngineIntegration:
         engine = ExecutionEngine(client=testnet_binance_futures_client, config=config)
 
         signal = Signal(
-            signal_id=str(uuid4()),
-            strategy=StrategyMetadata(
-                strategy_id="integration_test_symbols",
-                strategy_type="test",
-            ),
+            id=str(uuid4()),
+            strategy="test",
             signal_type="OPEN",
             legs=[
                 TradeLeg(
@@ -359,11 +338,8 @@ class TestExecutionEngineIntegration:
         # Close the position
         close_side = "SELL" if side == "BUY" else "BUY"
         close_signal = Signal(
-            signal_id=str(uuid4()),
-            strategy=StrategyMetadata(
-                strategy_id="integration_test_symbols",
-                strategy_type="test",
-            ),
+            id=str(uuid4()),
+            strategy="test",
             signal_type="CLOSE",
             legs=[
                 TradeLeg(
@@ -405,11 +381,8 @@ class TestExecutionEngineIntegration:
 
         # Use intentionally wrong expected_price (too high)
         signal = Signal(
-            signal_id=str(uuid4()),
-            strategy=StrategyMetadata(
-                strategy_id="integration_test_price",
-                strategy_type="test",
-            ),
+            id=str(uuid4()),
+            strategy="test",
             signal_type="OPEN",
             legs=[
                 TradeLeg(
@@ -441,11 +414,8 @@ class TestExecutionEngineIntegration:
 
         # Close the position
         close_signal = Signal(
-            signal_id=str(uuid4()),
-            strategy=StrategyMetadata(
-                strategy_id="integration_test_price",
-                strategy_type="test",
-            ),
+            id=str(uuid4()),
+            strategy="test",
             signal_type="CLOSE",
             legs=[
                 TradeLeg(
@@ -486,11 +456,8 @@ class TestExecutionEngineRobustness:
         engine = ExecutionEngine(client=testnet_binance_futures_client, config=config)
 
         signal = Signal(
-            signal_id=str(uuid4()),
-            strategy=StrategyMetadata(
-                strategy_id="integration_test_small",
-                strategy_type="test",
-            ),
+            id=str(uuid4()),
+            strategy="test",
             signal_type="OPEN",
             legs=[
                 TradeLeg(
@@ -515,11 +482,8 @@ class TestExecutionEngineRobustness:
 
             # Close the small position
             close_signal = Signal(
-                signal_id=str(uuid4()),
-                strategy=StrategyMetadata(
-                    strategy_id="integration_test_small",
-                    strategy_type="test",
-                ),
+                id=str(uuid4()),
+                strategy="test",
                 signal_type="CLOSE",
                 legs=[
                     TradeLeg(
@@ -557,11 +521,8 @@ class TestExecutionEngineRobustness:
         engine = ExecutionEngine(client=testnet_binance_futures_client, config=config)
 
         signal = Signal(
-            signal_id=str(uuid4()),
-            strategy=StrategyMetadata(
-                strategy_id="integration_test_details",
-                strategy_type="test",
-            ),
+            id=str(uuid4()),
+            strategy="test",
             signal_type="OPEN",
             legs=[
                 TradeLeg(
@@ -577,8 +538,8 @@ class TestExecutionEngineRobustness:
         result = await engine.execute(signal)
 
         assert result.success is True
-        assert result.execution_id is not None
-        assert result.signal_id == signal.signal_id
+        assert result.id is not None
+        assert result.signal_id == signal.id
         assert result.total_latency_ms >= 0
         assert result.timestamp > 0
         assert result.error is None
@@ -602,11 +563,8 @@ class TestExecutionEngineRobustness:
 
         # Close the position
         close_signal = Signal(
-            signal_id=str(uuid4()),
-            strategy=StrategyMetadata(
-                strategy_id="integration_test_details",
-                strategy_type="test",
-            ),
+            id=str(uuid4()),
+            strategy="test",
             signal_type="CLOSE",
             legs=[
                 TradeLeg(

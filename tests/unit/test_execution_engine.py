@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import pytest
 
-from src.domain import Order, Signal, StrategyMetadata, TradeLeg
+from src.domain import Order, Signal, TradeLeg
 from src.execution import ConfigurationError, ExecutionConfig, ExecutionEngine
 
 
@@ -42,11 +42,8 @@ def spot_config():
 def sample_signal():
     """Create sample trading signal with 2 legs."""
     return Signal(
-        signal_id=str(uuid4()),
-        strategy=StrategyMetadata(
-            strategy_id="pair_btc_eth",
-            strategy_type="pair_arbitrage",
-        ),
+        id=str(uuid4()),
+        strategy="test",
         signal_type="OPEN",
         legs=[
             TradeLeg(
@@ -171,11 +168,8 @@ class TestExecutionEngineSingleLeg:
         engine = ExecutionEngine(client=mock_client, config=futures_config)
 
         signal = Signal(
-            signal_id=str(uuid4()),
-            strategy=StrategyMetadata(
-                strategy_id="test_strategy",
-                strategy_type="pair_arbitrage",
-            ),
+            id=str(uuid4()),
+            strategy="test",
             signal_type="OPEN",
             legs=[
                 TradeLeg(
@@ -206,11 +200,8 @@ class TestExecutionEngineSingleLeg:
         engine = ExecutionEngine(client=mock_client, config=futures_config)
 
         signal = Signal(
-            signal_id=str(uuid4()),
-            strategy=StrategyMetadata(
-                strategy_id="test_strategy",
-                strategy_type="pair_arbitrage",
-            ),
+            id=str(uuid4()),
+            strategy="test",
             signal_type="OPEN",
             legs=[
                 TradeLeg(
@@ -371,11 +362,8 @@ class TestExecutionEngineSpot:
         engine = ExecutionEngine(client=mock_client, config=spot_config)
 
         signal = Signal(
-            signal_id=str(uuid4()),
-            strategy=StrategyMetadata(
-                strategy_id="test_strategy",
-                strategy_type="pair_arbitrage",
-            ),
+            id=str(uuid4()),
+            strategy="test",
             signal_type="OPEN",
             legs=[
                 TradeLeg(
@@ -419,11 +407,8 @@ class TestExecutionEngineQuantityCalculation:
         engine = ExecutionEngine(client=mock_client, config=futures_config)
 
         signal = Signal(
-            signal_id=str(uuid4()),
-            strategy=StrategyMetadata(
-                strategy_id="test_strategy",
-                strategy_type="pair_arbitrage",
-            ),
+            id=str(uuid4()),
+            strategy="test",
             signal_type="OPEN",
             legs=[
                 TradeLeg(
@@ -464,11 +449,8 @@ class TestExecutionEngineQuantityCalculation:
         engine = ExecutionEngine(client=mock_client, config=futures_config)
 
         signal = Signal(
-            signal_id=str(uuid4()),
-            strategy=StrategyMetadata(
-                strategy_id="test_strategy",
-                strategy_type="pair_arbitrage",
-            ),
+            id=str(uuid4()),
+            strategy="test",
             signal_type="OPEN",
             legs=[
                 TradeLeg(

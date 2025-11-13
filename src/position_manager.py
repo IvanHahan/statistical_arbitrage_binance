@@ -11,7 +11,6 @@ from loguru import logger
 from src.data_operations.positions import PositionCRUD
 from src.domain import ExecutionResult, Position, PositionLeg, Signal
 from src.infra.db import DatabasePool
-from src.infra.redis_client import RedisClient
 
 
 class PositionManager:
@@ -27,16 +26,13 @@ class PositionManager:
     def __init__(
         self,
         db_pool: DatabasePool,
-        redis_client: Optional[RedisClient] = None,
     ):
         """Initialize position manager.
 
         Args:
             db_pool: Database connection pool
-            redis_client: Optional Redis client for caching
         """
         self.position_crud = PositionCRUD(db_pool)
-        self.redis = redis_client
         self._active_positions_cache: Dict[str, List[Position]] = {}
 
     async def create_position(
@@ -62,7 +58,7 @@ class PositionManager:
 
         # Create position in database
         position = await self.position_crud.create(
-            strategy_id=signal.signal_id,
+            strategy_id=signal.id,
             strategy_type=signal.strategy,
             legs=legs,
             metadata={
@@ -72,10 +68,10 @@ class PositionManager:
         )
 
         # Invalidate cache for this strategy
-        self._invalidate_strategy_cache(signal.signal_id)
+        self._invalidate_strategy_cache(signal.id)
 
         logger.info(
-            f"Created position {position.position_id} for strategy {signal.signal_id} "
+            f"Created position {position.id} for strategy {signal.id} "
             f"with {len(legs)} legs"
         )
 
@@ -127,7 +123,7 @@ class PositionManager:
     async def close_position(
         self,
         position_id: str,
-        execution_result: Optional[ExecutionResult],
+        exit_prices: Optional[Dict[str, float]] = None,
         status: str = "CLOSED",
     ) -> Optional[Position]:
         """Close a position and calculate final P&L.
@@ -142,7 +138,7 @@ class PositionManager:
         """
         position = await self.position_crud.close_position(
             position_id=position_id,
-            exit_prices=[order.avg_price for order in execution_result.orders],
+            exit_prices=exit_prices,
             status=status,
         )
 
@@ -189,7 +185,7 @@ class PositionManager:
                 unrealized_pnl = (
                     (current_price - leg.entry_price) * leg.quantity * multiplier
                 )
-                leg_updates.append((leg.leg_id, unrealized_pnl, leg.realized_pnl))
+                leg_updates.append((leg.id, unrealized_pnl, leg.realized_pnl))
 
         # Update in database
         updated_position = await self.position_crud.update_pnl(
