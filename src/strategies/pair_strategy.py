@@ -202,6 +202,7 @@ class PairsStrategy(BaseStrategy):
             signal_type="OPEN",
             legs=(leg1, leg2),
             confidence=confidence,
+            metadata={"ratio": ratio},
         )
 
         await self._publish_signal(signal)

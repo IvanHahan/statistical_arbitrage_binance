@@ -9,7 +9,7 @@ from typing import Dict, List, Optional
 from loguru import logger
 
 from src.data_operations.positions import PositionCRUD
-from src.domain import ExecutionResult, Position, PositionLeg
+from src.domain import ExecutionResult, Position, PositionLeg, Signal
 from src.infra.db import DatabasePool
 from src.infra.redis_client import RedisClient
 
@@ -41,23 +41,9 @@ class PositionManager:
 
     async def create_position(
         self,
+        signal: Signal,
         execution_result: ExecutionResult,
-        strategy_id: str,
-        strategy_type: str,
     ) -> Position:
-        """Create a new position from successful execution.
-
-        Args:
-            execution_result: Result of successful multi-leg execution
-            strategy_id: Unique identifier for the strategy
-            strategy_type: Type of strategy (e.g., 'PAIR_ARBITRAGE')
-
-        Returns:
-            Created Position object
-
-        Raises:
-            ValueError: If execution was not successful
-        """
         if not execution_result.success:
             raise ValueError(
                 f"Cannot create position from failed execution: {execution_result.error}"
@@ -76,21 +62,20 @@ class PositionManager:
 
         # Create position in database
         position = await self.position_crud.create(
-            strategy_id=strategy_id,
-            strategy_type=strategy_type,
+            strategy_id=signal.signal_id,
+            strategy_type=signal.strategy,
             legs=legs,
             metadata={
-                "signal_id": execution_result.signal_id,
-                "execution_id": execution_result.execution_id,
+                **signal.metadata,
                 "total_latency_ms": execution_result.total_latency_ms,
             },
         )
 
         # Invalidate cache for this strategy
-        self._invalidate_strategy_cache(strategy_id)
+        self._invalidate_strategy_cache(signal.signal_id)
 
         logger.info(
-            f"Created position {position.position_id} for strategy {strategy_id} "
+            f"Created position {position.position_id} for strategy {signal.signal_id} "
             f"with {len(legs)} legs"
         )
 
@@ -142,7 +127,7 @@ class PositionManager:
     async def close_position(
         self,
         position_id: str,
-        exit_prices: Optional[Dict[str, float]] = None,
+        execution_result: Optional[ExecutionResult],
         status: str = "CLOSED",
     ) -> Optional[Position]:
         """Close a position and calculate final P&L.
@@ -157,7 +142,7 @@ class PositionManager:
         """
         position = await self.position_crud.close_position(
             position_id=position_id,
-            exit_prices=exit_prices,
+            exit_prices=[order.avg_price for order in execution_result.orders],
             status=status,
         )
 
