@@ -75,7 +75,7 @@ class RedisStreamBackend(StreamTestBackend):
 
         self.consumer = RedisStreamConsumer(
             redis_client=self.redis_client,
-            stream_keys=self.active_streams,
+            stream_keys={"test_stream": ">", "stream_a": ">", "stream_b": ">"},
             parser=parser,
             consumer_group="test-group",
             consumer_name=f"test-consumer-{id(self)}",
@@ -186,7 +186,7 @@ class TestStreamPublisherConsumer:
         """Test publishing and consuming a single message."""
         received_events: List[Dict[str, Any]] = []
         stop_event = asyncio.Event()
-        stream_name = f"single_msg_{stream_backend.test_id if hasattr(stream_backend, 'test_id') else 'test'}"
+        stream_name = f"test_stream"
 
         async def callback(data: Dict[str, Any]) -> None:
             received_events.append(data)
@@ -221,7 +221,7 @@ class TestStreamPublisherConsumer:
         received_events: List[Dict[str, Any]] = []
         expected_count = 3
         stop_event = asyncio.Event()
-        stream_name = f"multi_msg_{stream_backend.test_id if hasattr(stream_backend, 'test_id') else 'test'}"
+        stream_name = f"test_stream"
 
         async def callback(data: Dict[str, Any]) -> None:
             received_events.append(data)
@@ -285,7 +285,7 @@ class TestStreamPublisherConsumer:
     async def test_consumer_error_handling(self, stream_backend):
         """Test that consumer handles callback errors gracefully."""
         call_count = 0
-        stream_name = f"err_test_{stream_backend.test_id if hasattr(stream_backend, 'test_id') else 'test'}"
+        stream_name = f"test_stream"
 
         async def failing_callback(data: Dict[str, Any]) -> None:
             nonlocal call_count

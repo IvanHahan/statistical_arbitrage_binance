@@ -27,7 +27,7 @@ class BaseConsumer(ABC, Generic[T]):
         self._consume_task: Optional[asyncio.Task] = None
         self.is_running = False
 
-    async def register_callback(
+    def register_callback(
         self, stream_key: str, callback: Callable[[Dict[str, Any]], None]
     ) -> None:
         """Register a callback to be invoked on each consumed event.
@@ -38,21 +38,17 @@ class BaseConsumer(ABC, Generic[T]):
         self._callbacks[stream_key].append(callback)
         logger.debug(f"Registered callback: {callback.__name__}")
 
-    async def start(self) -> None:
+    def start(self) -> None:
         """Start consuming from streams."""
         raise NotImplementedError("start method must be implemented by subclasses")
 
-    async def stop(self) -> None:
+    def stop(self) -> None:
         """Stop consuming from streams."""
         logger.info("Stopping stream consumer")
         self.is_running = False
 
         if self._consume_task:
             self._consume_task.cancel()
-            try:
-                await self._consume_task
-            except asyncio.CancelledError:
-                pass
 
         logger.info("Stream consumer stopped")
 
@@ -93,17 +89,13 @@ class RedisStreamConsumer(BaseConsumer):
                 f"Using consumer group: {consumer_group}, name: {consumer_name}"
             )
 
-    async def start(self) -> None:
+    def start(self) -> None:
         """Start consuming from streams."""
         if self.is_running:
             logger.warning("Stream consumer already running")
             return
 
         self.is_running = True
-
-        # Create consumer group if specified
-        if self.consumer_group:
-            await self._create_consumer_groups()
 
         # Start consuming task
         self._consume_task = asyncio.create_task(self._consume_loop())
@@ -130,6 +122,10 @@ class RedisStreamConsumer(BaseConsumer):
                 )
 
     async def _consume_loop(self) -> None:
+        # Create consumer group if specified
+        if self.consumer_group:
+            await self._create_consumer_groups()
+
         """Main consumption loop."""
         while self.is_running:
             try:
@@ -213,95 +209,54 @@ class RedisStreamConsumer(BaseConsumer):
 class AsyncQueueConsumer(BaseConsumer):
     """Consumer for asyncio queues with multi-consumer support."""
 
-    def __init__(self):
-        """Initialize queue consumer."""
-        # Shared queues indexed by stream
-        self.queues: Dict[str, asyncio.Queue] = {}
+    def __init__(self, queues: Dict[str, asyncio.Queue]):
+        """Initialize queue consumer.
+
+        Args:
+            queues: Dict of {stream_key: asyncio.Queue} to consume from
+        """
+        super().__init__()
+        self.queues = queues
         # Consumer queues indexed by (stream, consumer_id)
         self.consumer_queues: Dict[tuple, asyncio.Queue] = {}
         self.tasks: Dict[str, asyncio.Task] = {}
 
-    async def consume(
-        self,
-        stream: str,
-        callback: Callable[[Dict[str, Any]], None],
-        last_id: str = "$",
-        consumer_id: Optional[str] = None,
-        queue: Optional[asyncio.Queue] = None,
-    ) -> None:
-        """Consume events from asyncio queue.
+    def start(self) -> None:
+        """Start consuming from queues."""
+        self.tasks["start_consuming"] = asyncio.create_task(self.start_consuming())
 
-        Compatible API with RedisConsumer for easy switching.
+    async def start_consuming(self):
+        if self.is_running:
+            logger.warning("Queue consumer already running")
+            return
 
-        Args:
-            stream: Queue identifier
-            callback: Async callback function to process events
-            last_id: Starting position (ignored for queue consumer)
-            consumer_id: Unique consumer ID (auto-generated if not provided)
-            queue: asyncio.Queue to consume from (required for async queue)
-        """
-        if queue is None:
-            # If queue not provided, check if it's already registered
-            if stream not in self.queues:
-                logger.error(
-                    f"No queue provided and none registered for stream {stream}"
-                )
-                return
-            queue = self.queues[stream]
+        self.is_running = True
 
-        await self.start_consuming(queue, stream, callback, consumer_id)
+        for stream_key, queue in self.queues.items():
+            # Start broadcaster if not already running
+            broadcaster_id = f"{stream_key}:broadcaster"
+            if broadcaster_id not in self.tasks:
+                task = asyncio.create_task(self._broadcast_queue(queue, stream_key))
+                self.tasks[broadcaster_id] = task
 
-    async def start_consuming(
-        self,
-        queue: asyncio.Queue,
-        stream: str,
-        callback: Callable[[Dict[str, Any]], None],
-        consumer_id: Optional[str] = None,
-    ) -> str:
-        """Start consuming from a queue.
+            # Start consumers for each registered callback
+            for i, callback in enumerate(self._callbacks.get(stream_key, [])):
+                consumer_id = f"consumer-{i}"
+                consumer_key = (stream_key, consumer_id)
+                if consumer_key not in self.consumer_queues:
+                    self.consumer_queues[consumer_key] = asyncio.Queue()
+                    task_id = f"{stream_key}:{consumer_id}"
+                    task = asyncio.create_task(
+                        self._consume_queue(
+                            self.consumer_queues[consumer_key],
+                            stream_key,
+                            callback,
+                            consumer_id,
+                        )
+                    )
+                    self.tasks[task_id] = task
 
-        Multiple consumers can consume from the same stream queue.
-        Each consumer gets a copy of each message.
-
-        Args:
-            queue: asyncio.Queue to consume from
-            stream: Stream identifier (for logging)
-            callback: Async callback function to process events
-            consumer_id: Unique consumer ID (auto-generated if not provided)
-
-        Returns:
-            Consumer ID
-        """
-        cid = consumer_id or f"consumer-{id(self)}-{len(self.consumer_queues)}"
-
-        # Store the shared queue
-        if stream not in self.queues:
-            self.queues[stream] = queue
-
-        # Create a personal queue for this consumer
-        consumer_key = (stream, cid)
-        self.consumer_queues[consumer_key] = asyncio.Queue()
-
-        # Start consuming in background
-        task_id = f"{stream}:{cid}"
-        task = asyncio.create_task(
-            self._consume_queue(
-                self.consumer_queues[consumer_key],
-                stream,
-                callback,
-                cid,
-            )
-        )
-        self.tasks[task_id] = task
-
-        # Start a broadcaster task if not already running
-        broadcaster_id = f"{stream}:broadcaster"
-        if broadcaster_id not in self.tasks:
-            broadcaster_task = asyncio.create_task(self._broadcast_queue(queue, stream))
-            self.tasks[broadcaster_id] = broadcaster_task
-
-        logger.info(f"Started consuming queue {stream} with consumer {cid}")
-        return cid
+        logger.info("Started queue consumer")
 
     async def _broadcast_queue(
         self,
@@ -404,30 +359,20 @@ class AsyncQueueConsumer(BaseConsumer):
                 pass
             del self.tasks[task_id]
 
-        # Remove consumer queue
-        consumer_key = (stream, consumer_id)
-        if consumer_key in self.consumer_queues:
-            del self.consumer_queues[consumer_key]
-
-        logger.info(f"Stopped consuming queue {stream} (consumer: {consumer_id})")
+            logger.info(f"Stopped consuming queue {stream} (consumer: {consumer_id})")
 
     async def stop(self) -> None:
         """Stop all consuming tasks."""
-        # Get all task IDs before modifying
-        task_ids = list(self.tasks.keys())
+        await super().stop()  # Call base stop to set is_running and cancel _consume_task if any
 
-        for task_id in task_ids:
-            # Only cancel consumer tasks, not broadcasters
-            if ":broadcaster" not in task_id:
-                stream, consumer_id = task_id.rsplit(":", 1)
-                await self.stop_consuming(stream, consumer_id)
+        # Cancel all tasks
+        for task_id, task in self.tasks.items():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
 
-        # Stop broadcasters last
-        for task_id in list(self.tasks.keys()):
-            if ":broadcaster" in task_id:
-                self.tasks[task_id].cancel()
-                try:
-                    await self.tasks[task_id]
-                except asyncio.CancelledError:
-                    pass
-                del self.tasks[task_id]
+        self.tasks.clear()
+        self.consumer_queues.clear()
+        logger.info("Stopped all queue consumer tasks")
