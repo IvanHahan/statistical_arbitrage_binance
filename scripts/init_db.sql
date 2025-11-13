@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS position_legs (
     position_id VARCHAR(36) NOT NULL,
     symbol VARCHAR(20) NOT NULL,
     side VARCHAR(10) NOT NULL CHECK (side IN ('LONG', 'SHORT')),
+    status VARCHAR(20) NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'CLOSED')),
     entry_price NUMERIC(20, 8) NOT NULL,
     quantity NUMERIC(20, 8) NOT NULL,
     exit_price NUMERIC(20, 8) NOT NULL DEFAULT 0.0,
