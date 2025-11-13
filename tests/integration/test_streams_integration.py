@@ -10,7 +10,7 @@ import pytest
 import pytest_asyncio
 
 from src.infra.redis_client import RedisClient
-from src.streams.consumer import AsyncQueueConsumer, RedisConsumer
+from src.streams.consumer import AsyncQueueConsumer, RedisStreamConsumer
 from src.streams.publisher import AsyncQueuePublisher, RedisPublisher
 
 
@@ -32,19 +32,19 @@ class StreamTestBackend:
         """Publish event to stream."""
         pass
 
-    async def consume(self, stream: str, callback, consumer_id: str = None) -> None:
-        """Start consuming from stream."""
+    async def register_callback(self, stream: str, callback) -> None:
+        """Register callback for stream."""
         pass
 
-    async def stop(self) -> None:
+    def start(self) -> None:
+        """Start consuming."""
+        pass
+
+    def stop(self) -> None:
         """Stop consuming."""
         for task in self.consuming_tasks:
             if not task.done():
                 task.cancel()
-                try:
-                    await task
-                except asyncio.CancelledError:
-                    pass
         self.consuming_tasks.clear()
 
 
@@ -55,7 +55,8 @@ class RedisStreamBackend(StreamTestBackend):
         super().__init__()
         self.redis_client: RedisClient = None
         self.publisher: RedisPublisher = None
-        self.consumer: RedisConsumer = None
+        self.consumer: RedisStreamConsumer = None
+        self.active_streams: Dict[str, str] = {}  # stream -> last_id
 
     async def setup(self) -> None:
         """Setup Redis backend."""
@@ -67,15 +68,22 @@ class RedisStreamBackend(StreamTestBackend):
             pytest.skip("Redis not available")
 
         self.publisher = RedisPublisher(redis_client=self.redis_client)
-        self.consumer = RedisConsumer(
-            consumer_group="test-group",
-            consumer_id=f"test-consumer-{id(self)}",
+
+        # Simple parser that returns the data dict
+        def parser(entry_id: str, data: Dict[str, str]):
+            return data
+
+        self.consumer = RedisStreamConsumer(
             redis_client=self.redis_client,
+            stream_keys=self.active_streams,
+            parser=parser,
+            consumer_group="test-group",
+            consumer_name=f"test-consumer-{id(self)}",
         )
 
     async def teardown(self) -> None:
         """Teardown Redis backend."""
-        await super().stop()
+        super().stop()
         if self.redis_client:
             try:
                 # Delete all test streams to clean up
@@ -93,13 +101,17 @@ class RedisStreamBackend(StreamTestBackend):
         """Publish event to Redis stream."""
         await self.publisher.publish(stream, data)
 
-    async def consume(self, stream: str, callback, consumer_id: str = None) -> None:
-        """Start consuming from Redis stream."""
-        await self.consumer.consume(stream, callback)
+    def register_callback(self, stream: str, callback) -> None:
+        """Register callback for stream."""
+        self.consumer.register_callback(stream, callback)
 
-    async def stop(self) -> None:
+    def start(self) -> None:
+        """Start consuming."""
+        self.consumer.start()
+
+    def stop(self) -> None:
         """Stop consuming."""
-        pass
+        self.consumer.stop()
 
 
 class AsyncQueueStreamBackend(StreamTestBackend):
@@ -113,35 +125,29 @@ class AsyncQueueStreamBackend(StreamTestBackend):
 
     async def setup(self) -> None:
         """Setup AsyncQueue backend."""
-        self.queue = asyncio.Queue()
         self.publisher = AsyncQueuePublisher()
-        self.consumer = AsyncQueueConsumer()
+        self.consumer = AsyncQueueConsumer(self.publisher.queues)
 
-    async def teardown(self) -> None:
+    def teardown(self) -> None:
         """Teardown AsyncQueue backend."""
-        await self.stop()
-        await self.consumer.stop_all()
+        self.stop()
+        self.consumer.stop()
 
     async def publish(self, stream: str, data: Dict[str, Any]) -> None:
         """Publish event to queue."""
         await self.publisher.publish(stream, data)
 
-    async def consume(self, stream: str, callback, consumer_id: str = None) -> None:
-        """Start consuming from queue."""
-        # Ensure queue exists for this stream
-        if stream not in self.publisher.queues:
-            self.publisher.queues[stream] = asyncio.Queue()
+    def register_callback(self, stream: str, callback) -> None:
+        """Register callback for stream."""
+        self.consumer.register_callback(stream, callback)
 
-        await self.consumer.consume(
-            stream,
-            callback,
-            consumer_id=consumer_id,
-            queue=self.publisher.queues[stream],
-        )
+    def start(self) -> None:
+        """Start consuming."""
+        self.consumer.start()
 
-    async def stop(self) -> None:
+    def stop(self) -> None:
         """Stop consuming."""
-        await self.consumer.stop_all()
+        self.consumer.stop()
 
 
 @pytest_asyncio.fixture(
@@ -191,17 +197,15 @@ class TestStreamPublisherConsumer:
         await stream_backend.publish(stream_name, test_data)
 
         # Consume with timeout
-        consume_task = asyncio.create_task(
-            stream_backend.consume(stream_name, callback)
-        )
-        stream_backend.consuming_tasks.append(consume_task)
+        stream_backend.register_callback(stream_name, callback)
+        stream_backend.start()
 
         try:
             await asyncio.wait_for(stop_event.wait(), timeout=5.0)
         except asyncio.TimeoutError:
             pass
         finally:
-            await stream_backend.stop()
+            stream_backend.stop()
 
         # Verify
         assert len(received_events) >= 1
@@ -233,18 +237,16 @@ class TestStreamPublisherConsumer:
             }
             await stream_backend.publish(stream_name, test_data)
 
+        stream_backend.register_callback(stream_name, callback)
         # Consume with timeout
-        consume_task = asyncio.create_task(
-            stream_backend.consume(stream_name, callback)
-        )
-        stream_backend.consuming_tasks.append(consume_task)
+        stream_backend.start()
 
         try:
             await asyncio.wait_for(stop_event.wait(), timeout=5.0)
         except asyncio.TimeoutError:
             pass
         finally:
-            await stream_backend.stop()
+            stream_backend.stop()
 
         # Verify
         assert len(received_events) >= expected_count
@@ -267,16 +269,14 @@ class TestStreamPublisherConsumer:
         await stream_backend.publish("stream_a", {"type": "A", "value": 1})
         await stream_backend.publish("stream_b", {"type": "B", "value": 2})
 
+        stream_backend.register_callback("stream_a", callback_a)
+        stream_backend.register_callback("stream_b", callback_b)
         # Start consuming from both streams
-        task_a = asyncio.create_task(stream_backend.consume("stream_a", callback_a))
-        task_b = asyncio.create_task(stream_backend.consume("stream_b", callback_b))
-        stream_backend.consuming_tasks.extend([task_a, task_b])
-
+        stream_backend.start()
         # Let them consume briefly
-        await asyncio.sleep(1.0)
+        await asyncio.sleep(3.0)
 
-        await stream_backend.stop()
-
+        stream_backend.stop()
         # Verify (at least one event per stream)
         assert len(received_events["stream_a"]) >= 1
         assert len(received_events["stream_b"]) >= 1
@@ -298,15 +298,13 @@ class TestStreamPublisherConsumer:
             await stream_backend.publish(stream_name, {"num": i})
 
         # Consume - should continue despite errors
-        consume_task = asyncio.create_task(
-            stream_backend.consume(stream_name, failing_callback)
-        )
-        stream_backend.consuming_tasks.append(consume_task)
+        stream_backend.register_callback(stream_name, failing_callback)
+        stream_backend.start()
 
         try:
             await asyncio.sleep(2.0)
         finally:
-            await stream_backend.stop()
+            stream_backend.stop()
 
         # Verify consumer tried to process messages
         assert call_count >= 1
@@ -333,17 +331,15 @@ class TestStreamPublisherConsumer:
 
         await stream_backend.publish("test_stream", test_data)
 
-        consume_task = asyncio.create_task(
-            stream_backend.consume("test_stream", callback)
-        )
-        stream_backend.consuming_tasks.append(consume_task)
+        stream_backend.register_callback("test_stream", callback)
+        stream_backend.start()
 
         try:
             await asyncio.wait_for(stop_event.wait(), timeout=3.0)
         except asyncio.TimeoutError:
             pass
         finally:
-            await stream_backend.stop()
+            stream_backend.stop()
 
         # Verify all fields are present
         assert len(received_events) >= 1
@@ -380,23 +376,33 @@ class TestRedisStreamBackendSpecific:
             stop_event2.set()
 
         # Create consumers with different groups
-        consumer1 = RedisConsumer(
+        def parser(entry_id: str, data: Dict[str, str]):
+            return data
+
+        consumer1 = RedisStreamConsumer(
+            redis_client=redis_backend.redis_client,
+            stream_keys={"test_stream": ">"},
+            parser=parser,
             consumer_group="group1",
-            consumer_id="consumer1",
-            redis_client=redis_backend.redis_client,
+            consumer_name="consumer1",
         )
-        consumer2 = RedisConsumer(
+        consumer2 = RedisStreamConsumer(
+            redis_client=redis_backend.redis_client,
+            stream_keys={"test_stream": ">"},
+            parser=parser,
             consumer_group="group2",
-            consumer_id="consumer2",
-            redis_client=redis_backend.redis_client,
+            consumer_name="consumer2",
         )
 
-        # Publish event
-        await redis_backend.publish("test_stream", {"data": "value"})
+        # Register callbacks and start both consumers before publishing
+        consumer1.register_callback("test_stream", callback1)
+        consumer2.register_callback("test_stream", callback2)
 
-        # Both consumers should receive the message
-        task1 = asyncio.create_task(consumer1.consume("test_stream", callback1))
-        task2 = asyncio.create_task(consumer2.consume("test_stream", callback2))
+        consumer1.start()
+        consumer2.start()
+
+        # Publish event after consumers are running so both groups receive it
+        await redis_backend.publish("test_stream", {"data": "value"})
 
         try:
             await asyncio.wait_for(
@@ -405,16 +411,8 @@ class TestRedisStreamBackendSpecific:
         except asyncio.TimeoutError:
             pass
         finally:
-            task1.cancel()
-            task2.cancel()
-            try:
-                await task1
-            except asyncio.CancelledError:
-                pass
-            try:
-                await task2
-            except asyncio.CancelledError:
-                pass
+            consumer1.stop()
+            consumer2.stop()
 
         # Both groups should have received messages
         assert len(events_group1) >= 1
@@ -445,26 +443,21 @@ class TestAsyncQueueStreamBackendSpecific:
         async def callback2(data: Dict[str, Any]) -> None:
             events2.append(data)
 
+        # Register two callbacks for the same stream
+        queue_backend.register_callback("test_stream", callback1)
+        queue_backend.register_callback("test_stream", callback2)
+
         # Publish event
         await queue_backend.publish("test_stream", {"data": "value"})
 
-        # Start two consumers on same stream
-        cid1 = await queue_backend.consumer.start_consuming(
-            queue_backend.publisher.queues["test_stream"],
-            "test_stream",
-            callback1,
-        )
-        cid2 = await queue_backend.consumer.start_consuming(
-            queue_backend.publisher.queues["test_stream"],
-            "test_stream",
-            callback2,
-        )
+        # Start consumer
+        queue_backend.consumer.start()
 
+        # Wait for messages to be processed
         await asyncio.sleep(0.5)
 
-        # Stop consumers
-        await queue_backend.consumer.stop_consuming("test_stream", cid1)
-        await queue_backend.consumer.stop_consuming("test_stream", cid2)
+        # Stop consumer
+        queue_backend.consumer.stop()
 
         # Both consumers should have received messages
         assert len(events1) >= 1
