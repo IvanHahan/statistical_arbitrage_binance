@@ -5,7 +5,7 @@ Provides consumers for Redis Streams and asyncio queues.
 
 import asyncio
 import uuid
-from abc import ABC, abstractmethod
+from abc import ABC
 from collections import defaultdict
 from typing import Any, Callable, Dict, Generic, List, Optional, TypeVar
 
@@ -27,22 +27,6 @@ class BaseConsumer(ABC, Generic[T]):
         self._consume_task: Optional[asyncio.Task] = None
         self.is_running = False
 
-    @abstractmethod
-    async def consume(
-        self,
-        stream: str,
-        callback: Callable[[Dict[str, Any]], None],
-        last_id: str = "$",
-    ) -> None:
-        """Consume events from a stream.
-
-        Args:
-            stream: Stream identifier
-            callback: Async callback function to process events
-            last_id: Starting position ("$" for new messages, "0" for all)
-        """
-        pass
-
     async def register_callback(
         self, stream_key: str, callback: Callable[[Dict[str, Any]], None]
     ) -> None:
@@ -53,6 +37,10 @@ class BaseConsumer(ABC, Generic[T]):
         """
         self._callbacks[stream_key].append(callback)
         logger.debug(f"Registered callback: {callback.__name__}")
+
+    async def start(self) -> None:
+        """Start consuming from streams."""
+        raise NotImplementedError("start method must be implemented by subclasses")
 
     async def stop(self) -> None:
         """Stop consuming from streams."""
