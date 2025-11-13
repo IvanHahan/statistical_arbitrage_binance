@@ -2,14 +2,15 @@
 
 from collections import deque
 from datetime import datetime, timezone
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 from uuid import uuid4
 
 import numpy as np
 from pydantic import BaseModel
 
-from src.domain import Signal, TickData, TradeLeg
+from src.domain import Position, Signal, TickData, TradeLeg
 from src.monitoring.metrics import trading_signal_count
+from src.position_manager import PositionManager
 from src.strategies.base_strategy import BaseStrategy
 from src.utils.logging import logger
 
@@ -29,7 +30,7 @@ class PairsStrategyConfig(BaseModel):
 
 class PairsStrategy(BaseStrategy):
 
-    def __init__(self, config: PairsStrategyConfig):
+    def __init__(self, config: PairsStrategyConfig, position_manager: PositionManager):
         super().__init__(config)
 
         self.pair = tuple(config.pair)  # e.g., ("BTCUSDT", "ETHUSDT")
@@ -40,6 +41,7 @@ class PairsStrategy(BaseStrategy):
         self.max_holding_period = config.max_holding_period  # Default 24h
         self.max_positions = config.max_positions  # Maximum concurrent active pairs
         self.drift_threshold = config.drift_threshold  # Max allowed drift in ratio
+        self.position_manager = position_manager
 
         # Price history buffers (FIFO)
         self.prices: Dict[str, deque] = {
@@ -54,8 +56,8 @@ class PairsStrategy(BaseStrategy):
             f"min_correlation={self.min_correlation}"
         )
 
-    async def on_tick(self, tick: Dict) -> None:
-        tick = TickData(**tick)
+    async def on_tick(self, tick_data: Dict) -> None:
+        tick = TickData(**tick_data)
         try:
             # Add to price history
             self.prices[tick.symbol].append(tick.price)
@@ -75,7 +77,9 @@ class PairsStrategy(BaseStrategy):
             symbol1, symbol2 = self.pair
             prices1 = np.array(self.prices[symbol1])
             prices2 = np.array(self.prices[symbol2])
-            active_positions = await self.get_active_positions()
+            active_positions = await self.position_manager.get_active_positions(
+                self.strategy_name
+            )
             ratio, _ = np.polyfit(prices2, prices1, 1)
 
             await self.try_close_positions(prices1, prices2, ratio, active_positions)
@@ -105,22 +109,34 @@ class PairsStrategy(BaseStrategy):
             return entry_signal
 
     async def _determine_exit_signal(
-        self, prices1: np.ndarray, prices2: np.ndarray, ratio: float, active_position
+        self,
+        prices1: np.ndarray,
+        prices2: np.ndarray,
+        ratio: float,
+        active_position: Position,
     ):
-        z_position = compute_z_score(prices1, prices2, active_position.ratio)
+        z_position = compute_z_score(
+            prices1, prices2, active_position.metadata["ratio"]
+        )
         holding_period = (
             datetime.now(timezone.utc) - active_position.entry_time
         ).total_seconds()
         exit_signal = None
         if abs(z_position) < self.zscore_exit:
             exit_signal = "MEAN_REVERSION"
-        elif abs(active_position.ratio - ratio) > self.drift_threshold:
+        elif abs(active_position.metadata["ratio"] - ratio) > self.drift_threshold:
             exit_signal = "RATIO_DRIFT"
         elif holding_period > self.max_holding_period:
             exit_signal = "TIMEOUT"
         return exit_signal
 
-    async def try_close_positions(self, prices1, prices2, ratio, active_positions):
+    async def try_close_positions(
+        self,
+        prices1: List[float],
+        prices2: List[float],
+        ratio: float,
+        active_positions: List[Position],
+    ):
         for active_position in active_positions:
             exit_signal = await self._determine_exit_signal(
                 prices1, prices2, ratio, active_position
@@ -128,7 +144,13 @@ class PairsStrategy(BaseStrategy):
             if exit_signal is not None:
                 await self.close_position(active_position)
 
-    async def try_open_position(self, prices1, prices2, ratio, active_positions):
+    async def try_open_position(
+        self,
+        prices1: List[float],
+        prices2: List[float],
+        ratio: float,
+        active_positions: List[Position],
+    ):
         correlation = np.corrcoef(prices1, prices2)[0, 1]
         z_global = compute_z_score(prices1, prices2, ratio)
 
@@ -185,6 +207,38 @@ class PairsStrategy(BaseStrategy):
         await self._publish_signal(signal)
         trading_signal_count.inc()
         logger.info(f"Opened new pairs position: {signal_type} for pair {self.pair}")
+
+    async def close_position(self, position: Position) -> None:
+        """Close an existing pairs trading position.
+
+        Args:
+            position: Position to close
+        """
+
+        legs = []
+        for leg in position.legs:
+            closing_side = "SELL" if leg.side == "LONG" else "BUY"
+            closing_leg = TradeLeg(
+                symbol=leg.symbol,
+                side=closing_side,
+                quantity=leg.quantity,
+                price=0.0,  # Market price to be filled in execution
+            )
+            legs.append(closing_leg)
+
+        signal = Signal(
+            signal_id=str(uuid4()),
+            strategy=self.strategy_name,
+            signal_type="CLOSE",
+            legs=tuple(legs),
+            confidence=1.0,
+        )
+
+        await self._publish_signal(signal)
+        trading_signal_count.inc()
+        logger.info(
+            f"Closed pairs position: {position.position_id} for pair {self.pair}"
+        )
 
     def _has_sufficient_data(self) -> bool:
         """Check if we have enough price data to analyze.
