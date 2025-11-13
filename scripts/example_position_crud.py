@@ -61,7 +61,7 @@ async def example_usage():
             metadata={"pair": "BTC-ETH", "target_spread": 0.02},
         )
 
-        logger.success(f"Created position: {position.position_id}")
+        logger.success(f"Created position: {position.id}")
         logger.info(f"  Strategy: {position.strategy_type}")
         logger.info(f"  Legs: {len(position.legs)}")
         logger.info(f"  Entry time: {position.entry_time}")
@@ -71,9 +71,9 @@ async def example_usage():
         logger.info("Example 2: Retrieving position by ID")
         logger.info("=" * 60)
 
-        retrieved = await position_crud.get_by_id(position.position_id)
+        retrieved = await position_crud.get_by_id(position.id)
         if retrieved:
-            logger.success(f"Retrieved position: {retrieved.position_id}")
+            logger.success(f"Retrieved position: {retrieved.id}")
             for i, leg in enumerate(retrieved.legs, 1):
                 logger.info(
                     f"  Leg {i}: {leg.side} {leg.quantity} {leg.symbol} @ {leg.entry_price}"
@@ -85,13 +85,13 @@ async def example_usage():
         logger.info("=" * 60)
 
         leg_updates = [
-            (position.legs[0].leg_id, 100.0, 0.0),  # BTC leg unrealized PnL
-            (position.legs[1].leg_id, -50.0, 0.0),  # ETH leg unrealized PnL
+            (position.legs[0].id, 100.0, 0.0),  # BTC leg unrealized PnL
+            (position.legs[1].id, -50.0, 0.0),  # ETH leg unrealized PnL
         ]
 
-        updated = await position_crud.update_pnl(position.position_id, leg_updates)
+        updated = await position_crud.update_pnl(position.id, leg_updates)
         if updated:
-            logger.success(f"Updated PnL for position: {updated.position_id}")
+            logger.success(f"Updated PnL for position: {updated.id}")
             logger.info(f"  Total unrealized PnL: ${updated.total_unrealized_pnl:.2f}")
 
         # Example 4: Get open positions
@@ -103,7 +103,7 @@ async def example_usage():
         logger.success(f"Found {len(open_positions)} open position(s)")
         for pos in open_positions:
             logger.info(
-                f"  - {pos.position_id} ({pos.strategy_type}): ${pos.total_unrealized_pnl:.2f}"
+                f"  - {pos.id} ({pos.strategy_type}): ${pos.total_unrealized_pnl:.2f}"
             )
 
         # Example 5: Get positions by strategy
@@ -136,18 +136,18 @@ async def example_usage():
         logger.info("=" * 60)
 
         exit_prices = {
-            position.legs[0].leg_id: 51000.0,  # BTC exit price
-            position.legs[1].leg_id: 2950.0,  # ETH exit price
+            position.legs[0].id: 51000.0,  # BTC exit price
+            position.legs[1].id: 2950.0,  # ETH exit price
         }
 
         closed = await position_crud.close_position(
-            position.position_id,
+            position.id,
             exit_prices=exit_prices,
             status="CLOSED",
         )
 
         if closed:
-            logger.success(f"Closed position: {closed.position_id}")
+            logger.success(f"Closed position: {closed.id}")
             logger.info(f"  Status: {closed.status}")
             logger.info(f"  Entry time: {closed.entry_time}")
             logger.info(f"  Close time: {closed.close_time}")
