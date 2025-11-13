@@ -43,10 +43,6 @@ class BaseConsumer(ABC, Generic[T]):
         """
         pass
 
-    async def stop(self) -> None:
-        """Stop consuming events."""
-        pass
-
     async def register_callback(
         self, stream_key: str, callback: Callable[[Dict[str, Any]], None]
     ) -> None:
@@ -108,6 +104,22 @@ class RedisStreamConsumer(BaseConsumer):
             logger.info(
                 f"Using consumer group: {consumer_group}, name: {consumer_name}"
             )
+
+    async def start(self) -> None:
+        """Start consuming from streams."""
+        if self.is_running:
+            logger.warning("Stream consumer already running")
+            return
+
+        self.is_running = True
+
+        # Create consumer group if specified
+        if self.consumer_group:
+            await self._create_consumer_groups()
+
+        # Start consuming task
+        self._consume_task = asyncio.create_task(self._consume_loop())
+        logger.info("Started stream consumer")
 
     async def _create_consumer_groups(self) -> None:
         """Create consumer groups for all streams."""
