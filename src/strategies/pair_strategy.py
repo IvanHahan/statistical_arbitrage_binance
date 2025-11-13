@@ -1,0 +1,221 @@
+"""Pairs trading strategy implementation using correlation and z-score analysis."""
+
+from collections import deque
+from datetime import datetime, timezone
+from typing import Dict, Optional
+from uuid import uuid4
+
+import numpy as np
+from pydantic import BaseModel
+
+from src.domain import Signal, TickData, TradeLeg
+from src.monitoring.metrics import trading_signal_count
+from src.strategies.base_strategy import BaseStrategy
+from src.utils.logging import logger
+
+
+class PairsStrategyConfig(BaseModel):
+    """Configuration for PairsStrategy."""
+
+    pair: tuple[str, str]
+    lookback_period: int
+    zscore_entry: float
+    zscore_exit: float
+    min_correlation: float = 0.7
+    max_holding_period: int = 86400  # in seconds, default 24 hours
+    max_positions: int = 1  # Maximum concurrent active pairs
+    drift_threshold: float = 0.1  # Maximum allowed drift in ratio before exit
+
+
+class PairsStrategy(BaseStrategy):
+
+    def __init__(self, config: PairsStrategyConfig):
+        super().__init__(config)
+
+        self.pair = tuple(config.pair)  # e.g., ("BTCUSDT", "ETHUSDT")
+        self.lookback_period = config.lookback_period
+        self.zscore_entry = config.zscore_entry
+        self.zscore_exit = config.zscore_exit
+        self.min_correlation = config.min_correlation
+        self.max_holding_period = config.max_holding_period  # Default 24h
+        self.max_positions = config.max_positions  # Maximum concurrent active pairs
+        self.drift_threshold = config.drift_threshold  # Max allowed drift in ratio
+
+        # Price history buffers (FIFO)
+        self.prices: Dict[str, deque] = {
+            symbol: deque(maxlen=self.lookback_period) for symbol in self.pair
+        }
+
+        logger.info(
+            f"PairsStrategy initialized for {self.pair[0]}/{self.pair[1]} "
+            f"with lookback={self.lookback_period}, "
+            f"zscore_entry={self.zscore_entry}, "
+            f"zscore_exit={self.zscore_exit}, "
+            f"min_correlation={self.min_correlation}"
+        )
+
+    async def on_tick(self, tick: Dict) -> None:
+        tick = TickData(**tick)
+        try:
+            # Add to price history
+            self.prices[tick.symbol].append(tick.price)
+
+            # Only analyze once we have enough data for both symbols
+            if self._has_sufficient_data():
+                await self.process()
+
+        except (ValueError, KeyError) as e:
+            logger.error(f"Error processing tick for {tick.symbol}: {e}")
+
+    async def process(self) -> Optional[Signal]:
+
+        try:
+
+            # Get current prices
+            symbol1, symbol2 = self.pair
+            prices1 = np.array(self.prices[symbol1])
+            prices2 = np.array(self.prices[symbol2])
+            active_positions = await self.get_active_positions()
+            ratio, _ = np.polyfit(prices2, prices1, 1)
+
+            await self.try_close_positions(prices1, prices2, ratio, active_positions)
+
+            await self.try_open_position(prices1, prices2, ratio, active_positions)
+
+        except Exception as e:
+            logger.error(f"Error in process method: {e}")
+            raise
+
+    async def _determine_open_signal(
+        self,
+        z_score: float,
+        correlation: float,
+        n_active_positions: int,
+    ):
+        entry_signal = None
+        if z_score < -self.zscore_entry:
+            entry_signal = "LONG_PAIR"
+        elif z_score > self.zscore_entry:
+            entry_signal = "SHORT_PAIR"
+
+        correlation_is_high = correlation > self.min_correlation
+        positions_available = n_active_positions < self.max_positions
+        entry_signal_detected = entry_signal is not None
+        if correlation_is_high and positions_available and entry_signal_detected:
+            return entry_signal
+
+    async def _determine_exit_signal(
+        self, prices1: np.ndarray, prices2: np.ndarray, ratio: float, active_position
+    ):
+        z_position = compute_z_score(prices1, prices2, active_position.ratio)
+        holding_period = (
+            datetime.now(timezone.utc) - active_position.entry_time
+        ).total_seconds()
+        exit_signal = None
+        if abs(z_position) < self.zscore_exit:
+            exit_signal = "MEAN_REVERSION"
+        elif abs(active_position.ratio - ratio) > self.drift_threshold:
+            exit_signal = "RATIO_DRIFT"
+        elif holding_period > self.max_holding_period:
+            exit_signal = "TIMEOUT"
+        return exit_signal
+
+    async def try_close_positions(self, prices1, prices2, ratio, active_positions):
+        for active_position in active_positions:
+            exit_signal = await self._determine_exit_signal(
+                prices1, prices2, ratio, active_position
+            )
+            if exit_signal is not None:
+                await self.close_position(active_position)
+
+    async def try_open_position(self, prices1, prices2, ratio, active_positions):
+        correlation = np.corrcoef(prices1, prices2)[0, 1]
+        z_global = compute_z_score(prices1, prices2, ratio)
+
+        open_signal = await self._determine_open_signal(
+            z_global, correlation, len(active_positions)
+        )
+        if open_signal is not None:
+            correlation_confidence = min(1.0, correlation / self.min_correlation)
+            zscore_confidence = min(1.0, abs(z_global) / self.zscore_entry)
+            confidence = (correlation_confidence + zscore_confidence) / 2
+            await self.open_position(
+                open_signal, ratio, prices1[-1], prices2[-1], confidence
+            )
+
+    async def open_position(
+        self,
+        signal_type: str,
+        ratio: float,
+        price1: float,
+        price2: float,
+        confidence: float,
+    ) -> None:
+        """Open a new pairs trading position.
+
+        Args:
+            signal_type: "LONG_PAIR" or "SHORT_PAIR"
+            ratio: Current price ratio between the two symbols
+        """
+
+        leg1_side = "BUY" if signal_type == "LONG_PAIR" else "SELL"
+        leg2_side = "SELL" if signal_type == "LONG_PAIR" else "BUY"
+
+        leg1 = TradeLeg(
+            symbol=self.pair[0],
+            side=leg1_side,
+            quantity=1,  # To be determined by position sizing logic
+            price=price1,
+        )
+        leg2 = TradeLeg(
+            symbol=self.pair[1],
+            side=leg2_side,
+            quantity=ratio,  # To be determined by position sizing logic
+            price=price2,
+        )
+
+        signal = Signal(
+            signal_id=str(uuid4()),
+            strategy=self.strategy_name,
+            signal_type="OPEN",
+            legs=(leg1, leg2),
+            confidence=confidence,
+        )
+
+        await self._publish_signal(signal)
+        trading_signal_count.inc()
+        logger.info(f"Opened new pairs position: {signal_type} for pair {self.pair}")
+
+    def _has_sufficient_data(self) -> bool:
+        """Check if we have enough price data to analyze.
+
+        Returns:
+            True if both symbols have minimum lookback data
+        """
+        symbol1, symbol2 = self.pair
+        return (
+            len(self.prices[symbol1]) >= self.lookback_period
+            and len(self.prices[symbol2]) >= self.lookback_period
+        )
+
+    def get_metrics(self) -> Dict:
+        """Get strategy metrics and state.
+
+        Returns:
+            Dict with metrics including signal counts, buffers, state
+        """
+        return {
+            "strategy": self.strategy_name,
+            "pair": self.pair,
+            "buffer_sizes": {symbol: len(self.prices[symbol]) for symbol in self.pair},
+        }
+
+
+def compute_z_score(a: np.ndarray, b: np.ndarray, ratio: float) -> float:
+    spread = a - ratio * b
+    window = min(len(spread), 100)
+    spread_window = spread[-window:]
+    z_score = (spread_window[-1] - np.mean(spread_window)) / (
+        np.std(spread_window) + 1e-10
+    )
+    return z_score

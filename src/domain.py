@@ -1,6 +1,6 @@
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
@@ -46,18 +46,6 @@ class TradeLeg(BaseModel):
     )
 
 
-class StrategyMetadata(BaseModel):
-    """Metadata about the strategy that generated a signal.
-
-    Attributes:
-        strategy_id: Unique identifier for the strategy instance
-        strategy_type: Type of strategy (e.g., 'pair_arbitrage')
-    """
-
-    strategy_id: str
-    strategy_type: str
-
-
 class Signal(BaseModel):
     """Trading signal with multi-leg support.
 
@@ -75,12 +63,14 @@ class Signal(BaseModel):
     """
 
     signal_id: str
-    strategy: StrategyMetadata
+    strategy: str
     signal_type: Literal["OPEN", "CLOSE", "FORCE_CLOSE", "REBALANCE"]
     legs: List[TradeLeg]
     confidence: float = Field(ge=0.0, le=1.0)
     metadata: Dict[str, Any] = Field(default_factory=dict)
-    timestamp: int = Field(default_factory=lambda: int(time.time() * 1000))
+    timestamp: int = Field(
+        default_factory=lambda: datetime.now(timezone.utc).timestanp()
+    )
 
 
 class ExecutionResult(BaseModel):
