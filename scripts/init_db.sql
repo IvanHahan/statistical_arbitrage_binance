@@ -1,112 +1,45 @@
--- Initialize TimescaleDB for statistical arbitrage trading system
--- This script sets up the database schema and TimescaleDB extensions
+-- Initialize database for statistical arbitrage trading system
+-- This script sets up the positions tracking schema
 
 -- Enable TimescaleDB extension
 CREATE EXTENSION IF NOT EXISTS timescaledb;
 
--- Create schema for trading data
-CREATE SCHEMA IF NOT EXISTS trading;
+-- Positions table for multi-leg position tracking
+CREATE TABLE IF NOT EXISTS positions (
+    position_id VARCHAR(36) PRIMARY KEY,
+    strategy_id VARCHAR(100) NOT NULL,
+    strategy_type VARCHAR(50) NOT NULL,
+    entry_time TIMESTAMPTZ NOT NULL,
+    close_time TIMESTAMPTZ,
+    status VARCHAR(20) NOT NULL CHECK (status IN ('OPEN', 'CLOSED', 'FAILED')),
+    total_realized_pnl NUMERIC(20, 8) NOT NULL DEFAULT 0.0,
+    total_unrealized_pnl NUMERIC(20, 8) NOT NULL DEFAULT 0.0,
+    metadata JSONB NOT NULL DEFAULT '{}'::jsonb
+);
 
--- Market data table for OHLCV data
-CREATE TABLE IF NOT EXISTS trading.market_data (
-    timestamp TIMESTAMPTZ NOT NULL,
+-- Position legs table for individual legs of a position
+CREATE TABLE IF NOT EXISTS position_legs (
+    leg_id VARCHAR(36) PRIMARY KEY,
+    position_id VARCHAR(36) NOT NULL,
     symbol VARCHAR(20) NOT NULL,
-    open DECIMAL(20, 8) NOT NULL,
-    high DECIMAL(20, 8) NOT NULL,
-    low DECIMAL(20, 8) NOT NULL,
-    close DECIMAL(20, 8) NOT NULL,
-    volume DECIMAL(20, 8) NOT NULL,
-    created_at TIMESTAMPTZ DEFAULT NOW()
+    side VARCHAR(10) NOT NULL CHECK (side IN ('LONG', 'SHORT')),
+    entry_price NUMERIC(20, 8) NOT NULL,
+    quantity NUMERIC(20, 8) NOT NULL,
+    exit_price NUMERIC(20, 8) NOT NULL DEFAULT 0.0,
+    realized_pnl NUMERIC(20, 8) NOT NULL DEFAULT 0.0,
+    unrealized_pnl NUMERIC(20, 8) NOT NULL DEFAULT 0.0,
+    CONSTRAINT fk_position FOREIGN KEY (position_id) REFERENCES positions(position_id) ON DELETE CASCADE
 );
 
--- Create hypertable for time-series optimization
-SELECT create_hypertable('trading.market_data', 'timestamp', if_not_exists => TRUE);
+-- Indexes for positions tables
+CREATE INDEX IF NOT EXISTS idx_positions_strategy_id ON positions (strategy_id);
+CREATE INDEX IF NOT EXISTS idx_positions_status ON positions (status);
+CREATE INDEX IF NOT EXISTS idx_positions_entry_time ON positions (entry_time);
+CREATE INDEX IF NOT EXISTS idx_positions_strategy_status ON positions (strategy_id, status);
+CREATE INDEX IF NOT EXISTS idx_positions_status_entry ON positions (status, entry_time);
+CREATE INDEX IF NOT EXISTS idx_position_legs_position ON position_legs (position_id);
+CREATE INDEX IF NOT EXISTS idx_position_legs_symbol ON position_legs (symbol);
 
--- Trades table for executed trades
-CREATE TABLE IF NOT EXISTS trading.trades (
-    id SERIAL PRIMARY KEY,
-    timestamp TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    symbol VARCHAR(20) NOT NULL,
-    side VARCHAR(4) NOT NULL CHECK (side IN ('BUY', 'SELL')),
-    quantity DECIMAL(20, 8) NOT NULL,
-    price DECIMAL(20, 8) NOT NULL,
-    commission DECIMAL(20, 8) DEFAULT 0,
-    strategy VARCHAR(50),
-    order_id VARCHAR(50),
-    session_id UUID
-);
-
--- Positions table for current positions
-CREATE TABLE IF NOT EXISTS trading.positions (
-    id SERIAL PRIMARY KEY,
-    symbol VARCHAR(20) NOT NULL UNIQUE,
-    quantity DECIMAL(20, 8) NOT NULL DEFAULT 0,
-    average_price DECIMAL(20, 8),
-    unrealized_pnl DECIMAL(20, 8) DEFAULT 0,
-    updated_at TIMESTAMPTZ DEFAULT NOW()
-);
-
--- Strategy signals table
-CREATE TABLE IF NOT EXISTS trading.signals (
-    id SERIAL PRIMARY KEY,
-    timestamp TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    strategy VARCHAR(50) NOT NULL,
-    symbol VARCHAR(20) NOT NULL,
-    signal VARCHAR(10) NOT NULL CHECK (signal IN ('BUY', 'SELL', 'HOLD')),
-    strength DECIMAL(5, 4),
-    metadata JSONB,
-    session_id UUID
-);
-
--- Performance metrics table
-CREATE TABLE IF NOT EXISTS trading.performance (
-    id SERIAL PRIMARY KEY,
-    date DATE NOT NULL,
-    portfolio_value DECIMAL(20, 8) NOT NULL,
-    daily_pnl DECIMAL(20, 8) NOT NULL,
-    drawdown DECIMAL(8, 6),
-    sharpe_ratio DECIMAL(8, 6),
-    total_trades INTEGER DEFAULT 0,
-    winning_trades INTEGER DEFAULT 0,
-    session_id UUID
-);
-
--- Risk metrics table
-CREATE TABLE IF NOT EXISTS trading.risk_metrics (
-    id SERIAL PRIMARY KEY,
-    timestamp TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    var_95 DECIMAL(20, 8),
-    var_99 DECIMAL(20, 8),
-    portfolio_exposure DECIMAL(8, 6),
-    max_position_size DECIMAL(8, 6),
-    correlation_risk DECIMAL(8, 6),
-    session_id UUID
-);
-
--- Create indexes for performance
-CREATE INDEX IF NOT EXISTS idx_market_data_symbol_timestamp ON trading.market_data (symbol, timestamp DESC);
-CREATE INDEX IF NOT EXISTS idx_trades_timestamp ON trading.trades (timestamp DESC);
-CREATE INDEX IF NOT EXISTS idx_trades_symbol ON trading.trades (symbol);
-CREATE INDEX IF NOT EXISTS idx_signals_timestamp ON trading.signals (timestamp DESC);
-CREATE INDEX IF NOT EXISTS idx_signals_strategy ON trading.signals (strategy);
-CREATE INDEX IF NOT EXISTS idx_performance_date ON trading.performance (date DESC);
-
--- Create compression policy for market data (compress after 7 days)
-SELECT add_compression_policy('trading.market_data', INTERVAL '7 days', if_not_exists => TRUE);
-
--- Create retention policy for market data (keep for 1 year)
-SELECT add_retention_policy('trading.market_data', INTERVAL '1 year', if_not_exists => TRUE);
-
--- Grant permissions to trading user (will be created via environment)
--- This will run when the postgres user creates the trading_user
--- GRANT USAGE ON SCHEMA trading TO trading_user;
--- GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA trading TO trading_user;
--- GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA trading TO trading_user;
-
-COMMENT ON SCHEMA trading IS 'Schema for statistical arbitrage trading system data';
-COMMENT ON TABLE trading.market_data IS 'Time-series market data (OHLCV) from exchanges';
-COMMENT ON TABLE trading.trades IS 'Executed trades with full details';
-COMMENT ON TABLE trading.positions IS 'Current portfolio positions';
-COMMENT ON TABLE trading.signals IS 'Trading signals generated by strategies';
-COMMENT ON TABLE trading.performance IS 'Daily performance metrics and statistics';
-COMMENT ON TABLE trading.risk_metrics IS 'Risk management metrics and monitoring';
+-- Comments
+COMMENT ON TABLE positions IS 'Multi-leg positions tracking for pair trading and arbitrage strategies';
+COMMENT ON TABLE position_legs IS 'Individual legs of positions (LONG/SHORT) with entry/exit prices and PnL';

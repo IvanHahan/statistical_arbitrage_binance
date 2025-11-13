@@ -69,7 +69,7 @@ class Signal(BaseModel):
     confidence: float = Field(ge=0.0, le=1.0)
     metadata: Dict[str, Any] = Field(default_factory=dict)
     timestamp: int = Field(
-        default_factory=lambda: datetime.now(timezone.utc).timestanp()
+        default_factory=lambda: int(datetime.now(timezone.utc).timestamp() * 1000)
     )
 
 
@@ -127,3 +127,28 @@ class TickData(BaseModel):
     ask: float
     bid_volume: float
     ask_volume: float
+
+
+class Position(BaseModel):
+    position_id: str
+    strategy_id: str
+    strategy_type: str
+    legs: List["PositionLeg"]
+    entry_time: datetime
+    close_time: Optional[datetime] = None
+    status: Literal["OPEN", "CLOSED", "FAILED"]  # OPEN, CLOSED, FAILED
+    total_realized_pnl: float = 0.0
+    total_unrealized_pnl: float = 0.0
+    metadata: dict = Field(default_factory=dict)
+
+
+class PositionLeg(BaseModel):
+    leg_id: str = ""
+    position_id: str = ""
+    symbol: str
+    side: Literal["LONG", "SHORT"]  # LONG, SHORT
+    entry_price: float
+    quantity: float
+    exit_price: float = 0.0
+    realized_pnl: float = 0.0
+    unrealized_pnl: float = 0.0
