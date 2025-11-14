@@ -230,7 +230,7 @@ class ExecutionEngine:
     async def _execute_leg(self, leg: TradeLeg, idx: int, leg_budget: float) -> Order:
 
         # Calculate quantity from USD target and expected price
-        quantity = leg_budget / leg.price
+        quantity = leg.quantity or leg_budget / leg.price
 
         logger.debug(
             f"Executing leg {idx}: {leg.side} {quantity} {leg.symbol} "
@@ -421,10 +421,10 @@ class ExecutionEngine:
             active_positions = await self.position_manager.get_all_active_positions()
             if (
                 signal.signal_type == "OPEN"
-                and len(active_positions) >= self.max_positions
+                and len(active_positions) >= self.config.max_positions
             ):
                 logger.warning(
-                    f"Max active positions reached ({self.max_positions}). "
+                    f"Max active positions reached ({self.config.max_positions}). "
                     f"Skipping signal {signal.id}."
                 )
                 return

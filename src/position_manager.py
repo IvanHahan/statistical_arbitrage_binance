@@ -89,9 +89,9 @@ class PositionManager:
             List of open positions for the strategy
         """
         # Check in-memory cache
-        if strategy_type in self._active_positions_cache:
-            logger.debug(f"Cache hit for strategy {strategy_type}")
-            return self._active_positions_cache[strategy_type]
+        # if strategy_type in self._active_positions_cache:
+        #     logger.debug(f"Cache hit for strategy {strategy_type}")
+        #     return self._active_positions_cache[strategy_type]
 
         # Query database
         positions = await self.position_crud.get_by_strategy(
@@ -100,7 +100,7 @@ class PositionManager:
         )
 
         # Update cache
-        self._active_positions_cache[strategy_type] = positions
+        # self._active_positions_cache[strategy_type] = positions
 
         logger.debug(
             f"Retrieved {len(positions)} active positions for strategy {strategy_type}"

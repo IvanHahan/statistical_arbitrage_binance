@@ -42,6 +42,7 @@ class TradeLeg(BaseModel):
     symbol: str
     side: Literal["BUY", "SELL"]
     ratio: float = 1
+    quantity: Optional[float] = None
     price: float
 
 

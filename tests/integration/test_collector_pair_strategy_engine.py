@@ -49,7 +49,7 @@ class TestCollectorStrategyEngine:
         # Allow some time for processing
         await asyncio.wait_for(
             asyncio.gather(open_event.wait(), close_event.wait()),
-            timeout=600,
+            timeout=60,
         )
 
         # Cleanup
