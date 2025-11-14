@@ -77,7 +77,7 @@ class PositionManager:
 
         return position
 
-    async def get_active_positions(self, strategy_id: str) -> List[Position]:
+    async def get_active_positions(self, strategy_type: str) -> List[Position]:
         """Get all active positions for a strategy.
 
         Uses in-memory cache first, then database.
@@ -89,21 +89,21 @@ class PositionManager:
             List of open positions for the strategy
         """
         # Check in-memory cache
-        if strategy_id in self._active_positions_cache:
-            logger.debug(f"Cache hit for strategy {strategy_id}")
-            return self._active_positions_cache[strategy_id]
+        if strategy_type in self._active_positions_cache:
+            logger.debug(f"Cache hit for strategy {strategy_type}")
+            return self._active_positions_cache[strategy_type]
 
         # Query database
         positions = await self.position_crud.get_by_strategy(
-            strategy_id=strategy_id,
+            strategy_type=strategy_type,
             status="OPEN",
         )
 
         # Update cache
-        self._active_positions_cache[strategy_id] = positions
+        self._active_positions_cache[strategy_type] = positions
 
         logger.debug(
-            f"Retrieved {len(positions)} active positions for strategy {strategy_id}"
+            f"Retrieved {len(positions)} active positions for strategy {strategy_type}"
         )
 
         return positions

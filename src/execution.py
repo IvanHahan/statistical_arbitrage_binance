@@ -37,7 +37,8 @@ class ExecutionConfig(BaseModel):
     leverage_ratio: float | None = 1
     margin_mode: Literal["ISOLATED", "CROSSED"] = "ISOLATED"
     poll_interval_ms: int = 500  # Interval between order status polls
-    position_budget_usd: float = 100.0  # Default USD budget per position
+    position_budget_usd: float = 1000.0  # Default USD budget per position
+    max_positions: int = 1  # Max concurrent open positions
 
 
 class ConfigurationError(Exception):
@@ -338,7 +339,7 @@ class ExecutionEngine:
         from decimal import ROUND_DOWN, Decimal
 
         # Get symbol info
-        symbol_info = self._symbol_info_cache.get(order.symbol)
+        symbol_info: SymbolInfo = self._symbol_info_cache.get(order.symbol)
         if not symbol_info:
             await self._fetch_symbol_precision(order.symbol)
             symbol_info = self._symbol_info_cache.get(order.symbol)
@@ -417,6 +418,16 @@ class ExecutionEngine:
                 f"Received signal {signal.id} from stream: "
                 f"type={signal.signal_type}, legs={len(signal.legs)}"
             )
+            active_positions = await self.position_manager.get_all_active_positions()
+            if (
+                signal.signal_type == "OPEN"
+                and len(active_positions) >= self.max_positions
+            ):
+                logger.warning(
+                    f"Max active positions reached ({self.max_positions}). "
+                    f"Skipping signal {signal.id}."
+                )
+                return
 
             # Execute the signal
             result = await self.execute(signal)

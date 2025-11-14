@@ -2,6 +2,7 @@ import asyncio
 
 import pytest
 
+from src.domain import Signal
 from src.execution import ExecutionEngine
 from src.market_collector import MarketDataCollector
 from src.strategies.pair_strategy import PairsStrategy
@@ -32,10 +33,14 @@ class TestCollectorStrategyEngine:
 
         engine.register_strategies([pair_strategy.strategy_name])
 
-        event = asyncio.Event()
+        open_event = asyncio.Event()
+        close_event = asyncio.Event()
 
-        def callback(signal: dict):
-            event.set()
+        def callback(signal: Signal):
+            if signal.action == "OPEN":
+                open_event.set()
+            elif signal.action == "CLOSE":
+                close_event.set()
 
         engine.consumer.register_callback(
             f"signals:{pair_strategy.strategy_name}", engine._on_signal
@@ -43,8 +48,8 @@ class TestCollectorStrategyEngine:
 
         # Allow some time for processing
         await asyncio.wait_for(
-            event.wait(),
-            timeout=30,
+            asyncio.gather(open_event.wait(), close_event.wait()),
+            timeout=600,
         )
 
         # Cleanup

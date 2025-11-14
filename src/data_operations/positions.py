@@ -184,7 +184,7 @@ class PositionCRUD:
             )
 
     async def get_by_strategy(
-        self, strategy_id: str, status: Optional[str] = None
+        self, strategy_type: str, status: Optional[str] = None
     ) -> List[Position]:
         """Retrieve all positions for a strategy.
 
@@ -200,9 +200,9 @@ class PositionCRUD:
                    close_time, status, total_realized_pnl, total_unrealized_pnl,
                    metadata
             FROM positions
-            WHERE strategy_id = $1
+            WHERE strategy_type = $1
         """
-        params = [strategy_id]
+        params = [strategy_type]
 
         if status:
             query += " AND status = $2"
@@ -215,7 +215,7 @@ class PositionCRUD:
                 rows = await conn.fetch(query, *params)
             except Exception as e:
                 logger.error(
-                    f"Error fetching positions for strategy {strategy_id}: {e}"
+                    f"Error fetching positions for strategy {strategy_type}: {e}"
                 )
                 raise
 
