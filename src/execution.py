@@ -1,7 +1,7 @@
 import asyncio
 import time
 import uuid
-from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional
+from typing import TYPE_CHECKING, List, Literal, Optional
 
 from pydantic import BaseModel
 
@@ -31,11 +31,11 @@ class ExecutionConfig(BaseModel):
         margin_mode: Margin type for futures (futures only, 'ISOLATED' or 'CROSSED')
     """
 
-    client_type: Literal["futures", "spot"]
-    order_timeout_seconds: int
-    max_retries: int
-    leverage_ratio: float | None = None
-    margin_mode: Literal["ISOLATED", "CROSSED"] | None = None
+    client_type: Literal["futures", "spot"] = "futures"
+    order_timeout_seconds: int = 30
+    max_retries: int = 3
+    leverage_ratio: float | None = 1
+    margin_mode: Literal["ISOLATED", "CROSSED"] = "ISOLATED"
     poll_interval_ms: int = 500  # Interval between order status polls
 
 
@@ -79,6 +79,7 @@ class ExecutionEngine:
         self.client = client
         self.config = config
         self._symbol_info_cache = {}
+        self.is_listening = False
         self._validate_config()
         logger.info(
             f"ExecutionEngine initialized with {config.client_type} client "
@@ -87,6 +88,22 @@ class ExecutionEngine:
         self.position_manager = position_manager
         self.consumer = consumer
         self.publisher = publisher
+        if self.consumer:
+            self.consumer.parser = lambda data: Signal(**data)
+
+    def register_strategies(self, strategies: List[str]) -> None:
+        """Register strategy streams to listen for signals.
+
+        Args:
+            strategies: List of strategy stream names
+        """
+        if not self.consumer:
+            logger.error("Consumer not configured; cannot register strategies.")
+            return
+
+        for stream in strategies:
+            self.consumer.register_callback(stream, self._on_signal)
+            logger.info(f"Registered strategy stream: {stream}")
 
     def _validate_config(self) -> None:
         """Validate configuration matches expected constraints.
@@ -399,15 +416,14 @@ class ExecutionEngine:
                 f"Failed to publish execution result {result.id} to {stream_name}"
             )
 
-    async def _on_signal(self, signal_data: Dict[str, Any]) -> None:
+    async def _on_signal(self, signal: Signal) -> None:
         """Process incoming signal from stream.
 
         Args:
-            signal_data: Signal data from Redis stream
+            signal: Signal object from Redis stream
         """
         try:
             # Convert stream data to Signal object
-            signal = Signal(**signal_data)
 
             logger.info(
                 f"Received signal {signal.id} from stream: "
@@ -423,7 +439,7 @@ class ExecutionEngine:
         except Exception as e:
             logger.error(f"Error processing signal from stream: {e}")
 
-    async def start_listening(self, stream: str = "signals:pairsstrategy") -> None:
+    def start_listening(self, stream: str = "signals:pairsstrategy") -> None:
         """Start listening for signals from Redis stream.
 
         Args:
@@ -434,10 +450,15 @@ class ExecutionEngine:
             return
 
         logger.info(f"ExecutionEngine starting to listen for signals on {stream}")
+        self.is_listening = True
+        self.consumer.start()
 
-        # Start consuming signals
-        await self.consumer.consume(
-            stream=stream,
-            callback=self._on_signal,
-            last_id="$",  # Start from new messages
-        )
+    def stop_listening(self) -> None:
+        """Stop listening for signals."""
+        if not self.consumer:
+            logger.error("Consumer not configured; cannot stop listening.")
+            return
+
+        logger.info("ExecutionEngine stopping signal listening")
+        self.is_listening = False
+        self.consumer.stop()

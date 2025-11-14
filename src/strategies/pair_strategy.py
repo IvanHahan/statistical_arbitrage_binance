@@ -12,6 +12,7 @@ from src.domain import Position, Signal, TickData, TradeLeg
 from src.monitoring.metrics import trading_signal_count
 from src.position_manager import PositionManager
 from src.strategies.base_strategy import BaseStrategy
+from src.streams.consumer import BaseConsumer
 from src.streams.publisher import BasePublisher
 from src.utils.logging import logger
 
@@ -19,25 +20,29 @@ from src.utils.logging import logger
 class PairsStrategyConfig(BaseModel):
     """Configuration for PairsStrategy."""
 
-    pair: tuple[str, str]
-    lookback_period: int
-    zscore_entry: float
-    zscore_exit: float
+    pair: tuple[str, str] = ("BTCUSDT", "ETHUSDT")
+    lookback_period: int = 100
+    zscore_entry: float = 2.0
+    zscore_exit: float = 0.5
     min_correlation: float = 0.7
     max_holding_period: int = 86400  # in seconds, default 24 hours
     max_positions: int = 1  # Maximum concurrent active pairs
     drift_threshold: float = 0.1  # Maximum allowed drift in ratio before exit
+    stream_prefix: str = "market_data"
 
 
 class PairsStrategy(BaseStrategy):
+
+    strategy_name = "pairs_strategy"
 
     def __init__(
         self,
         config: PairsStrategyConfig,
         position_manager: PositionManager,
-        publisher: BasePublisher,
+        publisher: Optional[BasePublisher] = None,
+        consumer: Optional[BaseConsumer] = None,
     ):
-        super().__init__(config)
+        super().__init__()
 
         self.pair = tuple(config.pair)  # e.g., ("BTCUSDT", "ETHUSDT")
         self.lookback_period = config.lookback_period
@@ -49,6 +54,16 @@ class PairsStrategy(BaseStrategy):
         self.drift_threshold = config.drift_threshold  # Max allowed drift in ratio
         self.position_manager = position_manager
         self.publisher = publisher
+        self.consumer = consumer
+        self.is_listening = False
+        if self.consumer:
+            consumer.parser = lambda data: TickData(**data)
+            self.consumer.register_callback(
+                f"{config.stream_prefix}:{self.pair[0]}", self.on_tick
+            )
+            self.consumer.register_callback(
+                f"{config.stream_prefix}:{self.pair[1]}", self.on_tick
+            )
 
         # Price history buffers (FIFO)
         self.prices: Dict[str, deque] = {
@@ -63,8 +78,24 @@ class PairsStrategy(BaseStrategy):
             f"min_correlation={self.min_correlation}"
         )
 
-    async def on_tick(self, tick_data: Dict) -> None:
-        tick = TickData(**tick_data)
+    def start_listening(self) -> None:
+        """Start listening for tick data from consumer."""
+        if not self.consumer:
+            logger.error("Consumer not configured; cannot start listening.")
+            return
+
+        logger.info("PairsStrategy starting to listen for tick data")
+        self.is_listening = True
+        self.consumer.start()
+
+    def stop_listening(self) -> None:
+        """Stop listening for tick data."""
+        self.is_listening = False
+        if self.consumer:
+            self.consumer.stop()
+            logger.info("PairsStrategy stopped listening for tick data")
+
+    async def on_tick(self, tick: TickData) -> None:
         try:
             # Add to price history
             self.prices[tick.symbol].append(tick.price)

@@ -13,6 +13,17 @@ from pydantic_settings import BaseSettings as PydanticBaseSettings
 from pydantic_settings import SettingsConfigDict
 
 
+class MarketCollectorConfig(BaseModel):
+    """Market data collector configuration settings."""
+
+    symbols: list[str] = Field(
+        default=["BTCUSDT", "ETHUSDT"], description="Symbols to collect market data for"
+    )
+    stream_prefix: str = Field(
+        default="market_data", description="Prefix for Redis stream keys"
+    )
+
+
 class PairTradingConfig(BaseModel):
     """Pairs trading strategy configuration settings."""
 

@@ -379,18 +379,13 @@ class AsyncQueueConsumer(BaseConsumer):
 
             logger.info(f"Stopped consuming queue {stream} (consumer: {consumer_id})")
 
-    async def stop(self) -> None:
+    def stop(self) -> None:
         """Stop all consuming tasks."""
-        await super().stop()  # Call base stop to set is_running and cancel _consume_task if any
+        super().stop()  # Call base stop to set is_running and cancel _consume_task if any
 
         # Cancel all tasks
         for task_id, task in self.tasks.items():
             task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
-
         self.tasks.clear()
         self.consumer_queues.clear()
         logger.info("Stopped all queue consumer tasks")
