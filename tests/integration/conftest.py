@@ -5,11 +5,13 @@ import os
 import pytest
 import pytest_asyncio
 
+from src.execution import ExecutionConfig, ExecutionEngine
 from src.infra.exchange import BinanceClient
 from src.infra.exchange.binance_ws_client_off import BinanceWebSocketClient
 from src.infra.exchange.utils import CircuitBreakerConfig, RateLimitConfig, RetryConfig
 from src.infra.redis_client import RedisClient
 from src.market_collector import MarketDataCollector
+from src.streams.consumer import AsyncQueueConsumer
 from src.streams.publisher import AsyncQueuePublisher
 
 
@@ -38,7 +40,6 @@ async def testnet_binance_futures_client(skip_if_no_credentials):
         circuit_breaker_config=CircuitBreakerConfig(failure_threshold=5),
     )
     yield client
-    await client.close()
 
 
 @pytest_asyncio.fixture
@@ -83,21 +84,36 @@ async def market_collector(binance_ws_client):
     yield collector
     # Cleanup
     if collector.is_running:
-        await collector.stop()
+        collector.stop()
 
 
 @pytest_asyncio.fixture
-async def market_collector_with_asyncio_publisher(binance_ws_client):
+async def asyncio_market_publisher():
+    """Create an AsyncQueuePublisher instance for testing."""
+    publisher = AsyncQueuePublisher()
+    yield publisher
+
+
+@pytest_asyncio.fixture
+async def asyncio_strategy_publisher():
+    """Create an AsyncQueuePublisher instance for testing."""
+    publisher = AsyncQueuePublisher()
+    yield publisher
+
+
+@pytest_asyncio.fixture
+async def market_collector_with_asyncio_publisher(
+    binance_ws_client, asyncio_market_publisher
+):
     """Create a collector instance for testing."""
     collector = MarketDataCollector(
         symbols=["BTCUSDT", "ETHUSDT"],
         exchange_client=binance_ws_client,
-        publisher=AsyncQueuePublisher(),
+        publisher=asyncio_market_publisher,
     )
     yield collector
     # Cleanup
-    if collector.is_running:
-        await collector.stop()
+    collector.stop()
 
 
 @pytest_asyncio.fixture
@@ -111,3 +127,41 @@ async def position_manager(
         db_pool=db_pool,
     )
     yield manager
+
+
+@pytest_asyncio.fixture
+async def pair_strategy(
+    asyncio_market_publisher: AsyncQueuePublisher,
+    asyncio_strategy_publisher: AsyncQueuePublisher,
+    position_manager,
+):
+    """Create a PairsStrategy instance for testing."""
+    from src.strategies.pair_strategy import PairsStrategy, PairsStrategyConfig
+
+    config = PairsStrategyConfig()
+    strategy = PairsStrategy(
+        config=config,
+        consumer=AsyncQueueConsumer(asyncio_market_publisher.queues),
+        publisher=asyncio_strategy_publisher,
+        position_manager=position_manager,
+    )
+    yield strategy
+    strategy.stop_listening()
+
+
+@pytest_asyncio.fixture
+async def execution_engine(
+    testnet_binance_futures_client,
+    position_manager,
+    asyncio_strategy_publisher,
+):
+    """Create an ExecutionEngine instance for testing."""
+
+    engine = ExecutionEngine(
+        client=testnet_binance_futures_client,
+        position_manager=position_manager,
+        config=ExecutionConfig(),
+        consumer=AsyncQueueConsumer(asyncio_strategy_publisher.queues),
+    )
+    yield engine
+    engine.stop_listening()
