@@ -8,6 +8,7 @@ Handles:
 - Graceful reconnection and error recovery
 """
 
+import asyncio
 from datetime import datetime
 from typing import Callable, Dict, List, Optional
 
@@ -60,7 +61,7 @@ class MarketDataCollector:
         self._on_data_callbacks.append(callback)
         logger.debug(f"Registered callback: {callback.__name__}")
 
-    async def start(self) -> None:
+    def start(self) -> None:
         """Start collecting market data from WebSocket."""
         if self.is_running:
             logger.warning("Collector already running")
@@ -71,25 +72,19 @@ class MarketDataCollector:
 
         logger.info(f"Starting data collection for {len(self.symbols)} symbols")
 
-        try:
-            await self.exchange_client.watch_ticker(
+        asyncio.create_task(
+            self.exchange_client.watch_ticker(
                 self.symbols, callback=self._on_ticker_update
             )
-        except Exception as e:
-            logger.error(f"Error starting collector: {str(e)}", exc_info=True)
-            self.metrics.connection_state = "error"
-            raise
-        # finally:
-        #     self.is_running = False
-        #     self.metrics.connection_state = "disconnected"
+        )
 
-    async def stop(self) -> None:
+    def stop(self) -> None:
         """Stop collecting market data."""
         logger.info("Stopping data collector")
         self.is_running = False
         self.metrics.connection_state = "disconnected"
 
-        await self.exchange_client.close()
+        asyncio.create_task(self.exchange_client.close())
 
     async def _on_ticker_update(self, symbol: str, ticker: Dict) -> None:
         try:

@@ -19,8 +19,9 @@ T = TypeVar("T")
 class BaseConsumer(ABC, Generic[T]):
     """Abstract base class for stream consumers."""
 
-    def __init__(self):
+    def __init__(self, parser: Optional[Callable[[Dict[str, Any]], T]] = None):
         super().__init__()
+        self.parser = parser
         self._callbacks: Dict[str, List[Callable[[Dict[str, Any]], None]]] = (
             defaultdict(list)
         )
@@ -63,7 +64,7 @@ class RedisStreamConsumer(BaseConsumer):
         self,
         redis_client: RedisClient,
         stream_keys: Dict[str, str],
-        parser: Callable[[str, Dict[str, str]], T],
+        parser: Optional[Callable[[str, Dict[str, str]], T]] = None,
         consumer_group: Optional[str] = None,
         consumer_name: Optional[str] = None,
     ):
@@ -76,10 +77,10 @@ class RedisStreamConsumer(BaseConsumer):
             consumer_group: Optional consumer group name for load balancing
             consumer_name: Optional consumer name within group
         """
-        super().__init__()
+        super().__init__(parser=parser)
         self.redis_client = redis_client
         self.stream_keys = stream_keys
-        self.parser = parser
+        self.parser = parser or (lambda data: data)  # type: ignore
         self.consumer_group = consumer_group or f"group-{uuid.uuid4().hex}"
         self.consumer_name = consumer_name or f"consumer-{uuid.uuid4().hex}"
 
@@ -88,6 +89,17 @@ class RedisStreamConsumer(BaseConsumer):
             logger.info(
                 f"Using consumer group: {consumer_group}, name: {consumer_name}"
             )
+
+    def register_callback(
+        self, stream_key: str, callback: Callable[[Dict[str, Any]], None]
+    ) -> None:
+        """Register a callback to be invoked on each consumed event.
+
+        Args:
+            callback: Async callback function accepting event data
+        """
+        self.stream_keys[stream_key] = ">"  # Start from new messages in consumer group
+        super().register_callback(stream_key, callback)
 
     def start(self) -> None:
         """Start consuming from streams."""
@@ -178,7 +190,7 @@ class RedisStreamConsumer(BaseConsumer):
             for entry_id, data in entries:
                 try:
                     # Parse using the provided parser function
-                    parsed_data = self.parser(entry_id, data)
+                    parsed_data = self.parser(data)
 
                     # Update last processed ID for this stream
                     self.stream_keys[stream_key] = entry_id
@@ -209,13 +221,17 @@ class RedisStreamConsumer(BaseConsumer):
 class AsyncQueueConsumer(BaseConsumer):
     """Consumer for asyncio queues with multi-consumer support."""
 
-    def __init__(self, queues: Dict[str, asyncio.Queue]):
+    def __init__(
+        self,
+        queues: Dict[str, asyncio.Queue],
+        parser: Optional[Callable[[Dict[str, Any]], T]] = None,
+    ):
         """Initialize queue consumer.
 
         Args:
             queues: Dict of {stream_key: asyncio.Queue} to consume from
         """
-        super().__init__()
+        super().__init__(parser=parser)
         self.queues = queues
         # Consumer queues indexed by (stream, consumer_id)
         self.consumer_queues: Dict[tuple, asyncio.Queue] = {}
@@ -323,6 +339,8 @@ class AsyncQueueConsumer(BaseConsumer):
                     try:
                         # Extract data from event
                         event_data = event.get("data", {})
+                        if self.parser:
+                            event_data = self.parser(event_data)
                         await callback(event_data)
 
                     except Exception as e:
