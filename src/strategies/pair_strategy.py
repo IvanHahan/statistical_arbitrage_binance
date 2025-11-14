@@ -265,7 +265,7 @@ class PairsStrategy(BaseStrategy):
             legs.append(closing_leg)
 
         signal = Signal(
-            id=str(uuid4()),
+            id=position.id,
             strategy=self.strategy_name,
             signal_type="CLOSE",
             legs=tuple(legs),

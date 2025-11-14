@@ -221,7 +221,8 @@ class ExecutionEngine:
                 )
             elif signal.signal_type == "CLOSE":
                 position = await self.position_manager.close_position(
-                    signal.id, execution_result
+                    signal.id,
+                    {o.client_order_id: o.avg_price for o in execution_result.orders},
                 )
             logger.info(f"Synchronized position {position.id} to database.")
         else:
@@ -244,6 +245,7 @@ class ExecutionEngine:
             qty=quantity,
             order_type="market",
             market="futures" if self.config.client_type == "futures" else "spot",
+            client_order_id=leg.id,
         )
 
         order = await self.calibrate_order(order)
@@ -428,6 +430,17 @@ class ExecutionEngine:
                     f"Skipping signal {signal.id}."
                 )
                 return
+
+            if signal.signal_type == "CLOSE":
+                position = next(
+                    (pos for pos in active_positions if pos.id == signal.id), None
+                )
+                if not position:
+                    logger.error(
+                        f"Position {signal.id} not found for CLOSE signal. "
+                        f"Skipping execution."
+                    )
+                    return
 
             # Execute the signal
             result = await self.execute(signal)
