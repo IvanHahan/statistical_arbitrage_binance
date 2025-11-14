@@ -43,7 +43,7 @@ class TestCollectorStrategyEngine:
                 close_event.set()
 
         engine.consumer.register_callback(
-            f"signals:{pair_strategy.strategy_name}", engine._on_signal
+            f"signals:{pair_strategy.strategy_name}", callback
         )
 
         # Allow some time for processing
