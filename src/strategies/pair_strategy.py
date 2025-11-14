@@ -140,7 +140,7 @@ class PairsStrategy(BaseStrategy):
         elif z_score > self.zscore_entry:
             entry_signal = "SHORT_PAIR"
 
-        correlation_is_high = correlation > self.min_correlation
+        correlation_is_high = abs(correlation) > self.min_correlation
         positions_available = n_active_positions < self.max_positions
         entry_signal_detected = entry_signal is not None
         if correlation_is_high and positions_available and entry_signal_detected:
@@ -196,11 +196,11 @@ class PairsStrategy(BaseStrategy):
             z_global, correlation, len(active_positions)
         )
         if open_signal is not None:
-            correlation_confidence = min(1.0, correlation / self.min_correlation)
+            correlation_confidence = min(1.0, abs(correlation) / self.min_correlation)
             zscore_confidence = min(1.0, abs(z_global) / self.zscore_entry)
             confidence = (correlation_confidence + zscore_confidence) / 2
             await self.open_position(
-                open_signal, ratio, prices1[-1], prices2[-1], confidence
+                open_signal, ratio, float(prices1[-1]), float(prices2[-1]), confidence
             )
 
     async def open_position(
@@ -224,13 +224,12 @@ class PairsStrategy(BaseStrategy):
         leg1 = TradeLeg(
             symbol=self.pair[0],
             side=leg1_side,
-            quantity=1,  # To be determined by position sizing logic
             price=price1,
         )
         leg2 = TradeLeg(
             symbol=self.pair[1],
             side=leg2_side,
-            quantity=ratio,  # To be determined by position sizing logic
+            ratio=ratio,  # To be determined by position sizing logic
             price=price2,
         )
 

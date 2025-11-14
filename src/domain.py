@@ -41,10 +41,8 @@ class TradeLeg(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     symbol: str
     side: Literal["BUY", "SELL"]
-    target_size_usd: float
-    expected_price: float = Field(
-        default=1.0, description="Used to calculate quantity from USD amount"
-    )
+    ratio: float = 1
+    price: float
 
 
 class Signal(BaseModel):

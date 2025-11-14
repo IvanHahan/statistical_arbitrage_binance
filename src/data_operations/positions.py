@@ -211,7 +211,13 @@ class PositionCRUD:
         query += " ORDER BY entry_time DESC"
 
         async with self.db_pool.acquire() as conn:
-            rows = await conn.fetch(query, *params)
+            try:
+                rows = await conn.fetch(query, *params)
+            except Exception as e:
+                logger.error(
+                    f"Error fetching positions for strategy {strategy_id}: {e}"
+                )
+                raise
 
             positions = []
             for row in rows:

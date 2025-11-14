@@ -37,6 +37,7 @@ class ExecutionConfig(BaseModel):
     leverage_ratio: float | None = 1
     margin_mode: Literal["ISOLATED", "CROSSED"] = "ISOLATED"
     poll_interval_ms: int = 500  # Interval between order status polls
+    position_budget_usd: float = 100.0  # Default USD budget per position
 
 
 class ConfigurationError(Exception):
@@ -152,10 +153,10 @@ class ExecutionEngine:
                 f"Execution {execution_id}: Starting with {len(signal.legs)} legs "
                 f"from signal {signal.id}"
             )
-
+            leg_budget = self.config.position_budget_usd / len(signal.legs)
             # Execute each leg sequentially
             for idx, leg in enumerate(signal.legs):
-                order = await self._execute_leg(leg, idx)
+                order = await self._execute_leg(leg, idx, leg_budget)
                 filled_orders.append(order)
                 logger.info(
                     f"Execution {execution_id}: Leg {idx} filled - "
@@ -225,27 +226,14 @@ class ExecutionEngine:
         else:
             logger.info("Execution failed; no position to sync.")
 
-    async def _execute_leg(self, leg: TradeLeg, idx: int) -> Order:
-        """Execute a single trade leg.
+    async def _execute_leg(self, leg: TradeLeg, idx: int, leg_budget: float) -> Order:
 
-        Converts USD target size to quantity and places market order via client.
-
-        Args:
-            leg: TradeLeg with symbol, side, and target USD size
-            idx: Index of this leg in the parent signal
-
-        Returns:
-            Order with filled details (order_id, avg_price, filled_qty, commission, latency_ms)
-
-        Raises:
-            Exception: If order placement or execution fails
-        """
         # Calculate quantity from USD target and expected price
-        quantity = leg.target_size_usd / leg.expected_price
+        quantity = leg_budget / leg.price
 
         logger.debug(
             f"Executing leg {idx}: {leg.side} {quantity} {leg.symbol} "
-            f"@ target USD {leg.target_size_usd}"
+            f"@ target USD {leg_budget} and expected price {leg.price}"
         )
 
         # Create Order object

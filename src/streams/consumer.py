@@ -247,30 +247,31 @@ class AsyncQueueConsumer(BaseConsumer):
             return
 
         self.is_running = True
+        while self.is_running:
+            for stream_key, queue in self.queues.items():
+                # Start broadcaster if not already running
+                broadcaster_id = f"{stream_key}:broadcaster"
+                if broadcaster_id not in self.tasks:
+                    task = asyncio.create_task(self._broadcast_queue(queue, stream_key))
+                    self.tasks[broadcaster_id] = task
 
-        for stream_key, queue in self.queues.items():
-            # Start broadcaster if not already running
-            broadcaster_id = f"{stream_key}:broadcaster"
-            if broadcaster_id not in self.tasks:
-                task = asyncio.create_task(self._broadcast_queue(queue, stream_key))
-                self.tasks[broadcaster_id] = task
-
-            # Start consumers for each registered callback
-            for i, callback in enumerate(self._callbacks.get(stream_key, [])):
-                consumer_id = f"consumer-{i}"
-                consumer_key = (stream_key, consumer_id)
-                if consumer_key not in self.consumer_queues:
-                    self.consumer_queues[consumer_key] = asyncio.Queue()
-                    task_id = f"{stream_key}:{consumer_id}"
-                    task = asyncio.create_task(
-                        self._consume_queue(
-                            self.consumer_queues[consumer_key],
-                            stream_key,
-                            callback,
-                            consumer_id,
+                # Start consumers for each registered callback
+                for i, callback in enumerate(self._callbacks.get(stream_key, [])):
+                    consumer_id = f"consumer-{i}"
+                    consumer_key = (stream_key, consumer_id)
+                    if consumer_key not in self.consumer_queues:
+                        self.consumer_queues[consumer_key] = asyncio.Queue()
+                        task_id = f"{stream_key}:{consumer_id}"
+                        task = asyncio.create_task(
+                            self._consume_queue(
+                                self.consumer_queues[consumer_key],
+                                stream_key,
+                                callback,
+                                consumer_id,
+                            )
                         )
-                    )
-                    self.tasks[task_id] = task
+                        self.tasks[task_id] = task
+            await asyncio.sleep(0.1)  # Prevent tight loop
 
         logger.info("Started queue consumer")
 
