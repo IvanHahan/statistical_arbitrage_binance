@@ -104,7 +104,7 @@ class ExecutionEngine:
             return
 
         for stream in strategies:
-            self.consumer.register_callback(stream, self._on_signal)
+            self.consumer.register_callback(f"signals:{stream}", self._on_signal)
             logger.info(f"Registered strategy stream: {stream}")
 
     def _validate_config(self) -> None:

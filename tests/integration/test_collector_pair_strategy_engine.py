@@ -37,9 +37,9 @@ class TestCollectorStrategyEngine:
         close_event = asyncio.Event()
 
         def callback(signal: Signal):
-            if signal.action == "OPEN":
+            if signal.signal_type == "OPEN":
                 open_event.set()
-            elif signal.action == "CLOSE":
+            elif signal.signal_type == "CLOSE":
                 close_event.set()
 
         engine.consumer.register_callback(
