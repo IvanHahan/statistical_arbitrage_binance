@@ -182,6 +182,13 @@ class TestStreamPublisherConsumer:
     """Test suite for stream publisher/consumer."""
 
     @pytest.mark.asyncio
+    async def test_start_stop(self, stream_backend):
+        """Test starting and stopping the consumer."""
+        stream_backend.start()
+        await asyncio.sleep(1.0)
+        stream_backend.stop()
+
+    @pytest.mark.asyncio
     async def test_publish_and_consume_single_message(self, stream_backend):
         """Test publishing and consuming a single message."""
         received_events: List[Dict[str, Any]] = []
