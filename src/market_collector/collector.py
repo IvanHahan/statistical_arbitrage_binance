@@ -12,6 +12,8 @@ import asyncio
 from datetime import datetime
 from typing import Callable, Dict, List, Optional
 
+from pydantic import BaseModel
+
 from src.domain import TickData
 from src.infra.exchange import BinanceWebSocketClient
 from src.monitoring.metrics import market_data_ticks_received
@@ -21,15 +23,20 @@ from src.utils.logging import logger
 from .data_model import CollectorMetrics
 
 
+class MarketCollectorConfig(BaseModel):
+
+    symbols: List[str]
+    stream_prefix: str = "market_data"
+
+
 class MarketDataCollector:
     """Collects real-time market data from exchange WebSocket and publishes to Redis Streams."""
 
     def __init__(
         self,
-        symbols: List[str],
+        config: MarketCollectorConfig,
         exchange_client: BinanceWebSocketClient,
         publisher: Optional[BasePublisher] = None,
-        stream_prefix: str = "market_data",
     ):
         """Initialize market data collector.
 
@@ -40,17 +47,16 @@ class MarketDataCollector:
             redis_client: RedisClient instance for publishing to streams
             stream_prefix: Prefix for Redis stream keys (default: "market_data")
         """
-        self.symbols = symbols
         self.exchange_client = exchange_client
         self.publisher = publisher
-        self.stream_prefix = stream_prefix
         self._on_data_callbacks: List[Callable[[TickData], None]] = []
+        self.config = config
 
         # State management
         self.is_running = False
         self.metrics = CollectorMetrics()
 
-        logger.info(f"MarketDataCollector initialized for symbols: {symbols}")
+        logger.info(f"MarketDataCollector initialized for symbols: {config.symbols}")
 
     def register_callback(self, callback: Callable[[TickData], None]) -> None:
         """Register a callback to be invoked on each tick.
@@ -74,7 +80,7 @@ class MarketDataCollector:
 
         asyncio.create_task(
             self.exchange_client.watch_ticker(
-                self.symbols, callback=self._on_ticker_update
+                self.config.symbols, callback=self._on_ticker_update
             )
         )
 
@@ -103,7 +109,7 @@ class MarketDataCollector:
 
             if self.publisher:
                 await self.publisher.publish(
-                    f"{self.stream_prefix}:{tick.symbol}", tick.model_dump()
+                    f"{self.config.stream_prefix}:{tick.symbol}", tick.model_dump()
                 )
 
             for callback in self._on_data_callbacks:

@@ -28,6 +28,7 @@ from binance_sdk_derivatives_trading_usds_futures.derivatives_trading_usds_futur
     DerivativesTradingUsdsFutures,
 )
 from binance_sdk_spot.spot import Spot
+from pydantic_settings import BaseSettings
 
 from src.domain import LotSizeFilter, Order, SymbolInfo
 
@@ -56,17 +57,23 @@ class BinanceClientError(Exception):
     pass
 
 
+class BinanceClientConfig(BaseSettings):
+    """Configuration settings for BinanceClient."""
+
+    api_key: str
+    secret_key: str
+    testnet: bool = True
+    rate_limit_config: RateLimitConfig = RateLimitConfig()
+    retry_config: RetryConfig = RetryConfig()
+    circuit_breaker_config: CircuitBreakerConfig = CircuitBreakerConfig()
+    sdk: str = "futures"  # 'futures' or 'spot'
+
+
 class BinanceClient:
 
     def __init__(
         self,
-        api_key: str,
-        secret_key: str,
-        testnet: bool = False,
-        sdk: str = "futures",
-        rate_limit_config: Optional[RateLimitConfig] = None,
-        retry_config: Optional[RetryConfig] = None,
-        circuit_breaker_config: Optional[CircuitBreakerConfig] = None,
+        config: BinanceClientConfig,
     ):
         """Initialize Binance Futures client.
 
@@ -81,47 +88,30 @@ class BinanceClient:
         Raises:
             ValueError: If API credentials are invalid
         """
-        if not api_key or not secret_key:
+        self.config = config
+        if not config.api_key or not config.secret_key:
             raise ValueError("API key and secret key are required")
-
-        self.api_key = api_key
-        self.secret_key = secret_key
-        self.testnet = testnet
-
-        # Initialize configurations
-        self.rate_limit_config = rate_limit_config or RateLimitConfig()
-        self.retry_config = retry_config or RetryConfig()
-        self.circuit_breaker_config = circuit_breaker_config or CircuitBreakerConfig()
-
-        # Initialize components
-        self.rate_limiter = RateLimiter(self.rate_limit_config)
-        self.circuit_breaker = CircuitBreaker(self.circuit_breaker_config)
-
+        self.config = config
+        self.rate_limiter = RateLimiter(self.config.rate_limit_config)
+        self.circuit_breaker = CircuitBreaker(self.config.circuit_breaker_config)
         # Initialize Binance Futures client for REST API
         # Configure base URL for testnet or mainnet
-        self.sdk = sdk
-        if sdk == "futures":
+        if self.config.sdk == "futures":
             self._setup_futures()
         else:
             self._setup_spot()
 
-        # WebSocket state
-        self._ws_active = False
-        self._event_loop: Optional[asyncio.AbstractEventLoop] = None
-        self._ws_connections: Dict[str, Any] = {}  # Track open connections by symbol
-        self._ws_lock = asyncio.Lock()
-
-        logger.info(f"BinanceFuturesClient initialized (testnet={testnet})")
+        logger.info(f"BinanceFuturesClient initialized (testnet={self.config.testnet})")
 
     def _setup_futures(self) -> None:
         base_url = (
             "https://testnet.binancefuture.com"
-            if self.testnet
+            if self.config.testnet
             else "https://fapi.binance.com"
         )
         binance_config = ConfigurationRestAPI(
-            api_key=self.api_key,
-            api_secret=self.secret_key,
+            api_key=self.config.api_key,
+            api_secret=self.config.secret_key,
             base_path=base_url,
         )
         self._client = DerivativesTradingUsdsFutures(
@@ -131,12 +121,12 @@ class BinanceClient:
     def _setup_spot(self) -> None:
         base_url = (
             "https://testnet.binance.vision"
-            if self.testnet
+            if self.config.testnet
             else "https://api.binance.com"
         )
         binance_config = ConfigurationRestAPI(
-            api_key=self.api_key,
-            api_secret=self.secret_key,
+            api_key=self.config.api_key,
+            api_secret=self.config.secret_key,
             base_path=base_url,
         )
         self._client = Spot(
@@ -173,7 +163,7 @@ class BinanceClient:
             logger.error(error_msg)
             return False, {}, error_msg
 
-        for attempt in range(self.retry_config.max_retries):
+        for attempt in range(self.config.retry_config.max_retries):
             try:
                 await self._apply_rate_limit(weight=weight)
 
@@ -224,7 +214,7 @@ class BinanceClient:
                 # Check if it's a rate limit error
                 error_str = str(e).lower()
                 if "rate" in error_str and "limit" in error_str:
-                    wait_time = self.rate_limit_config.retry_after_ms / 1000.0
+                    wait_time = self.config.rate_limit_config.retry_after_ms / 1000.0
                     logger.warning(f"Rate limited, waiting {wait_time}s before retry")
                     try:
                         from src.monitoring.metrics import binance_api_rate_limit_hits
@@ -250,8 +240,8 @@ class BinanceClient:
                 except Exception:
                     pass
 
-                if attempt < self.retry_config.max_retries - 1:
-                    backoff_ms = self.retry_config.get_backoff_ms(attempt)
+                if attempt < self.config.retry_config.max_retries - 1:
+                    backoff_ms = self.config.retry_config.get_backoff_ms(attempt)
                     wait_time = backoff_ms / 1000.0
                     logger.warning(
                         f"{method} failed (attempt {attempt + 1}): {str(e)}, "
@@ -259,14 +249,14 @@ class BinanceClient:
                     )
                     await asyncio.sleep(wait_time)
                 else:
-                    error_msg = f"{method} failed after {self.retry_config.max_retries} attempts: {str(e)}"
+                    error_msg = f"{method} failed after {self.config.retry_config.max_retries} attempts: {str(e)}"
                     logger.error(error_msg)
                     return False, {}, error_msg
 
         return (
             False,
             {},
-            f"{method} failed after {self.retry_config.max_retries} attempts",
+            f"{method} failed after {self.config.retry_config.max_retries} attempts",
         )
 
     async def test_connection(self) -> bool:

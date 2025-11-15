@@ -9,6 +9,8 @@ from typing import Any, Callable, Dict, Optional
 import redis.asyncio as redis
 from loguru import logger
 
+from src.utils.config import RedisConfig
+
 
 class RedisClient:
     """Async Redis client wrapper for pub/sub and event streaming."""
@@ -257,10 +259,7 @@ async def get_redis_client() -> Optional[RedisClient]:
 
 
 async def init_redis(
-    host: str = "localhost",
-    port: int = 6379,
-    db: int = 0,
-    password: Optional[str] = None,
+    config: RedisConfig,
 ) -> bool:
     """Initialize Redis client.
 
@@ -275,9 +274,11 @@ async def init_redis(
     """
     global _redis_client
 
-    _redis_client = RedisClient(host=host, port=port, db=db, password=password)
-
-    return await _redis_client.connect()
+    _redis_client = RedisClient(
+        host=config.host, port=config.port, db=config.db, password=config.password
+    )
+    await _redis_client.connect()
+    return _redis_client
 
 
 async def close_redis() -> None:
