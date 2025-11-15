@@ -70,7 +70,7 @@ class RedisStreamBackend(StreamTestBackend):
         self.publisher = RedisPublisher(redis_client=self.redis_client)
 
         # Simple parser that returns the data dict
-        def parser(entry_id: str, data: Dict[str, str]):
+        def parser(data: Dict[str, str]):
             return data
 
         self.consumer = RedisStreamConsumer(
@@ -383,7 +383,7 @@ class TestRedisStreamBackendSpecific:
             stop_event2.set()
 
         # Create consumers with different groups
-        def parser(entry_id: str, data: Dict[str, str]):
+        def parser(data: Dict[str, str]):
             return data
 
         consumer1 = RedisStreamConsumer(
