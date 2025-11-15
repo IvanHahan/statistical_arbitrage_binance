@@ -9,7 +9,7 @@ from typing import Any, Dict, List
 import pytest
 import pytest_asyncio
 
-from src.infra.redis_client import RedisClient
+from src.infra.redis_client import RedisClient, RedisConfig
 from src.streams.consumer import AsyncQueueConsumer, RedisStreamConsumer
 from src.streams.publisher import AsyncQueuePublisher, RedisPublisher
 
@@ -61,7 +61,7 @@ class RedisStreamBackend(StreamTestBackend):
     async def setup(self) -> None:
         """Setup Redis backend."""
         self.redis_client = RedisClient(
-            host="localhost", port=6379, db=0, decode_responses=True
+            RedisConfig(host="localhost", port=6379, db=0, decode_responses=True)
         )
         connected = await self.redis_client.connect()
         if not connected:
