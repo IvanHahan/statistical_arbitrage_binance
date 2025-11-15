@@ -63,7 +63,7 @@ class RedisStreamConsumer(BaseConsumer):
     def __init__(
         self,
         redis_client: RedisClient,
-        stream_keys: Dict[str, str],
+        stream_keys: Dict[str, str] = dict(),
         parser: Optional[Callable[[str, Dict[str, str]], T]] = None,
         consumer_group: Optional[str] = None,
         consumer_name: Optional[str] = None,

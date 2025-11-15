@@ -285,7 +285,7 @@ async def get_redis_client() -> Optional[RedisClient]:
 
 async def init_redis(
     config: RedisConfig,
-) -> bool:
+) -> RedisClient:
     """Initialize Redis client.
 
     Args:

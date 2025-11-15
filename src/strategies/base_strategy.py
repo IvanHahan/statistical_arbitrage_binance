@@ -18,3 +18,9 @@ class BaseStrategy(ABC):
 
     def validate_signal(self, signal: Signal) -> bool:
         pass
+
+    def start_listening(self) -> None:
+        pass
+
+    def stop_listening(self) -> None:
+        pass
