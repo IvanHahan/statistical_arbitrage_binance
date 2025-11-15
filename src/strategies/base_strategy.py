@@ -8,6 +8,8 @@ from src.domain import Signal
 
 class BaseStrategy(ABC):
 
+    strategy_name: str
+
     @abstractmethod
     async def process(self) -> Optional[Signal]:
         pass

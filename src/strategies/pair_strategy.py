@@ -1,5 +1,6 @@
 """Pairs trading strategy implementation using correlation and z-score analysis."""
 
+import json
 from collections import deque
 from datetime import datetime, timezone
 from typing import Dict, List, Optional
@@ -57,7 +58,7 @@ class PairsStrategy(BaseStrategy):
         self.consumer = consumer
         self.is_listening = False
         if self.consumer:
-            consumer.parser = lambda data: TickData(**data)
+            consumer.parser = lambda data: TickData(**json.loads(data["data"]))
             self.consumer.register_callback(
                 f"{config.stream_prefix}:{self.pair[0]}", self.on_tick
             )
@@ -119,6 +120,7 @@ class PairsStrategy(BaseStrategy):
                 self.strategy_name
             )
             ratio, _ = np.polyfit(prices2, prices1, 1)
+            ratio = float(ratio)
 
             await self.try_close_positions(prices1, prices2, ratio, active_positions)
 
@@ -243,8 +245,9 @@ class PairsStrategy(BaseStrategy):
         )
 
         await self._publish_signal(signal)
-        trading_signal_count.inc()
-        logger.info(f"Opened new pairs position: {signal_type} for pair {self.pair}")
+        trading_signal_count.labels(
+            symbol=f"{self.pair[0]}/{self.pair[1]}", signal_type=signal_type
+        ).inc()
 
     async def close_position(self, position: Position) -> None:
         """Close an existing pairs trading position.
@@ -273,8 +276,9 @@ class PairsStrategy(BaseStrategy):
         )
 
         await self._publish_signal(signal)
-        trading_signal_count.inc()
-        logger.info(f"Closed pairs position: {position.id} for pair {self.pair}")
+        trading_signal_count.labels(
+            symbol=f"{self.pair[0]}/{self.pair[1]}", signal_type="CLOSE"
+        ).inc()
 
     def _has_sufficient_data(self) -> bool:
         """Check if we have enough price data to analyze.
@@ -297,7 +301,7 @@ class PairsStrategy(BaseStrategy):
         stream_name = f"signals:{self.strategy_name.lower()}"
 
         # Convert signal to dict for Redis
-        signal_data = signal.model_dump()
+        signal_data = signal.model_dump_json()
 
         entry_id = await self.publisher.publish(stream_name, signal_data)
 

@@ -191,7 +191,7 @@ class RedisStreamConsumer(BaseConsumer):
                     parsed_data = self.parser(data)
 
                     # Update last processed ID for this stream
-                    self.stream_keys[stream_key] = entry_id
+                    # self.stream_keys[stream_key] = entry_id
 
                     # Invoke callbacks
                     for callback in self._callbacks[stream_key]:

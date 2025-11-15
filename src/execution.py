@@ -1,4 +1,5 @@
 import asyncio
+import json
 import time
 import uuid
 from typing import TYPE_CHECKING, List, Literal, Optional
@@ -91,7 +92,7 @@ class ExecutionEngine:
         self.consumer = consumer
         self.publisher = publisher
         if self.consumer:
-            self.consumer.parser = lambda data: Signal(**data)
+            self.consumer.parser = lambda data: Signal(**json.loads(data["data"]))
 
     def register_strategies(self, strategies: List[str]) -> None:
         """Register strategy streams to listen for signals.
@@ -103,9 +104,9 @@ class ExecutionEngine:
             logger.error("Consumer not configured; cannot register strategies.")
             return
 
-        for stream in strategies:
-            self.consumer.register_callback(f"signals:{stream}", self._on_signal)
-            logger.info(f"Registered strategy stream: {stream}")
+        for strategy in strategies:
+            self.consumer.register_callback(f"signals:{strategy}", self._on_signal)
+            logger.info(f"Registered strategy stream: {strategy}")
 
     def _validate_config(self) -> None:
         """Validate configuration matches expected constraints.

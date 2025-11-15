@@ -63,7 +63,9 @@ class Runner:
             consumer=RedisStreamConsumer(self.redis),
             publisher=RedisPublisher(self.redis),
         )
-        self.engine.register_strategies(self.strategies)
+        self.engine.register_strategies(
+            [strategy.strategy_name for strategy in self.strategies]
+        )
 
     async def start(self):
         await self.db.initialize()

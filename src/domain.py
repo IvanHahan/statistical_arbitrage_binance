@@ -120,7 +120,9 @@ class TickData(BaseModel):
     """Represents a single tick of market data."""
 
     symbol: str
-    timestamp: datetime
+    timestamp: int = Field(
+        default_factory=lambda: int(datetime.now(timezone.utc).timestamp() * 1000)
+    )
     price: float
     volume: float
     bid: float

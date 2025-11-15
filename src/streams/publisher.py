@@ -48,7 +48,7 @@ class RedisPublisher(BasePublisher):
     async def publish(
         self,
         stream: str,
-        data: Dict[str, Any],
+        data: Dict[str, Any] | str,
     ) -> Optional[str]:
         """Publish event to a Redis stream.
 
@@ -65,9 +65,9 @@ class RedisPublisher(BasePublisher):
             return None
 
         # Convert all values to strings for Redis
-        converted_data = {k: str(v) for k, v in data.items()}
-
-        return await client.xadd(stream, converted_data)
+        if isinstance(data, str):
+            data = {"data": data}
+        return await client.xadd(stream, data)
 
 
 class AsyncQueuePublisher(BasePublisher):
