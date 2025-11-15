@@ -76,7 +76,7 @@ class MarketDataCollector:
         self.is_running = True
         self.metrics.connection_state = "connecting"
 
-        logger.info(f"Starting data collection for {len(self.symbols)} symbols")
+        logger.info(f"Starting data collection for {len(self.config.symbols)} symbols")
 
         asyncio.create_task(
             self.exchange_client.watch_ticker(

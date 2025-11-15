@@ -1,6 +1,5 @@
 """FastAPI application entry point with health check endpoint."""
 
-import os
 from datetime import datetime
 from typing import List, Optional
 
@@ -24,11 +23,8 @@ from src.utils.logging import configure_logging, logger
 
 __all__ = ["metrics"]
 
-configure_logging(
-    verbosity=os.getenv("LOG_LEVEL", "INFO"),
-    debug=os.getenv("DEBUG", "false").lower() == "true",
-    log_dir="./logs/",
-)
+settings = Settings.from_yaml("config/config.yaml")
+configure_logging(**settings.logging.model_dump())
 
 # Initialize FastAPI app
 app = FastAPI(
@@ -101,7 +97,7 @@ def set_runner(r: Runner) -> None:
 async def startup_event():
     """Initialize database pool and portfolio manager on startup."""
     try:
-        runner = Runner(Settings())
+        runner = Runner(settings)
         set_runner(runner)
         await runner.start()
 
