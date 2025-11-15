@@ -63,17 +63,23 @@ class BinanceClientConfig(BaseSettings):
     api_key: str
     secret_key: str
     testnet: bool = True
+    sdk: str = "futures"  # 'futures' or 'spot'
+
+    class Config:
+        env_prefix = "binance_"
+
+
+class BinanceRestClientConfig(BinanceClientConfig):
     rate_limit_config: RateLimitConfig = RateLimitConfig()
     retry_config: RetryConfig = RetryConfig()
     circuit_breaker_config: CircuitBreakerConfig = CircuitBreakerConfig()
-    sdk: str = "futures"  # 'futures' or 'spot'
 
 
 class BinanceClient:
 
     def __init__(
         self,
-        config: BinanceClientConfig,
+        config: BinanceRestClientConfig,
     ):
         """Initialize Binance Futures client.
 

@@ -8,8 +8,33 @@ from typing import Any, Callable, Dict, Optional
 
 import redis.asyncio as redis
 from loguru import logger
+from pydantic import Field
+from pydantic_settings import BaseSettings as PydanticBaseSettings
 
-from src.utils.config import RedisConfig
+
+class RedisConfig(PydanticBaseSettings):
+    """Redis configuration settings."""
+
+    host: str = Field(default="localhost", description="Redis host")
+    port: int = Field(default=6379, description="Redis port")
+    db: int = Field(default=0, description="Redis database number")
+    password: Optional[str] = Field(default=None, description="Redis password")
+
+    # Connection settings
+    socket_timeout: int = Field(default=5, description="Socket timeout in seconds")
+    socket_connect_timeout: int = Field(
+        default=5, description="Socket connect timeout in seconds"
+    )
+    retry_on_timeout: bool = Field(default=True, description="Retry on timeout")
+
+    @property
+    def url(self) -> str:
+        """Get Redis connection URL."""
+        auth = f":{self.password}@" if self.password else ""
+        return f"redis://{auth}{self.host}:{self.port}/{self.db}"
+
+    class Config:
+        env_prefix = "redis_"
 
 
 class RedisClient:

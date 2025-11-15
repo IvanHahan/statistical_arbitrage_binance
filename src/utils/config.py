@@ -10,18 +10,14 @@ from typing import Any, Dict, Optional
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic_settings import BaseSettings as PydanticBaseSettings
-from pydantic_settings import SettingsConfigDict
 
-
-class MarketCollectorConfig(BaseModel):
-    """Market data collector configuration settings."""
-
-    symbols: list[str] = Field(
-        default=["BTCUSDT", "ETHUSDT"], description="Symbols to collect market data for"
-    )
-    stream_prefix: str = Field(
-        default="market_data", description="Prefix for Redis stream keys"
-    )
+from src.infra.db import DatabaseConfig
+from src.infra.exchange.binance_client import (
+    BinanceClientConfig,
+    BinanceRestClientConfig,
+)
+from src.infra.redis_client import RedisConfig
+from src.market_collector import MarketCollectorConfig
 
 
 class PairTradingConfig(BaseModel):
@@ -47,105 +43,6 @@ class PairTradingConfig(BaseModel):
     )
 
 
-class DatabaseConfig(PydanticBaseSettings):
-    """Database configuration settings."""
-
-    model_config = SettingsConfigDict(env_prefix="database_")
-
-    host: str = Field(default="localhost", description="Database host")
-    port: int = Field(default=5432, description="Database port")
-    name: str = Field(default="trading_db", description="Database name")
-    user: str = Field(default="postgres", description="Database user")
-    password: str = Field(default="postgres", description="Database password")
-
-    # Connection pool settings
-    min_pool_size: int = Field(default=5, description="Minimum connection pool size")
-    max_pool_size: int = Field(default=20, description="Maximum connection pool size")
-    pool_timeout: int = Field(default=30, description="Pool timeout in seconds")
-
-    # TimescaleDB specific settings
-    timescaledb: Optional[Dict[str, Any]] = Field(
-        default=None, description="TimescaleDB specific configuration"
-    )
-
-    @property
-    def url(self) -> str:
-        """Get PostgreSQL connection URL."""
-        return f"postgresql://{self.user}:{self.password}@{self.host}:{self.port}/{self.name}"
-
-    @property
-    def async_url(self) -> str:
-        """Get asyncpg connection URL."""
-        return f"postgresql+asyncpg://{self.user}:{self.password}@{self.host}:{self.port}/{self.name}"
-
-
-class RedisConfig(PydanticBaseSettings):
-    """Redis configuration settings."""
-
-    model_config = SettingsConfigDict(env_prefix="redis_")
-
-    host: str = Field(default="localhost", description="Redis host")
-    port: int = Field(default=6379, description="Redis port")
-    db: int = Field(default=0, description="Redis database number")
-    password: Optional[str] = Field(default=None, description="Redis password")
-
-    # Connection settings
-    socket_timeout: int = Field(default=5, description="Socket timeout in seconds")
-    socket_connect_timeout: int = Field(
-        default=5, description="Socket connect timeout in seconds"
-    )
-    retry_on_timeout: bool = Field(default=True, description="Retry on timeout")
-
-    @property
-    def url(self) -> str:
-        """Get Redis connection URL."""
-        auth = f":{self.password}@" if self.password else ""
-        return f"redis://{auth}{self.host}:{self.port}/{self.db}"
-
-
-class BinanceConfig(PydanticBaseSettings):
-    """Binance API configuration settings."""
-
-    model_config = SettingsConfigDict(env_prefix="binance_")
-
-    api_key: str = Field(default="", description="Binance API key")
-    secret_key: str = Field(default="", description="Binance secret key")
-    testnet: bool = Field(default=True, description="Use testnet environment")
-    rate_limit: int = Field(default=1200, description="API rate limit per minute")
-
-    # Rate limiting configuration
-    rate_limiting: Dict[str, Any] = Field(
-        default={
-            "limit_per_minute": 1200,
-            "window_size_seconds": 60,
-            "retry_after_ms": 100,
-        },
-        description="Rate limiting configuration",
-    )
-
-    # Retry configuration
-    retry: Dict[str, Any] = Field(
-        default={
-            "max_retries": 3,
-            "base_backoff_ms": 100,
-            "max_backoff_ms": 5000,
-        },
-        description="Retry configuration with exponential backoff",
-    )
-
-    # Circuit breaker configuration
-    circuit_breaker: Dict[str, Any] = Field(
-        default={
-            "failure_threshold": 5,
-            "recovery_timeout_seconds": 60,
-            "success_threshold": 3,
-        },
-        description="Circuit breaker configuration",
-    )
-
-    model_config = ConfigDict(env_prefix="BINANCE_")
-
-
 class TradingConfig(PydanticBaseSettings):
     """Trading system configuration settings."""
 
@@ -167,22 +64,33 @@ class TradingConfig(PydanticBaseSettings):
     )
 
 
-class SystemConfig(PydanticBaseSettings):
+class LoggingConfig(BaseModel):
+    """Configuration for logging.
+
+    Attributes:
+        verbosity: Logging verbosity level (e.g., "DEBUG", "INFO", "WARNING", "ERROR")
+        debug: Whether to enable debug mode
+        log_dir: Optional path to a log directory
+    """
+
+    verbosity: str = "INFO"
+    debug: bool = False
+    log_dir: str | None = None
+
+
+class Settings(PydanticBaseSettings):
     """System-wide configuration settings."""
 
     environment: str = Field(
         default="development",
         description="Environment (development/staging/production)",
     )
-    log_level: str = Field(default="DEBUG", description="Logging level")
-    debug: bool = Field(default=True, description="Enable debug mode")
-
-    # Database and Redis configs
+    logging = LoggingConfig()
     database: DatabaseConfig = DatabaseConfig()
     redis: RedisConfig = RedisConfig()
-
-    # API configs (from environment variables, not YAML)
-    binance: Optional[BinanceConfig] = None
+    market_collector: MarketCollectorConfig = MarketCollectorConfig()
+    binance: BinanceClientConfig = BinanceClientConfig()
+    binance_rest: BinanceRestClientConfig = BinanceRestClientConfig()
 
     # Trading configs
     trading: TradingConfig = TradingConfig()

@@ -1,4 +1,4 @@
-from .binance_client import BinanceClient, BinanceClientError
+from .binance_client import BinanceClient, BinanceClientConfig, BinanceClientError
 from .binance_ws_client_off import BinanceWebSocketClient
 from .utils import (
     APIResponse,
@@ -19,4 +19,5 @@ __all__ = [
     "RetryConfig",
     "BinanceClientError",
     "BinanceWebSocketClient",
+    "BinanceClientConfig",
 ]

@@ -15,6 +15,8 @@ from binance_sdk_spot.spot import Spot
 
 from src.utils.logging import logger
 
+from .binance_client import BinanceClientConfig
+
 
 class BinanceWebSocketClientError(Exception):
     """Base exception for Binance WebSocket errors."""
@@ -31,10 +33,7 @@ class BinanceWebSocketClient:
 
     def __init__(
         self,
-        api_key: str,
-        secret_key: str,
-        testnet: bool = False,
-        sdk: str = "futures",
+        config: BinanceClientConfig,
     ):
         """Initialize Binance Futures client.
 
@@ -49,17 +48,14 @@ class BinanceWebSocketClient:
         Raises:
             ValueError: If API credentials are invalid
         """
-        if not api_key or not secret_key:
+        if not config.api_key or not config.secret_key:
             raise ValueError("API key and secret key are required")
 
-        self.api_key = api_key
-        self.secret_key = secret_key
-        self.testnet = testnet
+        self.config = config
 
         # Initialize Binance Futures client for REST API
         # Configure base URL for testnet or mainnet
-        self.sdk = sdk
-        if sdk == "futures":
+        if self.config.sdk == "futures":
             self._setup_futures()
         else:
             self._setup_spot()
@@ -70,17 +66,17 @@ class BinanceWebSocketClient:
         self._ws_connections: Dict[str, Any] = {}  # Track open connections by symbol
         self._ws_lock = asyncio.Lock()
 
-        logger.info(f"BinanceFuturesClient initialized (testnet={testnet})")
+        logger.info(f"BinanceFuturesClient initialized (testnet={self.config.testnet})")
 
     def _setup_futures(self) -> None:
         base_url = (
             "https://testnet.binancefuture.com"
-            if self.testnet
+            if self.config.testnet
             else "https://fapi.binance.com"
         )
         binance_config = ConfigurationRestAPI(
-            api_key=self.api_key,
-            api_secret=self.secret_key,
+            api_key=self.config.api_key,
+            api_secret=self.config.secret_key,
             base_path=base_url,
         )
         self._client = DerivativesTradingUsdsFutures(
@@ -90,12 +86,12 @@ class BinanceWebSocketClient:
     def _setup_spot(self) -> None:
         base_url = (
             "https://testnet.binance.vision"
-            if self.testnet
+            if self.config.testnet
             else "https://api.binance.com"
         )
         binance_config = ConfigurationRestAPI(
-            api_key=self.api_key,
-            api_secret=self.secret_key,
+            api_key=self.config.api_key,
+            api_secret=self.config.secret_key,
             base_path=base_url,
         )
         self._client = Spot(
@@ -184,7 +180,7 @@ class BinanceWebSocketClient:
             # Subscribe to ticker streams for all symbols
             streams = []
             for symbol in symbol_list:
-                if self.sdk == "futures":
+                if self.config.sdk == "futures":
                     stream = await connection.individual_symbol_book_ticker_streams(
                         symbol=symbol.lower()
                     )
@@ -242,7 +238,7 @@ class BinanceWebSocketClient:
             Dictionary containing client status information
         """
         return {
-            "testnet": self.testnet,
+            "testnet": self.config.testnet,
             "client_initialized": self._client is not None,
             "active_connections": len(self._active_sockets),
             "connection_ids": list(self._active_sockets.keys()),

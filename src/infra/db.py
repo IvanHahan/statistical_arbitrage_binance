@@ -5,12 +5,45 @@ Provides asyncpg connection pool with async context managers and health checks.
 
 import asyncio
 from contextlib import asynccontextmanager
-from typing import AsyncGenerator, Optional
+from typing import Any, AsyncGenerator, Dict, Optional
 
 import asyncpg
 from loguru import logger
+from pydantic import Field
+from pydantic_settings import BaseSettings as PydanticBaseSettings
 
-from src.utils.config import DatabaseConfig
+
+class DatabaseConfig(PydanticBaseSettings):
+    """Database configuration settings."""
+
+    host: str = Field(default="localhost", description="Database host")
+    port: int = Field(default=5432, description="Database port")
+    name: str = Field(default="trading_db", description="Database name")
+    user: str = Field(default="postgres", description="Database user")
+    password: str = Field(default="postgres", description="Database password")
+
+    # Connection pool settings
+    min_pool_size: int = Field(default=5, description="Minimum connection pool size")
+    max_pool_size: int = Field(default=20, description="Maximum connection pool size")
+    pool_timeout: int = Field(default=30, description="Pool timeout in seconds")
+
+    # TimescaleDB specific settings
+    timescaledb: Optional[Dict[str, Any]] = Field(
+        default=None, description="TimescaleDB specific configuration"
+    )
+
+    @property
+    def url(self) -> str:
+        """Get PostgreSQL connection URL."""
+        return f"postgresql://{self.user}:{self.password}@{self.host}:{self.port}/{self.name}"
+
+    @property
+    def async_url(self) -> str:
+        """Get asyncpg connection URL."""
+        return f"postgresql+asyncpg://{self.user}:{self.password}@{self.host}:{self.port}/{self.name}"
+
+    class Config:
+        env_prefix = "database_"
 
 
 class DatabasePool:
