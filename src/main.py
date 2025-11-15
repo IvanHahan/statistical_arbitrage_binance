@@ -9,9 +9,9 @@ from fastapi.responses import JSONResponse, Response
 from prometheus_client import CONTENT_TYPE_LATEST, REGISTRY, generate_latest
 
 from src.execution import ExecutionEngine
-from src.infra.db import get_db_pool, init_db
+from src.infra.db import DatabasePool
 from src.infra.exchange import BinanceClient, BinanceWebSocketClient
-from src.infra.redis_client import init_redis
+from src.infra.redis_client import RedisClient
 from src.market_collector import MarketDataCollector
 from src.monitoring import metrics
 from src.position_manager import PositionManager
@@ -40,11 +40,11 @@ app = FastAPI(
 
 class Runner:
 
-    async def __init__(self, config: Settings):
+    def __init__(self, config: Settings):
         self.config = config
 
-        self.db = await init_db(config.database)
-        self.redis = await init_redis(config.redis)
+        self.db = DatabasePool(config.database)
+        self.redis = RedisClient(config.redis)
         self.exchange_client = BinanceClient(config.binance_rest)
         self.exchange_ws_client = BinanceWebSocketClient(config.binance)
         self.position_manager = PositionManager(self.db)
@@ -68,20 +68,21 @@ class Runner:
             publisher=RedisPublisher(self.redis),
         )
 
-    def start(self):
+    async def start(self):
+        await self.db.initialize()
+        await self.redis.connect()
         self.market_collector.start()
         for strategy in self.strategies:
             strategy.start_listening()
         self.engine.start_listening()
 
-    def stop(self):
+    async def stop(self):
         self.market_collector.stop()
         for strategy in self.strategies:
             strategy.stop_listening()
         self.engine.stop_listening()
         self.db.close()
-        self.exchange_ws_client.close()
-        self.redis.disconnect()
+        await self.redis.disconnect()
 
 
 _runner: Optional[Runner] = None
@@ -102,7 +103,7 @@ async def startup_event():
     try:
         runner = Runner(Settings())
         set_runner(runner)
-        runner.start()
+        await runner.start()
 
     except Exception as e:
         logger.error(f"Failed to initialize market data collector: {e}")
@@ -113,50 +114,13 @@ async def startup_event():
 async def shutdown_event():
     """Close database pool, Redis, collector, and signal consumer on shutdown."""
     runner = get_runner()
-    runner.stop()
+    await runner.stop()
 
 
 @app.get("/health")
 async def health_check():
     """Basic health check endpoint."""
     return {"status": "ok", "service": "trading-system"}
-
-
-@app.get("/health/db")
-async def health_check_db():
-    """Database health check endpoint.
-
-    Returns:
-        {
-            "status": "ok" | "error",
-            "database": {
-                "status": "ok" | "error",
-                "latency_ms": float,
-                "version": string
-            }
-        }
-    """
-    try:
-        pool = await get_db_pool()
-        db_health = await pool.health_check()
-
-        return JSONResponse(
-            {
-                "status": "ok",
-                "database": db_health,
-            }
-        )
-    except Exception as e:
-        return JSONResponse(
-            {
-                "status": "error",
-                "database": {
-                    "status": "error",
-                    "message": str(e),
-                },
-            },
-            status_code=503,
-        )
 
 
 @app.get("/health/live")
@@ -169,8 +133,8 @@ async def health_live():
     Returns:
         {
             "status": "alive",
-            "timestamp": ISO8601 string,
-            "version": string
+            "timestamp": datetime.utcnow().isoformat(),
+            "version": "0.1.0",
         }
     """
     return JSONResponse(

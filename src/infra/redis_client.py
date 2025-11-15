@@ -26,6 +26,9 @@ class RedisConfig(PydanticBaseSettings):
         default=5, description="Socket connect timeout in seconds"
     )
     retry_on_timeout: bool = Field(default=True, description="Retry on timeout")
+    decode_responses: bool = Field(
+        default=True, description="Decode responses to strings"
+    )
 
     @property
     def url(self) -> str:
@@ -42,11 +45,7 @@ class RedisClient:
 
     def __init__(
         self,
-        host: str = "localhost",
-        port: int = 6379,
-        db: int = 0,
-        password: Optional[str] = None,
-        decode_responses: bool = True,
+        config: RedisConfig,
     ):
         """Initialize Redis client.
 
@@ -57,11 +56,7 @@ class RedisClient:
             password: Redis password (optional)
             decode_responses: Return strings instead of bytes
         """
-        self.host = host
-        self.port = port
-        self.db = db
-        self.password = password
-        self.decode_responses = decode_responses
+        self.config = config
         self.client: Optional[redis.Redis] = None
         self.is_connected = False
 
@@ -74,11 +69,11 @@ class RedisClient:
         try:
             self.client = await redis.from_url(
                 (
-                    f"redis://:{self.password}@{self.host}:{self.port}/{self.db}"
-                    if self.password
-                    else f"redis://{self.host}:{self.port}/{self.db}"
+                    f"redis://:{self.config.password}@{self.config.host}:{self.config.port}/{self.config.db}"
+                    if self.config.password
+                    else f"redis://{self.config.host}:{self.config.port}/{self.config.db}"
                 ),
-                decode_responses=self.decode_responses,
+                decode_responses=self.config.decode_responses,
                 socket_connect_timeout=5,
                 socket_keepalive=True,
             )
@@ -86,7 +81,7 @@ class RedisClient:
             # Test connection
             await self.client.ping()
             self.is_connected = True
-            logger.info(f"Connected to Redis at {self.host}:{self.port}")
+            logger.info(f"Connected to Redis at {self.config.host}:{self.config.port}")
             return True
 
         except Exception as e:
