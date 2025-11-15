@@ -63,7 +63,6 @@ class RedisStreamConsumer(BaseConsumer):
     def __init__(
         self,
         redis_client: RedisClient,
-        stream_keys: Dict[str, str] = dict(),
         parser: Optional[Callable[[str, Dict[str, str]], T]] = None,
         consumer_group: Optional[str] = None,
         consumer_name: Optional[str] = None,
@@ -79,12 +78,11 @@ class RedisStreamConsumer(BaseConsumer):
         """
         super().__init__(parser=parser)
         self.redis_client = redis_client
-        self.stream_keys = stream_keys
+        self.stream_keys = dict()
         self.parser = parser or (lambda data: data)  # type: ignore
         self.consumer_group = consumer_group or f"group-{uuid.uuid4().hex}"
         self.consumer_name = consumer_name or f"consumer-{uuid.uuid4().hex}"
 
-        logger.info(f"RedisStreamConsumer initialized for {len(stream_keys)} stream(s)")
         if consumer_group:
             logger.info(
                 f"Using consumer group: {consumer_group}, name: {consumer_name}"
