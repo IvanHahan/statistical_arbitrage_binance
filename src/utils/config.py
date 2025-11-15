@@ -32,7 +32,7 @@ class LoggingConfig(BaseModel):
 
     verbosity: str = "INFO"
     debug: bool = False
-    log_dir: str | None = None
+    log_dir: str = "./logs/"
 
 
 class Settings(PydanticBaseSettings):
@@ -42,7 +42,7 @@ class Settings(PydanticBaseSettings):
         default="development",
         description="Environment (development/staging/production)",
     )
-    logging = LoggingConfig()
+    logging: LoggingConfig = LoggingConfig()
     database: DatabaseConfig = DatabaseConfig()
     redis: RedisConfig = RedisConfig()
     market_collector: MarketCollectorConfig = MarketCollectorConfig()
