@@ -38,7 +38,7 @@ async def testnet_binance_futures_client(skip_if_no_credentials):
     client = BinanceClient(
         config=BinanceRestClientConfig(
             futures_api_key=os.getenv("BINANCE_FUTURES_API_KEY"),
-            secret_key=os.getenv("BINANCE_FUTURES_SECRET_KEY"),
+            futures_secret_key=os.getenv("BINANCE_FUTURES_SECRET_KEY"),
             testnet=True,  # Use testnet
             rate_limit_config=RateLimitConfig(limit_per_minute=1200),
             retry_config=RetryConfig(max_retries=3),

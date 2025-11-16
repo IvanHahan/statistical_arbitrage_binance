@@ -394,6 +394,21 @@ class BinanceClient:
             latency_ms=latency_ms,
         )
 
+    async def fetch_pos_info(self, symbol: str) -> APIResponse:
+        start_time = time.time()
+        success, data, error = await self._make_request_with_retry(
+            "position_information_v2",
+            {"symbol": symbol},
+            weight=5,
+        )
+        latency_ms = (time.time() - start_time) * 1000
+        return APIResponse(
+            success=success,
+            data=data if success else None,
+            error={"code": "API_ERROR", "message": error} if error else None,
+            latency_ms=latency_ms,
+        )
+
     async def place_order(self, order: Order) -> Order:
         """Create a new futures order.
 

@@ -57,6 +57,14 @@ class TestMarketData:
         )
 
     @pytest.mark.asyncio
+    async def test_pos_info(self, testnet_binance_futures_client):
+        """Test fetching position information."""
+        response = await testnet_binance_futures_client.fetch_pos_info("BTCUSDT")
+
+        assert response.success is True
+        assert response.data is not None
+
+    @pytest.mark.asyncio
     async def test_fetch_order_book(self, testnet_binance_futures_client):
         """Test fetching order book depth."""
         symbol = "ETHUSDT"
