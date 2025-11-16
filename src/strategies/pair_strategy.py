@@ -194,7 +194,14 @@ class PairsStrategy(BaseStrategy):
         ratio: float,
         active_positions: List[Position],
     ):
-        correlation = np.corrcoef(prices1, prices2)[0, 1]
+        if np.var(prices1) == 0:
+            prices1 = prices1 + np.random.normal(0, 1e-8, len(prices1))
+        if np.var(prices2) == 0:
+            prices2 = prices2 + np.random.normal(0, 1e-8, len(prices2))
+        correlation = np.corrcoef(
+            prices1,
+            prices2,
+        )[0, 1]
         z_global = compute_z_score(prices1, prices2, ratio)
 
         open_signal = await self._determine_open_signal(
