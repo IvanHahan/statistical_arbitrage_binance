@@ -40,7 +40,7 @@ class ExecutionConfig(BaseModel):
     poll_interval_ms: int = 500  # Interval between order status polls
     position_budget_usd: float = 1000.0  # Default USD budget per position
     max_positions: int = 1  # Max concurrent open positions
-    max_trades: int = 1
+    max_trades: int = 10
 
 
 class ConfigurationError(Exception):

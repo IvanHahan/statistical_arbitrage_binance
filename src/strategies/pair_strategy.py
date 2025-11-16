@@ -26,7 +26,7 @@ class PairsStrategyConfig(BaseModel):
     """Configuration for PairsStrategy."""
 
     pair: tuple[str, str] = ("BTCUSDT", "ETHUSDT")
-    lookback_period: int = 100
+    lookback_period: int = 1000
     zscore_entry: float = 2.0
     zscore_exit: float = 0.5
     min_correlation: float = 0.7
