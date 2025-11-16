@@ -444,9 +444,8 @@ class ExecutionEngine:
                     (pos for pos in active_positions if pos.id == signal.id), None
                 )
                 if not position:
-                    logger.error(
-                        f"Position {signal.id} not found for CLOSE signal. "
-                        f"Skipping execution."
+                    logger.warning(
+                        f"Position {signal.id} not found for CLOSE signal. Skipping."
                     )
                     return
 

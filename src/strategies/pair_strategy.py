@@ -189,7 +189,9 @@ class PairsStrategy(BaseStrategy):
                 prices1, prices2, ratio, active_position
             )
             if exit_signal is not None:
-                await self.close_position(active_position)
+                await self.close_position(
+                    active_position, float(prices1[-1]), float(prices2[-1])
+                )
 
     async def try_open_position(
         self,
@@ -272,7 +274,9 @@ class PairsStrategy(BaseStrategy):
             symbol=f"{self.pair[0]}/{self.pair[1]}", signal_type=signal_type
         ).inc()
 
-    async def close_position(self, position: Position) -> None:
+    async def close_position(
+        self, position: Position, price1: float, price2: float
+    ) -> None:
         """Close an existing pairs trading position.
 
         Args:
@@ -286,7 +290,7 @@ class PairsStrategy(BaseStrategy):
                 symbol=leg.symbol,
                 side=closing_side,
                 quantity=leg.quantity,
-                price=0.0,  # Market price to be filled in execution
+                price=price1 if leg.symbol == self.pair[0] else price2,
             )
             legs.append(closing_leg)
 
