@@ -224,6 +224,10 @@ class ExecutionEngine:
                 position = await self.position_manager.close_position(
                     signal.id,
                     {o.client_order_id: o.avg_price for o in execution_result.orders},
+                    {
+                        o.client_order_id: l.price
+                        for o, l in zip(execution_result.orders, signal.legs)
+                    },
                 )
             logger.info(f"Synchronized position {position.id} to database.")
         else:

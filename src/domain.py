@@ -141,6 +141,7 @@ class Position(BaseModel):
     status: Literal["OPEN", "PARTIAL", "CLOSED", "FAILED"]  # OPEN, CLOSED, FAILED
     total_realized_pnl: float = 0.0
     total_unrealized_pnl: float = 0.0
+    total_expected_pnl: float = 0.0
     metadata: dict = Field(default_factory=dict)
 
 
@@ -151,7 +152,10 @@ class PositionLeg(BaseModel):
     side: Literal["LONG", "SHORT"]  # LONG, SHORT
     status: Literal["OPEN", "CLOSED"] = "OPEN"
     entry_price: float
+    expected_entry_price: float
     quantity: float
     exit_price: float = 0.0
+    expected_exit_price: float = 0.0
     realized_pnl: float = 0.0
     unrealized_pnl: float = 0.0
+    expected_pnl: float = 0.0
