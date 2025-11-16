@@ -527,6 +527,7 @@ class BinanceClient:
                 side=data["side"],
                 order_type=data["type"].lower(),
                 latency_ms=int(latency_ms),
+                client_order_id=data["client_order_id"],
             )
         else:
             raise BinanceClientError(
