@@ -1,6 +1,7 @@
 """Pairs trading strategy implementation using correlation and z-score analysis."""
 
 import json
+import time
 import warnings
 from collections import deque
 from datetime import datetime, timezone
@@ -73,6 +74,9 @@ class PairsStrategy(BaseStrategy):
         self.prices: Dict[str, deque] = {
             symbol: deque(maxlen=self.lookback_period) for symbol in self.pair
         }
+
+        # Periodic logging tracking
+        self.last_log_time = 0
 
         logger.info(
             f"PairsStrategy initialized for {self.pair[0]}/{self.pair[1]} "
@@ -203,6 +207,15 @@ class PairsStrategy(BaseStrategy):
             prices2,
         )[0, 1]
         z_global = compute_z_score(prices1, prices2, ratio)
+
+        # Periodic logging every 5 seconds
+        current_time = time.time()
+        if current_time - self.last_log_time >= 5:
+            logger.info(
+                f"Pair {self.pair[0]}/{self.pair[1]} - "
+                f"correlation={correlation:.4f}, z_global={z_global:.4f}"
+            )
+            self.last_log_time = current_time
 
         open_signal = await self._determine_open_signal(
             z_global, correlation, len(active_positions)
