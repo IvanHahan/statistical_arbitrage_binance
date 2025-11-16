@@ -197,7 +197,7 @@ class PositionCRUD:
         """
         query = """
             SELECT position_id, strategy_id, strategy_type, entry_time,
-                   close_time, status, total_realized_pnl, total_unrealized_pnl,
+                   close_time, status, total_realized_pnl, total_unrealized_pnl, total_expected_pnl,
                    metadata
             FROM positions
             WHERE strategy_type = $1
@@ -225,7 +225,8 @@ class PositionCRUD:
                 leg_rows = await conn.fetch(
                     """
                     SELECT leg_id, position_id, symbol, side, entry_price,
-                           quantity, exit_price, realized_pnl, unrealized_pnl
+                           quantity, exit_price, realized_pnl, unrealized_pnl, 
+                           expected_pnl, expected_exit_price, expected_entry_price
                     FROM position_legs
                     WHERE position_id = $1
                     ORDER BY leg_id
@@ -244,6 +245,9 @@ class PositionCRUD:
                         exit_price=leg_row["exit_price"],
                         realized_pnl=leg_row["realized_pnl"],
                         unrealized_pnl=leg_row["unrealized_pnl"],
+                        expected_pnl=leg_row["expected_pnl"],
+                        expected_exit_price=leg_row["expected_exit_price"],
+                        expected_entry_price=leg_row["expected_entry_price"],
                     )
                     for leg_row in leg_rows
                 ]
@@ -259,6 +263,7 @@ class PositionCRUD:
                         status=row["status"],
                         total_realized_pnl=row["total_realized_pnl"],
                         total_unrealized_pnl=row["total_unrealized_pnl"],
+                        total_expected_pnl=row["total_expected_pnl"],
                         metadata=(
                             json.loads(row["metadata"])
                             if isinstance(row["metadata"], str)
@@ -280,6 +285,7 @@ class PositionCRUD:
                 """
                 SELECT position_id, strategy_id, strategy_type, entry_time,
                        close_time, status, total_realized_pnl, total_unrealized_pnl,
+                       total_expected_pnl,
                        metadata
                 FROM positions
                 WHERE status = 'OPEN'
@@ -293,7 +299,8 @@ class PositionCRUD:
                 leg_rows = await conn.fetch(
                     """
                     SELECT leg_id, position_id, symbol, side, entry_price,
-                           quantity, exit_price, realized_pnl, unrealized_pnl
+                           quantity, exit_price, realized_pnl, unrealized_pnl,
+                            expected_pnl, expected_exit_price, expected_entry_price
                     FROM position_legs
                     WHERE position_id = $1
                     ORDER BY leg_id
@@ -312,6 +319,9 @@ class PositionCRUD:
                         exit_price=leg_row["exit_price"],
                         realized_pnl=leg_row["realized_pnl"],
                         unrealized_pnl=leg_row["unrealized_pnl"],
+                        expected_pnl=leg_row["expected_pnl"],
+                        expected_exit_price=leg_row["expected_exit_price"],
+                        expected_entry_price=leg_row["expected_entry_price"],
                     )
                     for leg_row in leg_rows
                 ]
@@ -327,6 +337,7 @@ class PositionCRUD:
                         status=row["status"],
                         total_realized_pnl=row["total_realized_pnl"],
                         total_unrealized_pnl=row["total_unrealized_pnl"],
+                        total_expected_pnl=row["total_expected_pnl"],
                         metadata=(
                             json.loads(row["metadata"])
                             if isinstance(row["metadata"], str)
