@@ -133,7 +133,6 @@ class TickData(BaseModel):
 
 class Position(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    strategy_id: str
     strategy_type: str
     legs: List["PositionLeg"]
     entry_time: datetime

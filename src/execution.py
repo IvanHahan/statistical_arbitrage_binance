@@ -159,9 +159,14 @@ class ExecutionEngine:
             )
             leg_budget = self.config.position_budget_usd / len(signal.legs)
             # Execute each leg sequentially
-            for idx, leg in enumerate(signal.legs):
-                order = await self._execute_leg(leg, idx, leg_budget)
-                filled_orders.append(order)
+            # Execute all legs concurrently
+            leg_tasks = [
+                self._execute_leg(leg, idx, leg_budget)
+                for idx, leg in enumerate(signal.legs)
+            ]
+            filled_orders = await asyncio.gather(*leg_tasks)
+
+            for idx, order in enumerate(filled_orders):
                 logger.info(
                     f"Execution {execution_id}: Leg {idx} filled - "
                     f"{order.side} {order.filled_qty} {order.symbol} @ {order.avg_price}"
