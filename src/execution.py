@@ -401,7 +401,7 @@ class ExecutionEngine:
         stream_name = "execution:results"
 
         # Convert result to dict for Redis
-        result_data = result.model_dump()
+        result_data = result.model_dump_json()
 
         entry_id = await self.publisher.publish(stream_name, result_data)
 

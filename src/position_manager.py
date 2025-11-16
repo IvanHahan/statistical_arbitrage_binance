@@ -125,6 +125,7 @@ class PositionManager:
         self,
         position_id: str,
         exit_prices: Optional[Dict[str, float]] = None,
+        expected_exit_prices: Optional[Dict[str, float]] = None,
         status: str = "CLOSED",
     ) -> Optional[Position]:
         """Close a position and calculate final P&L.
@@ -140,6 +141,7 @@ class PositionManager:
         position = await self.position_crud.close_position(
             position_id=position_id,
             exit_prices=exit_prices,
+            expected_exit_prices=expected_exit_prices,
             status=status,
         )
 
