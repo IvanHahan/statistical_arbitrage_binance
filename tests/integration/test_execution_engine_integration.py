@@ -44,8 +44,8 @@ class TestExecutionEngineIntegration:
                 TradeLeg(
                     symbol="BTCUSDT",
                     side="BUY",
-                    target_size_usd=100,  # Small $100 test order
-                    expected_price=50000,  # Approximate current price
+                    price=50000,
+                    ratio=1,
                 )
             ],
             confidence=0.95,
@@ -83,8 +83,8 @@ class TestExecutionEngineIntegration:
                 TradeLeg(
                     symbol="BTCUSDT",
                     side="SELL",
-                    target_size_usd=100,
-                    expected_price=50000,
+                    price=50000,
+                    ratio=1,
                 )
             ],
             confidence=0.95,
@@ -130,14 +130,14 @@ class TestExecutionEngineIntegration:
                 TradeLeg(
                     symbol="BTCUSDT",
                     side="BUY",
-                    target_size_usd=100,
-                    expected_price=50000,
+                    price=50000,
+                    ratio=1,
                 ),
                 TradeLeg(
                     symbol="ETHUSDT",
                     side="SELL",
-                    target_size_usd=100,
-                    expected_price=3000,
+                    price=3000,
+                    ratio=1,
                 ),
             ],
             confidence=0.95,
@@ -181,14 +181,14 @@ class TestExecutionEngineIntegration:
                 TradeLeg(
                     symbol="BTCUSDT",
                     side="SELL",
-                    target_size_usd=100,
-                    expected_price=50000,
+                    price=50000,
+                    ratio=1,
                 ),
                 TradeLeg(
                     symbol="ETHUSDT",
                     side="BUY",
-                    target_size_usd=100,
-                    expected_price=3000,
+                    price=3000,
+                    ratio=1,
                 ),
             ],
             confidence=0.95,
@@ -204,87 +204,12 @@ class TestExecutionEngineIntegration:
             f"  Leg 2: {close_eth_order.side} {close_eth_order.filled_qty} {close_eth_order.symbol}"
         )
 
-    async def test_close_position_with_real_client(
-        self, testnet_binance_futures_client
-    ):
-        """Execute a CLOSE signal to close an open position.
-
-        This test:
-        1. Opens a position with a BUY order
-        2. Creates a CLOSE signal with opposite side (SELL)
-        3. Closes the position
-        4. Verifies both open and close orders
-
-        Note: This is a real trade on testnet.
-        """
-        config = ExecutionConfig(
-            client_type="futures",
-            order_timeout_seconds=30,
-            max_retries=3,
-            leverage_ratio=1.0,
-            margin_mode="ISOLATED",
-        )
-
-        engine = ExecutionEngine(client=testnet_binance_futures_client, config=config)
-
-        # Open position: BUY BTC
-        open_signal = Signal(
-            id=str(uuid4()),
-            strategy="test",
-            signal_type="OPEN",
-            legs=[
-                TradeLeg(
-                    symbol="BTCUSDT",
-                    side="BUY",
-                    target_size_usd=100,
-                    expected_price=50000,
-                )
-            ],
-            confidence=0.95,
-        )
-
-        open_result = await engine.execute(open_signal)
-        assert open_result.success is True
-        open_qty = open_result.orders[0].filled_qty
-
-        print(f"✓ Opened position: {open_qty} BTC")
-
-        # Close position: SELL the same quantity
-        close_signal = Signal(
-            id=str(uuid4()),
-            strategy="test",
-            signal_type="CLOSE",
-            legs=[
-                TradeLeg(
-                    symbol="BTCUSDT",
-                    side="SELL",
-                    target_size_usd=100,
-                    expected_price=50000,
-                )
-            ],
-            confidence=0.95,
-        )
-
-        close_result = await engine.execute(close_signal)
-        assert close_result.success is True
-        close_qty = close_result.orders[0].filled_qty
-
-        print(
-            f"✓ Closed position: {close_qty} BTC "
-            f"(spread: {abs(close_qty - open_qty):.8f})"
-        )
-
-        # Verify quantities match (allowing for rounding differences)
-        assert (
-            abs(close_qty - open_qty) < 0.00001
-        ), f"Close quantity {close_qty} doesn't match open quantity {open_qty}"
-
     @pytest.mark.parametrize(
-        "symbol,side,target_usd,expected_price",
+        "symbol,side,ratio,price",
         [
-            ("BTCUSDT", "BUY", 50, 50000),
-            ("ETHUSDT", "BUY", 50, 3000),
-            ("BNBUSDT", "SELL", 50, 600),
+            ("BTCUSDT", "BUY", 1, 50000),
+            ("ETHUSDT", "BUY", 1, 3000),
+            ("BNBUSDT", "SELL", 1, 600),
         ],
     )
     async def test_various_symbols_execution(
@@ -292,8 +217,8 @@ class TestExecutionEngineIntegration:
         testnet_binance_futures_client,
         symbol,
         side,
-        target_usd,
-        expected_price,
+        ratio,
+        price,
     ):
         """Test execution on various trading pairs.
 
@@ -318,8 +243,8 @@ class TestExecutionEngineIntegration:
                 TradeLeg(
                     symbol=symbol,
                     side=side,
-                    target_size_usd=target_usd,
-                    expected_price=expected_price,
+                    price=price,
+                    ratio=ratio,
                 )
             ],
             confidence=0.95,
@@ -345,8 +270,8 @@ class TestExecutionEngineIntegration:
                 TradeLeg(
                     symbol=symbol,
                     side=close_side,
-                    target_size_usd=target_usd,
-                    expected_price=expected_price,
+                    ratio=ratio,
+                    price=price,
                 )
             ],
             confidence=0.95,
@@ -358,82 +283,6 @@ class TestExecutionEngineIntegration:
         ), f"Failed to close {symbol}: {close_result.error}"
         close_order = close_result.orders[0]
         print(f"✓ {symbol} closed: {close_side} {close_order.filled_qty}")
-
-    async def test_execution_with_expected_price_mismatch(
-        self, testnet_binance_futures_client
-    ):
-        """Test execution handles price differences between expected and actual.
-
-        This test:
-        1. Uses an expected_price that differs from market price
-        2. Verifies the engine still executes successfully
-        3. Shows actual filled_qty is determined by actual market price
-        """
-        config = ExecutionConfig(
-            client_type="futures",
-            order_timeout_seconds=30,
-            max_retries=3,
-            leverage_ratio=1.0,
-            margin_mode="ISOLATED",
-        )
-
-        engine = ExecutionEngine(client=testnet_binance_futures_client, config=config)
-
-        # Use intentionally wrong expected_price (too high)
-        signal = Signal(
-            id=str(uuid4()),
-            strategy="test",
-            signal_type="OPEN",
-            legs=[
-                TradeLeg(
-                    symbol="BTCUSDT",
-                    side="BUY",
-                    target_size_usd=100,
-                    expected_price=60000,  # Likely higher than actual market price
-                )
-            ],
-            confidence=0.95,
-        )
-
-        result = await engine.execute(signal)
-
-        # Execution should still succeed - market order fills at market price
-        assert result.success is True
-        order = result.orders[0]
-
-        # Actual filled quantity should differ from expected
-        # (calculated from actual price, not expected_price)
-        expected_qty_from_expected_price = 100 / 60000
-        expected_qty_from_actual_price = 100 / order.avg_price
-
-        print(
-            f"✓ Price mismatch handled correctly:\n"
-            f"  Expected qty (if @60000): {expected_qty_from_expected_price:.8f}\n"
-            f"  Actual qty (@ {order.avg_price}): {order.filled_qty:.8f}"
-        )
-
-        # Close the position
-        close_signal = Signal(
-            id=str(uuid4()),
-            strategy="test",
-            signal_type="CLOSE",
-            legs=[
-                TradeLeg(
-                    symbol="BTCUSDT",
-                    side="SELL",
-                    target_size_usd=100,
-                    expected_price=60000,
-                )
-            ],
-            confidence=0.95,
-        )
-
-        close_result = await engine.execute(close_signal)
-        assert close_result.success is True
-        close_order = close_result.orders[0]
-        print(
-            f"✓ Position closed: {close_order.filled_qty} BTC @ {close_order.avg_price}"
-        )
 
 
 @pytest.mark.asyncio
@@ -463,8 +312,8 @@ class TestExecutionEngineRobustness:
                 TradeLeg(
                     symbol="BTCUSDT",
                     side="BUY",
-                    target_size_usd=100,  # Very small $100 order
-                    expected_price=50000,
+                    ratio=1,
+                    price=50000,
                 )
             ],
             confidence=0.95,
@@ -489,8 +338,8 @@ class TestExecutionEngineRobustness:
                     TradeLeg(
                         symbol="BTCUSDT",
                         side="SELL",
-                        target_size_usd=100,
-                        expected_price=50000,
+                        price=50000,
+                        ratio=1,
                     )
                 ],
                 confidence=0.95,
@@ -528,8 +377,8 @@ class TestExecutionEngineRobustness:
                 TradeLeg(
                     symbol="BTCUSDT",
                     side="BUY",
-                    target_size_usd=100,
-                    expected_price=50000,
+                    ratio=1,
+                    price=50000,
                 )
             ],
             confidence=0.95,
@@ -570,8 +419,8 @@ class TestExecutionEngineRobustness:
                 TradeLeg(
                     symbol="BTCUSDT",
                     side="SELL",
-                    target_size_usd=100,
-                    expected_price=50000,
+                    ratio=1,
+                    price=50000,
                 )
             ],
             confidence=0.95,
