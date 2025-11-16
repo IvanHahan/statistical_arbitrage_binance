@@ -27,7 +27,6 @@ class PositionCRUD:
     async def create(
         self,
         position_id: str,
-        strategy_id: str,
         strategy_type: str,
         legs: List[PositionLeg],
         metadata: Optional[dict] = None,
@@ -35,7 +34,6 @@ class PositionCRUD:
         """Create a new position with legs.
 
         Args:
-            strategy_id: Unique identifier for the strategy
             strategy_type: Type of strategy (e.g., 'PAIR_ARBITRAGE')
             legs: List of position legs to create
             metadata: Additional metadata for the position
@@ -58,13 +56,12 @@ class PositionCRUD:
                 await conn.execute(
                     """
                     INSERT INTO positions (
-                        position_id, strategy_id, strategy_type, entry_time,
+                        position_id, strategy_type, entry_time,
                         status, total_realized_pnl, total_unrealized_pnl, metadata
                     )
-                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7)
                     """,
                     position_id,
-                    strategy_id,
                     strategy_type,
                     entry_time,
                     "OPEN",
@@ -97,12 +94,11 @@ class PositionCRUD:
                     leg.position_id = position_id
 
         logger.info(
-            f"Created position {position_id} for strategy {strategy_id} with {len(legs)} legs"
+            f"Created position {position_id} for strategy {strategy_type} with {len(legs)} legs"
         )
 
         return Position(
             id=position_id,
-            strategy_id=strategy_id,
             strategy_type=strategy_type,
             legs=legs,
             entry_time=entry_time,
@@ -126,7 +122,7 @@ class PositionCRUD:
             # Fetch position
             row = await conn.fetchrow(
                 """
-                SELECT position_id, strategy_id, strategy_type, entry_time,
+                SELECT position_id, strategy_type, entry_time,
                        close_time, status, total_realized_pnl, total_unrealized_pnl, total_expected_pnl,
                        metadata
                 FROM positions
@@ -171,7 +167,6 @@ class PositionCRUD:
 
             return Position(
                 id=row["position_id"],
-                strategy_id=row["strategy_id"],
                 strategy_type=row["strategy_type"],
                 legs=legs,
                 entry_time=row["entry_time"],
@@ -193,14 +188,13 @@ class PositionCRUD:
         """Retrieve all positions for a strategy.
 
         Args:
-            strategy_id: Unique identifier for the strategy
             status: Optional status filter ('OPEN', 'CLOSED', 'FAILED')
 
         Returns:
             List of Position objects
         """
         query = """
-            SELECT position_id, strategy_id, strategy_type, entry_time,
+            SELECT position_id, strategy_type, entry_time,
                    close_time, status, total_realized_pnl, total_unrealized_pnl, total_expected_pnl,
                    metadata
             FROM positions
@@ -259,7 +253,6 @@ class PositionCRUD:
                 positions.append(
                     Position(
                         id=row["position_id"],
-                        strategy_id=row["strategy_id"],
                         strategy_type=row["strategy_type"],
                         legs=legs,
                         entry_time=row["entry_time"],
@@ -287,7 +280,7 @@ class PositionCRUD:
         async with self.db_pool.acquire() as conn:
             rows = await conn.fetch(
                 """
-                SELECT position_id, strategy_id, strategy_type, entry_time,
+                SELECT position_id, strategy_type, entry_time,
                        close_time, status, total_realized_pnl, total_unrealized_pnl,
                        total_expected_pnl,
                        metadata
@@ -333,7 +326,6 @@ class PositionCRUD:
                 positions.append(
                     Position(
                         id=row["position_id"],
-                        strategy_id=row["strategy_id"],
                         strategy_type=row["strategy_type"],
                         legs=legs,
                         entry_time=row["entry_time"],
@@ -559,12 +551,11 @@ class PositionCRUD:
 
         return deleted
 
-    async def get_position_summary(self, strategy_id: Optional[str] = None) -> dict:
+    async def get_position_summary(self, position_id: Optional[str] = None) -> dict:
         """Get summary statistics for positions.
 
         Args:
-            strategy_id: Optional filter by strategy
-
+            position_id: Optional filter by position
         Returns:
             Dictionary with position statistics
         """
@@ -581,9 +572,9 @@ class PositionCRUD:
         """
         params = []
 
-        if strategy_id:
-            query += " WHERE strategy_id = $1"
-            params.append(strategy_id)
+        if position_id:
+            query += " WHERE position_id = $1"
+            params.append(position_id)
 
         async with self.db_pool.acquire() as conn:
             row = await conn.fetchrow(query, *params)
