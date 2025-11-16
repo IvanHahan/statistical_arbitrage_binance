@@ -48,6 +48,7 @@ class PositionManager:
         # Convert orders to position legs
         legs = [
             PositionLeg(
+                id=leg.id,
                 symbol=order.symbol,
                 side="LONG" if order.side == "BUY" else "SHORT",
                 expected_entry_price=leg.price,
