@@ -60,6 +60,7 @@ class PositionManager:
 
         # Create position in database
         position = await self.position_crud.create(
+            position_id=signal.id,
             strategy_id=signal.id,
             strategy_type=signal.strategy,
             legs=legs,

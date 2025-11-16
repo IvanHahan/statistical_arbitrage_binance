@@ -6,7 +6,6 @@ Provides async database operations for managing trading positions and their legs
 import json
 from datetime import datetime
 from typing import List, Optional
-from uuid import uuid4
 
 from loguru import logger
 
@@ -27,6 +26,7 @@ class PositionCRUD:
 
     async def create(
         self,
+        position_id: str,
         strategy_id: str,
         strategy_type: str,
         legs: List[PositionLeg],
@@ -46,7 +46,6 @@ class PositionCRUD:
         Raises:
             asyncpg.PostgresError: If database operation fails
         """
-        position_id = str(uuid4())
         entry_time = datetime.utcnow()
         metadata = metadata or {}
 
