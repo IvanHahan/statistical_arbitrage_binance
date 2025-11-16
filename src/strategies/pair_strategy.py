@@ -1,6 +1,7 @@
 """Pairs trading strategy implementation using correlation and z-score analysis."""
 
 import json
+import warnings
 from collections import deque
 from datetime import datetime, timezone
 from typing import Dict, List, Optional
@@ -16,6 +17,8 @@ from src.strategies.base_strategy import BaseStrategy
 from src.streams.consumer import BaseConsumer
 from src.streams.publisher import BasePublisher
 from src.utils.logging import logger
+
+warnings.filterwarnings("ignore", category=np.exceptions.RankWarning)
 
 
 class PairsStrategyConfig(BaseModel):
