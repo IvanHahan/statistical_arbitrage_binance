@@ -40,6 +40,7 @@ class ExecutionConfig(BaseModel):
     poll_interval_ms: int = 500  # Interval between order status polls
     position_budget_usd: float = 1000.0  # Default USD budget per position
     max_positions: int = 1  # Max concurrent open positions
+    max_trades: int = 1
 
 
 class ConfigurationError(Exception):
@@ -82,6 +83,7 @@ class ExecutionEngine:
         self.client = client
         self.config = config
         self._symbol_info_cache = {}
+        self.total_trades = 0
         self.is_listening = False
         self._validate_config()
         logger.info(
@@ -229,6 +231,7 @@ class ExecutionEngine:
                         for o, l in zip(execution_result.orders, signal.legs)
                     },
                 )
+                self.total_trades += 1
             logger.info(f"Synchronized position {position.id} to database.")
         else:
             logger.info("Execution failed; no position to sync.")
@@ -452,6 +455,13 @@ class ExecutionEngine:
 
             # Sync position if position_manager is available
             await self.sync_position(signal, result)
+
+            if self.total_trades >= self.config.max_trades:
+                logger.info(
+                    f"Reached max trades limit ({self.config.max_trades}). "
+                    f"Stopping execution engine."
+                )
+                self.stop_listening()
 
         except Exception as e:
             logger.error(f"Error processing signal from stream: {e}")

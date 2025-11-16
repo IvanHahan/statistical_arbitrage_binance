@@ -50,10 +50,11 @@ class PositionManager:
             PositionLeg(
                 symbol=order.symbol,
                 side="LONG" if order.side == "BUY" else "SHORT",
+                expected_entry_price=leg.price,
                 entry_price=order.avg_price,
                 quantity=order.filled_qty,
             )
-            for order in execution_result.orders
+            for leg, order in zip(signal.legs, execution_result.orders)
         ]
 
         # Create position in database

@@ -112,18 +112,22 @@ class RedisStreamConsumer(BaseConsumer):
         logger.info("Started stream consumer")
 
     async def _create_consumer_groups(self) -> None:
-        """Create consumer groups for all streams."""
+        """Create consumer groups for all streams.
+
+        Sets consumer group to start from the latest message ($), ignoring all previous messages.
+        """
         for stream_key in self.stream_keys.keys():
             try:
-                # Try to create group (will fail if already exists)
+                # Try to create group starting from latest message ($)
+                # This ensures we only consume new messages from this point forward
                 await self.redis_client.client.xgroup_create(
                     stream_key,
                     self.consumer_group,
-                    id="0",
+                    id="$",
                     mkstream=True,
                 )
                 logger.info(
-                    f"Created consumer group '{self.consumer_group}' for stream '{stream_key}'"
+                    f"Created consumer group '{self.consumer_group}' for stream '{stream_key}' (starting from latest message)"
                 )
             except Exception as e:
                 # Group likely already exists, which is fine
