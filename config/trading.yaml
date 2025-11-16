@@ -1,7 +1,7 @@
 # Trading system configuration
 trading:
   max_position_size: 0.1          # Maximum position size as fraction of portfolio
-  max_daily_loss: 0.02            # Maximum daily loss as fraction of portfolio
+  max_daily_loss: 0.02            # Maximum daily loss as fraction of portfolio (reduced for futures)
   stop_loss_threshold: 0.05       # Stop loss threshold
   
   # Strategy parameters
@@ -9,7 +9,7 @@ trading:
   zscore_entry: 2.0              # Z-score threshold for trade entry
   zscore_exit: 0.5               # Z-score threshold for trade exit
   
-  # Symbols to trade
+  # Symbols to trade (Perpetual Futures)
   symbols:
     - "BTCUSDT"
     - "ETHUSDT"
@@ -17,6 +17,20 @@ trading:
   # Trading pairs for statistical arbitrage
   pairs:
     - ["BTCUSDT", "ETHUSDT"]
+
+# Execution Engine Configuration (Futures-Specific)
+execution:
+  order_timeout_seconds: 50        # Max time to wait for order fill
+  poll_interval_ms: 100            # Order status poll interval
+  max_order_retries: 3             # Maximum retry attempts
+  use_market_orders: false         # Use market orders (faster, less control)
+  default_order_type: "LIMIT"      # Default order type
+  latency_target_ms: 500           # Target execution latency
+  max_orders_per_second: 1         # Rate limiting for order placement
+  position_size_usd: 1000.0        # Default position size in USD (before leverage)
+  # Futures-specific
+  leverage_ratio: 3.0              # Leverage multiplier (conservative: 2-5x)
+  margin_mode: "ISOLATED"          # Margin mode: ISOLATED or CROSSED
 
 # Strategy Configuration
 strategies:
@@ -45,18 +59,18 @@ strategies:
     # Exit strategy
     max_holding_period: 86400      # Maximum holding period in seconds (24h = 86400s)
 
-# Binance API Configuration
+# Binance API Configuration (Futures)
 binance:
   # API credentials (loaded from environment variables, not here)
   # BINANCE_API_KEY and BINANCE_SECRET_KEY
-  testnet: false                  # Set to true for paper trading on testnet
-  rate_limit: 1200               # Requests per minute limit
+  testnet: true                   # Set to true for testnet, false for mainnet
+  rate_limit: 2400                # Requests per minute limit (Futures: 2400 weight/min)
   
-  # Rate limiting configuration
+  # Rate limiting configuration (Futures weight-based)
   rate_limiting:
-    limit_per_minute: 1200        # Binance spot trading limit
-    window_size_seconds: 60       # Rate limit window
-    retry_after_ms: 100           # Wait time before retry when rate limited
+    limit_per_minute: 2400         # Binance futures weight limit (increased from 1200 spot)
+    window_size_seconds: 60        # Rate limit window
+    retry_after_ms: 100            # Wait time before retry when rate limited
   
   # Retry configuration for failed requests
   retry:

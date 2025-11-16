@@ -5,211 +5,60 @@ YAML files, and default values.
 """
 
 from pathlib import Path
-from typing import Any, Dict, Optional
 
 import yaml
-from pydantic import ConfigDict, Field
+from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings as PydanticBaseSettings
-from pydantic_settings import SettingsConfigDict
+
+from src.execution import ExecutionConfig
+from src.infra.db import DatabaseConfig
+from src.infra.exchange.binance_client import (
+    BinanceClientConfig,
+    BinanceRestClientConfig,
+)
+from src.infra.redis_client import RedisConfig
+from src.market_collector import MarketCollectorConfig
+from src.strategies.pair_strategy import PairsStrategyConfig
 
 
-class DatabaseConfig(PydanticBaseSettings):
-    """Database configuration settings."""
+class LoggingConfig(BaseModel):
+    """Configuration for logging.
 
-    model_config = SettingsConfigDict(env_prefix="database_")
+    Attributes:
+        verbosity: Logging verbosity level (e.g., "DEBUG", "INFO", "WARNING", "ERROR")
+        debug: Whether to enable debug mode
+        log_dir: Optional path to a log directory
+    """
 
-    host: str = Field(default="localhost", description="Database host")
-    port: int = Field(default=5432, description="Database port")
-    name: str = Field(default="trading_db", description="Database name")
-    user: str = Field(default="postgres", description="Database user")
-    password: str = Field(default="postgres", description="Database password")
-
-    # Connection pool settings
-    min_pool_size: int = Field(default=5, description="Minimum connection pool size")
-    max_pool_size: int = Field(default=20, description="Maximum connection pool size")
-    pool_timeout: int = Field(default=30, description="Pool timeout in seconds")
-
-    # TimescaleDB specific settings
-    timescaledb: Optional[Dict[str, Any]] = Field(
-        default=None, description="TimescaleDB specific configuration"
-    )
-
-    @property
-    def url(self) -> str:
-        """Get PostgreSQL connection URL."""
-        return f"postgresql://{self.user}:{self.password}@{self.host}:{self.port}/{self.name}"
-
-    @property
-    def async_url(self) -> str:
-        """Get asyncpg connection URL."""
-        return f"postgresql+asyncpg://{self.user}:{self.password}@{self.host}:{self.port}/{self.name}"
+    verbosity: str = "INFO"
+    debug: bool = False
+    log_dir: str = "./logs/"
 
 
-class RedisConfig(PydanticBaseSettings):
-    """Redis configuration settings."""
-
-    model_config = SettingsConfigDict(env_prefix="redis_")
-
-    host: str = Field(default="localhost", description="Redis host")
-    port: int = Field(default=6379, description="Redis port")
-    db: int = Field(default=0, description="Redis database number")
-    password: Optional[str] = Field(default=None, description="Redis password")
-
-    # Connection settings
-    socket_timeout: int = Field(default=5, description="Socket timeout in seconds")
-    socket_connect_timeout: int = Field(
-        default=5, description="Socket connect timeout in seconds"
-    )
-    retry_on_timeout: bool = Field(default=True, description="Retry on timeout")
-
-    @property
-    def url(self) -> str:
-        """Get Redis connection URL."""
-        auth = f":{self.password}@" if self.password else ""
-        return f"redis://{auth}{self.host}:{self.port}/{self.db}"
-
-
-class BinanceConfig(PydanticBaseSettings):
-    """Binance API configuration settings."""
-
-    model_config = SettingsConfigDict(env_prefix="binance_")
-
-    api_key: str = Field(default="", description="Binance API key")
-    secret_key: str = Field(default="", description="Binance secret key")
-    testnet: bool = Field(default=True, description="Use testnet environment")
-    rate_limit: int = Field(default=1200, description="API rate limit per minute")
-
-    # Rate limiting configuration
-    rate_limiting: Dict[str, Any] = Field(
-        default={
-            "limit_per_minute": 1200,
-            "window_size_seconds": 60,
-            "retry_after_ms": 100,
-        },
-        description="Rate limiting configuration",
-    )
-
-    # Retry configuration
-    retry: Dict[str, Any] = Field(
-        default={
-            "max_retries": 3,
-            "base_backoff_ms": 100,
-            "max_backoff_ms": 5000,
-        },
-        description="Retry configuration with exponential backoff",
-    )
-
-    # Circuit breaker configuration
-    circuit_breaker: Dict[str, Any] = Field(
-        default={
-            "failure_threshold": 5,
-            "recovery_timeout_seconds": 60,
-            "success_threshold": 3,
-        },
-        description="Circuit breaker configuration",
-    )
-
-    model_config = ConfigDict(env_prefix="BINANCE_")
-
-
-class TradingConfig(PydanticBaseSettings):
-    """Trading system configuration settings."""
-
-    max_position_size: float = Field(
-        default=0.1, description="Maximum position size as fraction of portfolio"
-    )
-    max_daily_loss: float = Field(
-        default=0.02, description="Maximum daily loss as fraction of portfolio"
-    )
-    stop_loss_threshold: float = Field(default=0.05, description="Stop loss threshold")
-
-    # Strategy parameters
-    pairs_trading_lookback: int = Field(
-        default=50, description="Lookback period for pairs trading"
-    )
-    zscore_entry: float = Field(default=2.0, description="Z-score threshold for entry")
-    zscore_exit: float = Field(default=0.5, description="Z-score threshold for exit")
-
-    # Trading symbols and pairs
-    symbols: list[str] = Field(
-        default=["BTCUSDT", "ETHUSDT"], description="Symbols to trade"
-    )
-    pairs: list[list[str]] = Field(
-        default=[["BTCUSDT", "ETHUSDT"]],
-        description="Trading pairs for statistical arbitrage",
-    )
-
-
-class SystemConfig(PydanticBaseSettings):
+class Settings(PydanticBaseSettings):
     """System-wide configuration settings."""
 
     environment: str = Field(
         default="development",
         description="Environment (development/staging/production)",
     )
-    log_level: str = Field(default="DEBUG", description="Logging level")
-    debug: bool = Field(default=True, description="Enable debug mode")
-
-    # Database and Redis configs
+    logging: LoggingConfig = LoggingConfig()
     database: DatabaseConfig = DatabaseConfig()
     redis: RedisConfig = RedisConfig()
+    market_collector: MarketCollectorConfig = MarketCollectorConfig()
+    binance: BinanceClientConfig = BinanceClientConfig()
+    binance_rest: BinanceRestClientConfig = BinanceRestClientConfig()
+    strategies: dict = {
+        "pairs_strategy": PairsStrategyConfig(),
+    }
+    execution: ExecutionConfig = ExecutionConfig()
 
-    # API configs (from environment variables, not YAML)
-    binance: Optional[BinanceConfig] = None
-
-    # Trading configs
-    trading: TradingConfig = TradingConfig()
-
-    # Additional config sections (optional, from YAML)
-    strategies: Optional[Dict[str, Any]] = Field(
-        default=None, description="Strategy configurations"
-    )
-    data_collection: Optional[Dict[str, Any]] = Field(
-        default=None, description="Data collection settings"
-    )
-    risk_management: Optional[Dict[str, Any]] = Field(
-        default=None, description="Risk management settings"
-    )
-
-    model_config = ConfigDict(
-        env_file=".env",
-        env_file_encoding="utf-8",
-        extra="ignore",  # Allow extra fields without raising validation errors
-    )
-
-
-def load_config_from_yaml(config_path: Path) -> Dict[str, Any]:
-    """Load configuration from YAML file."""
-    if not config_path.exists():
-        return {}
-
-    with open(config_path, "r") as f:
-        return yaml.safe_load(f) or {}
-
-
-def get_config(config_dir: Optional[Path] = None) -> SystemConfig:
-    """Get system configuration from environment and config files."""
-    if config_dir is None:
-        config_dir = Path(__file__).parent.parent.parent / "config"
-
-    # Load base configuration
-    config_data = {}
-
-    # Load YAML configs if they exist
-    for config_file in ["trading.yaml", "database.yaml"]:
-        config_path = config_dir / config_file
-        if config_path.exists():
-            yaml_data = load_config_from_yaml(config_path)
-            if yaml_data:
-                config_data.update(yaml_data)
-
-    # Ensure binance config is present (will be loaded from env vars if not in YAML)
-    if "binance" not in config_data:
-        config_data["binance"] = {}
-
-    # Ensure trading config is properly nested
-    if "trading" not in config_data:
-        config_data["trading"] = {}
-
-    # Create configuration with environment variable overrides
-    return SystemConfig(**config_data)
+    @classmethod
+    def from_yaml(cls, path: Path | str):
+        path = Path(path)
+        if not path.exists():
+            return cls()  # just load from env / defaults
+        data = yaml.safe_load(path.read_text()) or {}
+        # If YAML nests milvus under "milvus_client_config", keep it structured:
+        # e.g. { "milvus_client_config": { "url": "...", "token": "..." } }
+        return cls(**data)

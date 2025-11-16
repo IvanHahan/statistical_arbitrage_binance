@@ -1,0 +1,157 @@
+import time
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Literal, Optional
+
+from pydantic import BaseModel, Field
+
+
+class Order(BaseModel):
+    """Represents a trading order."""
+
+    symbol: str
+    side: Literal["BUY", "SELL"]
+    qty: Optional[float] = None  # Quantity to trade
+    quote_qty: Optional[float] = None  # Quote amount for the trade
+    order_type: Literal["limit", "market"]  # 'limit' or 'market'
+    price: Optional[float] = None  # Required for limit orders
+    client_order_id: str = Field(
+        default_factory=lambda: str(uuid.uuid4()),
+        json_schema_extra={"description": "GUID for idempotency"},
+    )
+    status: Literal["NEW", "FILLED", "PARTIAL", "CANCELED", "REJECTED"] = "NEW"
+    order_id: Optional[str] = None  # Exchange-assigned order ID
+    filled_qty: float = 0.0
+    avg_price: float = 0.0
+    commission: float = 0.0
+    latency_ms: int = 0
+    market: Literal["spot", "futures"] = "futures"  # Market type
+
+
+class TradeLeg(BaseModel):
+    """Represents a single leg of a multi-leg trade signal.
+
+    Attributes:
+        symbol: Trading pair (e.g., 'BTCUSDT')
+        side: Order side ('BUY' or 'SELL')
+        target_size_usd: Target position size in USD
+        expected_price: Expected price for sizing calculation
+    """
+
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    symbol: str
+    side: Literal["BUY", "SELL"]
+    ratio: float = 1
+    quantity: Optional[float] = None
+    price: float
+
+
+class Signal(BaseModel):
+    """Trading signal with multi-leg support.
+
+    Represents a complete trade opportunity that may require multiple legs
+    (e.g., buy one symbol, sell another for pair arbitrage).
+
+    Attributes:
+        signal_id: Unique identifier for this signal
+        strategy: Metadata about the generating strategy
+        signal_type: Type of signal ('OPEN' for entry, 'CLOSE' for exit, etc.)
+        legs: List of individual trade legs to execute atomically
+        confidence: Confidence score (0.0 to 1.0)
+        metadata: Additional signal-specific data
+        timestamp: Signal creation time in milliseconds since epoch
+    """
+
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    strategy: str
+    signal_type: Literal["OPEN", "CLOSE", "FORCE_CLOSE", "REBALANCE"]
+    legs: List[TradeLeg]
+    confidence: float = Field(ge=0.0, le=1.0)
+    metadata: Dict[str, Any] = Field(default_factory=dict)
+    timestamp: int = Field(
+        default_factory=lambda: int(datetime.now(timezone.utc).timestamp() * 1000)
+    )
+
+
+class ExecutionResult(BaseModel):
+    """Result of executing a signal across all legs.
+
+    Tracks success/failure and all filled orders for audit and position tracking.
+
+    Attributes:
+        execution_id: Unique identifier for this execution attempt
+        signal_id: Reference to the source signal
+        success: Whether execution succeeded (all legs filled)
+        orders: List of filled OrderInfo for each leg
+        total_latency_ms: Sum of latencies across all orders
+        error: Error message if execution failed
+        timestamp: Execution completion time in milliseconds since epoch
+    """
+
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    signal_id: str
+    success: bool
+    orders: List[Order]
+    total_latency_ms: int
+    error: Optional[str] = None
+    timestamp: int = Field(default_factory=lambda: int(time.time() * 1000))
+
+
+class SymbolInfo(BaseModel):
+    """Information about a trading symbol."""
+
+    symbol: str
+    base_asset_precision: int
+    quantity_precision: int
+    quote_precision: int
+    price_precision: int
+    lot_size_filter: "LotSizeFilter"
+
+
+class LotSizeFilter(BaseModel):
+    """Lot size filter for a trading symbol."""
+
+    min_qty: float
+    max_qty: float
+    step_size: float
+
+
+class TickData(BaseModel):
+    """Represents a single tick of market data."""
+
+    symbol: str
+    timestamp: int = Field(
+        default_factory=lambda: int(datetime.now(timezone.utc).timestamp() * 1000)
+    )
+    price: float
+    volume: float
+    bid: float
+    ask: float
+    bid_volume: float
+    ask_volume: float
+
+
+class Position(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    strategy_id: str
+    strategy_type: str
+    legs: List["PositionLeg"]
+    entry_time: datetime
+    close_time: Optional[datetime] = None
+    status: Literal["OPEN", "PARTIAL", "CLOSED", "FAILED"]  # OPEN, CLOSED, FAILED
+    total_realized_pnl: float = 0.0
+    total_unrealized_pnl: float = 0.0
+    metadata: dict = Field(default_factory=dict)
+
+
+class PositionLeg(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    position_id: str = ""
+    symbol: str
+    side: Literal["LONG", "SHORT"]  # LONG, SHORT
+    status: Literal["OPEN", "CLOSED"] = "OPEN"
+    entry_price: float
+    quantity: float
+    exit_price: float = 0.0
+    realized_pnl: float = 0.0
+    unrealized_pnl: float = 0.0

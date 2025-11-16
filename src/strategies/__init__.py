@@ -1,19 +1,8 @@
-"""Trading strategy implementations.
+from .base_strategy import BaseStrategy
+from .pair_strategy import PairsStrategy
 
-Strategies analyze market data and generate trading signals.
-Each strategy implements the BaseStrategy interface and can be
-configured independently via YAML configuration.
 
-Available strategies:
-    - PairsStrategy: Statistical arbitrage on correlated pairs
-"""
-
-from src.strategies.base_strategy import BaseStrategy, SignalType, StrategySignal
-from src.strategies.pairs_trading import PairsStrategy
-
-__all__ = [
-    "BaseStrategy",
-    "SignalType",
-    "StrategySignal",
-    "PairsStrategy",
-]
+def get_strategy_class(name: str) -> BaseStrategy | None:
+    if name == "pairs_strategy":
+        return PairsStrategy
+    return None

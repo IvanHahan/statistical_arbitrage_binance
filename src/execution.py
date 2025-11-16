@@ -1,0 +1,477 @@
+import asyncio
+import json
+import time
+import uuid
+from typing import TYPE_CHECKING, List, Literal, Optional
+
+from pydantic import BaseModel
+
+from src.domain import ExecutionResult, Order, Signal, TradeLeg
+from src.infra.exchange import BinanceClient
+from src.position_manager import PositionManager
+from src.streams.consumer import BaseConsumer
+from src.streams.publisher import BasePublisher
+from src.utils.logging import logger
+
+if TYPE_CHECKING:
+    from src.domain import SymbolInfo
+
+
+class ExecutionConfig(BaseModel):
+    """Configuration for the ExecutionEngine.
+
+    Controls execution behavior and validates client-specific constraints:
+    - Futures clients MUST provide leverage_ratio and margin_mode
+    - Spot clients MUST NOT provide leverage_ratio or margin_mode
+
+    Attributes:
+        client_type: Type of exchange client ('futures' or 'spot')
+        order_timeout_seconds: Maximum time to wait for order execution
+        max_retries: Maximum number of retry attempts for transient failures
+        leverage_ratio: Leverage multiplier (futures only, e.g., 3.0 for 3x)
+        margin_mode: Margin type for futures (futures only, 'ISOLATED' or 'CROSSED')
+    """
+
+    client_type: Literal["futures", "spot"] = "futures"
+    order_timeout_seconds: int = 30
+    max_retries: int = 3
+    leverage_ratio: float | None = 1
+    margin_mode: Literal["ISOLATED", "CROSSED"] = "ISOLATED"
+    poll_interval_ms: int = 500  # Interval between order status polls
+    position_budget_usd: float = 1000.0  # Default USD budget per position
+    max_positions: int = 1  # Max concurrent open positions
+
+
+class ConfigurationError(Exception):
+    """Raised when ExecutionConfig fails validation."""
+
+    pass
+
+
+class ExecutionEngine:
+    """Orchestrates order execution using a BinanceClient.
+
+    Implements atomic multi-leg execution with rollback on partial failure.
+    Validates configuration based on client type (futures vs spot).
+
+    Attributes:
+        client: BinanceClient instance for placing/canceling orders
+        config: ExecutionConfig with timeout, retry, and client-type settings
+    """
+
+    def __init__(
+        self,
+        client: "BinanceClient",
+        config: ExecutionConfig,
+        position_manager: Optional[PositionManager] = None,
+        consumer: Optional[BaseConsumer] = None,
+        publisher: Optional[BasePublisher] = None,
+    ):
+        """Initialize ExecutionEngine.
+
+        Args:
+            client: BinanceClient instance (supports both futures and spot)
+            config: ExecutionConfig with validation parameters
+            position_manager: Optional PositionManager for syncing positions
+            consumer: Optional BaseConsumer for listening to signal streams
+            publisher: Optional BasePublisher for publishing execution results
+
+        Raises:
+            ConfigurationError: If config doesn't match client type
+        """
+        self.client = client
+        self.config = config
+        self._symbol_info_cache = {}
+        self.is_listening = False
+        self._validate_config()
+        logger.info(
+            f"ExecutionEngine initialized with {config.client_type} client "
+            f"(timeout={config.order_timeout_seconds}s, retries={config.max_retries})"
+        )
+        self.position_manager = position_manager
+        self.consumer = consumer
+        self.publisher = publisher
+        if self.consumer:
+            self.consumer.parser = lambda data: Signal(**json.loads(data["data"]))
+
+    def register_strategies(self, strategies: List[str]) -> None:
+        """Register strategy streams to listen for signals.
+
+        Args:
+            strategies: List of strategy stream names
+        """
+        if not self.consumer:
+            logger.error("Consumer not configured; cannot register strategies.")
+            return
+
+        for strategy in strategies:
+            self.consumer.register_callback(f"signals:{strategy}", self._on_signal)
+            logger.info(f"Registered strategy stream: {strategy}")
+
+    def _validate_config(self) -> None:
+        """Validate configuration matches expected constraints.
+
+        Raises:
+            ConfigurationError: If futures config is missing leverage/margin_mode,
+                               or if spot config incorrectly includes them
+        """
+        if self.config.client_type == "futures":
+            if self.config.leverage_ratio is None:
+                raise ConfigurationError(
+                    "Futures client requires leverage_ratio to be set"
+                )
+            if self.config.margin_mode not in ["ISOLATED", "CROSSED"]:
+                raise ConfigurationError(
+                    f"Futures client requires margin_mode to be 'ISOLATED' or 'CROSSED', "
+                    f"got {self.config.margin_mode}"
+                )
+        elif self.config.client_type == "spot":
+            if self.config.leverage_ratio is not None:
+                raise ConfigurationError("Spot client does not support leverage_ratio")
+            if self.config.margin_mode is not None:
+                raise ConfigurationError("Spot client does not support margin_mode")
+
+    async def execute(self, signal: Signal) -> ExecutionResult:
+        """Execute a multi-leg signal atomically.
+
+        Executes each leg sequentially. On any failure, rolls back all previously
+        filled orders to maintain portfolio atomicity.
+
+        Args:
+            signal: Signal with one or more trade legs to execute
+
+        Returns:
+            ExecutionResult with success status, filled orders, and any errors
+
+        Side Effects:
+            - Places market orders on exchange (actual trades)
+            - On failure, cancels/reverses all filled orders
+        """
+        execution_id = str(uuid.uuid4())
+        filled_orders: List[Order] = []
+
+        try:
+            logger.info(
+                f"Execution {execution_id}: Starting with {len(signal.legs)} legs "
+                f"from signal {signal.id}"
+            )
+            leg_budget = self.config.position_budget_usd / len(signal.legs)
+            # Execute each leg sequentially
+            for idx, leg in enumerate(signal.legs):
+                order = await self._execute_leg(leg, idx, leg_budget)
+                filled_orders.append(order)
+                logger.info(
+                    f"Execution {execution_id}: Leg {idx} filled - "
+                    f"{order.side} {order.filled_qty} {order.symbol} @ {order.avg_price}"
+                )
+
+            # All legs successful
+            total_latency_ms = sum(order.latency_ms for order in filled_orders)
+            result = ExecutionResult(
+                id=execution_id,
+                signal_id=signal.id,
+                success=True,
+                orders=filled_orders,
+                total_latency_ms=total_latency_ms,
+            )
+            logger.info(
+                f"Execution {execution_id}: SUCCESS - "
+                f"{len(filled_orders)} legs filled in {total_latency_ms}ms"
+            )
+
+            # Publish execution result
+            await self._publish_result(result)
+
+        except Exception as e:
+            # Rollback all filled orders on any failure
+            logger.error(
+                f"Execution {execution_id}: FAILED - {str(e)}. "
+                f"Rolling back {len(filled_orders)} filled orders."
+            )
+            await self._rollback(filled_orders, execution_id)
+
+            result = ExecutionResult(
+                id=execution_id,
+                signal_id=signal.id,
+                success=False,
+                orders=filled_orders,
+                total_latency_ms=sum(order.latency_ms for order in filled_orders),
+                error=str(e),
+            )
+
+            # Publish failed execution result
+            await self._publish_result(result)
+
+        return result
+
+    async def sync_position(self, signal: Signal, execution_result: ExecutionResult):
+        """Sync position to database after successful execution.
+
+        Args:
+            signal: Signal that was executed
+            execution_result: Result of the execution
+        """
+        if not self.position_manager:
+            logger.warning("PositionManager not provided; skipping position sync.")
+            return
+
+        if execution_result.success:
+            if signal.signal_type == "OPEN":
+                position = await self.position_manager.create_position(
+                    signal, execution_result
+                )
+            elif signal.signal_type == "CLOSE":
+                position = await self.position_manager.close_position(
+                    signal.id,
+                    {o.client_order_id: o.avg_price for o in execution_result.orders},
+                )
+            logger.info(f"Synchronized position {position.id} to database.")
+        else:
+            logger.info("Execution failed; no position to sync.")
+
+    async def _execute_leg(self, leg: TradeLeg, idx: int, leg_budget: float) -> Order:
+
+        # Calculate quantity from USD target and expected price
+        quantity = leg.quantity or leg_budget / leg.price
+
+        logger.debug(
+            f"Executing leg {idx}: {leg.side} {quantity} {leg.symbol} "
+            f"@ target USD {leg_budget} and expected price {leg.price}"
+        )
+
+        # Create Order object
+        order = Order(
+            symbol=leg.symbol,
+            side=leg.side,
+            qty=quantity,
+            order_type="market",
+            market="futures" if self.config.client_type == "futures" else "spot",
+            client_order_id=leg.id,
+        )
+
+        order = await self.calibrate_order(order)
+
+        # Place market order via client
+        order = await self.client.place_order(order)
+
+        filled_order = await self._poll_order_status(order.order_id, order.symbol)
+
+        return filled_order
+
+    async def _rollback(self, filled_orders: List[Order], execution_id: str) -> None:
+        """Reverse all filled orders to maintain atomicity.
+
+        Places offsetting orders for each filled leg (BUY -> SELL, SELL -> BUY)
+        to close positions.
+
+        Args:
+            filled_orders: List of Order objects that were successfully filled
+            execution_id: Execution ID for logging context
+        """
+        for idx, order in enumerate(filled_orders):
+            try:
+                # Reverse order: BUY becomes SELL, SELL becomes BUY
+                reverse_side = "SELL" if order.side == "BUY" else "BUY"
+
+                logger.warning(
+                    f"Execution {execution_id}: Rolling back leg {idx} - "
+                    f"Placing {reverse_side} {order.filled_qty} {order.symbol}"
+                )
+
+                reverse_order = Order(
+                    symbol=order.symbol,
+                    side=reverse_side,
+                    qty=order.filled_qty,
+                    order_type="market",
+                    market=order.market,
+                )
+
+                await self.client.place_order(reverse_order)
+                logger.info(f"Execution {execution_id}: Rollback leg {idx} SUCCESS")
+
+            except Exception as e:
+                logger.error(
+                    f"Execution {execution_id}: Rollback leg {idx} FAILED - {str(e)}. "
+                    f"Manual intervention may be required."
+                )
+
+    async def _poll_order_status(self, order_id: str, symbol: str) -> Order:
+        """Poll order status until filled or timeout.
+
+        Args:
+            order_id: Order ID to track
+            symbol: Trading symbol
+
+        Returns:
+            Dict with status, filled_amount, average_price, commission
+        """
+        start_time = time.time()
+        poll_interval = self.config.poll_interval_ms / 1000.0  # Convert to seconds
+
+        while time.time() - start_time < self.config.order_timeout_seconds:
+            await asyncio.sleep(poll_interval)
+
+            # Fetch order status from Binance API
+            order = await self.client.fetch_order(symbol, order_id)
+
+            if order.status in ["PARTIALLY_FILLED", "NEW"]:
+                # Continue polling for partial fills
+                logger.debug(f"Order {order_id} partially filled: {order.filled_qty}")
+                continue
+            else:
+                return order
+
+        return order
+
+    async def _fetch_symbol_precision(self, symbol: str) -> None:
+
+        symbol_info = await self.client.get_symbol_info(symbol=symbol)
+        self._symbol_info_cache[symbol] = symbol_info
+
+    async def calibrate_order(self, order: Order) -> Order:
+        """Calibrate order to meet Binance precision requirements.
+
+        Adjusts qty to LOT_SIZE step_size and price to quote precision.
+
+        Args:
+            order: Order with qty and price to calibrate
+
+        Returns:
+            Order with calibrated qty and price
+        """
+        from decimal import ROUND_DOWN, Decimal
+
+        # Get symbol info
+        symbol_info: SymbolInfo = self._symbol_info_cache.get(order.symbol)
+        if not symbol_info:
+            await self._fetch_symbol_precision(order.symbol)
+            symbol_info = self._symbol_info_cache.get(order.symbol)
+
+        if not symbol_info:
+            return order
+
+        # Calibrate quantity to step_size
+        if order.qty and order.qty > 0:
+            lot_size = symbol_info.lot_size_filter
+            decimal_qty = Decimal(str(order.qty))
+            decimal_step = Decimal(str(lot_size.step_size))
+
+            # Round down to step_size
+            calibrated_qty = float((decimal_qty // decimal_step) * decimal_step)
+
+            # Clamp to min/max bounds
+            calibrated_qty = max(
+                lot_size.min_qty, min(calibrated_qty, lot_size.max_qty)
+            )
+            order.qty = calibrated_qty
+
+        # Calibrate price (limit orders only)
+        if order.order_type == "limit" and order.price and order.price > 0:
+            decimal_price = Decimal(str(order.price))
+            precision = symbol_info.price_precision
+
+            # Build quantize string: "0.XX" where X count = precision
+            quantize_str = "1" if precision == 0 else "0." + "0" * precision
+
+            # Round down to precision
+            calibrated_price = float(
+                decimal_price.quantize(Decimal(quantize_str), rounding=ROUND_DOWN)
+            )
+            order.price = calibrated_price
+
+        return order
+
+    async def _publish_result(self, result: ExecutionResult) -> None:
+        """Publish execution result to Redis stream.
+
+        Args:
+            result: ExecutionResult to publish
+        """
+        if not self.publisher:
+            logger.debug("Publisher not configured; skipping result publishing.")
+            return
+
+        stream_name = "execution:results"
+
+        # Convert result to dict for Redis
+        result_data = result.model_dump()
+
+        entry_id = await self.publisher.publish(stream_name, result_data)
+
+        if entry_id:
+            logger.debug(
+                f"Published execution result {result.id} to {stream_name} "
+                f"with entry_id {entry_id}"
+            )
+        else:
+            logger.error(
+                f"Failed to publish execution result {result.id} to {stream_name}"
+            )
+
+    async def _on_signal(self, signal: Signal) -> None:
+        """Process incoming signal from stream.
+
+        Args:
+            signal: Signal object from Redis stream
+        """
+        try:
+            # Convert stream data to Signal object
+
+            logger.info(
+                f"Received signal {signal.id} from stream: "
+                f"type={signal.signal_type}, legs={len(signal.legs)}"
+            )
+            active_positions = await self.position_manager.get_all_active_positions()
+            if (
+                signal.signal_type == "OPEN"
+                and len(active_positions) >= self.config.max_positions
+            ):
+                logger.warning(
+                    f"Max active positions reached ({self.config.max_positions}). "
+                    f"Skipping signal {signal.id}."
+                )
+                return
+
+            if signal.signal_type == "CLOSE":
+                position = next(
+                    (pos for pos in active_positions if pos.id == signal.id), None
+                )
+                if not position:
+                    logger.error(
+                        f"Position {signal.id} not found for CLOSE signal. "
+                        f"Skipping execution."
+                    )
+                    return
+
+            # Execute the signal
+            result = await self.execute(signal)
+
+            # Sync position if position_manager is available
+            await self.sync_position(signal, result)
+
+        except Exception as e:
+            logger.error(f"Error processing signal from stream: {e}")
+
+    def start_listening(self, stream: str = "signals:pairsstrategy") -> None:
+        """Start listening for signals from Redis stream.
+
+        Args:
+            stream: Redis stream name to consume from (default: signals:pairsstrategy)
+        """
+        if not self.consumer:
+            logger.error("Consumer not configured; cannot start listening.")
+            return
+
+        logger.info(f"ExecutionEngine starting to listen for signals on {stream}")
+        self.is_listening = True
+        self.consumer.start()
+
+    def stop_listening(self) -> None:
+        """Stop listening for signals."""
+        if not self.consumer:
+            logger.error("Consumer not configured; cannot stop listening.")
+            return
+
+        logger.info("ExecutionEngine stopping signal listening")
+        self.is_listening = False
+        self.consumer.stop()

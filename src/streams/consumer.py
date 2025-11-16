@@ -1,0 +1,325 @@
+"""Stream consumers for event processing.
+
+Provides consumers for Redis Streams and asyncio queues.
+"""
+
+import asyncio
+import uuid
+from abc import ABC
+from collections import defaultdict
+from typing import Any, Callable, Dict, Generic, List, Optional, TypeVar
+
+from loguru import logger
+
+from src.infra.redis_client import RedisClient
+
+T = TypeVar("T")
+
+
+class BaseConsumer(ABC, Generic[T]):
+    """Abstract base class for stream consumers."""
+
+    def __init__(self, parser: Optional[Callable[[Dict[str, Any]], T]] = None):
+        super().__init__()
+        self.parser = parser
+        self._callbacks: Dict[str, List[Callable[[Dict[str, Any]], None]]] = (
+            defaultdict(list)
+        )
+        self._consume_task: Optional[asyncio.Task] = None
+        self.is_running = False
+
+    def register_callback(
+        self, stream_key: str, callback: Callable[[Dict[str, Any]], None]
+    ) -> None:
+        """Register a callback to be invoked on each consumed event.
+
+        Args:
+            callback: Async callback function accepting event data
+        """
+        self._callbacks[stream_key].append(callback)
+        logger.debug(f"Registered callback: {callback.__name__}")
+
+    def start(self) -> None:
+        """Start consuming from streams."""
+        raise NotImplementedError("start method must be implemented by subclasses")
+
+    def stop(self) -> None:
+        """Stop consuming from streams."""
+        logger.info("Stopping stream consumer")
+        self.is_running = False
+
+        if self._consume_task:
+            self._consume_task.cancel()
+
+        logger.info("Stream consumer stopped")
+
+
+class RedisStreamConsumer(BaseConsumer):
+    """Generic consumer for Redis Streams.
+
+    Type parameter T should be the parsed data type returned by the parser.
+    """
+
+    def __init__(
+        self,
+        redis_client: RedisClient,
+        parser: Optional[Callable[[str, Dict[str, str]], T]] = None,
+        consumer_group: Optional[str] = None,
+        consumer_name: Optional[str] = None,
+    ):
+        """Initialize stream consumer.
+
+        Args:
+            redis_client: RedisClient instance
+            stream_keys: Dict of {stream_key: last_id} to consume from
+            parser: Function to parse stream entry (entry_id, data) -> T
+            consumer_group: Optional consumer group name for load balancing
+            consumer_name: Optional consumer name within group
+        """
+        super().__init__(parser=parser)
+        self.redis_client = redis_client
+        self.stream_keys = dict()
+        self.parser = parser or (lambda data: data)  # type: ignore
+        self.consumer_group = consumer_group or f"group-{uuid.uuid4().hex}"
+        self.consumer_name = consumer_name or f"consumer-{uuid.uuid4().hex}"
+
+        if consumer_group:
+            logger.info(
+                f"Using consumer group: {consumer_group}, name: {consumer_name}"
+            )
+
+    def register_callback(
+        self, stream_key: str, callback: Callable[[Dict[str, Any]], None]
+    ) -> None:
+        """Register a callback to be invoked on each consumed event.
+
+        Args:
+            callback: Async callback function accepting event data
+        """
+        self.stream_keys[stream_key] = ">"  # Start from new messages in consumer group
+        super().register_callback(stream_key, callback)
+
+    def start(self) -> None:
+        """Start consuming from streams."""
+        if self.is_running:
+            logger.warning("Stream consumer already running")
+            return
+
+        self.is_running = True
+
+        # Start consuming task
+        self._consume_task = asyncio.create_task(self._consume_loop())
+        logger.info("Started stream consumer")
+
+    async def _create_consumer_groups(self) -> None:
+        """Create consumer groups for all streams."""
+        for stream_key in self.stream_keys.keys():
+            try:
+                # Try to create group (will fail if already exists)
+                await self.redis_client.client.xgroup_create(
+                    stream_key,
+                    self.consumer_group,
+                    id="0",
+                    mkstream=True,
+                )
+                logger.info(
+                    f"Created consumer group '{self.consumer_group}' for stream '{stream_key}'"
+                )
+            except Exception as e:
+                # Group likely already exists, which is fine
+                logger.debug(
+                    f"Consumer group '{self.consumer_group}' already exists for '{stream_key}': {e}"
+                )
+
+    async def _consume_loop(self) -> None:
+        # Create consumer group if specified
+        if self.consumer_group:
+            await self._create_consumer_groups()
+
+        """Main consumption loop."""
+        while self.is_running:
+            try:
+                # Read from streams
+                if self.consumer_group:
+                    # Use consumer group for load-balanced consumption
+                    result = await self._read_from_group()
+                else:
+                    # Simple stream reading without groups
+                    result = await self.redis_client.xread(
+                        self.stream_keys, count=100, block=1000
+                    )
+
+                if result:
+                    await self._process_messages(result)
+
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                logger.error(f"Error in consume loop: {str(e)}", exc_info=True)
+                await asyncio.sleep(1)  # Back off on error
+
+    async def _read_from_group(self) -> Optional[list]:
+        """Read from streams using consumer group.
+
+        Returns:
+            List of stream messages or None
+        """
+        try:
+            # Read messages for this consumer in the group
+            result = await self.redis_client.client.xreadgroup(
+                self.consumer_group,
+                self.consumer_name,
+                self.stream_keys,
+                count=100,
+                block=1000,
+            )
+            return result
+        except Exception as e:
+            logger.error(f"Error reading from consumer group: {str(e)}")
+            return None
+
+    async def _process_messages(self, messages: list) -> None:
+        """Process messages from streams.
+
+        Args:
+            messages: List of [stream_key, [(entry_id, data), ...]] tuples
+        """
+        for stream_key, entries in messages:
+            for entry_id, data in entries:
+                try:
+                    # Parse using the provided parser function
+                    parsed_data = self.parser(data)
+
+                    # Update last processed ID for this stream
+                    # self.stream_keys[stream_key] = entry_id
+
+                    # Invoke callbacks
+                    for callback in self._callbacks[stream_key]:
+                        try:
+                            await callback(parsed_data)
+                        except Exception as e:
+                            logger.error(
+                                f"Error in stream callback: {str(e)}",
+                                exc_info=True,
+                            )
+
+                    # Acknowledge message if using consumer group
+                    if self.consumer_group:
+                        await self.redis_client.client.xack(
+                            stream_key, self.consumer_group, entry_id
+                        )
+
+                except Exception as e:
+                    logger.error(
+                        f"Error processing stream entry {entry_id}: {str(e)}",
+                        exc_info=True,
+                    )
+
+
+class AsyncQueueConsumer(BaseConsumer):
+    """Consumer for asyncio queues with multi-consumer support.
+
+    Uses a simple fan-out pattern: one consumer task per stream reads from
+    the shared queue and invokes all registered callbacks for that stream.
+    """
+
+    def __init__(
+        self,
+        queues: Dict[str, asyncio.Queue],
+        parser: Optional[Callable[[Dict[str, Any]], T]] = None,
+    ):
+        """Initialize queue consumer.
+
+        Args:
+            queues: Dict of {stream_key: asyncio.Queue} to consume from
+        """
+        super().__init__(parser=parser)
+        self.queues = queues
+        self._stream_tasks: Dict[str, asyncio.Task] = {}
+
+    def start(self) -> None:
+        """Start consuming from queues."""
+        if self.is_running:
+            logger.warning("Queue consumer already running")
+            return
+
+        self.is_running = True
+
+        # Start one consumer task per stream
+        self._stream_tasks["main_loop"] = asyncio.create_task(self.start_async())
+
+    async def start_async(self):
+        while self.is_running:
+            for stream_key, queue in self.queues.items():
+                if stream_key not in self._stream_tasks:
+                    task = asyncio.create_task(self._consume_stream(stream_key, queue))
+                    self._stream_tasks[stream_key] = task
+                    logger.info(f"Started consumer for stream: {stream_key}")
+            await asyncio.sleep(1)
+
+    async def _consume_stream(self, stream_key: str, queue: asyncio.Queue) -> None:
+        """Consume from a single stream and invoke all callbacks.
+
+        Args:
+            stream_key: Stream identifier
+            queue: Queue to consume from
+        """
+        logger.info(f"Starting to consume from stream: {stream_key}")
+
+        try:
+            while self.is_running:
+                try:
+                    # Get event from queue with timeout
+                    event = await asyncio.wait_for(queue.get(), timeout=1.0)
+
+                    try:
+                        # Extract and parse data
+                        event_data = event.get("data", {})
+                        if self.parser:
+                            event_data = self.parser(event_data)
+
+                        # Invoke all callbacks registered for this stream
+                        callbacks = self._callbacks.get(stream_key, [])
+                        for callback in callbacks:
+                            try:
+                                await callback(event_data)
+                            except Exception as e:
+                                logger.error(
+                                    f"Error in callback {callback.__name__} for stream {stream_key}: {e}",
+                                    exc_info=True,
+                                )
+
+                    except Exception as e:
+                        logger.error(
+                            f"Error processing event from {stream_key}: {e}",
+                            exc_info=True,
+                        )
+                    finally:
+                        queue.task_done()
+
+                except asyncio.TimeoutError:
+                    # No message available, continue
+                    continue
+                except asyncio.CancelledError:
+                    # Task cancelled, exit gracefully
+                    break
+
+        except Exception as e:
+            logger.error(
+                f"Error in consumer for stream {stream_key}: {e}", exc_info=True
+            )
+        finally:
+            logger.info(f"Stopped consuming from stream: {stream_key}")
+
+    def stop(self) -> None:
+        """Stop all consuming tasks."""
+        logger.info("Stopping queue consumer")
+        self.is_running = False
+
+        # Cancel all stream tasks
+        for stream_key, task in self._stream_tasks.items():
+            task.cancel()
+            logger.debug(f"Cancelled task for stream: {stream_key}")
+
+        self._stream_tasks.clear()
+        logger.info("Queue consumer stopped")
