@@ -37,7 +37,7 @@ async def testnet_binance_futures_client(skip_if_no_credentials):
     """Create a BinanceFuturesClient instance connected to testnet."""
     client = BinanceClient(
         config=BinanceRestClientConfig(
-            api_key=os.getenv("BINANCE_FUTURES_API_KEY"),
+            futures_api_key=os.getenv("BINANCE_FUTURES_API_KEY"),
             secret_key=os.getenv("BINANCE_FUTURES_SECRET_KEY"),
             testnet=True,  # Use testnet
             rate_limit_config=RateLimitConfig(limit_per_minute=1200),
@@ -52,8 +52,8 @@ async def testnet_binance_futures_client(skip_if_no_credentials):
 async def binance_ws_client():
     client = BinanceWebSocketClient(
         BinanceClientConfig(
-            api_key=os.getenv("BINANCE_FUTURES_API_KEY"),
-            secret_key=os.getenv("BINANCE_FUTURES_SECRET_KEY"),
+            futures_api_key=os.getenv("BINANCE_FUTURES_API_KEY"),
+            futures_secret_key=os.getenv("BINANCE_FUTURES_SECRET_KEY"),
             testnet=True,
         )
     )
