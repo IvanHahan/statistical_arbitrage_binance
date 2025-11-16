@@ -149,7 +149,7 @@ class PairsStrategy(BaseStrategy):
         elif z_score > self.zscore_entry:
             entry_signal = "SHORT_PAIR"
 
-        correlation_is_high = abs(correlation) > self.min_correlation
+        correlation_is_high = correlation > self.min_correlation
         positions_available = n_active_positions < self.max_positions
         entry_signal_detected = entry_signal is not None
         if correlation_is_high and positions_available and entry_signal_detected:
