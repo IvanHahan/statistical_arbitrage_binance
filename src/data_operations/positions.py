@@ -75,16 +75,17 @@ class PositionCRUD:
                     await conn.execute(
                         """
                         INSERT INTO position_legs (
-                            leg_id, position_id, symbol, side, entry_price,
+                            leg_id, position_id, symbol, side, entry_price, expected_entry_price,
                             quantity, exit_price, realized_pnl, unrealized_pnl
                         )
-                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
                         """,
                         leg.id,
                         position_id,
                         leg.symbol,
                         leg.side,
                         leg.entry_price,
+                        leg.expected_entry_price,
                         leg.quantity,
                         leg.exit_price,
                         leg.realized_pnl,
