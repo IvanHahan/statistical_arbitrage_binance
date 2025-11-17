@@ -287,6 +287,7 @@ class PairsStrategy(BaseStrategy):
         for leg in position.legs:
             closing_side = "SELL" if leg.side == "LONG" else "BUY"
             closing_leg = TradeLeg(
+                id=leg.id,
                 symbol=leg.symbol,
                 side=closing_side,
                 quantity=leg.quantity,

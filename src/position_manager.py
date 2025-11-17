@@ -46,17 +46,24 @@ class PositionManager:
             )
 
         # Convert orders to position legs
-        legs = [
-            PositionLeg(
-                id=leg.id,
-                symbol=order.symbol,
-                side="LONG" if order.side == "BUY" else "SHORT",
-                expected_entry_price=leg.price,
-                entry_price=order.avg_price,
-                quantity=order.filled_qty,
+        legs = []
+        for leg, order in zip(signal.legs, execution_result.orders):
+            multiplier = 1 if order.side == "BUY" else -1
+            # Initial expected_pnl represents entry slippage
+            # Expected PnL at entry = (actual_price - expected_price) * quantity * multiplier
+            expected_pnl = (order.avg_price - leg.price) * order.filled_qty * multiplier
+
+            legs.append(
+                PositionLeg(
+                    id=leg.id,
+                    symbol=order.symbol,
+                    side="LONG" if order.side == "BUY" else "SHORT",
+                    expected_entry_price=leg.price,
+                    entry_price=order.avg_price,
+                    quantity=order.filled_qty,
+                    expected_pnl=expected_pnl,
+                )
             )
-            for leg, order in zip(signal.legs, execution_result.orders)
-        ]
 
         # Create position in database
         position = await self.position_crud.create(
@@ -189,7 +196,15 @@ class PositionManager:
                 unrealized_pnl = (
                     (current_price - leg.entry_price) * leg.quantity * multiplier
                 )
-                leg_updates.append((leg.id, unrealized_pnl, leg.realized_pnl))
+                # Expected P&L = (current_price - expected_entry_price) * quantity * (LONG=1, SHORT=-1)
+                expected_pnl = (
+                    (current_price - leg.expected_entry_price)
+                    * leg.quantity
+                    * multiplier
+                )
+                leg_updates.append(
+                    (leg.id, unrealized_pnl, leg.realized_pnl, expected_pnl)
+                )
 
         # Update in database
         updated_position = await self.position_crud.update_pnl(

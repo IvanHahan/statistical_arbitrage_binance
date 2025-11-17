@@ -49,6 +49,7 @@ class PositionCRUD:
 
         # Calculate initial PnL values
         total_unrealized_pnl = sum(leg.unrealized_pnl for leg in legs)
+        total_expected_pnl = sum(leg.expected_pnl for leg in legs)
 
         async with self.db_pool.acquire() as conn:
             async with conn.transaction():
@@ -57,9 +58,9 @@ class PositionCRUD:
                     """
                     INSERT INTO positions (
                         position_id, strategy_type, entry_time,
-                        status, total_realized_pnl, total_unrealized_pnl, metadata
+                        status, total_realized_pnl, total_unrealized_pnl, total_expected_pnl, metadata
                     )
-                    VALUES ($1, $2, $3, $4, $5, $6, $7)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
                     """,
                     position_id,
                     strategy_type,
@@ -67,6 +68,7 @@ class PositionCRUD:
                     "OPEN",
                     0.0,
                     total_unrealized_pnl,
+                    total_expected_pnl,
                     json.dumps(metadata),
                 )
 
@@ -76,9 +78,9 @@ class PositionCRUD:
                         """
                         INSERT INTO position_legs (
                             leg_id, position_id, symbol, side, entry_price, expected_entry_price,
-                            quantity, exit_price, realized_pnl, unrealized_pnl
+                            quantity, exit_price, realized_pnl, unrealized_pnl, expected_pnl
                         )
-                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
                         """,
                         leg.id,
                         position_id,
@@ -90,6 +92,7 @@ class PositionCRUD:
                         leg.exit_price,
                         leg.realized_pnl,
                         leg.unrealized_pnl,
+                        leg.expected_pnl,
                     )
                     # Update leg with generated ID
                     leg.position_id = position_id
@@ -107,6 +110,7 @@ class PositionCRUD:
             status="OPEN",
             total_realized_pnl=0.0,
             total_unrealized_pnl=total_unrealized_pnl,
+            total_expected_pnl=total_expected_pnl,
             metadata=metadata,
         )
 
@@ -348,13 +352,13 @@ class PositionCRUD:
     async def update_pnl(
         self,
         position_id: str,
-        leg_updates: Optional[List[tuple[str, float, float]]] = None,
+        leg_updates: Optional[List[tuple[str, float, float, float]]] = None,
     ) -> Optional[Position]:
         """Update PnL for a position and its legs.
 
         Args:
             position_id: Unique identifier of the position
-            leg_updates: List of tuples (leg_id, unrealized_pnl, realized_pnl)
+            leg_updates: List of tuples (leg_id, unrealized_pnl, realized_pnl, expected_pnl)
 
         Returns:
             Updated Position object if found, None otherwise
@@ -363,15 +367,21 @@ class PositionCRUD:
             async with conn.transaction():
                 # Update legs if provided
                 if leg_updates:
-                    for leg_id, unrealized_pnl, realized_pnl in leg_updates:
+                    for (
+                        leg_id,
+                        unrealized_pnl,
+                        realized_pnl,
+                        expected_pnl,
+                    ) in leg_updates:
                         await conn.execute(
                             """
                             UPDATE position_legs
-                            SET unrealized_pnl = $1, realized_pnl = $2
-                            WHERE leg_id = $3 AND position_id = $4
+                            SET unrealized_pnl = $1, realized_pnl = $2, expected_pnl = $3
+                            WHERE leg_id = $4 AND position_id = $5
                             """,
                             unrealized_pnl,
                             realized_pnl,
+                            expected_pnl,
                             leg_id,
                             position_id,
                         )
@@ -381,7 +391,8 @@ class PositionCRUD:
                     """
                     SELECT
                         COALESCE(SUM(unrealized_pnl), 0) as total_unrealized,
-                        COALESCE(SUM(realized_pnl), 0) as total_realized
+                        COALESCE(SUM(realized_pnl), 0) as total_realized,
+                        COALESCE(SUM(expected_pnl), 0) as total_expected
                     FROM position_legs
                     WHERE position_id = $1
                     """,
@@ -392,11 +403,12 @@ class PositionCRUD:
                 await conn.execute(
                     """
                     UPDATE positions
-                    SET total_unrealized_pnl = $1, total_realized_pnl = $2
-                    WHERE position_id = $3
+                    SET total_unrealized_pnl = $1, total_realized_pnl = $2, total_expected_pnl = $3
+                    WHERE position_id = $4
                     """,
                     pnl_row["total_unrealized"],
                     pnl_row["total_realized"],
+                    pnl_row["total_expected"],
                     position_id,
                 )
 
