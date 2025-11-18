@@ -4,6 +4,7 @@ Single source of truth for position state, providing fast lookups and
 integration with strategies and risk management.
 """
 
+from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
 from loguru import logger
@@ -25,15 +26,87 @@ class PositionManager:
 
     def __init__(
         self,
-        db_pool: DatabasePool,
+        db_pool: Optional[DatabasePool] = None,
     ):
         """Initialize position manager.
 
         Args:
             db_pool: Database connection pool
         """
-        self.position_crud = PositionCRUD(db_pool)
-        self._active_positions_cache: Dict[str, List[Position]] = {}
+        self.position_crud = PositionCRUD(db_pool) if db_pool else None
+        self._active_positions_cache: Dict[str, Dict[str, Position]] = {}
+
+    @property
+    def _is_cache_only(self) -> bool:
+        """Check if operating in cache-only mode."""
+        return self.position_crud is None
+
+    def _calculate_leg_pnl(
+        self,
+        leg: PositionLeg,
+        current_price: Optional[float] = None,
+        exit_price: Optional[float] = None,
+        expected_exit_price: Optional[float] = None,
+    ) -> None:
+        """Calculate and update P&L for a position leg.
+
+        Args:
+            leg: Position leg to update
+            current_price: Current market price for unrealized P&L
+            exit_price: Exit price for realized P&L
+            expected_exit_price: Expected exit price for expected P&L
+        """
+        multiplier = 1 if leg.side == "LONG" else -1
+
+        if current_price is not None:
+            leg.unrealized_pnl = (
+                (current_price - leg.entry_price) * leg.quantity * multiplier
+            )
+            leg.expected_pnl = (
+                (current_price - leg.expected_entry_price) * leg.quantity * multiplier
+            )
+
+        if exit_price is not None:
+            leg.realized_pnl = (
+                (exit_price - leg.entry_price) * leg.quantity * multiplier
+            )
+            leg.exit_price = exit_price
+
+        if expected_exit_price is not None:
+            leg.expected_pnl = (
+                (expected_exit_price - leg.expected_entry_price)
+                * leg.quantity
+                * multiplier
+            )
+            leg.expected_exit_price = expected_exit_price
+
+    def _find_position_in_cache(self, position_id: str) -> Optional[Position]:
+        """Find a position in cache by ID.
+
+        Args:
+            position_id: Position identifier
+
+        Returns:
+            Position object if found, None otherwise
+        """
+        for positions_dict in self._active_positions_cache.values():
+            if position_id in positions_dict:
+                return positions_dict[position_id]
+        return None
+
+    def _remove_position_from_cache(self, position_id: str) -> Optional[Position]:
+        """Remove a position from cache by ID.
+
+        Args:
+            position_id: Position identifier
+
+        Returns:
+            Removed position if found, None otherwise
+        """
+        for positions_dict in self._active_positions_cache.values():
+            if position_id in positions_dict:
+                return positions_dict.pop(position_id)
+        return None
 
     async def create_position(
         self,
@@ -65,22 +138,40 @@ class PositionManager:
                 )
             )
 
-        # Create position in database
-        position = await self.position_crud.create(
-            position_id=signal.id,
-            strategy_type=signal.strategy,
-            legs=legs,
-            metadata={
-                **signal.metadata,
-                "total_latency_ms": execution_result.total_latency_ms,
-            },
-        )
+        metadata = {
+            **signal.metadata,
+            "total_latency_ms": execution_result.total_latency_ms,
+        }
 
-        # Invalidate cache for this strategy
-        self._invalidate_strategy_cache(signal.id)
+        if not self._is_cache_only:
+            position = await self.position_crud.create(
+                position_id=signal.id,
+                strategy_type=signal.strategy,
+                legs=legs,
+                metadata=metadata,
+            )
+        else:
+            # Create position in memory only
+            position = Position(
+                id=signal.id,
+                strategy_type=signal.strategy,
+                status="OPEN",
+                legs=legs,
+                total_unrealized_pnl=sum(leg.expected_pnl for leg in legs),
+                total_realized_pnl=0.0,
+                total_expected_pnl=sum(leg.expected_pnl for leg in legs),
+                created_at=datetime.now(timezone.utc),
+                updated_at=datetime.now(timezone.utc),
+                metadata=metadata,
+            )
+
+        # Add to cache
+        if signal.strategy not in self._active_positions_cache:
+            self._active_positions_cache[signal.strategy] = {}
+        self._active_positions_cache[signal.strategy][position.id] = position
 
         logger.info(
-            f"Created position {position.id} for strategy {signal.id} "
+            f"Created position {position.id} for strategy {signal.strategy} "
             f"with {len(legs)} legs"
         )
 
@@ -97,24 +188,25 @@ class PositionManager:
         Returns:
             List of open positions for the strategy
         """
-        # Check in-memory cache
-        # if strategy_type in self._active_positions_cache:
-        #     logger.debug(f"Cache hit for strategy {strategy_type}")
-        #     return self._active_positions_cache[strategy_type]
+        # Check cache first
+        if strategy_type in self._active_positions_cache:
+            logger.debug(f"Cache hit for strategy {strategy_type}")
+            return list(self._active_positions_cache[strategy_type].values())
 
-        # Query database
+        # Cache miss - query database if available
+        if self._is_cache_only:
+            logger.debug(f"Cache-only mode: no positions for strategy {strategy_type}")
+            return []
+
         positions = await self.position_crud.get_by_strategy(
             strategy_type=strategy_type,
             status="OPEN",
         )
-
-        # Update cache
-        # self._active_positions_cache[strategy_type] = positions
+        self._active_positions_cache[strategy_type] = {p.id: p for p in positions}
 
         logger.debug(
             f"Retrieved {len(positions)} active positions for strategy {strategy_type}"
         )
-
         return positions
 
     async def get_all_active_positions(self) -> List[Position]:
@@ -123,10 +215,19 @@ class PositionManager:
         Returns:
             List of all open positions
         """
+        if self._is_cache_only:
+            positions = [
+                pos
+                for positions_dict in self._active_positions_cache.values()
+                for pos in positions_dict.values()
+            ]
+            logger.debug(
+                f"Retrieved {len(positions)} total active positions from cache"
+            )
+            return positions
+
         positions = await self.position_crud.get_open_positions()
-
         logger.debug(f"Retrieved {len(positions)} total active positions")
-
         return positions
 
     async def close_position(
@@ -146,17 +247,42 @@ class PositionManager:
         Returns:
             Updated Position object if found, None otherwise
         """
-        position = await self.position_crud.close_position(
-            position_id=position_id,
-            exit_prices=exit_prices,
-            expected_exit_prices=expected_exit_prices,
-            status=status,
-        )
+        if not self._is_cache_only:
+            position = await self.position_crud.close_position(
+                position_id=position_id,
+                exit_prices=exit_prices,
+                expected_exit_prices=expected_exit_prices,
+                status=status,
+            )
+        else:
+            # Cache-only mode: find and update position
+            position = self._remove_position_from_cache(position_id)
+            if position:
+                # Update leg P&L
+                for leg in position.legs:
+                    self._calculate_leg_pnl(
+                        leg,
+                        exit_price=exit_prices.get(leg.id) if exit_prices else None,
+                        expected_exit_price=(
+                            expected_exit_prices.get(leg.id)
+                            if expected_exit_prices
+                            else None
+                        ),
+                    )
+
+                # Update position totals
+                position.status = status
+                position.total_realized_pnl = sum(
+                    leg.realized_pnl for leg in position.legs
+                )
+                position.total_expected_pnl = sum(
+                    leg.expected_pnl for leg in position.legs
+                )
+                position.total_unrealized_pnl = 0.0
+                position.closed_at = datetime.now(timezone.utc)
+                position.updated_at = datetime.now(timezone.utc)
 
         if position:
-            # Invalidate cache for this strategy
-            self._invalidate_strategy_cache(position.strategy_id)
-
             logger.info(
                 f"Closed position {position_id} with status {status}, "
                 f"realized P&L: ${position.total_realized_pnl:.2f}"
@@ -180,64 +306,93 @@ class PositionManager:
         Returns:
             Updated Position object if found, None otherwise
         """
-        # Get current position
-        position = await self.position_crud.get_by_id(position_id)
-        if not position:
-            logger.warning(f"Position {position_id} not found for P&L update")
-            return None
+        if not self._is_cache_only:
+            position = await self.position_crud.get_by_id(position_id)
+            if not position:
+                logger.warning(f"Position {position_id} not found for P&L update")
+                return None
 
-        # Calculate unrealized P&L for each leg
-        leg_updates = []
-        for leg in position.legs:
-            if leg.symbol in current_prices:
-                current_price = current_prices[leg.symbol]
-                # P&L = (current_price - entry_price) * quantity * (LONG=1, SHORT=-1)
-                multiplier = 1 if leg.side == "LONG" else -1
-                unrealized_pnl = (
-                    (current_price - leg.entry_price) * leg.quantity * multiplier
-                )
-                # Expected P&L = (current_price - expected_entry_price) * quantity * (LONG=1, SHORT=-1)
-                expected_pnl = (
-                    (current_price - leg.expected_entry_price)
-                    * leg.quantity
-                    * multiplier
-                )
-                leg_updates.append(
-                    (leg.id, unrealized_pnl, leg.realized_pnl, expected_pnl)
-                )
+            # Calculate P&L updates for database
+            leg_updates = []
+            for leg in position.legs:
+                if leg.symbol in current_prices:
+                    multiplier = 1 if leg.side == "LONG" else -1
+                    current_price = current_prices[leg.symbol]
+                    unrealized_pnl = (
+                        (current_price - leg.entry_price) * leg.quantity * multiplier
+                    )
+                    expected_pnl = (
+                        (current_price - leg.expected_entry_price)
+                        * leg.quantity
+                        * multiplier
+                    )
+                    leg_updates.append(
+                        (leg.id, unrealized_pnl, leg.realized_pnl, expected_pnl)
+                    )
 
-        # Update in database
-        updated_position = await self.position_crud.update_pnl(
-            position_id=position_id,
-            leg_updates=leg_updates,
-        )
+            updated_position = await self.position_crud.update_pnl(
+                position_id=position_id,
+                leg_updates=leg_updates,
+            )
+            return updated_position
+        else:
+            # Cache-only mode
+            position = self._find_position_in_cache(position_id)
+            if not position:
+                logger.warning(f"Position {position_id} not found for P&L update")
+                return None
 
-        if updated_position:
-            # Invalidate cache
-            self._invalidate_strategy_cache(updated_position.strategy_id)
+            # Update leg P&L
+            for leg in position.legs:
+                if leg.symbol in current_prices:
+                    self._calculate_leg_pnl(
+                        leg, current_price=current_prices[leg.symbol]
+                    )
 
-        return updated_position
+            # Update position totals
+            position.total_unrealized_pnl = sum(
+                leg.unrealized_pnl for leg in position.legs
+            )
+            position.total_expected_pnl = sum(leg.expected_pnl for leg in position.legs)
+            position.updated_at = datetime.now(timezone.utc)
+            return position
 
-    async def get_position_summary(self, strategy_id: Optional[str] = None) -> Dict:
+    async def get_position_summary(self, position_id: Optional[str] = None) -> Dict:
         """Get summary statistics for positions.
 
         Args:
-            strategy_id: Optional filter by strategy
+            position_id: Optional filter by position ID
 
         Returns:
             Dictionary with position statistics
         """
-        return await self.position_crud.get_position_summary(strategy_id)
+        if self._is_cache_only:
+            positions = [
+                pos
+                for positions_dict in self._active_positions_cache.values()
+                for pos in positions_dict.values()
+            ]
+            if position_id:
+                positions = [p for p in positions if p.id == position_id]
 
-    def _invalidate_strategy_cache(self, strategy_id: str) -> None:
+            return {
+                "total_positions": len(positions),
+                "total_unrealized_pnl": sum(p.total_unrealized_pnl for p in positions),
+                "total_realized_pnl": sum(p.total_realized_pnl for p in positions),
+                "total_expected_pnl": sum(p.total_expected_pnl for p in positions),
+            }
+
+        return await self.position_crud.get_position_summary(position_id)
+
+    def _invalidate_strategy_cache(self, strategy_type: str) -> None:
         """Invalidate in-memory cache for a strategy.
 
         Args:
-            strategy_id: Strategy identifier
+            strategy_type: Strategy type identifier
         """
-        if strategy_id in self._active_positions_cache:
-            del self._active_positions_cache[strategy_id]
-            logger.debug(f"Invalidated cache for strategy {strategy_id}")
+        if strategy_type in self._active_positions_cache:
+            del self._active_positions_cache[strategy_type]
+            logger.debug(f"Invalidated cache for strategy {strategy_type}")
 
     async def has_active_position(self, strategy_id: str) -> bool:
         """Check if a strategy has any active positions.
