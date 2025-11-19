@@ -39,6 +39,7 @@ class PairsStrategyConfig(BaseModel):
     tick_accumulation_period: float = (
         0.5  # Accumulate ticks over this many seconds (e.g., 0.5)
     )
+    log_interval: float = 5.0  # How often to log metrics (in seconds)
 
 
 class PairsStrategy(BaseStrategy):
@@ -95,6 +96,7 @@ class PairsStrategy(BaseStrategy):
         }
 
         # Periodic logging tracking
+        self.log_interval = config.log_interval
         self.last_log_time = 0
 
         logger.info(
@@ -128,6 +130,15 @@ class PairsStrategy(BaseStrategy):
             if self._process_accumulated_tick(tick.symbol, tick.price):
                 if self._has_sufficient_data():
                     await self.process()
+                else:
+                    current_time = time.time()
+                    if current_time - self.last_log_time >= self.log_interval:
+                        logger.info(
+                            f"Insufficient data for analysis: "
+                            f"{len(self.prices[self.pair[0]])}/{self.lookback_period} for {self.pair[0]}, "
+                            f"{len(self.prices[self.pair[1]])}/{self.lookback_period} for {self.pair[1]}"
+                        )
+                        self.last_log_time = current_time
 
         except (ValueError, KeyError) as e:
             logger.error(f"Error processing tick for {tick.symbol}: {e}")
@@ -223,7 +234,7 @@ class PairsStrategy(BaseStrategy):
 
         # Periodic logging
         current_time = time.time()
-        if current_time - self.last_log_time >= 5:
+        if current_time - self.last_log_time >= self.log_interval:
             logger.info(f"Pair {self.pair[0]}/{self.pair[1]} - z_score={z_score:.4f}")
             self.last_log_time = current_time
 
@@ -354,10 +365,13 @@ class PairsStrategy(BaseStrategy):
             datetime.now(timezone.utc) - active_position.entry_time
         ).total_seconds()
 
-        logger.info(
-            f"Evaluating exit for position {active_position.id}: "
-            f"z_position={z_position:.4f}, holding_period={holding_period:.2f}s"
-        )
+        current_time = time.time()
+        if current_time - self.last_log_time >= self.log_interval:
+            logger.info(
+                f"Evaluating exit for position {active_position.id}: "
+                f"z_position={z_position:.4f}, holding_period={holding_period:.2f}s"
+            )
+            self.last_log_time = current_time
 
         if abs(z_position) < self.zscore_exit:
             return "MEAN_REVERSION"

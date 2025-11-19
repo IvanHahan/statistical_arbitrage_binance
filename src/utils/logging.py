@@ -60,28 +60,9 @@ def configure_logging(
     # Determine log level
     log_level = verbosity.upper()
 
-    # Build format string
-    if format_string is None:
-        if debug or log_level in ("DEBUG", "TRACE"):
-            # Verbose format with file/function info
-            format_string = (
-                "<level>{time:YYYY-MM-DD HH:mm:ss.SSS}</level> | "
-                "<level>{level: <8}</level> | "
-                "<cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> - "
-                "<level>{message}</level>"
-            )
-        else:
-            # Standard format
-            format_string = (
-                "<level>{time:HH:mm:ss}</level> | "
-                "<level>{level: <8}</level> | "
-                "<level>{message}</level>"
-            )
-
     # Configure console output
     logger.add(
         sys.stderr,
-        format=format_string,
         level=log_level,
         colorize=True,
         backtrace=debug,
@@ -97,17 +78,8 @@ def configure_logging(
         timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
         log_file = log_dir_path / f"app_{timestamp}.log"
 
-        # File format (always verbose, no colors)
-        file_format_string = (
-            "{time:YYYY-MM-DD HH:mm:ss.SSS} | "
-            "{level: <8} | "
-            "{name}:{function}:{line} - "
-            "{message}"
-        )
-
         logger.add(
             log_file,
-            format=file_format_string,
             level="TRACE",  # File always captures all levels
             colorize=False,
             backtrace=debug,
