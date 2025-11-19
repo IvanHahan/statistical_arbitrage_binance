@@ -33,7 +33,7 @@ class PairsStrategyConfig(BaseModel):
     min_correlation: float = 0.7
     max_holding_period: int = 86400  # in seconds, default 24 hours
     max_positions: int = 1  # Maximum concurrent active pairs
-    drift_threshold: float = 0.1  # Maximum allowed drift in ratio before exit
+    drift_threshold: float = 20  # Maximum allowed drift in ratio before exit
     stream_prefix: str = "market_data"
 
 
@@ -172,8 +172,8 @@ class PairsStrategy(BaseStrategy):
         exit_signal = None
         if abs(z_position) < self.zscore_exit:
             exit_signal = "MEAN_REVERSION"
-        elif abs(active_position.metadata["ratio"] - ratio) > self.drift_threshold:
-            exit_signal = "RATIO_DRIFT"
+        # elif abs(active_position.metadata["ratio"] - ratio) > self.drift_threshold:
+        #     exit_signal = "RATIO_DRIFT"
         elif holding_period > self.max_holding_period:
             exit_signal = "TIMEOUT"
         return exit_signal
@@ -191,7 +191,10 @@ class PairsStrategy(BaseStrategy):
             )
             if exit_signal is not None:
                 await self.close_position(
-                    active_position, float(prices1[-1]), float(prices2[-1])
+                    active_position,
+                    float(prices1[-1]),
+                    float(prices2[-1]),
+                    reason=exit_signal,
                 )
                 await asyncio.sleep(1)  # Brief pause to avoid rapid re-exit
 
@@ -278,7 +281,7 @@ class PairsStrategy(BaseStrategy):
         ).inc()
 
     async def close_position(
-        self, position: Position, price1: float, price2: float
+        self, position: Position, price1: float, price2: float, reason: str = ""
     ) -> None:
         """Close an existing pairs trading position.
 
@@ -304,6 +307,7 @@ class PairsStrategy(BaseStrategy):
             signal_type="CLOSE",
             legs=tuple(legs),
             confidence=1.0,
+            metadata={"reason": reason},
         )
 
         await self._publish_signal(signal)

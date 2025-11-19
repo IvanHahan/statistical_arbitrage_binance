@@ -85,11 +85,13 @@ class ExecutionEngineStub:
                     total_latency_ms=0,
                 )
 
-                await self.position_manager.create_position(
+                position = await self.position_manager.create_position(
                     signal=signal,
                     execution_result=execution_result,
                 )
-                logger.info(f"Created position from signal {signal.id}")
+                logger.info(
+                    f"Created position from signal {signal.id} with entry prices {[leg.entry_price for leg in position.legs]}"
+                )
 
             elif signal.signal_type == "CLOSE":
                 # Find and close the position matching this signal
@@ -108,7 +110,7 @@ class ExecutionEngineStub:
                     )
                     self.executed_positions.append(position)
                     logger.info(
-                        f"Closed position {position.id}. Realized PnL: ${position.total_realized_pnl:.2f}"
+                        f"Closed position {position.id}. Reason: {signal.metadata.get('reason', 'N/A')} Realized PnL: ${position.total_realized_pnl:.2f}, Exit prices: {[leg.exit_price for leg in position.legs]}"
                     )
                     break
 

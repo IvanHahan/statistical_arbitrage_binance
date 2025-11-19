@@ -27,6 +27,7 @@ class PositionManager:
     def __init__(
         self,
         db_pool: Optional[DatabasePool] = None,
+        commission_rate: float = 0.0005,
     ):
         """Initialize position manager.
 
@@ -34,6 +35,7 @@ class PositionManager:
             db_pool: Database connection pool
         """
         self.position_crud = PositionCRUD(db_pool) if db_pool else None
+        self.commission_rate = commission_rate
         self._active_positions_cache: Dict[str, Dict[str, Position]] = {}
 
     @property
@@ -50,6 +52,8 @@ class PositionManager:
     ) -> None:
         """Calculate and update P&L for a position leg.
 
+        Accounts for Binance trading commission of 0.05%.
+
         Args:
             leg: Position leg to update
             current_price: Current market price for unrealized P&L
@@ -61,14 +65,20 @@ class PositionManager:
         if current_price is not None:
             leg.unrealized_pnl = (
                 (current_price - leg.entry_price) * leg.quantity * multiplier
+                - leg.entry_price * leg.quantity * self.commission_rate
+                - current_price * leg.quantity * self.commission_rate
             )
             leg.expected_pnl = (
                 (current_price - leg.expected_entry_price) * leg.quantity * multiplier
+                - leg.expected_entry_price * leg.quantity * self.commission_rate
+                - current_price * leg.quantity * self.commission_rate
             )
 
         if exit_price is not None:
             leg.realized_pnl = (
                 (exit_price - leg.entry_price) * leg.quantity * multiplier
+                - leg.entry_price * leg.quantity * self.commission_rate
+                - exit_price * leg.quantity * self.commission_rate
             )
             leg.exit_price = exit_price
 
@@ -77,6 +87,8 @@ class PositionManager:
                 (expected_exit_price - leg.expected_entry_price)
                 * leg.quantity
                 * multiplier
+                - leg.expected_entry_price * leg.quantity * self.commission_rate
+                - expected_exit_price * leg.quantity * self.commission_rate
             )
             leg.expected_exit_price = expected_exit_price
 
@@ -167,11 +179,6 @@ class PositionManager:
         if signal.strategy not in self._active_positions_cache:
             self._active_positions_cache[signal.strategy] = {}
         self._active_positions_cache[signal.strategy][position.id] = position
-
-        logger.info(
-            f"Created position {position.id} for strategy {signal.strategy} "
-            f"with {len(legs)} legs"
-        )
 
         return position
 
@@ -278,14 +285,6 @@ class PositionManager:
                 )
                 position.total_unrealized_pnl = 0.0
                 position.close_time = datetime.now(timezone.utc)
-
-        if position:
-            logger.info(
-                f"Closed position {position_id} with status {status}, "
-                f"realized P&L: ${position.total_realized_pnl:.2f}"
-            )
-        else:
-            logger.warning(f"Position {position_id} not found for closing")
 
         return position
 
