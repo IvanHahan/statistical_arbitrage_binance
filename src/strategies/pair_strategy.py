@@ -97,7 +97,11 @@ class PairsStrategy(BaseStrategy):
 
         # Periodic logging tracking
         self.log_interval = config.log_interval
-        self.last_log_time = 0
+        self.last_log_time: Dict[str, float] = {
+            "market": 0,
+            "insufficient_data": 0,
+            "exit_eval": 0,
+        }
 
         logger.info(
             f"PairsStrategy initialized for {self.pair[0]}/{self.pair[1]} "
@@ -132,13 +136,16 @@ class PairsStrategy(BaseStrategy):
                     await self.process()
                 else:
                     current_time = time.time()
-                    if current_time - self.last_log_time >= self.log_interval:
+                    if (
+                        current_time - self.last_log_time["insufficient_data"]
+                        >= self.log_interval
+                    ):
                         logger.info(
                             f"Insufficient data for analysis: "
                             f"{len(self.prices[self.pair[0]])}/{self.lookback_period} for {self.pair[0]}, "
                             f"{len(self.prices[self.pair[1]])}/{self.lookback_period} for {self.pair[1]}"
                         )
-                        self.last_log_time = current_time
+                        self.last_log_time["insufficient_data"] = current_time
 
         except (ValueError, KeyError) as e:
             logger.error(f"Error processing tick for {tick.symbol}: {e}")
@@ -234,9 +241,9 @@ class PairsStrategy(BaseStrategy):
 
         # Periodic logging
         current_time = time.time()
-        if current_time - self.last_log_time >= self.log_interval:
+        if current_time - self.last_log_time["market"] >= self.log_interval:
             logger.info(f"Pair {self.pair[0]}/{self.pair[1]} - z_score={z_score:.4f}")
-            self.last_log_time = current_time
+            self.last_log_time["market"] = current_time
 
         return {
             "ratio": ratio,
@@ -366,12 +373,12 @@ class PairsStrategy(BaseStrategy):
         ).total_seconds()
 
         current_time = time.time()
-        if current_time - self.last_log_time >= self.log_interval:
+        if current_time - self.last_log_time["exit_eval"] >= self.log_interval:
             logger.info(
                 f"Evaluating exit for position {active_position.id}: "
                 f"z_position={z_position:.4f}, holding_period={holding_period:.2f}s"
             )
-            self.last_log_time = current_time
+            self.last_log_time["exit_eval"] = current_time
 
         if abs(z_position) < self.zscore_exit:
             return "MEAN_REVERSION"
