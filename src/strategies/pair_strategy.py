@@ -35,9 +35,9 @@ class PairsStrategyConfig(BaseModel):
     max_positions: int = 1  # Maximum concurrent active pairs
     drift_threshold: float = 20  # Maximum allowed drift in ratio before exit
     stream_prefix: str = "market_data"
-    ema_period: int = 20  # Period for exponential moving average
+    ema_period: int = 10  # Period for exponential moving average
     tick_accumulation_period: float = (
-        0.5  # Accumulate ticks over this many seconds (e.g., 0.5)
+        0.1  # Accumulate ticks over this many seconds (e.g., 0.5)
     )
 
 
@@ -175,6 +175,10 @@ class PairsStrategy(BaseStrategy):
             # Get analyzed prices and active positions
             ema_prices1, ema_prices2 = self._get_ema_prices()
             ratio = self._calculate_ratio(ema_prices2, ema_prices1)
+            spread = compute_spread(ema_prices1, ema_prices2, ratio)
+            mean_spread = np.mean(spread)
+            std_spread = np.std(spread)
+            z_score = (spread[-1] - mean_spread) / (std_spread + 1e-10)
             active_positions = await self.position_manager.get_active_positions(
                 self.strategy_name
             )
@@ -184,7 +188,13 @@ class PairsStrategy(BaseStrategy):
                 ema_prices1, ema_prices2, ratio, active_positions
             )
             await self.try_open_position(
-                ema_prices1, ema_prices2, ratio, active_positions
+                ema_prices1,
+                ema_prices2,
+                ratio,
+                mean_spread,
+                std_spread,
+                z_score,
+                active_positions,
             )
 
         except Exception as e:
@@ -212,7 +222,7 @@ class PairsStrategy(BaseStrategy):
         Returns:
             Price ratio as float
         """
-        ratio, _ = np.polyfit(prices2, prices1, 1)
+        ratio = np.linalg.lstsq(prices2[:, None], prices1[:, None], rcond=None)[0][0][0]
         return float(ratio)
 
     async def _determine_open_signal(
@@ -230,7 +240,7 @@ class PairsStrategy(BaseStrategy):
         correlation_is_high = correlation > self.min_correlation
         positions_available = n_active_positions < self.max_positions
         entry_signal_detected = entry_signal is not None
-        if correlation_is_high and positions_available and entry_signal_detected:
+        if positions_available and entry_signal_detected:
             return entry_signal
 
     async def _determine_exit_signal(
@@ -240,13 +250,19 @@ class PairsStrategy(BaseStrategy):
         ratio: float,
         active_position: Position,
     ):
-        z_position = compute_z_score(
-            prices1, prices2, active_position.metadata["ratio"]
+        pos_ratio = active_position.metadata["ratio"]
+        pos_mean_spread = active_position.metadata["mean_spread"]
+        pos_std_spread = active_position.metadata["std_spread"]
+        z_position = (prices1[-1] - pos_ratio * prices2[-1] - pos_mean_spread) / (
+            pos_std_spread + 1e-10
         )
         holding_period = (
             datetime.now(timezone.utc) - active_position.entry_time
         ).total_seconds()
         exit_signal = None
+        logger.info(
+            f"Evaluating exit for position {active_position.id}: z_position={z_position:.4f}, holding_period={holding_period:.2f}s"
+        )
         if abs(z_position) < self.zscore_exit:
             exit_signal = "MEAN_REVERSION"
         # elif abs(active_position.metadata["ratio"] - ratio) > self.drift_threshold:
@@ -280,6 +296,9 @@ class PairsStrategy(BaseStrategy):
         prices1: List[float],
         prices2: List[float],
         ratio: float,
+        mean_spread: float,
+        std_spread: float,
+        z_score: float,
         active_positions: List[Position],
     ):
         if np.var(prices1) == 0:
@@ -290,26 +309,34 @@ class PairsStrategy(BaseStrategy):
             prices1,
             prices2,
         )[0, 1]
-        z_global = compute_z_score(prices1, prices2, ratio)
 
         # Periodic logging every 5 seconds
         current_time = time.time()
         if current_time - self.last_log_time >= 5:
             logger.info(
-                f"Pair {self.pair[0]}/{self.pair[1]} - "
-                f"correlation={correlation:.4f}, z_global={z_global:.4f}"
+                f"Pair {self.pair[0]}/{self.pair[1]} - " f"z_score={z_score:.4f}"
             )
             self.last_log_time = current_time
 
         open_signal = await self._determine_open_signal(
-            z_global, correlation, len(active_positions)
+            z_score, correlation, len(active_positions)
         )
         if open_signal is not None:
             correlation_confidence = min(1.0, abs(correlation) / self.min_correlation)
-            zscore_confidence = min(1.0, abs(z_global) / self.zscore_entry)
+            zscore_confidence = min(1.0, abs(z_score) / self.zscore_entry)
             confidence = (correlation_confidence + zscore_confidence) / 2
             await self.open_position(
-                open_signal, ratio, float(prices1[-1]), float(prices2[-1]), confidence
+                open_signal,
+                ratio,
+                float(prices1[-1]),
+                float(prices2[-1]),
+                confidence,
+                metadata={
+                    "ratio": ratio,
+                    "mean_spread": mean_spread,
+                    "std_spread": std_spread,
+                    "z_score": z_score,
+                },
             )
             await asyncio.sleep(1)  # Brief pause to avoid rapid re-entry
 
@@ -320,6 +347,7 @@ class PairsStrategy(BaseStrategy):
         price1: float,
         price2: float,
         confidence: float,
+        metadata: Optional[Dict] = None,
     ) -> None:
         """Open a new pairs trading position.
 
@@ -349,7 +377,7 @@ class PairsStrategy(BaseStrategy):
             signal_type="OPEN",
             legs=(leg1, leg2),
             confidence=confidence,
-            metadata={"ratio": ratio},
+            metadata=metadata,
         )
 
         await self._publish_signal(signal)
@@ -469,11 +497,13 @@ class PairsStrategy(BaseStrategy):
         }
 
 
-def compute_z_score(a: np.ndarray, b: np.ndarray, ratio: float) -> float:
-    spread = a - ratio * b
-    window = len(spread)
-    spread_window = spread[-window:]
-    z_score = (spread_window[-1] - np.mean(spread_window)) / (
-        np.std(spread_window) + 1e-10
-    )
+def compute_spread(
+    prices1: np.ndarray, prices2: np.ndarray, ratio: float
+) -> np.ndarray:
+    spread = prices1 - ratio * prices2
+    return spread
+
+
+def compute_z_score(spread: np.ndarray) -> float:
+    z_score = (spread[-1] - np.mean(spread)) / (np.std(spread) + 1e-10)
     return z_score
