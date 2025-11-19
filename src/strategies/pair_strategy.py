@@ -1,5 +1,6 @@
 """Pairs trading strategy implementation using correlation and z-score analysis."""
 
+import asyncio
 import json
 import time
 import warnings
@@ -192,6 +193,7 @@ class PairsStrategy(BaseStrategy):
                 await self.close_position(
                     active_position, float(prices1[-1]), float(prices2[-1])
                 )
+                await asyncio.sleep(1)  # Brief pause to avoid rapid re-exit
 
     async def try_open_position(
         self,
@@ -229,6 +231,7 @@ class PairsStrategy(BaseStrategy):
             await self.open_position(
                 open_signal, ratio, float(prices1[-1]), float(prices2[-1]), confidence
             )
+            await asyncio.sleep(1)  # Brief pause to avoid rapid re-entry
 
     async def open_position(
         self,
@@ -355,7 +358,7 @@ class PairsStrategy(BaseStrategy):
 
 def compute_z_score(a: np.ndarray, b: np.ndarray, ratio: float) -> float:
     spread = a - ratio * b
-    window = min(len(spread), 100)
+    window = len(spread)
     spread_window = spread[-window:]
     z_score = (spread_window[-1] - np.mean(spread_window)) / (
         np.std(spread_window) + 1e-10

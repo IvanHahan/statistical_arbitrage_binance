@@ -135,7 +135,7 @@ class Position(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     strategy_type: str
     legs: List["PositionLeg"]
-    entry_time: datetime
+    entry_time: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     close_time: Optional[datetime] = None
     status: Literal["OPEN", "PARTIAL", "CLOSED", "FAILED"]  # OPEN, CLOSED, FAILED
     total_realized_pnl: float = 0.0

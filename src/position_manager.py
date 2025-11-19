@@ -160,8 +160,6 @@ class PositionManager:
                 total_unrealized_pnl=sum(leg.expected_pnl for leg in legs),
                 total_realized_pnl=0.0,
                 total_expected_pnl=sum(leg.expected_pnl for leg in legs),
-                created_at=datetime.now(timezone.utc),
-                updated_at=datetime.now(timezone.utc),
                 metadata=metadata,
             )
 
@@ -279,8 +277,7 @@ class PositionManager:
                     leg.expected_pnl for leg in position.legs
                 )
                 position.total_unrealized_pnl = 0.0
-                position.closed_at = datetime.now(timezone.utc)
-                position.updated_at = datetime.now(timezone.utc)
+                position.close_time = datetime.now(timezone.utc)
 
         if position:
             logger.info(
