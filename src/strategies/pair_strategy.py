@@ -172,70 +172,133 @@ class PairsStrategy(BaseStrategy):
 
     async def process(self) -> Optional[Signal]:
         try:
-            # Get analyzed prices and active positions
-            ema_prices1, ema_prices2 = self._get_ema_prices()
-            cur_price1 = float(ema_prices1[-1])
-            cur_price2 = float(ema_prices2[-1])
+            # Prepare market data
+            ema_prices1, ema_prices2, cur_price1, cur_price2 = (
+                self._prepare_market_data()
+            )
+            analysis = self._analyze_market(ema_prices1, ema_prices2)
 
-            ratio = calculate_ratio(ema_prices2, ema_prices1)
-            spread = compute_spread(ema_prices1, ema_prices2, ratio)
-            mean_spread = np.mean(spread)
-            std_spread = np.std(spread)
-            correlation = compute_correlation(ema_prices1, ema_prices2)
-            z_score = compute_z_score(spread[-1], mean_spread, std_spread)
-
-            current_time = time.time()
-            if current_time - self.last_log_time >= 5:
-                logger.info(
-                    f"Pair {self.pair[0]}/{self.pair[1]} - " f"z_score={z_score:.4f}"
-                )
-                self.last_log_time = current_time
-
+            # Get active positions and manage them
             active_positions = await self.position_manager.get_active_positions(
                 self.strategy_name
             )
 
-            # Attempt to close and open positions
-            for active_position in active_positions:
-                exit_signal = await self._determine_exit_signal(
-                    ema_prices1[-1], ema_prices2[-1], ratio, active_position
-                )
-                if exit_signal is not None:
-                    await self.close_position(
-                        active_position,
-                        cur_price1,
-                        cur_price2,
-                        reason=exit_signal,
-                    )
-                    await asyncio.sleep(1)
+            # Attempt to close existing positions
+            await self._manage_exits(ema_prices1[-1], ema_prices2[-1], active_positions)
 
-            open_signal = await self._determine_open_signal(
-                z_score, correlation, len(active_positions)
+            # Attempt to open new positions
+            await self._manage_entries(
+                analysis, cur_price1, cur_price2, len(active_positions)
             )
-            if open_signal is not None:
-                correlation_confidence = min(
-                    1.0, abs(correlation) / self.min_correlation
-                )
-                zscore_confidence = min(1.0, abs(z_score) / self.zscore_entry)
-                confidence = (correlation_confidence + zscore_confidence) / 2
-                await self.open_position(
-                    open_signal,
-                    ratio,
-                    cur_price1,
-                    cur_price2,
-                    confidence,
-                    metadata={
-                        "ratio": ratio,
-                        "mean_spread": mean_spread,
-                        "std_spread": std_spread,
-                        "z_score": z_score,
-                    },
-                )
-                await asyncio.sleep(1)
 
         except Exception as e:
             logger.error(f"Error in process method: {e}")
             raise
+
+    def _prepare_market_data(self) -> tuple[np.ndarray, np.ndarray, float, float]:
+        """Prepare current market data from EMA prices.
+
+        Returns:
+            Tuple of (ema_prices1, ema_prices2, cur_price1, cur_price2)
+        """
+        ema_prices1, ema_prices2 = self._get_ema_prices()
+        return ema_prices1, ema_prices2, float(ema_prices1[-1]), float(ema_prices2[-1])
+
+    def _analyze_market(self, prices1: np.ndarray, prices2: np.ndarray) -> Dict:
+        """Analyze market data and compute trading metrics.
+
+        Args:
+            prices1: Price history for first symbol
+            prices2: Price history for second symbol
+
+        Returns:
+            Dictionary with analysis metrics
+        """
+        ratio = calculate_ratio(prices2, prices1)
+        spread = compute_spread(prices1, prices2, ratio)
+        mean_spread = np.mean(spread)
+        std_spread = np.std(spread)
+        correlation = compute_correlation(prices1, prices2)
+        z_score = compute_z_score(spread[-1], mean_spread, std_spread)
+
+        # Periodic logging
+        current_time = time.time()
+        if current_time - self.last_log_time >= 5:
+            logger.info(f"Pair {self.pair[0]}/{self.pair[1]} - z_score={z_score:.4f}")
+            self.last_log_time = current_time
+
+        return {
+            "ratio": ratio,
+            "spread": spread,
+            "mean_spread": mean_spread,
+            "std_spread": std_spread,
+            "correlation": correlation,
+            "z_score": z_score,
+        }
+
+    async def _manage_exits(
+        self, price1: float, price2: float, active_positions: List[Position]
+    ) -> None:
+        """Evaluate and close positions if exit conditions are met.
+
+        Args:
+            price1: Current price of first symbol
+            price2: Current price of second symbol
+            active_positions: List of active positions
+        """
+        for position in active_positions:
+            exit_signal = await self._determine_exit_signal(price1, price2, position)
+            if exit_signal is not None:
+                await self.close_position(position, price1, price2, reason=exit_signal)
+                await asyncio.sleep(1)
+
+    async def _manage_entries(
+        self, analysis: Dict, cur_price1: float, cur_price2: float, n_positions: int
+    ) -> None:
+        """Evaluate and open positions if entry conditions are met.
+
+        Args:
+            analysis: Market analysis dictionary
+            cur_price1: Current price of first symbol
+            cur_price2: Current price of second symbol
+            n_positions: Current number of active positions
+        """
+        open_signal = await self._determine_open_signal(
+            analysis["z_score"], analysis["correlation"], n_positions
+        )
+
+        if open_signal is not None:
+            confidence = self._calculate_confidence(
+                analysis["correlation"], analysis["z_score"]
+            )
+            await self.open_position(
+                open_signal,
+                analysis["ratio"],
+                cur_price1,
+                cur_price2,
+                confidence,
+                metadata={
+                    "ratio": analysis["ratio"],
+                    "mean_spread": analysis["mean_spread"],
+                    "std_spread": analysis["std_spread"],
+                    "z_score": analysis["z_score"],
+                },
+            )
+            await asyncio.sleep(1)
+
+    def _calculate_confidence(self, correlation: float, z_score: float) -> float:
+        """Calculate entry confidence based on metrics.
+
+        Args:
+            correlation: Price correlation
+            z_score: Current z-score
+
+        Returns:
+            Confidence value between 0 and 1
+        """
+        correlation_confidence = min(1.0, abs(correlation) / self.min_correlation)
+        zscore_confidence = min(1.0, abs(z_score) / self.zscore_entry)
+        return (correlation_confidence + zscore_confidence) / 2
 
     def _get_ema_prices(self) -> tuple[np.ndarray, np.ndarray]:
         """Get smoothed EMA prices for both symbols.
@@ -271,24 +334,37 @@ class PairsStrategy(BaseStrategy):
         price_1: float,
         price_2: float,
         active_position: Position,
-    ):
+    ) -> Optional[str]:
+        """Determine if a position should be exited.
+
+        Args:
+            price_1: Current price of first symbol
+            price_2: Current price of second symbol
+            active_position: Position to evaluate
+
+        Returns:
+            Exit signal reason or None
+        """
         pos_ratio = active_position.metadata["ratio"]
         pos_mean_spread = active_position.metadata["mean_spread"]
         pos_std_spread = active_position.metadata["std_spread"]
         pos_spread = price_1 - pos_ratio * price_2
-        z_position = compute_spread(pos_spread, pos_mean_spread, pos_std_spread)
+        z_position = compute_z_score(pos_spread, pos_mean_spread, pos_std_spread)
         holding_period = (
             datetime.now(timezone.utc) - active_position.entry_time
         ).total_seconds()
-        exit_signal = None
+
         logger.info(
-            f"Evaluating exit for position {active_position.id}: z_position={z_position:.4f}, holding_period={holding_period:.2f}s"
+            f"Evaluating exit for position {active_position.id}: "
+            f"z_position={z_position:.4f}, holding_period={holding_period:.2f}s"
         )
+
         if abs(z_position) < self.zscore_exit:
-            exit_signal = "MEAN_REVERSION"
+            return "MEAN_REVERSION"
         elif holding_period > self.max_holding_period:
-            exit_signal = "TIMEOUT"
-        return exit_signal
+            return "TIMEOUT"
+
+        return None
 
     async def open_position(
         self,
