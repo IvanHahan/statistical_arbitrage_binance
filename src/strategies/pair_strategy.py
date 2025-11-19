@@ -35,6 +35,7 @@ class PairsStrategyConfig(BaseModel):
     max_positions: int = 1  # Maximum concurrent active pairs
     drift_threshold: float = 20  # Maximum allowed drift in ratio before exit
     stream_prefix: str = "market_data"
+    ema_period: int = 200  # Period for exponential moving average
 
 
 class PairsStrategy(BaseStrategy):
@@ -76,6 +77,13 @@ class PairsStrategy(BaseStrategy):
             symbol: deque(maxlen=self.lookback_period) for symbol in self.pair
         }
 
+        # EMA buffers and smoothed prices
+        self.ema_period = config.ema_period
+        self.ema_values: Dict[str, deque] = {
+            symbol: deque(maxlen=self.lookback_period) for symbol in self.pair
+        }
+        self.ema_initialized: Dict[str, bool] = {symbol: False for symbol in self.pair}
+
         # Periodic logging tracking
         self.last_log_time = 0
 
@@ -109,6 +117,10 @@ class PairsStrategy(BaseStrategy):
             # Add to price history
             self.prices[tick.symbol].append(tick.price)
 
+            # Update EMA for smoothed price
+            ema_value = self._update_ema(tick.symbol, tick.price)
+            self.ema_values[tick.symbol].append(ema_value)
+
             # Only analyze once we have enough data for both symbols
             if self._has_sufficient_data():
                 await self.process()
@@ -120,19 +132,26 @@ class PairsStrategy(BaseStrategy):
 
         try:
 
-            # Get current prices
+            # Get current prices and smoothed EMA prices
             symbol1, symbol2 = self.pair
             prices1 = np.array(self.prices[symbol1])
             prices2 = np.array(self.prices[symbol2])
+            ema_prices1 = np.array(self.ema_values[symbol1])
+            ema_prices2 = np.array(self.ema_values[symbol2])
+            # Apply rolling mean to reduce noise
             active_positions = await self.position_manager.get_active_positions(
                 self.strategy_name
             )
-            ratio, _ = np.polyfit(prices2, prices1, 1)
+            ratio, _ = np.polyfit(ema_prices2, ema_prices1, 1)
             ratio = float(ratio)
 
-            await self.try_close_positions(prices1, prices2, ratio, active_positions)
+            await self.try_close_positions(
+                ema_prices1, ema_prices2, ratio, active_positions
+            )
 
-            await self.try_open_position(prices1, prices2, ratio, active_positions)
+            await self.try_open_position(
+                ema_prices1, ema_prices2, ratio, active_positions
+            )
 
         except Exception as e:
             logger.error(f"Error in process method: {e}")
@@ -314,6 +333,38 @@ class PairsStrategy(BaseStrategy):
         trading_signal_count.labels(
             symbol=f"{self.pair[0]}/{self.pair[1]}", signal_type="CLOSE"
         ).inc()
+
+    def _update_ema(self, symbol: str, price: float) -> float:
+        """Calculate and update EMA for a given symbol.
+
+        Args:
+            symbol: Trading symbol
+            price: Current price
+
+        Returns:
+            The calculated EMA value
+        """
+        if not self.ema_initialized[symbol]:
+            # Initialize EMA with the first price (or use SMA of available prices)
+            if len(self.prices[symbol]) < self.ema_period:
+                # Use simple average of available prices
+                ema = price
+            else:
+                # Use SMA of first ema_period prices
+                recent_prices = list(self.prices[symbol])[-self.ema_period :]
+                ema = np.mean(recent_prices)
+            self.ema_initialized[symbol] = True
+            return ema
+
+        # Calculate EMA using the standard formula
+        # EMA = (Price - Previous EMA) * multiplier + Previous EMA
+        # multiplier = 2 / (ema_period + 1)
+        multiplier = 2 / (self.ema_period + 1)
+        previous_ema = (
+            self.ema_values[symbol][-1] if len(self.ema_values[symbol]) > 0 else price
+        )
+        ema = (price - previous_ema) * multiplier + previous_ema
+        return ema
 
     def _has_sufficient_data(self) -> bool:
         """Check if we have enough price data to analyze.
