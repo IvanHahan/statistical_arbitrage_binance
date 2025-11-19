@@ -27,7 +27,7 @@ class PairsStrategyConfig(BaseModel):
     """Configuration for PairsStrategy."""
 
     pair: tuple[str, str] = ("BTCUSDT", "ETHUSDT")
-    lookback_period: int = 1000
+    lookback_period: int = 100
     zscore_entry: float = 2.0
     zscore_exit: float = 0.5
     min_correlation: float = 0.7
@@ -35,7 +35,10 @@ class PairsStrategyConfig(BaseModel):
     max_positions: int = 1  # Maximum concurrent active pairs
     drift_threshold: float = 20  # Maximum allowed drift in ratio before exit
     stream_prefix: str = "market_data"
-    ema_period: int = 200  # Period for exponential moving average
+    ema_period: int = 20  # Period for exponential moving average
+    tick_accumulation_period: float = (
+        0.5  # Accumulate ticks over this many seconds (e.g., 0.5)
+    )
 
 
 class PairsStrategy(BaseStrategy):
@@ -84,6 +87,13 @@ class PairsStrategy(BaseStrategy):
         }
         self.ema_initialized: Dict[str, bool] = {symbol: False for symbol in self.pair}
 
+        # Tick accumulation over configurable time periods
+        self.tick_accumulation_period = config.tick_accumulation_period
+        self.tick_buffers: Dict[str, List[float]] = {symbol: [] for symbol in self.pair}
+        self.last_tick_time: Dict[str, float] = {
+            symbol: time.time() for symbol in self.pair
+        }
+
         # Periodic logging tracking
         self.last_log_time = 0
 
@@ -114,41 +124,65 @@ class PairsStrategy(BaseStrategy):
 
     async def on_tick(self, tick: TickData) -> None:
         try:
-            # Add to price history
-            self.prices[tick.symbol].append(tick.price)
-
-            # Update EMA for smoothed price
-            ema_value = self._update_ema(tick.symbol, tick.price)
-            self.ema_values[tick.symbol].append(ema_value)
-
-            # Only analyze once we have enough data for both symbols
-            if self._has_sufficient_data():
-                await self.process()
+            # Process accumulated tick and check if we should analyze
+            if self._process_accumulated_tick(tick.symbol, tick.price):
+                if self._has_sufficient_data():
+                    await self.process()
 
         except (ValueError, KeyError) as e:
             logger.error(f"Error processing tick for {tick.symbol}: {e}")
 
+    def _process_accumulated_tick(self, symbol: str, price: float) -> bool:
+        """Accumulate tick and return True if accumulation period has elapsed.
+
+        Args:
+            symbol: Trading symbol
+            price: Tick price
+
+        Returns:
+            True if a new accumulated average has been stored
+        """
+        current_time = time.time()
+
+        # Accumulate tick into buffer
+        self.tick_buffers[symbol].append(price)
+
+        # Check if accumulation period has elapsed
+        if current_time - self.last_tick_time[symbol] >= self.tick_accumulation_period:
+            # Calculate average price over the period
+            avg_price = float(np.mean(self.tick_buffers[symbol]))
+
+            # Add average to price history
+            self.prices[symbol].append(avg_price)
+
+            # Update EMA for smoothed price
+            ema_value = self._update_ema(symbol, avg_price)
+            self.ema_values[symbol].append(ema_value)
+
+            # Reset buffer and timestamp
+            self.tick_buffers[symbol] = []
+            self.last_tick_time[symbol] = current_time
+            # logger.info(
+            #     f"Updated {symbol}: avg_price={avg_price:.2f}, ema={ema_value:.2f}"
+            # )
+
+            return True
+
+        return False
+
     async def process(self) -> Optional[Signal]:
-
         try:
-
-            # Get current prices and smoothed EMA prices
-            symbol1, symbol2 = self.pair
-            prices1 = np.array(self.prices[symbol1])
-            prices2 = np.array(self.prices[symbol2])
-            ema_prices1 = np.array(self.ema_values[symbol1])
-            ema_prices2 = np.array(self.ema_values[symbol2])
-            # Apply rolling mean to reduce noise
+            # Get analyzed prices and active positions
+            ema_prices1, ema_prices2 = self._get_ema_prices()
+            ratio = self._calculate_ratio(ema_prices2, ema_prices1)
             active_positions = await self.position_manager.get_active_positions(
                 self.strategy_name
             )
-            ratio, _ = np.polyfit(ema_prices2, ema_prices1, 1)
-            ratio = float(ratio)
 
+            # Attempt to close and open positions
             await self.try_close_positions(
                 ema_prices1, ema_prices2, ratio, active_positions
             )
-
             await self.try_open_position(
                 ema_prices1, ema_prices2, ratio, active_positions
             )
@@ -156,6 +190,30 @@ class PairsStrategy(BaseStrategy):
         except Exception as e:
             logger.error(f"Error in process method: {e}")
             raise
+
+    def _get_ema_prices(self) -> tuple[np.ndarray, np.ndarray]:
+        """Get smoothed EMA prices for both symbols.
+
+        Returns:
+            Tuple of (ema_prices1, ema_prices2) as numpy arrays
+        """
+        symbol1, symbol2 = self.pair
+        ema_prices1 = np.array(self.ema_values[symbol1])
+        ema_prices2 = np.array(self.ema_values[symbol2])
+        return ema_prices1, ema_prices2
+
+    def _calculate_ratio(self, prices2: np.ndarray, prices1: np.ndarray) -> float:
+        """Calculate the price ratio between two symbols using polyfit.
+
+        Args:
+            prices2: Prices of the second symbol
+            prices1: Prices of the first symbol
+
+        Returns:
+            Price ratio as float
+        """
+        ratio, _ = np.polyfit(prices2, prices1, 1)
+        return float(ratio)
 
     async def _determine_open_signal(
         self,
