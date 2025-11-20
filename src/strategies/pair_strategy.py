@@ -102,8 +102,8 @@ class PairsStrategyConfig(BaseModel):
 
     # Data processing
     stream_prefix: str = "market_data"
-    ema_period: int = 10  # Period for exponential moving average
-    tick_accumulation_period: float = 0.5  # Seconds to accumulate ticks
+    ema_period: int = 1  # Period for exponential moving average
+    tick_accumulation_period: float = 0.2  # Seconds to accumulate ticks
 
     # Commission and profitability
     commission_rate: float = 0.0005  # 0.05% per trade
@@ -466,8 +466,8 @@ class PairsStrategy(BaseStrategy):
             return None  # Z-score not extreme enough
 
         # Criterion 2: Check correlation
-        if analysis.correlation < self.min_correlation:
-            return None
+        # if analysis.correlation < self.min_correlation:
+        #     return None
 
         # Criterion 3: Check position capacity
         if n_active_positions >= self.max_positions:
