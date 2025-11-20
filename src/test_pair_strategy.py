@@ -71,7 +71,7 @@ class ExecutionEngineStub:
                         symbol=leg.symbol,
                         side=leg.side,
                         order_type="market",
-                        filled_qty=leg.ratio,
+                        filled_qty=1000 / leg.price,
                         avg_price=leg.price,
                         qty=leg.quantity,
                         status="FILLED",
