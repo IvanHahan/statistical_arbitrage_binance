@@ -344,7 +344,7 @@ class PairsStrategy(BaseStrategy):
         self._log_throttled(
             "market",
             f"Market: {self.pair[0]}/{self.pair[1]}, z_score={z_score:.4f}, "
-            f"corr={correlation:.4f}, std_spread={std_spread:.2f}",
+            f"corr={correlation:.4f}, std_spread={std_spread:.4f}",
         )
 
         return SpreadAnalysis(
