@@ -82,8 +82,8 @@ class PriceTracker:
             historical_ema = self._calculate_historical_ema(stored_price)
             self.ema_values.append(historical_ema)
 
-            # Reset for next period
-            self.current_ema = None
+            # Reset for next period - start with current price
+            self.current_ema = price
             self.tick_count = 0
             self.last_tick_time = current_time
 
