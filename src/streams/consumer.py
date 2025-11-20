@@ -19,9 +19,14 @@ T = TypeVar("T")
 class BaseConsumer(ABC, Generic[T]):
     """Abstract base class for stream consumers."""
 
-    def __init__(self, parser: Optional[Callable[[Dict[str, Any]], T]] = None):
+    def __init__(
+        self,
+        parser: Optional[Callable[[Dict[str, Any]], T]] = None,
+        process_latest_only: bool = True,
+    ):
         super().__init__()
         self.parser = parser
+        self.process_latest_only = process_latest_only
         self._callbacks: Dict[str, List[Callable[[Dict[str, Any]], None]]] = (
             defaultdict(list)
         )
@@ -66,6 +71,7 @@ class RedisStreamConsumer(BaseConsumer):
         parser: Optional[Callable[[str, Dict[str, str]], T]] = None,
         consumer_group: Optional[str] = None,
         consumer_name: Optional[str] = None,
+        process_latest_only: bool = True,
     ):
         """Initialize stream consumer.
 
@@ -75,8 +81,9 @@ class RedisStreamConsumer(BaseConsumer):
             parser: Function to parse stream entry (entry_id, data) -> T
             consumer_group: Optional consumer group name for load balancing
             consumer_name: Optional consumer name within group
+            process_latest_only: If True, only process latest message per batch (default: True)
         """
-        super().__init__(parser=parser)
+        super().__init__(parser=parser, process_latest_only=process_latest_only)
         self.redis_client = redis_client
         self.stream_keys = dict()
         self.parser = parser or (lambda data: data)  # type: ignore
@@ -154,7 +161,10 @@ class RedisStreamConsumer(BaseConsumer):
                     )
 
                 if result:
-                    await self._process_messages(result)
+                    if self.process_latest_only:
+                        await self._process_messages_latest_only(result)
+                    else:
+                        await self._process_messages(result)
 
             except asyncio.CancelledError:
                 break
@@ -181,6 +191,57 @@ class RedisStreamConsumer(BaseConsumer):
         except Exception as e:
             logger.error(f"Error reading from consumer group: {str(e)}")
             return None
+
+    async def _process_messages_latest_only(self, messages: list) -> None:
+        """Process only the latest message per stream, discarding stale ones.
+
+        This ensures the strategy always works with fresh market data,
+        preventing processing delays from accumulating stale ticks.
+
+        Args:
+            messages: List of [stream_key, [(entry_id, data), ...]] tuples
+        """
+        for stream_key, entries in messages:
+            if not entries:
+                continue
+
+            # Count stale messages
+            stale_count = len(entries) - 1
+            if stale_count > 0:
+                logger.debug(
+                    f"Discarding {stale_count} stale message(s) from {stream_key}, "
+                    f"processing only latest"
+                )
+
+            # Process only the latest entry
+            latest_entry_id, latest_data = entries[-1]
+
+            try:
+                # Parse using the provided parser function
+                parsed_data = self.parser(latest_data)
+
+                # Invoke callbacks
+                for callback in self._callbacks[stream_key]:
+                    try:
+                        await callback(parsed_data)
+                    except Exception as e:
+                        logger.error(
+                            f"Error in stream callback: {str(e)}",
+                            exc_info=True,
+                        )
+
+                # Acknowledge ALL messages including stale ones if using consumer group
+                if self.consumer_group:
+                    for entry_id, _ in entries:
+                        await self.redis_client.client.xack(
+                            stream_key, self.consumer_group, entry_id
+                        )
+
+            except Exception as e:
+                logger.error(
+                    f"Error processing stream entry {latest_entry_id}: {str(e)}",
+                    exc_info=True,
+                )
 
     async def _process_messages(self, messages: list) -> None:
         """Process messages from streams.
@@ -231,13 +292,15 @@ class AsyncQueueConsumer(BaseConsumer):
         self,
         queues: Dict[str, asyncio.Queue],
         parser: Optional[Callable[[Dict[str, Any]], T]] = None,
+        process_latest_only: bool = True,
     ):
         """Initialize queue consumer.
 
         Args:
             queues: Dict of {stream_key: asyncio.Queue} to consume from
+            process_latest_only: If True, only process latest message per batch (default: True)
         """
-        super().__init__(parser=parser)
+        super().__init__(parser=parser, process_latest_only=process_latest_only)
         self.queues = queues
         self._stream_tasks: Dict[str, asyncio.Task] = {}
 
@@ -264,6 +327,9 @@ class AsyncQueueConsumer(BaseConsumer):
     async def _consume_stream(self, stream_key: str, queue: asyncio.Queue) -> None:
         """Consume from a single stream and invoke all callbacks.
 
+        Only processes the latest message, discarding stale ones to ensure
+        the strategy always works with fresh market data.
+
         Args:
             stream_key: Stream identifier
             queue: Queue to consume from
@@ -273,11 +339,29 @@ class AsyncQueueConsumer(BaseConsumer):
         try:
             while self.is_running:
                 try:
-                    # Get event from queue with timeout
+                    # Get first event from queue with timeout
                     event = await asyncio.wait_for(queue.get(), timeout=1.0)
+                    queue.task_done()
+
+                    # Optionally drain all pending messages, keeping only the latest
+                    stale_count = 0
+                    if self.process_latest_only:
+                        while not queue.empty():
+                            try:
+                                event = queue.get_nowait()
+                                queue.task_done()
+                                stale_count += 1
+                            except asyncio.QueueEmpty:
+                                break
+
+                        if stale_count > 0:
+                            logger.debug(
+                                f"Discarded {stale_count} stale message(s) from {stream_key}, "
+                                f"processing only latest"
+                            )
 
                     try:
-                        # Extract and parse data
+                        # Extract and parse data from event
                         event_data = event.get("data", {})
                         if self.parser:
                             event_data = self.parser(event_data)
@@ -298,8 +382,6 @@ class AsyncQueueConsumer(BaseConsumer):
                             f"Error processing event from {stream_key}: {e}",
                             exc_info=True,
                         )
-                    finally:
-                        queue.task_done()
 
                 except asyncio.TimeoutError:
                     # No message available, continue

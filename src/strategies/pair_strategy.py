@@ -12,7 +12,6 @@ import asyncio
 import json
 import time
 import warnings
-from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Dict, List, Optional
@@ -25,6 +24,7 @@ from src.domain import Position, Signal, TickData, TradeLeg
 from src.monitoring.metrics import trading_signal_count
 from src.position_manager import PositionManager
 from src.strategies.base_strategy import BaseStrategy
+from src.strategies.price_tracker import PriceTracker
 from src.streams.consumer import BaseConsumer
 from src.streams.publisher import BasePublisher
 from src.utils.logging import logger
@@ -103,7 +103,9 @@ class PairsStrategyConfig(BaseModel):
     # Data processing
     stream_prefix: str = "market_data"
     ema_period: int = 1  # Period for exponential moving average
-    tick_accumulation_period: float = 0.2  # Seconds to accumulate ticks
+    tick_accumulation_period: float = (
+        0.5  # Seconds to accumulate ticks for price history
+    )
 
     # Commission and profitability
     commission_rate: float = 0.0005  # 0.05% per trade
@@ -159,21 +161,15 @@ class PairsStrategy(BaseStrategy):
                 f"{config.stream_prefix}:{self.pair[1]}", self.on_tick
             )
 
-        # Price buffers (raw and EMA-smoothed)
-        self.prices: Dict[str, deque] = {
-            symbol: deque(maxlen=self.lookback_period) for symbol in self.pair
-        }
-        self.ema_values: Dict[str, deque] = {
-            symbol: deque(maxlen=self.lookback_period) for symbol in self.pair
-        }
-        self.ema_initialized: Dict[str, bool] = {symbol: False for symbol in self.pair}
-        self.ema_period = config.ema_period
-
-        # Tick accumulation
-        self.tick_accumulation_period = config.tick_accumulation_period
-        self.tick_buffers: Dict[str, List[float]] = {symbol: [] for symbol in self.pair}
-        self.last_tick_time: Dict[str, float] = {
-            symbol: time.time() for symbol in self.pair
+        # Price trackers for each symbol
+        self.price_trackers: Dict[str, PriceTracker] = {
+            symbol: PriceTracker(
+                symbol=symbol,
+                lookback_period=self.lookback_period,
+                ema_period=config.ema_period,
+                tick_accumulation_period=config.tick_accumulation_period,
+            )
+            for symbol in self.pair
         }
 
         # Logging timers
@@ -190,7 +186,8 @@ class PairsStrategy(BaseStrategy):
             f"lookback={self.lookback_period}, z_entry={self.zscore_entry}, "
             f"z_exit={self.zscore_exit}, min_corr={self.min_correlation}, "
             f"commission={self.commission_rate*100:.2f}%, "
-            f"min_profit_margin={self.min_profit_margin_pct*100:.2f}%"
+            f"min_profit_margin={self.min_profit_margin_pct*100:.2f}%, "
+            f"tick_accum={config.tick_accumulation_period}s"
         )
 
     # ========================================================================
@@ -215,27 +212,30 @@ class PairsStrategy(BaseStrategy):
             logger.info("PairsStrategy stopped listening for tick data")
 
     async def on_tick(self, tick: TickData) -> None:
-        """Handle incoming tick data."""
+        """Handle incoming tick data and react immediately."""
         try:
-            # Accumulate tick and check if analysis period elapsed
-            if self._accumulate_tick(tick.symbol, tick.price):
-                if self._has_sufficient_data():
-                    await self.process()
-                else:
-                    self._log_throttled(
-                        "insufficient_data",
-                        f"Insufficient data: {len(self.prices[self.pair[0]])}/{self.lookback_period} "
-                        f"for {self.pair[0]}, {len(self.prices[self.pair[1]])}/{self.lookback_period} "
-                        f"for {self.pair[1]}",
-                    )
+            # Add tick to tracker
+            tracker = self.price_trackers[tick.symbol]
+            tracker.add_tick(tick.price)
+
+            # React to every tick if we have sufficient historical data
+            if self._has_sufficient_data():
+                await self.process()
+            else:
+                self._log_throttled(
+                    "insufficient_data",
+                    f"Insufficient data: {self.price_trackers[self.pair[0]].get_buffer_size()}/{self.lookback_period} "
+                    f"for {self.pair[0]}, {self.price_trackers[self.pair[1]].get_buffer_size()}/{self.lookback_period} "
+                    f"for {self.pair[1]}",
+                )
         except (ValueError, KeyError) as e:
             logger.error(f"Error processing tick for {tick.symbol}: {e}")
 
     async def process(self) -> None:
         """Main strategy processing: analyze spread and manage positions."""
         try:
-            # Step 1: Get EMA-smoothed prices
-            prices1, prices2 = self._get_ema_prices()
+            # Step 1: Get EMA-smoothed prices (history + current)
+            prices1, prices2 = self._get_ema_prices_with_current()
             current_price1 = float(prices1[-1])
             current_price2 = float(prices2[-1])
 
@@ -264,76 +264,39 @@ class PairsStrategy(BaseStrategy):
         return {
             "strategy": self.strategy_name,
             "pair": self.pair,
-            "buffer_sizes": {symbol: len(self.prices[symbol]) for symbol in self.pair},
-            "ema_initialized": self.ema_initialized,
+            "buffer_sizes": {
+                symbol: tracker.get_buffer_size()
+                for symbol, tracker in self.price_trackers.items()
+            },
+            "ema_initialized": {
+                symbol: tracker.ema_initialized
+                for symbol, tracker in self.price_trackers.items()
+            },
         }
 
     # ========================================================================
-    # Tick Accumulation
+    # Price Data Access
     # ========================================================================
 
-    def _accumulate_tick(self, symbol: str, price: float) -> bool:
-        """Accumulate tick and return True if period elapsed.
-
-        Ticks are buffered and averaged over tick_accumulation_period
-        to reduce noise before adding to price history.
-        """
-        current_time = time.time()
-        self.tick_buffers[symbol].append(price)
-
-        # Check if accumulation period has elapsed
-        if current_time - self.last_tick_time[symbol] >= self.tick_accumulation_period:
-            # Calculate average price over the period
-            avg_price = float(np.mean(self.tick_buffers[symbol]))
-
-            # Add to price history
-            self.prices[symbol].append(avg_price)
-
-            # Update EMA
-            ema_value = self._update_ema(symbol, avg_price)
-            self.ema_values[symbol].append(ema_value)
-
-            # Reset buffer
-            self.tick_buffers[symbol] = []
-            self.last_tick_time[symbol] = current_time
-
-            return True
-
-        return False
-
-    def _update_ema(self, symbol: str, price: float) -> float:
-        """Calculate and update EMA for a symbol.
-
-        EMA formula: EMA_t = price_t × α + EMA_(t-1) × (1 - α)
-        where α = 2 / (period + 1)
-        """
-        if not self.ema_initialized[symbol]:
-            # Initialize with SMA if enough data, otherwise use first price
-            if len(self.prices[symbol]) >= self.ema_period:
-                recent_prices = list(self.prices[symbol])[-self.ema_period :]
-                ema = float(np.mean(recent_prices))
-            else:
-                ema = price
-            self.ema_initialized[symbol] = True
-            return ema
-
-        # Standard EMA calculation
-        alpha = 2 / (self.ema_period + 1)
-        previous_ema = self.ema_values[symbol][-1] if self.ema_values[symbol] else price
-        ema = price * alpha + previous_ema * (1 - alpha)
-        return ema
-
     def _has_sufficient_data(self) -> bool:
-        """Check if both symbols have enough data for analysis."""
+        """Check if both symbols have enough data for analysis.
+
+        Requires historical data AND current period data.
+        """
         return all(
-            len(self.prices[symbol]) >= self.lookback_period for symbol in self.pair
+            tracker.has_sufficient_data() for tracker in self.price_trackers.values()
         )
 
-    def _get_ema_prices(self) -> tuple[np.ndarray, np.ndarray]:
-        """Get EMA-smoothed prices for both symbols with validation."""
+    def _get_ema_prices_with_current(self) -> tuple[np.ndarray, np.ndarray]:
+        """Get EMA-smoothed prices including current period's running EMA.
+
+        Returns historical EMA values concatenated with the current period's EMA.
+        """
         symbol1, symbol2 = self.pair
-        prices1 = np.array(self.ema_values[symbol1])
-        prices2 = np.array(self.ema_values[symbol2])
+
+        # Get prices with current from each tracker
+        prices1 = self.price_trackers[symbol1].get_prices_with_current()
+        prices2 = self.price_trackers[symbol2].get_prices_with_current()
 
         # Validate: all prices must be positive
         if np.any(prices1 <= 0) or np.any(prices2 <= 0):
@@ -341,7 +304,6 @@ class PairsStrategy(BaseStrategy):
 
         return prices1, prices2
 
-    # ========================================================================
     # Spread Analysis
     # ========================================================================
 

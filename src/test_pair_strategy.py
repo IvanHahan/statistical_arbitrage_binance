@@ -146,14 +146,14 @@ class Runner:
         self.strategies: List[BaseStrategy] = [
             get_strategy_class(strategy_name)(
                 config=strategy_config,
-                consumer=RedisStreamConsumer(self.redis),
+                consumer=RedisStreamConsumer(self.redis, process_latest_only=True),
                 publisher=RedisPublisher(self.redis),
                 position_manager=self.position_manager,
             )
             for strategy_name, strategy_config in config.strategies.items()
         ]
         self.engine = ExecutionEngineStub(
-            consumer=RedisStreamConsumer(self.redis),
+            consumer=RedisStreamConsumer(self.redis, process_latest_only=False),
             position_manager=self.position_manager,
         )
 
