@@ -136,7 +136,6 @@ class Runner:
 
     def __init__(self, config: Settings):
         self.config = config
-
         self.redis = RedisClient(config.redis)
         self.exchange_ws_client = BinanceWebSocketClient(config.binance)
         self.market_collector = MarketDataCollector(

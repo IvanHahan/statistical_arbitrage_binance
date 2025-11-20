@@ -27,7 +27,7 @@ class PositionManager:
     def __init__(
         self,
         db_pool: Optional[DatabasePool] = None,
-        commission_rate: float = 0.0005,
+        commission_rate: float = 0.0002,
     ):
         """Initialize position manager.
 
