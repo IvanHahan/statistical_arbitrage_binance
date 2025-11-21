@@ -1,0 +1,157 @@
+# scope.md
+
+**Version:** 1.0  
+**Last updated:** 2025-11-21  
+**Status:** Active — defines project boundaries and success criteria
+
+---
+
+## Purpose
+
+This document defines what we're building, why we're building it, what success looks like, and what's explicitly out of scope for the Statistical Arbitrage Trading Bot extension. It serves as the reference for all scope decisions, trade-offs, and acceptance criteria during implementation.
+
+---
+
+## Vision
+
+Extend the Statistical Arbitrage Trading Bot with advanced multivariate statistical strategies while maintaining the existing pair arbitrage engine. The bot will evolve from handling bivariate relationships (two-asset pairs) to multivariate relationships (3+ correlated assets), enabling detection and exploitation of more complex arbitrage opportunities in cryptocurrency markets. This allows traders to capture statistical mispricings across larger baskets of assets, improving diversification and reducing single-pair concentration risk.
+
+---
+
+## Goals (what success looks like)
+
+- **Goal 1:** Multivariate strategy implementation complete with configurable asset baskets (3-5 assets per basket) using Principal Component Analysis (PCA) or cointegration for statistical relationships
+- **Goal 2:** Existing pair strategy remains production-ready and fully backward-compatible; no breaking changes to position tracking or execution engine
+- **Goal 3:** Multivariate strategy passes all integration tests with live/simulated market data and produces trade signals within expected latency bounds
+- **Goal 4:** Strategy configuration schema supports both pair and multivariate strategies with clear, documented interface
+- **Goal 5:** Position Manager correctly handles multi-leg positions (5+ legs) with atomic execution and rollback guarantees
+- **Goal 6:** Documentation updated with multivariate strategy design, statistical assumptions, risk model, and operational runbook
+
+---
+
+## Success Metrics (SLOs)
+
+- **Strategy signal latency:** ≤ 500ms from market data arrival to signal generation (p99)
+- **Position creation latency:** ≤ 1s from execution result to Position Manager persistence (p99)
+- **Test coverage on new strategy code:** ≥ 85% (unit + integration)
+- **Execution atomicity:** 0 partial fills without rollback; 100% multi-leg orders either fully execute or fully reverse
+- **Uptime of existing pair strategy:** ≥ 99.5% during multivariate development
+- **Documentation coverage:** All new modules have docstrings; design decisions documented in `design.md`
+
+---
+
+## In Scope
+
+**Strategy Development:**
+- Multivariate statistical strategy implementation (PCA + z-score entry/exit, or cointegration-based)
+- Configurable asset basket support (3-5 assets per basket, extensible to more)
+- Entry/exit logic based on statistical thresholds and correlation regime
+- Portfolio-level P&L tracking across multi-leg positions
+
+**System Integration:**
+- Extend existing execution engine to handle 5+ leg orders atomically
+- Update Position Manager to track multi-leg positions with proper accounting
+- Add multivariate strategy configuration schema (YAML or dataclass)
+- Support strategy switching (pair ↔ multivariate) without redeployment
+
+**Testing & Validation:**
+- Unit tests for statistical calculations (PCA, cointegration, z-scores)
+- Integration tests with live market collector and execution engine
+- Backtesting suite to validate strategy performance on historical data
+- Risk model validation (correlation breakdowns, regime changes)
+
+**Documentation:**
+- Update `design.md` with multivariate strategy architecture
+- Add strategy configuration examples (YAML templates)
+- Operational runbook: monitoring, alerting, parameter tuning
+- Risk disclaimers and statistical assumptions
+
+---
+
+## Out of Scope (for now)
+
+- **High-frequency optimization:** Sub-100ms latency targets; current 500ms+ is acceptable for statistical arbitrage
+- **Machine learning enhancements:** Adaptive thresholds, ML-based regime detection (future extension)
+- **Multi-venue support:** Focusing on Binance Futures only; Spot, options, other exchanges deferred
+- **Portfolio optimization:** Cross-strategy position sizing or correlation hedging across strategies
+- **Real-time parameter tuning:** Strategy thresholds are configured at startup; live tuning deferred
+- **Regulatory compliance:** Tax accounting, audit trails, MiFID II features (team/business responsibility)
+- **UI/dashboard enhancements:** Monitoring remains via existing Prometheus/Grafana setup
+
+---
+
+## Constraints & Assumptions
+
+**Constraints:**
+- Must maintain backward compatibility with existing pair strategy; no breaking changes to core interfaces
+- Binance Futures API rate limits: ≤ 1200 requests/minute; strategy logic cannot exceed this
+- PostgreSQL as source of truth; Redis for event streaming (no database changes)
+- Maximum position legs: 5 per position (technical limit in execution engine)
+- Deployment runs in single Docker container (no orchestration changes)
+
+**Assumptions:**
+- Statistical relationships (PCA eigenvectors, cointegration vectors) remain stable across short trading windows (minutes to hours)
+- Correlation structures are observable from 1-min or 5-min candle data (e.g., 100-period lookback)
+- Market microstructure (spreads, slippage) remains consistent with pair strategy model
+- No flash crashes or extreme volatility regimes exceed position manager's risk limits
+- Human operator monitors strategy performance and can manually stop trading if needed
+- Python async ecosystem (asyncio) remains primary concurrency model
+
+---
+
+## Stakeholders
+
+| Stakeholder | Role | Responsibility |
+|-------------|------|----------------|
+| You (Trader/Operator) | Owner | Define trading objectives, approve strategy configs, monitor live performance, manually intervene if needed |
+| AI Assistant | Developer/Implementer | Design multivariate strategy, implement code, run tests, document decisions |
+| Existing Position Manager | Actor (dependency) | Persist multi-leg positions, track P&L, provide state queries |
+| Execution Engine | Actor (dependency) | Execute atomic multi-leg orders, handle rollback on failures |
+
+---
+
+## Risks (initial)
+
+- **Statistical regime breakdown** → Mitigation: Monitor z-score distributions, alert if mean/std deviate significantly; add circuit breaker to pause trading if correlation drops below threshold
+- **Execution complexity (5+ legs)** → Mitigation: Extensive integration tests; staged rollout with paper trading first; operator can manually cancel in-flight orders
+- **Position Manager scalability with multi-leg positions** → Mitigation: Profile DB queries; add indices on position_id, status; benchmark 100+ active positions
+- **Data quality/missing candles** → Mitigation: Validate data before feeding to strategy; skip signals if data freshness < 5s
+- **Backward compatibility break** → Mitigation: Feature flag existing pair strategy; run both strategies in parallel during transition; canary deployment
+
+---
+
+## Milestones (target dates, adjust as needed)
+
+- **M1:** Multivariate strategy design finalized and documented in `design.md` — Target: 2025-11-28
+- **M2:** Core multivariate strategy implementation (PCA, z-score entry/exit) + unit tests — Target: 2025-12-05
+- **M3:** Integration with execution engine (5-leg orders) + integration tests passing — Target: 2025-12-12
+- **M4:** Position Manager handles multi-leg positions correctly; backtest validation — Target: 2025-12-19
+- **M5:** Paper trading validation (live market data, no real positions) — Target: 2025-12-26
+- **M6:** Documentation complete and operator runbook tested — Target: 2026-01-02
+- **M7:** Live trading with real capital (staged rollout, small position sizes) — Target: 2026-01-09
+
+---
+
+## Dependencies
+
+| Dependency | Status | Owner/Note | Risk if Blocked |
+|------------|--------|-----------|-----------------|
+| Existing Position Manager refactoring (multi-leg support) | In Progress | Self | High — multivariate strategy cannot launch without this |
+| Execution Engine stability (pair strategy) | Stable | Existing codebase | Medium — any bugs in atomicity affect multivariate |
+| Market Collector reliability | Stable | Existing codebase | Medium — data quality issues affect signal generation |
+| Binance Futures API availability | Stable | Binance | High — trading cannot proceed without API access |
+| PostgreSQL database schema (no breaking changes) | Agreed | Database team/self | Low — migrations backwards-compatible |
+
+---
+
+## Success Definition (End-of-Scope Validation)
+
+A successful completion of this scope means:
+
+1. ✅ Multivariate strategy successfully identifies and trades statistical arbitrage opportunities on 3-5 asset baskets
+2. ✅ Pair strategy continues to operate without disruption; existing positions close normally
+3. ✅ All integration tests pass (collector → strategy → execution → position manager)
+4. ✅ No data loss or position tracking errors across strategy transitions
+5. ✅ Operator can configure, launch, monitor, and stop both strategies from YAML config
+6. ✅ Documentation is clear enough for a future operator to understand strategy logic and troubleshoot issues
+7. ✅ Live paper trading for ≥ 1 week shows reasonable trade signals with no crashes

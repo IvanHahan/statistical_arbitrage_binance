@@ -1,446 +1,150 @@
 # System Design Document
 
 **Project:** Statistical Arbitrage Trading Bot (Binance)  
-**Version:** 1.2  
-**Last Updated:** 2025-11-11
+**Version:** 2.0  
+**Last Updated:** 2025-11-21
 
 ---
 
 ## 1. Architecture Overview
 
-Event-driven, layered architecture with Redis Streams messaging:
+Event-driven, layered architecture with Redis Streams messaging and async processing:
 
-**Flow:** Exchange → Market Collector → Strategy → Signal Validator → Execution Engine → Position Manager  
-**Monitoring:** Risk Manager (market-driven) queries Position Manager
+**Flow:** Exchange → Market Collector → Strategy → Execution Engine → Position Manager  
+**Monitoring:** Position Manager provides position state queries for external monitoring
 
 **Principles:**
-- Stateless (scalable): Collectors, strategies, execution engine
-- Stateful (single instance): Validators, position/risk managers
+- Stateless (scalable): Market Collectors, strategies, execution engine
+- Stateful (single instance): Position Manager
 - Event-driven via Redis Streams (audit, replay, decoupling)
-- Fail-safe: Atomic multi-leg orders, rollback, circuit breakers
+- Fail-safe: Atomic multi-leg orders with concurrent leg execution, automatic rollback on partial failure
+- Async-first: All I/O operations are async for high throughput
 
 ---
 
 ## 2. Components
 
 ### Market Data Collector (Stateless)
-Configurable for any exchange client (Futures/Spot). Normalizes tickers → Redis Stream.
-- 1 instance per market type, multiple symbols supported
-- Output: `market:futures:tickers` or `market:spot:tickers`
-
-```python
-# collectors/market_data.py
-class MarketDataCollector:
-    def __init__(self, client: BinanceClient, publisher: StreamPublisher, symbols: List[str]):
-        self.client = client
-        self.publisher = publisher
-        self.symbols = symbols
-    
-    async def on_ticker(self, raw_ticker: dict):
-        # Normalize exchange-specific format
-        market_data = MarketData(
-            symbol=raw_ticker['symbol'],
-            bid=float(raw_ticker['bid']),
-            ask=float(raw_ticker['ask']),
-            last=float(raw_ticker['last']),
-            volume=float(raw_ticker['volume']),
-            timestamp=int(raw_ticker['timestamp']),
-            source=self.client.source_name
-        )
-        # Publish to Redis Stream
-        await self.publisher.publish('market:futures:tickers', market_data)
-```
+WebSocket-based real-time market data ingestion.
+- Handles reconnection with exponential backoff
+- Validates data and detects anomalies
+- Publishes to Redis Streams and triggers registered callbacks
+- Supports multiple symbols per collector instance
 
 ### Strategy Layer (Stateless)
 
-**PairArbitrageStrategy:**
-- Spread = price_A - hedge_ratio × price_B
-- Z-score = (spread - mean) / std
-- Entry: |z| > threshold, Exit: |z| < threshold
-- Output: `Signal(OPEN/CLOSE)` with multi-leg support → `signals:pair_arbitrage`
+Base strategy interface with async processing. Strategies consume market data and generate signals atomically.
 
-```python
-# strategies/pairs_trading.py
-class PairArbitrageStrategy:
-    def __init__(self, config: dict, publisher: StreamPublisher):
-        self.pair_a = config['pair_a']
-        self.pair_b = config['pair_b']
-        self.entry_z = config['entry_z_score']
-        self.exit_z = config['exit_z_score']
-        self.publisher = publisher
-        self.prices = {}  # In-memory price cache
-    
-    async def on_market_data(self, data: MarketData) -> Optional[Signal]:
-        self.prices[data.symbol] = data.last
-        
-        if self.pair_a not in self.prices or self.pair_b not in self.prices:
-            return None
-        
-        # Calculate spread & z-score
-        spread = self.prices[self.pair_a] - self.hedge_ratio * self.prices[self.pair_b]
-        z_score = (spread - self.mean) / self.std
-        
-        # Generate signal
-        if abs(z_score) > self.entry_z and not self.in_position:
-            signal = Signal(
-                signal_id=uuid4(),
-                strategy=StrategyMetadata(strategy_id='pair_btc_eth', strategy_type='pair_arbitrage'),
-                signal_type='OPEN',
-                legs=[
-                    TradeLeg(symbol=self.pair_a, side='BUY' if z_score > 0 else 'SELL', target_size_usd=10000),
-                    TradeLeg(symbol=self.pair_b, side='SELL' if z_score > 0 else 'BUY', target_size_usd=10000)
-                ],
-                confidence=min(abs(z_score) / self.entry_z, 1.0),
-                metadata={'z_score': z_score}
-            )
-            await self.publisher.publish('signals:pair_arbitrage', signal)
-            return signal
-        
-        return None
-```
+**PairArbitrageStrategy (Pairs Trading):**
+- Monitors spread between two correlated assets using EMA-smoothed prices
+- Z-score = (current_spread - mean_spread) / std_spread
+- Entry: |z-score| > entry_threshold AND expected_profit > commission costs
+- Exit: |z-score| < exit_threshold OR max_holding_period exceeded
+- Validates correlation threshold before trading
+- Output: `Signal(OPEN/CLOSE)` with multi-leg atomic execution
 
-### Signal Validator (Stateful)
-Pre-execution validation: max pairs, capital limits, cooldowns, correlation.
-- Queries Position Manager for state
-- Output: `VALIDATED_SIGNAL` or `REJECTION`
 
-```python
-# validators/signal_validator.py
-class SignalValidator:
-    def __init__(self, config: dict, position_manager: IPositionManager, publisher: StreamPublisher):
-        self.max_pairs = config['max_pairs']
-        self.max_capital = config['max_capital_usd']
-        self.cooldown_seconds = config['cooldown_seconds']
-        self.position_manager = position_manager
-        self.publisher = publisher
-        self.last_signal_time = {}  # strategy_id -> timestamp
-    
-    async def validate(self, signal: Signal) -> bool:
-        # Check active position count
-        active_positions = await self.position_manager.get_active_positions(signal.strategy.strategy_id)
-        if len(active_positions) >= self.max_pairs:
-            logger.warning(f"Max pairs limit reached: {len(active_positions)}/{self.max_pairs}")
-            return False
-        
-        # Check capital limits
-        total_exposure = sum(leg.target_size_usd for leg in signal.legs)
-        if total_exposure > self.max_capital:
-            logger.warning(f"Capital limit exceeded: {total_exposure}/{self.max_capital}")
-            return False
-        
-        # Check cooldown
-        last_time = self.last_signal_time.get(signal.strategy.strategy_id, 0)
-        if (signal.timestamp - last_time) < self.cooldown_seconds * 1000:
-            logger.warning(f"Cooldown active for {signal.strategy.strategy_id}")
-            return False
-        
-        # All checks passed
-        self.last_signal_time[signal.strategy.strategy_id] = signal.timestamp
-        await self.publisher.publish('signals:validated', signal)
-        return True
-```
+
+**MultivariantStategyArbitrageStrategy (Multivariate Arbitrage):**
+- Monitors price relationships across 3-5 correlated assets using pre-computed PCA statistics
+- **Statistical Model (Offline Pre-Computation):**
+  - Statistics computed offline via `scripts/compute_pca_statistics.py` on historical data (weeks/months)
+  - Pre-computed & stored: eigenvectors, eigenvalues, historical z-score distributions (mean/std)
+  - Updated periodically (e.g., weekly/monthly) by re-running script
+  - **Live Bot Operation:** Load pre-computed stats, project live prices onto eigenvectors
+  - Compute z-score of principal components using pre-computed mean/std: z_i = (PC_i - mean_PC_i) / std_PC_i
+  - Entry signal when any |z_i| > entry_threshold (e.g., 2.0) and expected_profit > commission
+  - Exit signal when |z_i| drops below exit_threshold (0.5) or max_holding_period exceeded
+- **Pre-Computed Statistics Storage:**
+  - Format: JSON file or PostgreSQL table with basket_id, eigenvectors, eigenvalues, z_score_stats
+  - Content: eigenvectors (for projection), historical z-score mean/std (for normalization), variance explained
+  - Lifecycle: Compute once, load on bot startup, update on schedule via separate script
+- **Multi-Leg Position:**
+  - Asset basket (e.g., BTCUSDT, ETHUSDT, BNBUSDT) with hedge ratios from pre-computed eigenvectors
+  - Long overvalued assets, short undervalued assets (or vice versa based on component direction)
+  - Hedge ratios scale position sizes: legs_quantities = eigenvector × basket_capital / basket_price
+  - Total position legs: 3-10 assets (depending on basket size)
+- **Validation:**
+  - Minimum correlation between assets (e.g., 0.6) from historical data
+  - Variance explained by first 2-3 components > 70% (from pre-computed stats)
+  - No single asset dominates (max component weight < 50%)
+  - Statistics must exist and be fresh (e.g., <30 days old)
+- **Output:** `Signal(OPEN/CLOSE)` with 3-10 legs, hedge ratios from eigenvectors
 
 ### Execution Engine (Stateless)
 Single unified engine configurable by client type (Futures/Spot).
-- Client-agnostic abstraction over BinanceFuturesClient or BinanceSpotClient
-- Atomic multi-leg execution, rollback on partial fills
-- Order lifecycle: retries, timeouts, partial fill handling
-- Configuration determines futures-specific params (leverage, margin mode) or spot behavior
-
-```python
-# execution/engine.py
-class ExecutionEngine:
-    def __init__(self, client: BinanceClient, config: ExecutionConfig, publisher: StreamPublisher):
-        """
-        Args:
-            client: BinanceFuturesClient or BinanceSpotClient
-            config: Execution configuration (contains client_type, leverage_ratio, etc.)
-            publisher: Redis stream publisher
-        """
-        self.client = client
-        self.config = config
-        self.publisher = publisher
-        self._validate_config()
-    
-    def _validate_config(self):
-        """Validate config matches client type"""
-        if self.config.client_type == "futures":
-            assert self.config.leverage_ratio is not None, "Futures requires leverage_ratio"
-            assert self.config.margin_mode in ["ISOLATED", "CROSSED"], "Invalid margin mode"
-        elif self.config.client_type == "spot":
-            assert self.config.leverage_ratio is None, "Spot does not support leverage"
-    
-    async def execute(self, signal: Signal) -> ExecutionResult:
-        execution_id = str(uuid4())
-        filled_orders = []
-        
-        try:
-            # Execute all legs atomically
-            for idx, leg in enumerate(signal.legs):
-                order = await self._execute_leg(leg, idx)
-                filled_orders.append(order)
-            
-            # All legs successful
-            result = ExecutionResult(
-                execution_id=execution_id,
-                signal_id=signal.signal_id,
-                success=True,
-                orders=filled_orders,
-                total_latency_ms=sum(o.latency_ms for o in filled_orders)
-            )
-        except Exception as e:
-            # Rollback all filled orders
-            logger.error(f"Execution failed, rolling back {len(filled_orders)} orders")
-            await self._rollback(filled_orders)
-            
-            result = ExecutionResult(
-                execution_id=execution_id,
-                signal_id=signal.signal_id,
-                success=False,
-                orders=filled_orders,
-                error=str(e),
-                total_latency_ms=0
-            )
-        
-        await self.publisher.publish('execution:results', result)
-        return result
-    
-    async def _execute_leg(self, leg: TradeLeg, idx: int) -> OrderInfo:
-        # Build order params based on client type
-        order_params = {
-            'symbol': leg.symbol,
-            'side': leg.side,
-            'quantity': leg.target_size_usd / leg.expected_price,
-        }
-        
-        # Add futures-specific params
-        if self.config.client_type == "futures":
-            order_params['leverage'] = self.config.leverage_ratio
-            order_params['margin_mode'] = self.config.margin_mode
-        
-        # Place market order with retries
-        order = await self.client.place_order(**order_params)
-        return OrderInfo(leg_index=idx, symbol=leg.symbol, ...)
-    
-    async def _rollback(self, filled_orders: List[OrderInfo]):
-        """Reverse all filled orders"""
-        for order in filled_orders:
-            await self.client.place_order(
-                symbol=order.symbol,
-                side='SELL' if order.side == 'BUY' else 'BUY',
-                quantity=order.filled_qty
-            )
-```
-
-**Config:**
-```python
-# Futures configuration
-ExecutionConfig(
-    client_type="futures",
-    order_timeout_seconds=30,
-    max_retries=3,
-    leverage_ratio=3.0,
-    margin_mode="ISOLATED"
-)
-
-# Spot configuration
-ExecutionConfig(
-    client_type="spot",
-    order_timeout_seconds=30,
-    max_retries=3,
-    leverage_ratio=None,
-    margin_mode=None
-)
-```
+- Client-agnostic abstraction over BinanceClient
+- Validates configuration based on market type (futures requires leverage/margin_mode, spot forbids them)
+- Atomic multi-leg execution with concurrent leg processing (supports 2-10 legs)
+- Automatic rollback on any leg failure
+- Retries with exponential backoff for transient failures
+- Order lifecycle: polling with configurable timeout, partial fill handling
 
 ### Position Manager (Stateful)
-Single source of truth for positions.
-- **Storage:** PostgreSQL (ACID), Redis cache (fast lookups)
-- **Operations:** Create on execution success, close on exit, track P&L
-- **Interface:** Query for active positions (Signal Validator, Risk Manager)
-
-```python
-# managers/position.py
-class PositionManager:
-    def __init__(self, db: Database, cache: RedisClient):
-        self.db = db
-        self.cache = cache
-    
-    async def create_position(self, execution_result: ExecutionResult) -> Position:
-        position = Position(
-            position_id=str(uuid4()),
-            strategy=execution_result.strategy,
-            legs=[PositionLeg(
-                symbol=order.symbol,
-                side='LONG' if order.side == 'BUY' else 'SHORT',
-                entry_price=order.avg_price,
-                quantity=order.filled_qty
-            ) for order in execution_result.orders],
-            entry_time=datetime.now(),
-            status='OPEN'
-        )
-        
-        # Write to DB (source of truth)
-        await self.db.insert_position(position)
-        
-        # Cache for fast lookups
-        await self.cache.set(f"position:{position.position_id}", position, ttl=3600)
-        
-        return position
-    
-    async def get_active_positions(self, strategy_id: str) -> List[Position]:
-        # Try cache first
-        cached = await self.cache.get(f"positions:active:{strategy_id}")
-        if cached:
-            return cached
-        
-        # Fallback to DB
-        positions = await self.db.query_positions(strategy_id=strategy_id, status='OPEN')
-        await self.cache.set(f"positions:active:{strategy_id}", positions, ttl=60)
-        return positions
-    
-    async def close_position(self, position_id: str, execution_result: ExecutionResult):
-        # Update DB
-        await self.db.update_position(position_id, status='CLOSED', close_time=datetime.now())
-        
-        # Invalidate cache
-        await self.cache.delete(f"position:{position_id}")
-```
-
-**Schema:**
-```sql
-CREATE TABLE positions (
-    position_id UUID PRIMARY KEY,
-    strategy_id VARCHAR(50),
-    strategy_type VARCHAR(50),
-    entry_time TIMESTAMP,
-    close_time TIMESTAMP,
-    status VARCHAR(20),  -- OPEN, CLOSED, FAILED
-    total_realized_pnl DECIMAL(18,2),
-    total_unrealized_pnl DECIMAL(18,2),
-    metadata JSONB
-);
-
-CREATE TABLE position_legs (
-    leg_id UUID PRIMARY KEY,
-    position_id UUID REFERENCES positions(position_id),
-    symbol VARCHAR(20),
-    side VARCHAR(10),  -- LONG, SHORT
-    entry_price DECIMAL(18,8),
-    quantity DECIMAL(18,8),
-    exit_price DECIMAL(18,8),
-    realized_pnl DECIMAL(18,2),
-    unrealized_pnl DECIMAL(18,2)
-);
-```
-
-### Risk Manager (Stateful, Market-Driven)
-Monitors positions via market data for risk breaches.
-- **Consumes:** `market:*:tickers` (calculates unrealized P&L in real-time)
-- **Queries:** Position Manager for active positions
-- **Checks:** Stop loss, portfolio drawdown, consecutive losses, daily loss limits
-- **Output:** `RiskSignal(FORCE_CLOSE, CLOSE_ALL, PAUSE_TRADING)` to `signals:risk_manager`
-
-```python
-# managers/risk.py
-class RiskManager:
-    def __init__(self, config: dict, position_manager: IPositionManager, publisher: StreamPublisher):
-        self.stop_loss_pct = config['stop_loss_pct']
-        self.max_drawdown_usd = config['max_drawdown_usd']
-        self.position_manager = position_manager
-        self.publisher = publisher
-        self.current_prices = {}  # symbol -> price
-    
-    async def on_market_data(self, data: MarketData):
-        self.current_prices[data.symbol] = data.last
-        
-        # Get all active positions
-        positions = await self.position_manager.get_active_positions(strategy_id=None)
-        
-        for position in positions:
-            # Calculate unrealized P&L
-            unrealized_pnl = self._calculate_pnl(position)
-            
-            # Check stop loss
-            entry_value = sum(leg.entry_price * leg.quantity for leg in position.legs)
-            if unrealized_pnl < -entry_value * self.stop_loss_pct:
-                await self._emit_force_close(
-                    position.position_id,
-                    reason='stop_loss_breach',
-                    metadata={'unrealized_pnl': unrealized_pnl, 'threshold': -entry_value * self.stop_loss_pct}
-                )
-            
-            # Check drawdown
-            if abs(unrealized_pnl) > self.max_drawdown_usd:
-                await self._emit_force_close(
-                    position.position_id,
-                    reason='max_drawdown_breach',
-                    metadata={'unrealized_pnl': unrealized_pnl, 'threshold': self.max_drawdown_usd}
-                )
-    
-    def _calculate_pnl(self, position: Position) -> float:
-        pnl = 0.0
-        for leg in position.legs:
-            current_price = self.current_prices.get(leg.symbol)
-            if not current_price:
-                continue
-            
-            if leg.side == 'LONG':
-                pnl += (current_price - leg.entry_price) * leg.quantity
-            else:  # SHORT
-                pnl += (leg.entry_price - current_price) * leg.quantity
-        
-        return pnl
-    
-    async def _emit_force_close(self, position_id: str, reason: str, metadata: dict):
-        signal = RiskSignal(
-            signal_id=str(uuid4()),
-            signal_type='FORCE_CLOSE',
-            position_id=position_id,
-            reason=reason,
-            metadata=metadata,
-            priority='HIGH'
-        )
-        await self.publisher.publish('signals:risk_manager', signal)
-```
-
-**Config:**
-```yaml
-risk_manager:
-  stop_loss_pct: 0.05
-  max_drawdown_usd: 5000
-  max_daily_loss_usd: 2000
-  consecutive_loss_limit: 3
-```
+Single source of truth for positions with in-memory cache and PostgreSQL persistence.
+- **Storage:** PostgreSQL (ACID) + in-memory cache for fast lookups
+- **Operations:** Create from execution results, update P&L, close on exit
+- **Interface:** Query for active positions, calculate realized/unrealized P&L
+- **Consistency:** DB is source of truth, cache is eventually consistent
+- **P&L Tracking:** Tracks expected P&L (slippage), unrealized P&L (market), realized P&L (exit)
 
 ---
 
 ## 3. Data Flow
 
 **Normal Trading:**
-1. Exchange → Collector → `market:*:tickers`
-2. Strategy → Signal → `signals:*`
-3. Validator → Queries PM → `validated_signals:*`
-4. Execution → Places orders → `execution:results`
-5. Position Manager → Updates DB/cache
-6. Risk Manager → Queries PM → Calculates P&L → `FORCE_CLOSE` if breach
+1. Exchange (WebSocket) → Collector (async callback ingestion)
+2. Collector → Strategy (via registered callbacks)
+3. Strategy → Process market data → Generate Signal
+4. Strategy publishes Signal to Redis or directly executes
+5. Execution Engine → Concurrent leg execution → ExecutionResult
+6. Position Manager → Creates position from ExecutionResult
+7. Position Manager persists to DB + updates in-memory cache
 
 **Partial Fill Rollback:**
-1. One leg fills, other fails → Engine reverses filled leg
-2. Emits `ExecutionResult(success=False, rollback=True)`
-3. No position created
+1. Leg 1 fills successfully, Leg 2 fails mid-execution
+2. Execution Engine catches exception → triggers automatic rollback
+3. Reverses Leg 1 (places opposite order)
+4. Emits `ExecutionResult(success=False, error="..."`
+5. No position is created; Position Manager not invoked
 
 ---
 
-## 4. State Management
+## 3.5 Multivariate Strategy Data Flow
+
+**Pre-Computation Phase (Offline):**
+1. Run `scripts/compute_pca_statistics.py` with historical data (weeks/months)
+2. Script fetches OHLCV data for asset basket
+3. Computes rolling covariance matrix → PCA → eigenvectors, eigenvalues
+4. Computes historical z-score distributions (mean, std per component)
+5. Stores to JSON file or PostgreSQL table with metadata (computation date, assets, variance explained)
+6. Human operator reviews and deploys (or triggers auto-update)
+
+**Live Trading Phase (Online):**
+1. Bot startup: Load pre-computed PCA statistics from file/DB
+2. Market Collector ingests 3-5 asset prices (e.g., BTC, ETH, BNB)
+3. PriceTracker accumulates EMA-smoothed prices for all assets
+4. MultivariantStrategy projects current prices onto pre-computed eigenvectors
+5. Computes z-scores using pre-computed mean/std: z_i = (PC_i - mean_PC_i) / std_PC_i
+6. If |z_score| > 2.0 (entry threshold) and expected_profit > commission:
+   - Generates Signal with 3-10 legs (one per asset)
+   - Publishes to Redis Streams
+7. ExecutionEngine executes signal with concurrent multi-leg execution
+
+**Scheduled Update Phase (Weekly/Monthly):**
+1. Re-run `scripts/compute_pca_statistics.py` to refresh statistics
+2. Validate new statistics (variance explained, correlation)
+3. Deploy new statistics to bot (can be hot-reloaded or require restart)
+4. Log old vs new statistics for audit trail
 
 | Component | State | Storage | Cache | Recovery |
 |-----------|-------|---------|-------|----------|
-| Signal Validator | Active positions, cooldowns | Query PM | N/A | Query PM on startup |
-| Position Manager | Positions, P&L | PostgreSQL | Redis | Load from DB |
-| Risk Manager | Unrealized P&L, drawdown | In-memory | N/A | Query PM + market data |
+| Market Collector | Price history (PriceTracker) | In-memory | N/A | Rebuild from market data |
+| Strategy | Price tracking, position state | PriceTracker, queries PM | N/A | Query PM on startup |
+| Execution Engine | In-flight orders | Redis (optional) | N/A | Query exchange if failed |
+| Position Manager | Active positions, P&L | PostgreSQL | In-memory dict | Load from DB on startup |
 
-**Consistency:** PostgreSQL = source of truth (ACID), Redis = eventually consistent (1s lag OK)
+**Consistency:** PostgreSQL = source of truth (ACID), in-memory cache = working set (hot positions)
 
 ---
 
@@ -448,14 +152,14 @@ risk_manager:
 
 | Component | Technology | Rationale |
 |-----------|-----------|-----------|
-| Language | Python 3.11+ | Async, ecosystem |
-| Messaging | Redis Streams | Low latency, persistence |
-| Database | PostgreSQL 15 | ACID, complex queries |
-| Cache | Redis | Sub-ms lookups |
-| Exchange | Binance Connector SDK | Official SDK |
-| Web | FastAPI | Async, monitoring |
-| Testing | pytest + pytest-asyncio | Async support |
-| Monitoring | Prometheus + Grafana | Industry standard |
+| Language | Python 3.11+ | Async-first, rich ecosystem |
+| Messaging | Redis Streams | Low-latency event bus with persistence |
+| Database | PostgreSQL 15 | ACID, complex queries, time-series |
+| Cache | In-memory dict | Sub-microsecond cache for hot positions |
+| Exchange | BinanceFuturesClient, BinanceSpotClient | Official APIs |
+| Web | FastAPI | Async, health checks, monitoring endpoints |
+| Testing | pytest + pytest-asyncio | Native async support |
+| Monitoring | Prometheus + Grafana | Industry standard metrics & dashboards |
 
 ---
 
@@ -463,27 +167,23 @@ risk_manager:
 
 ### Redis Streams
 
-**Market Data** (`market:futures:tickers`):
+**Market Data** (`market:tickers`):
 ```json
-{"symbol": "BTCUSDT", "bid": 43250.5, "ask": 43251.0, "last": 43250.75, "timestamp": 1705001234567, "source": "binance_futures"}
+{"symbol": "BTCUSDT", "bid": 43250.5, "ask": 43251.0, "last": 43250.75, "volume": 1234.5, "timestamp": 1705001234567}
 ```
 
 **Signal** (`signals:pair_arbitrage`):
 ```json
 {
-  "signal_id": "uuid",
-  "strategy": {
-    "strategy_id": "pair_btc_eth",
-    "strategy_type": "pair_arbitrage",
-    "parameters": {"entry_z_score": 2.5, "exit_z_score": 0.5}
-  },
+  "id": "uuid",
+  "strategy": "pair_arbitrage",
   "signal_type": "OPEN",
   "legs": [
-    {"symbol": "BTCUSDT", "side": "BUY", "target_size_usd": 10000, "hedge_ratio": 1.0},
-    {"symbol": "ETHUSDT", "side": "SELL", "target_size_usd": 10000, "hedge_ratio": 15.2}
+    {"id": "uuid", "symbol": "BTCUSDT", "side": "BUY", "ratio": 1.0, "price": 43250.0},
+    {"id": "uuid", "symbol": "ETHUSDT", "side": "SELL", "ratio": 15.2, "price": 2845.0}
   ],
   "confidence": 0.85,
-  "metadata": {"z_score": 2.7},
+  "metadata": {"z_score": 2.7, "correlation": 0.92},
   "timestamp": 1705001234567
 }
 ```
@@ -491,28 +191,15 @@ risk_manager:
 **Execution Result** (`execution:results`):
 ```json
 {
-  "execution_id": "uuid",
+  "id": "uuid",
   "signal_id": "uuid",
   "success": true,
   "orders": [
-    {"leg_index": 0, "symbol": "BTCUSDT", "side": "BUY", "order_id": "123", "avg_price": 43251.0, "filled_qty": 0.231, "commission": 0.00023, "latency_ms": 450},
-    {"leg_index": 1, "symbol": "ETHUSDT", "side": "SELL", "order_id": "124", "avg_price": 2845.5, "filled_qty": 3.51, "commission": 0.0035, "latency_ms": 480}
+    {"symbol": "BTCUSDT", "side": "BUY", "filled_qty": 0.231, "avg_price": 43251.0, "latency_ms": 450},
+    {"symbol": "ETHUSDT", "side": "SELL", "filled_qty": 3.51, "avg_price": 2845.5, "latency_ms": 480}
   ],
   "total_latency_ms": 480,
   "timestamp": 1705001235080
-}
-```
-
-**Risk Signal** (`signals:risk_manager`):
-```json
-{
-  "signal_id": "uuid",
-  "signal_type": "FORCE_CLOSE",
-  "position_id": "uuid",
-  "reason": "stop_loss_breach",
-  "metadata": {"unrealized_pnl": -523.45, "threshold": -500.0},
-  "priority": "HIGH",
-  "timestamp": 1705001234567
 }
 ```
 
@@ -520,127 +207,482 @@ risk_manager:
 
 Core data models defined in `src/domain.py` using Pydantic for validation and serialization:
 
-```python
-from typing import Any, Dict, List, Literal, Optional
-from pydantic import BaseModel, Field
-
-class Order(BaseModel):
-    """Represents a trading order with execution details."""
-    symbol: str
-    side: Literal["BUY", "SELL"]
-    qty: Optional[float] = None  # Quantity to trade
-    quote_qty: Optional[float] = None  # Quote amount for the trade
-    order_type: Literal["limit", "market"]
-    price: Optional[float] = None  # Required for limit orders
-    client_order_id: str  # GUID for idempotency (auto-generated)
-    status: Literal["NEW", "FILLED", "PARTIAL", "CANCELED", "REJECTED"] = "NEW"
-    order_id: Optional[str] = None  # Exchange-assigned order ID
-    filled_qty: float = 0.0
-    avg_price: float = 0.0
-    commission: float = 0.0
-    latency_ms: int = 0
-    market: Literal["spot", "futures"] = "futures"
-
-class TradeLeg(BaseModel):
-    """Represents a single leg of a multi-leg trade signal."""
-    symbol: str
-    side: Literal["BUY", "SELL"]
-    target_size_usd: float  # Target position size in USD
-    expected_price: float = 1.0  # Used to calculate quantity from USD amount
-
-class StrategyMetadata(BaseModel):
-    """Metadata about the strategy that generated a signal."""
-    strategy_id: str
-    strategy_type: str  # e.g., 'pair_arbitrage'
-
-class Signal(BaseModel):
-    """Trading signal with multi-leg support.
-    
-    Represents a complete trade opportunity that may require multiple legs
-    (e.g., buy one symbol, sell another for pair arbitrage).
-    """
-    signal_id: str
-    strategy: StrategyMetadata
-    signal_type: Literal["OPEN", "CLOSE", "FORCE_CLOSE", "REBALANCE"]
-    legs: List[TradeLeg]  # Atomic multi-leg execution
-    confidence: float = Field(ge=0.0, le=1.0)
-    metadata: Dict[str, Any] = Field(default_factory=dict)
-    timestamp: int  # Milliseconds since epoch (auto-generated)
-
-class ExecutionResult(BaseModel):
-    """Result of executing a signal across all legs.
-    
-    Tracks success/failure and all filled orders for audit and position tracking.
-    """
-    execution_id: str
-    signal_id: str
-    success: bool
-    orders: List[Order]  # List of filled OrderInfo for each leg
-    total_latency_ms: int
-    error: Optional[str] = None
-    timestamp: int  # Milliseconds since epoch (auto-generated)
-
-class SymbolInfo(BaseModel):
-    """Information about a trading symbol."""
-    symbol: str
-    base_asset_precision: int
-    quantity_precision: int
-    quote_precision: int
-    price_precision: int
-    lot_size_filter: "LotSizeFilter"
-
-class LotSizeFilter(BaseModel):
-    """Lot size filter for a trading symbol."""
-    min_qty: float
-    max_qty: float
-    step_size: float
-```
+- **Order:** Filled trading order (symbol, side, quantity, price, latency)
+- **TradeLeg:** Single leg of multi-leg signal (symbol, side, quantity, price, hedge ratio)
+- **Signal:** Trading signal with atomic multi-leg execution (id, strategy, signal_type, legs, confidence)
+- **ExecutionResult:** Result of atomic multi-leg execution (success, orders, latency, error)
+- **TickData:** Market tick data from WebSocket (symbol, bid/ask/last, volume, timestamp)
+- **PositionLeg:** Individual leg of an open position (symbol, side, entry/exit prices, P&L)
+- **Position:** Aggregated multi-leg position (legs, entry/exit timestamps, status, P&L)
 
 **Key Design Decisions:**
-- **Pydantic Models:** All domain models use Pydantic for automatic validation, serialization, and JSON schema generation.
-- **Timestamps in Milliseconds:** All timestamp fields are in milliseconds since epoch for consistency with Binance API.
-- **Multi-leg Signals:** `Signal.legs` enables atomic execution of complex strategies (pair arbitrage, triangular arbitrage, etc.).
-- **Order and ExecutionResult:** Separate concerns—`Order` represents individual orders, `ExecutionResult` tracks the outcome of atomic multi-leg execution.
-- **Confidence Scoring:** All signals include a 0.0-1.0 confidence score for risk management and strategy backtesting.
-
-**Usage Example:**
-```python
-# Creating a pair arbitrage signal
-signal = Signal(
-    signal_id=str(uuid.uuid4()),
-    strategy=StrategyMetadata(strategy_id="pair_btc_eth", strategy_type="pair_arbitrage"),
-    signal_type="OPEN",
-    legs=[
-        TradeLeg(symbol="BTCUSDT", side="BUY", target_size_usd=10000, expected_price=43250.0),
-        TradeLeg(symbol="ETHUSDT", side="SELL", target_size_usd=10000, expected_price=2845.0),
-    ],
-    confidence=0.85,
-    metadata={"z_score": 2.7, "spread": 125.3}
-)
-
-# After execution
-result = ExecutionResult(
-    execution_id=str(uuid.uuid4()),
-    signal_id=signal.signal_id,
-    success=True,
-    orders=[
-        Order(symbol="BTCUSDT", side="BUY", qty=0.231, order_type="market", 
-              filled_qty=0.231, avg_price=43251.0, commission=0.00023, latency_ms=450, market="futures"),
-        Order(symbol="ETHUSDT", side="SELL", qty=3.51, order_type="market",
-              filled_qty=3.51, avg_price=2845.5, commission=0.0035, latency_ms=480, market="futures"),
-    ],
-    total_latency_ms=480
-)
-```
+- Pydantic validation on all models for type safety and serialization
+- Millisecond timestamps (consistent with Binance API)
+- Multi-leg atomicity enables complex strategies with atomic execution
+- Concurrent leg execution (not sequential) for speed
+- Position tracking separates expected, realized, and unrealized P&L
+- Strategy referenced by name for loose coupling
 
 ---
 
-## 7. Position & Risk Management
+## 6.5 Multivariate Strategy Configuration & Technical Design
 
-**Position State Models** (tracked in Position Manager):
-- **Position:** Aggregates multiple legs from an execution, tracks entry/exit, P&L
-- **PositionLeg:** Individual leg state (symbol, side, entry_price, quantity, P&L)
-- **RiskSignal:** Emitted by Risk Manager for stop loss, drawdown, or circuit breaker breaches
+### Two-Script Architecture
+
+**1. `scripts/compute_pca_statistics.py` (Offline Computation)**
+- Input: Historical OHLCV data (weeks/months), asset basket, date range
+- Output: PCA statistics JSON/DB table
+- Runs periodically (weekly/monthly) or on-demand
+- Computes: eigenvectors, eigenvalues, z-score mean/std distributions
+- Stores metadata: computation date, data period, assets, variance explained, correlation matrix
+
+**2. `src/strategies/multivariant_strategy.py` (Live Trading)**
+- Input: Pre-computed statistics file/DB, live market data
+- Output: Trading signals
+- Fast projection of prices onto eigenvectors (no PCA computation)
+- Uses pre-computed mean/std for z-score normalization
+- Pure projection + thresholding (no heavy statistical computation)
+
+### Live Bot Configuration Schema
+
+```python
+class MultivariantStrategyConfig(BaseModel):
+    """Configuration for multivariate arbitrage strategy (uses pre-computed stats)."""
+    
+    # Reference to pre-computed statistics
+    pca_stats_id: str = "basket_btc_eth_bnb_v1"  # ID of pre-computed PCA stats
+    pca_stats_path: Optional[str] = "config/pca_stats.json"  # Alternative: load from file
+    
+    # Entry/exit thresholds (applied to pre-computed z-scores)
+    zscore_entry: float = 2.0  # Entry when any |PC z-score| > this
+    zscore_exit: float = 0.5  # Exit when |PC z-score| < this
+    
+    # Position management
+    basket_capital_usd: float = 1000.0  # Total capital to allocate
+    max_positions: int = 1  # Max concurrent active baskets
+    max_holding_period: int = 86400  # Seconds, default 24 hours
+    
+    # Risk filters
+    min_correlation: float = 0.6  # Min correlation (from pre-computed stats)
+    max_component_weight: float = 0.5  # No single asset dominates
+    min_variance_explained: float = 0.70  # Min variance from pre-computed stats
+    max_stats_age_days: int = 30  # Alert if stats are older than 30 days
+    
+    # Commission & profitability
+    commission_rate: float = 0.0005  # 0.05% per trade
+    min_profit_margin_pct: float = 0.003  # 0.3% safety margin
+    
+    # Stream configuration
+    stream_prefix: str = "market_data"
+```
+
+### Offline Statistics Computation Script
+
+```python
+# scripts/compute_pca_statistics.py
+class PCAStatisticsComputer:
+    """Computes and stores PCA statistics from historical data."""
+    
+    def __init__(self, assets: List[str], lookback_days: int = 180):
+        self.assets = assets  # e.g., ["BTCUSDT", "ETHUSDT", "BNBUSDT"]
+        self.lookback_days = lookback_days
+    
+    async def fetch_historical_data(self, start_date: datetime, end_date: datetime) -> pd.DataFrame:
+        """Fetch OHLCV data for all assets from Binance."""
+        # Returns: DataFrame with columns [timestamp, BTCUSDT, ETHUSDT, BNBUSDT, ...]
+    
+    def compute_pca_statistics(self, price_data: np.ndarray) -> Dict:
+        """
+        Input: price_data shape (n_samples, n_assets)
+        Output: {
+            "eigenvectors": np.ndarray(n_assets, n_components),
+            "eigenvalues": np.ndarray(n_components,),
+            "variance_explained": float (0-1),
+            "correlation_matrix": np.ndarray(n_assets, n_assets),
+            "z_score_stats": {
+                "pc_1": {"mean": float, "std": float},
+                "pc_2": {"mean": float, "std": float},
+            },
+            "metadata": {
+                "assets": ["BTCUSDT", "ETHUSDT", "BNBUSDT"],
+                "computation_date": "2025-11-21T12:34:56Z",
+                "data_start": "2025-05-21",
+                "data_end": "2025-11-21",
+                "n_samples": 16800,
+                "lookback_days": 180,
+            }
+        }
+        """
+    
+    async def run(self) -> Dict:
+        """Main execution: fetch data, compute PCA, store results."""
+        data = await self.fetch_historical_data(...)
+        stats = self.compute_pca_statistics(data)
+        stats.save_to_json("config/pca_stats.json")  # or DB
+        return stats
+```
+
+### Pre-Computed Statistics Storage Format
+
+**Option 1: JSON File (`config/pca_stats.json`)**
+```json
+{
+  "basket_id": "btc_eth_bnb_v1",
+  "assets": ["BTCUSDT", "ETHUSDT", "BNBUSDT"],
+  "computation_date": "2025-11-21T12:34:56Z",
+  "data_period": {
+    "start": "2025-05-21",
+    "end": "2025-11-21",
+    "days": 184
+  },
+  "pca": {
+    "n_components": 2,
+    "variance_explained": [0.82, 0.15],
+    "cumulative_variance": [0.82, 0.97],
+    "eigenvectors": [
+      [0.60, 0.40, -0.10],
+      [-0.45, 0.50, 0.20]
+    ],
+    "eigenvalues": [125.3, 22.8, 4.1]
+  },
+  "z_score_stats": {
+    "pc_1": {"mean": 0.02, "std": 1.05},
+    "pc_2": {"mean": -0.01, "std": 0.98}
+  },
+  "correlation_matrix": [
+    [1.00, 0.92, 0.45],
+    [0.92, 1.00, 0.52],
+    [0.45, 0.52, 1.00]
+  ],
+  "quality_checks": {
+    "min_correlation": 0.45,
+    "max_correlation": 0.92,
+    "n_assets_correlated": 3,
+    "variance_explained_2d": 0.97
+  }
+}
+```
+
+**Option 2: PostgreSQL Table**
+```sql
+CREATE TABLE pca_statistics (
+    id SERIAL PRIMARY KEY,
+    basket_id VARCHAR(255) UNIQUE,
+    assets TEXT[],  -- Array of asset symbols
+    eigenvectors NUMERIC[][],  -- n_assets x n_components
+    eigenvalues NUMERIC[],  -- n_components
+    variance_explained NUMERIC[],  -- cumulative variance per component
+    z_score_mean NUMERIC[],  -- mean per component
+    z_score_std NUMERIC[],  -- std per component
+    correlation_matrix NUMERIC[][],  -- correlation between assets
+    computation_date TIMESTAMP,
+    data_start_date DATE,
+    data_end_date DATE,
+    lookback_days INTEGER,
+    metadata JSONB,
+    created_at TIMESTAMP DEFAULT NOW(),
+    updated_at TIMESTAMP DEFAULT NOW()
+);
+```
+
+### Live Strategy Implementation (Lightweight)
+
+```python
+class MultivariantStrategy(BaseStrategy):
+    """Strategy using pre-computed PCA statistics."""
+    
+    async def load_statistics(self, stats_path: str) -> None:
+        """Load pre-computed PCA stats from JSON or DB."""
+        self.eigenvectors = ...  # np.ndarray (n_assets, n_components)
+        self.z_score_mean = ...  # dict or array
+        self.z_score_std = ...   # dict or array
+        self.correlation_matrix = ...
+        self.stats_date = ...
+    
+    async def compute_z_scores(self, prices: np.ndarray) -> np.ndarray:
+        """
+        Project prices onto eigenvectors and compute z-scores.
+        
+        Lightweight operation: ~0.1ms for 3-5 assets
+        """
+        # 1. Project current prices onto eigenvectors
+        pcs = prices @ self.eigenvectors  # (n_assets,) @ (n_assets, n_components) = (n_components,)
+        
+        # 2. Compute z-scores using pre-computed mean/std
+        z_scores = (pcs - self.z_score_mean) / self.z_score_std
+        
+        return z_scores
+    
+    async def process(self) -> Optional[Signal]:
+        """Process market data (fast, no PCA computation)."""
+        prices = self.current_prices  # Latest prices from all assets
+        z_scores = await self.compute_z_scores(prices)
+        
+        # Check entry thresholds
+        if any(abs(z) > self.zscore_entry for z in z_scores):
+            if await self._should_open_position(z_scores):
+                await self.open_position(z_scores)
+        
+        # Check exit for active positions
+        active = await self.position_manager.get_active_positions(self.strategy_name)
+        for position in active:
+            if await self._should_exit_position(position, z_scores):
+                await self.close_position(position)
+```
+
+### Update Workflow
+
+**Scheduled Update (e.g., Weekly):**
+```bash
+# 1. Compute new statistics
+python scripts/compute_pca_statistics.py \
+  --assets BTCUSDT,ETHUSDT,BNBUSDT \
+  --lookback-days 180 \
+  --output config/pca_stats_new.json
+
+# 2. Validate new statistics
+python scripts/validate_pca_statistics.py \
+  --stats-file config/pca_stats_new.json \
+  --check-quality
+
+# 3. Compare old vs new
+python scripts/compare_pca_statistics.py \
+  --old config/pca_stats.json \
+  --new config/pca_stats_new.json \
+  --report reports/pca_comparison.txt
+
+# 4. Deploy (swap file or update DB)
+mv config/pca_stats_new.json config/pca_stats.json
+
+# 5. Restart bot or trigger hot-reload
+# (depends on deployment strategy)
+```
+
+### Mathematical Formulas (Offline Computation)
+
+**1. Covariance Matrix (Historical Data):**
+```
+Σ = Cov(prices[asset_1], prices[asset_2], ..., prices[asset_n])
+  where prices are close prices over lookback_days
+```
+
+**2. PCA Decomposition:**
+```
+λ₁, λ₂, ... = eigenvalues of Σ (sorted descending)
+v₁, v₂, ... = eigenvectors of Σ
+variance_explained_i = λ_i / sum(λ)
+```
+
+**3. Historical Z-Score Distribution:**
+```
+PC_i(t) = v_i · [price_asset_1(t), ..., price_asset_n(t)]ᵀ  for all historical t
+mean_PC_i = mean(PC_i over all t)
+std_PC_i = std(PC_i over all t)
+# Store: mean_PC_i, std_PC_i for each component i
+```
+
+**4. Live Z-Score Computation (Using Pre-Computed Stats):**
+```
+current_PC_i = v_i · [current_price_1, ..., current_price_n]ᵀ
+z_score_i = (current_PC_i - mean_PC_i) / std_PC_i
+# This is fast: just vector projection + normalization
+```
+
+### Hedge Ratios & Position Sizing
+
+For PCA eigenvector v = [v_1, v_2, ..., v_n]:
+```
+# Long/short allocation based on component sign
+leg_allocation = v × basket_capital / current_prices
+
+# Example: v = [0.6, 0.4, 0.1] for [BTC, ETH, BNB]
+#   If v positive: long BTC (60% weight), long ETH (40%), long BNB (10%)
+#   If v negative: short all (inverse positions)
+#   Total position: 1.1 units of the basket spread
+```
+
+### Expected Profit Calculation
+
+```
+# Assume z-score reverts from entry (2.0) to exit (0.5)
+z_change = |z_score_entry| - |z_score_exit| = 1.5 std deviations
+
+# Expected profit in percent of basket value
+spread_profit_pct = z_change / basket_price  # Approximate
+commission_total = 2 × n_legs × commission_rate  # open + close
+min_required = commission_total + min_profit_margin_pct
+
+# Entry only if expected profit exceeds costs
+is_profitable = spread_profit_pct > min_required
+```
+
+### Multi-Leg Position Example
+
+Example position from 3-asset basket (BTC, ETH, BNB):
+```python
+position = Position(
+    id="uuid",
+    strategy_id="multivariant_basket_1",
+    strategy_type="multivariant_arbitrage",
+    legs=[
+        PositionLeg(symbol="BTCUSDT", side="LONG", entry_price=43250, quantity=0.023),
+        PositionLeg(symbol="ETHUSDT", side="LONG", entry_price=2845, quantity=0.345),
+        PositionLeg(symbol="BNBUSDT", side="SHORT", entry_price=615, quantity=1.62),
+    ],
+    entry_time=datetime.now(timezone.utc),
+    status="OPEN",
+    metadata={
+        "eigenvector": [0.6, 0.4, -0.1],  # Component weights
+        "z_score_at_entry": 2.1,
+        "principal_component": 1,  # Which PC triggered entry
+        "pca_stats_id": "basket_btc_eth_bnb_v1",
+        "stats_date": "2025-11-21",
+    }
+)
+```
+
+### Atomic Multi-Leg Execution
+
+**Execution guarantees (5-10 legs):**
+- All legs execute concurrently (not sequentially)
+- **Success path:** all legs filled → create Position in DB
+- **Failure path:** any leg fails
+  - Rollback: cancel unfilled legs, reverse filled legs
+  - No position created
+  - Return ExecutionResult(success=False, error="Leg N failed: ...")
+- **Timeout:** if any leg exceeds order_timeout_seconds, cancel all pending
+
+### Entry Criteria (All must be true)
+
+1. **Pre-computed statistics must exist** and be recent (< max_stats_age_days)
+2. **Any principal component triggers:** |z_score_i| > zscore_entry (2.0)
+3. **Variance threshold met:** Variance explained by components ≥ min_variance_explained (70%)
+4. **Correlation check:** Min asset correlation ≥ min_correlation (0.6)
+5. **No single asset dominates:** Max component weight < max_component_weight (50%)
+6. **Capacity available:** n_active_positions < max_positions (1)
+7. **Profitability check:** expected_profit_pct > commission_total + min_profit_margin_pct
+8. **Liquidity sufficient:** All assets can execute at current prices
+
+### Exit Criteria (Any trigger)
+
+1. **Mean reversion:** |z_score_i| < zscore_exit (0.5)
+2. **Timeout:** holding_period > max_holding_period (86400s)
+3. **Statistics stale:** pca_stats_age > max_stats_age_days (30 days) → conservative exit
+4. **Correlation breakdown:** Current correlation < min_correlation
+5. **Manual signal:** External circuit breaker or operator stop
+
+### Live Strategy Implementation Notes
+
+- **Pre-computed stats:** Loaded once on bot startup, reloaded on file/DB update
+- **No real-time PCA:** All projection/z-score computation uses pre-computed values (fast, ~0.1ms)
+- **Statistical stationarity:** Assumes PC z-scores remain mean-reverting over deployment period
+- **Regime changes:** Monitor correlation breakdown; exit position if stats become invalid
+- **Capital allocation:** Each leg sized by eigenvector component × basket_capital / price
+- **Offline optimization:** Can experiment with different lookback periods without affecting live bot
+
+### Data Flow Diagram (ASCII - Live Trading)
+
+```
+Pre-Computed PCA Stats (loaded at startup)
+    ↓
+Market Data (3-5 assets)
+    ↓
+PriceTracker (EMA-smoothed prices)
+    ↓
+Project onto Eigenvectors (fast: ~0.1ms)
+    ↓
+Compute Z-Scores (using pre-computed mean/std)
+    ↓
+Entry Check: |z_score| > 2.0 + profitability?
+    ↓
+Generate Multi-Leg Signal (3-10 legs)
+    ↓
+Execution Engine (concurrent multi-leg execution)
+    ↓
+Position Manager (persist multi-leg position)
+    ↓
+Monitor: Exit on |z_score| < 0.5 or timeout
+    ↓
+Execution Engine (concurrent multi-leg execution)
+    ↓
+Position Manager (create 5-10 leg position if all succeed)
+    ↓
+Monitor z-score for exit (|z_score| < 0.5?)
+    ↓
+Close Position (execute exit legs, calculate P&L)
+```
+
+### Position Manager Multi-Leg Support
+
+Position Manager must handle:
+- **Storage:** Persist positions with 5-10 legs to PostgreSQL
+- **P&L tracking:** Sum P&L across all legs
+- **State queries:** Retrieve multi-leg positions by strategy/status
+- **Concurrent execution:** Handle atomic multi-leg transactions
+- **Rollback:** Ensure consistent state on partial execution failures
+
+### Position Schema Updates
+
+Current schema (2-leg pairs) needs validation for 5-10 legs:
+
+```sql
+-- positions table (unchanged, supports any leg count)
+CREATE TABLE positions (
+    position_id UUID PRIMARY KEY,
+    strategy_id VARCHAR(255),
+    strategy_type VARCHAR(100),  -- 'pair_arbitrage' or 'multivariant_arbitrage'
+    entry_time TIMESTAMP,
+    close_time TIMESTAMP,
+    status VARCHAR(20),  -- OPEN, CLOSED, FAILED
+    total_realized_pnl NUMERIC(20, 8),
+    total_unrealized_pnl NUMERIC(20, 8),
+    metadata JSONB,  -- stores pca_loadings, z_score, etc.
+    ...
+);
+
+-- position_legs table (unchanged, supports N legs per position)
+CREATE TABLE position_legs (
+    leg_id UUID PRIMARY KEY,
+    position_id UUID REFERENCES positions(position_id) ON DELETE CASCADE,
+    symbol VARCHAR(100),
+    side VARCHAR(10),  -- LONG or SHORT
+    entry_price NUMERIC(20, 8),
+    quantity NUMERIC(20, 8),
+    exit_price NUMERIC(20, 8),
+    realized_pnl NUMERIC(20, 8),
+    unrealized_pnl NUMERIC(20, 8),
+    ...
+);
+```
+
+### File Structure (New)
+
+```
+src/
+├── strategies/
+│   ├── multivariant_strategy.py      # New multivariate strategy implementation
+│   ├── pca_calculator.py              # New PCA computation utilities
+│   └── ...
+├── ...
+```
+
+### Testing Requirements
+
+1. **Unit tests:** PCA calculations, z-score computation, hedge ratio generation
+2. **Integration tests:** Multi-leg execution with 5-10 legs, rollback on failures
+3. **Backtesting:** Validate strategy performance on historical multi-asset data
+4. **Edge cases:** Correlation breakdown, variance below threshold, capital constraints
+
+**Position State Models:**
+- **Position:** Aggregates multiple legs from an execution with entry/exit tracking and P&L
+- **PositionLeg:** Individual leg (symbol, side, entry_price, quantity, expected vs realized P&L)
+
+**P&L Calculation:**
+- **Expected P&L:** (entry_price - expected_price) × quantity × multiplier (slippage tracking)
+- **Unrealized P&L:** (current_price - entry_price) × quantity × multiplier - commission
+- **Realized P&L:** (exit_price - entry_price) × quantity × multiplier - commission
+
+**Note:** Risk management (stop loss, drawdown) is application-specific and external to this core system. Strategies can emit `FORCE_CLOSE` signals when risk thresholds are breached.
 
 ---
 
@@ -648,33 +690,42 @@ result = ExecutionResult(
 
 | Error | Mitigation |
 |-------|-----------|
-| WebSocket disconnect | Exponential backoff, circuit breaker (3 failures/5min), REST fallback |
-| Partial fills | Rollback filled leg, emit failure, alert on rollback failure |
-| DB unavailable | Stop trading if >30s down, reconcile cache from DB on recovery |
-| Redis lag | Monitor XPENDING, alert if >10s, scale consumers |
-| Invalid signals | Schema validation (Pydantic), reject malformed, dry-run mode |
+| WebSocket disconnect | Exponential backoff reconnection, fallback to REST polling |
+| Partial fills | Automatic rollback of filled legs, emit ExecutionResult(success=False) |
+| Exchange timeout | Configurable order_timeout_seconds, max_retries with exponential backoff |
+| DB unavailable | Operate with in-memory cache only, no new positions (cache-only mode) |
+| Invalid signals | Pydantic schema validation, reject malformed payloads |
+| Concurrent failures | Rollback entire multi-leg transaction on any leg failure |
 
 ---
 
 ## 9. Security
 
-- **API Keys:** AWS Secrets Manager (prod), .env (dev), 90-day rotation, IP whitelist
-- **Validation:** Max order size, min notional, symbol validation
-- **Logging:** Never log keys, append-only audit, 7-year retention
+- **API Keys:** AWS Secrets Manager (prod), .env file (dev), no logging of sensitive data
+- **Input Validation:** Pydantic validation on all inputs, max order size checks, symbol whitelist
+- **Logging:** Audit trail for all trades, append-only log format, no PII or keys logged
+- **Isolation:** Single-instance position manager prevents concurrent state conflicts
 
 ---
 
 ## 10. Performance
 
 **Latency Targets (p99):**
-- Market ingestion: <50ms | Signal gen: <100ms | Validation: <50ms | Execution: <500ms
-- End-to-end: <1000ms
+- Market ingestion: <50ms
+- Signal generation: <100ms (spread calculation + z-score)
+- Execution: <500ms (concurrent leg execution)
+- End-to-end: <1000ms (market → execution)
 
-**Throughput:** 100 updates/sec (market), 1-10 signals/min, 1 order/sec
+**Throughput:**
+- Market ticks: 100+ updates/sec per symbol
+- Signals: 1-10 signals/min per strategy
+- Orders: 1-5 orders/sec execution rate
 
-**Scaling:**
-- Horizontal: Collectors, strategies (stateless)
-- Vertical: Position Manager, PostgreSQL (read replicas)
+**Optimization:**
+- Concurrent leg execution (not sequential)
+- In-memory position cache (O(1) lookups)
+- EMA-smoothed prices (efficient updates)
+- Async I/O throughout (no blocking calls)
 
 ---
 
@@ -682,64 +733,84 @@ result = ExecutionResult(
 
 ```
 statistical_arbitrage_binance/
-├── README.md, pyproject.toml, requirements.txt, Dockerfile, docker-compose.yml, Makefile
-├── alembic/                    # DB migrations
-├── config/                     # YAML configs (database, trading, backtest, risk, prometheus)
+├── README.md, pyproject.toml, requirements.txt, Dockerfile, docker-compose.yml
+├── config/                     # YAML configs (trading, database, backtest, risk, prometheus)
+│   ├── backtest.yaml           # Backtest parameters
+│   ├── trading.yaml            # Trading configuration
+│   ├── database.yaml           # DB connection settings
+│   ├── risk.yaml               # Risk thresholds
+│   ├── prometheus.yml          # Metrics config
+│   ├── pca_stats.json          # Pre-computed PCA statistics (NEW)
 │   └── grafana/                # Dashboards & provisioning
-├── logs/, optimization_reports/
-├── scripts/                    # init_db.sql, run_backtest.py, optimize_strategy.py
+├── alembic/                    # Database migrations
+├── docs/                       # Documentation
+├── logs/                       # Application logs
+├── scripts/                    # Helper scripts (DB init, backtesting)
+│   ├── reset_database.py       # Reset DB and run migrations
+│   ├── example_position_crud.py # CRUD operation examples
+│   ├── compute_pca_statistics.py    # Offline PCA statistics computation (NEW)
+│   ├── validate_pca_statistics.py   # Validate PCA statistics quality (NEW)
+│   ├── compare_pca_statistics.py    # Compare old vs new statistics (NEW)
+│   └── run_backtest.py         # Backtesting script
 ├── src/
-│   ├── main.py                 # Entry point
-│   ├── domain.py               # All domain models (Signal, Position, MarketData, etc.)
+│   ├── main.py                 # FastAPI entry point & Runner
+│   ├── domain.py               # Domain models (Signal, Position, Order, TickData, etc.)
 │   │
-│   ├── collectors/             # Stateless: Market data ingestion
-│   │   └── market_data.py      # Configurable collector (futures/spot)
+│   ├── market_collector/       # Stateless: WebSocket market data ingestion
+│   │   ├── __init__.py
+│   │   ├── collector.py        # Main collector with callback registration
+│   │   ├── data_model.py       # TickData and CollectorMetrics
+│   │   └── data_validator.py   # Anomaly detection
 │   │
 │   ├── strategies/             # Stateless: Signal generation
-│   │   ├── base.py
-│   │   └── pairs_trading.py
+│   │   ├── base_strategy.py    # Abstract base strategy interface
+│   │   ├── pair_strategy.py    # Pair arbitrage strategy implementation
+│   │   ├── multivariant_strategy.py    # Multivariate arbitrage strategy (NEW)
+│   │   ├── pca_calculator.py   # PCA computation utilities (NEW)
+│   │   ├── price_tracker.py    # EMA-smoothed price tracking
+│   │   └── __init__.py         # Strategy factory
 │   │
-│   ├── validators/             # Stateful: Pre-execution validation
-│   │   └── signal_validator.py # Capital limits, max pairs, cooldowns
+│   ├── execution.py            # Stateless: Atomic multi-leg order execution
 │   │
-│   ├── execution/              # Stateless: Order placement
-│   │   └── engine.py           # Single configurable engine (futures/spot)
+│   ├── position_manager.py     # Stateful: Position tracking and P&L calculation
 │   │
-│   ├── managers/               # Stateful: State tracking
-│   │   ├── position.py         # Position & P&L (DB + cache)
-│   │   └── risk.py             # Market-driven risk monitoring
+│   ├── infra/                  # External integrations
+│   │   ├── __init__.py
+│   │   ├── db.py               # PostgreSQL connection pool
+│   │   ├── redis_client.py     # Redis connection & operations
+│   │   ├── exchange/           # Exchange clients
+│   │   │   ├── __init__.py
+│   │   │   └── binance_*.py    # Binance Futures/Spot clients
+│   │   └── __init__.py
 │   │
-│   ├── infra/                  # External I/O & infrastructure
-│   │   ├── binance_futures.py
-│   │   ├── binance_spot.py
-│   │   ├── database.py
-│   │   └── redis.py
+│   ├── data_operations/        # Database CRUD operations
+│   │   └── positions.py        # Position CRUD
 │   │
 │   ├── streams/                # Event bus abstraction
-│   │   ├── publisher.py
-│   │   ├── consumer.py
-│   │   └── topics.py           # Stream naming constants
+│   │   ├── publisher.py        # BasePublisher, RedisPublisher
+│   │   ├── consumer.py         # BaseConsumer, RedisStreamConsumer
+│   │   └── __init__.py
 │   │
-│   ├── monitoring/
-│   │   └── metrics.py          # Prometheus metrics
+│   ├── monitoring/             # Observability
+│   │   └── metrics.py          # Prometheus counter/histogram definitions
 │   │
-│   └── utils/
-│       ├── config.py
-│       ├── logging.py
-│       └── exceptions.py
+│   └── utils/                  # Utilities
+│       ├── config.py           # Settings & YAML loading
+│       ├── logging.py          # Async logging setup
+│       ├── exceptions.py       # Custom exceptions
+│       └── __init__.py
 │
 └── tests/
-    ├── unit/, integration/     # Organized by module tested
-    └── fixtures/               # Test data (market_data.json, signals.json)
+    ├── conftest.py             # Pytest fixtures (mocks, test data)
+    ├── unit/                   # Unit tests
+    │   ├── test_execution_engine.py
+    │   ├── test_position_crud.py
+    │   └── ...
+    └── integration/            # Integration tests
+        ├── test_binance_futures_client_integration.py
+        ├── test_market_collector_integration.py
+        └── ...
 ```
-
-### Docker Infrastructure
-
-**Services:** App (FastAPI:8000), TimescaleDB (Postgres:5432), Redis (Streams:6379), Prometheus (Metrics:9090), Grafana (Dashboards:3000)
-
-**Dependencies:** `timescaledb + redis (healthy)` → `app` → `prometheus` → `grafana`
-
-**Volumes:** Persistent storage for all services, hot reload for `src/` in dev
 
 ---
 
@@ -747,47 +818,60 @@ statistical_arbitrage_binance/
 
 | Module | Responsibility | Stateful? |
 |--------|---------------|-----------|
-| `domain.py` | Core domain models & protocols | No |
-| `collectors/` | Market data ingestion & normalization | No |
-| `strategies/` | Signal generation | No |
-| `validators/` | Pre-execution validation (max pairs, capital, cooldowns) | Yes |
-| `execution/engine.py` | Single configurable order execution (futures/spot, atomic) | No |
-| `managers/position.py` | Position & P&L tracking (DB + cache) | Yes |
-| `managers/risk.py` | Market-driven risk monitoring & breaches | Yes |
-| `infra/` | External integrations (Binance, DB, Redis) | No |
-| `streams/` | Redis Streams abstraction & topics | No |
-| `monitoring/` | Metrics & observability | No |
-| `utils/` | Config, logging, exceptions | No |
-
-**Stream Naming:**
-- `market:futures:tickers`, `market:spot:tickers`
-- `signals:pairs_trading`, `signals:risk_manager`
-- `signals:validated`, `execution:results`
+| `main.py` | FastAPI app, Runner initialization, lifecycle | No |
+| `domain.py` | Core domain models & data validation | No |
+| `market_collector/` | WebSocket market data ingestion, normalization | No |
+| `strategies/base_strategy.py` | Abstract strategy interface | No |
+| `strategies/pair_strategy.py` | Pair arbitrage signal generation | No |
+| `strategies/price_tracker.py` | EMA-smoothed price history & correlation | No |
+| `execution.py` | Atomic multi-leg order execution with rollback | No |
+| `position_manager.py` | Position lifecycle & P&L tracking | Yes |
+| `infra/exchange/` | Exchange API abstraction (Binance) | No |
+| `infra/db.py` | Database connection pooling | No |
+| `infra/redis_client.py` | Redis connection & stream operations | No |
+| `data_operations/positions.py` | Position CRUD operations | No |
+| `streams/publisher.py` | Redis stream publishing abstraction | No |
+| `streams/consumer.py` | Redis stream consuming abstraction | No |
+| `monitoring/metrics.py` | Prometheus metrics definitions | No |
+| `utils/config.py` | YAML config loading & Settings | No |
+| `utils/logging.py` | Async logging setup | No |
+| `utils/exceptions.py` | Custom exception classes | No |
 
 ---
 
 ## 13. Observability
 
 **Prometheus Metrics:**
-- Counters: `signals_generated_total`, `orders_executed_total`, `positions_opened_total`
-- Histograms: `execution_latency_seconds`, `strategy_calculation_duration`
-- Gauges: `active_positions`, `unrealized_pnl_usd`
+- **Counters:**
+  - `trading_signal_count` - Total signals generated per strategy
+  - `orders_executed_total` - Total orders executed
+  - `positions_opened_total` - Total positions opened
+  - `execution_failures_total` - Total execution failures
+- **Histograms:**
+  - `execution_latency_seconds` - Order execution latency distribution
+  - `strategy_processing_duration_seconds` - Strategy processing time
+- **Gauges:**
+  - `active_positions` - Current open positions
+  - `unrealized_pnl_usd` - Total unrealized P&L
 
-**Grafana Dashboards:**
-- Trading Overview (positions, P&L, win rate)
-- System Performance (latency, throughput, errors)
+**FastAPI Endpoints:**
+- `GET /health` - Liveness check
+- `GET /metrics` - Prometheus metrics (Prometheus scrapes)
+- `GET /ready` - Readiness check (DB, Redis, Exchange connectivity)
 
 ---
 
 ## 14. Risks & Future Work
 
-**Key Risks:**
-- Exchange downtime → Multi-exchange support (future)
-- Correlation breakdown → Real-time monitoring, auto-pause
-- Config errors → Validation, staging tests
+**Current Limitations:**
+- Single exchange (Binance) - multi-exchange support would require adapter pattern
+- Manual position closing - automated exit logic via strategies or external signals
+- No advanced risk management - strategies should emit FORCE_CLOSE signals
+- Backtest only via scripts - web UI for backtesting would improve dev workflow
 
 **Future Enhancements:**
-- Advanced strategies (ML-based signals, options spreads)
-- Performance (ClickHouse for analytics, GPU acceleration)
-- Risk (VaR calculations, stress testing, dynamic sizing)
-- Ops (Web dashboard, Telegram alerts, automated reporting)
+- Advanced strategies (ML-based signals, options spreads, high-frequency strategies)
+- Multi-exchange support (abstracted exchange interface)
+- Performance (async WebSocket multiplexing, database indexing optimization)
+- Risk (dynamic position sizing, VaR calculations, portfolio-level hedging)
+- Ops (web dashboard for monitoring, Telegram/email alerts, performance analytics)

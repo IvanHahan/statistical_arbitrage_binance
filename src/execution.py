@@ -40,6 +40,7 @@ class ExecutionConfig(BaseModel):
     poll_interval_ms: int = 500  # Interval between order status polls
     position_budget_usd: float = 1000.0  # Default USD budget per position
     max_positions: int = 1  # Max concurrent open positions
+    max_trades: int = 10
 
 
 class ConfigurationError(Exception):
@@ -82,6 +83,7 @@ class ExecutionEngine:
         self.client = client
         self.config = config
         self._symbol_info_cache = {}
+        self.total_trades = 0
         self.is_listening = False
         self._validate_config()
         logger.info(
@@ -157,9 +159,14 @@ class ExecutionEngine:
             )
             leg_budget = self.config.position_budget_usd / len(signal.legs)
             # Execute each leg sequentially
-            for idx, leg in enumerate(signal.legs):
-                order = await self._execute_leg(leg, idx, leg_budget)
-                filled_orders.append(order)
+            # Execute all legs concurrently
+            leg_tasks = [
+                self._execute_leg(leg, idx, leg_budget)
+                for idx, leg in enumerate(signal.legs)
+            ]
+            filled_orders = await asyncio.gather(*leg_tasks)
+
+            for idx, order in enumerate(filled_orders):
                 logger.info(
                     f"Execution {execution_id}: Leg {idx} filled - "
                     f"{order.side} {order.filled_qty} {order.symbol} @ {order.avg_price}"
@@ -224,7 +231,12 @@ class ExecutionEngine:
                 position = await self.position_manager.close_position(
                     signal.id,
                     {o.client_order_id: o.avg_price for o in execution_result.orders},
+                    {
+                        o.client_order_id: l.price
+                        for o, l in zip(execution_result.orders, signal.legs)
+                    },
                 )
+                self.total_trades += 1
             logger.info(f"Synchronized position {position.id} to database.")
         else:
             logger.info("Execution failed; no position to sync.")
@@ -394,7 +406,7 @@ class ExecutionEngine:
         stream_name = "execution:results"
 
         # Convert result to dict for Redis
-        result_data = result.model_dump()
+        result_data = result.model_dump_json()
 
         entry_id = await self.publisher.publish(stream_name, result_data)
 
@@ -437,9 +449,8 @@ class ExecutionEngine:
                     (pos for pos in active_positions if pos.id == signal.id), None
                 )
                 if not position:
-                    logger.error(
-                        f"Position {signal.id} not found for CLOSE signal. "
-                        f"Skipping execution."
+                    logger.warning(
+                        f"Position {signal.id} not found for CLOSE signal. Skipping."
                     )
                     return
 
@@ -448,6 +459,13 @@ class ExecutionEngine:
 
             # Sync position if position_manager is available
             await self.sync_position(signal, result)
+
+            if self.total_trades >= self.config.max_trades:
+                logger.info(
+                    f"Reached max trades limit ({self.config.max_trades}). "
+                    f"Stopping execution engine."
+                )
+                self.stop_listening()
 
         except Exception as e:
             logger.error(f"Error processing signal from stream: {e}")

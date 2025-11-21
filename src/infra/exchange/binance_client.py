@@ -60,8 +60,8 @@ class BinanceClientError(Exception):
 class BinanceClientConfig(BaseSettings):
     """Configuration settings for BinanceClient."""
 
-    api_key: str
-    secret_key: str
+    futures_api_key: str
+    futures_secret_key: str
     testnet: bool = True
     sdk: str = "futures"  # 'futures' or 'spot'
 
@@ -95,7 +95,7 @@ class BinanceClient:
             ValueError: If API credentials are invalid
         """
         self.config = config
-        if not config.api_key or not config.secret_key:
+        if not config.futures_api_key or not config.futures_secret_key:
             raise ValueError("API key and secret key are required")
         self.config = config
         self.rate_limiter = RateLimiter(self.config.rate_limit_config)
@@ -116,8 +116,8 @@ class BinanceClient:
             else "https://fapi.binance.com"
         )
         binance_config = ConfigurationRestAPI(
-            api_key=self.config.api_key,
-            api_secret=self.config.secret_key,
+            api_key=self.config.futures_api_key,
+            api_secret=self.config.futures_secret_key,
             base_path=base_url,
         )
         self._client = DerivativesTradingUsdsFutures(
@@ -131,8 +131,8 @@ class BinanceClient:
             else "https://api.binance.com"
         )
         binance_config = ConfigurationRestAPI(
-            api_key=self.config.api_key,
-            api_secret=self.config.secret_key,
+            api_key=self.config.spot_api_key,
+            api_secret=self.config.spot_secret_key,
             base_path=base_url,
         )
         self._client = Spot(
@@ -394,6 +394,21 @@ class BinanceClient:
             latency_ms=latency_ms,
         )
 
+    async def fetch_pos_info(self, symbol: str) -> APIResponse:
+        start_time = time.time()
+        success, data, error = await self._make_request_with_retry(
+            "position_information_v2",
+            {"symbol": symbol},
+            weight=5,
+        )
+        latency_ms = (time.time() - start_time) * 1000
+        return APIResponse(
+            success=success,
+            data=data if success else None,
+            error={"code": "API_ERROR", "message": error} if error else None,
+            latency_ms=latency_ms,
+        )
+
     async def place_order(self, order: Order) -> Order:
         """Create a new futures order.
 
@@ -512,6 +527,7 @@ class BinanceClient:
                 side=data["side"],
                 order_type=data["type"].lower(),
                 latency_ms=int(latency_ms),
+                client_order_id=data["client_order_id"],
             )
         else:
             raise BinanceClientError(

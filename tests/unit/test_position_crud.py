@@ -9,11 +9,24 @@ from src.data_operations.positions import PositionCRUD
 from src.domain import PositionLeg
 
 
+class AsyncContextMock:
+    """Helper to create proper async context manager mock."""
+
+    def __init__(self, return_value):
+        self.return_value = return_value
+
+    async def __aenter__(self):
+        return self.return_value
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb):
+        pass
+
+
 @pytest.fixture
-def mock_db_pool():
+def mock_db_pool(mock_connection):
     """Mock DatabasePool for testing."""
     pool = MagicMock()
-    pool.acquire = AsyncMock()
+    pool.acquire = MagicMock(return_value=AsyncContextMock(mock_connection))
     return pool
 
 
@@ -35,12 +48,14 @@ def sample_legs():
             symbol="BTCUSDT",
             side="LONG",
             entry_price=50000.0,
+            expected_entry_price=49950.0,
             quantity=0.1,
         ),
         PositionLeg(
             symbol="ETHUSDT",
             side="SHORT",
             entry_price=3000.0,
+            expected_entry_price=3005.0,
             quantity=1.0,
         ),
     ]
@@ -61,24 +76,25 @@ class TestPositionCRUD:
     ):
         """Test creating a new position with legs."""
         # Setup
-        mock_db_pool.acquire.return_value.__aenter__.return_value = mock_connection
         mock_connection.execute = AsyncMock()
+        mock_connection.transaction = MagicMock()
+        mock_connection.transaction.return_value.__aenter__ = AsyncMock()
+        mock_connection.transaction.return_value.__aexit__ = AsyncMock()
 
-        strategy_id = "strategy-123"
+        position_id = "pos-123"
         strategy_type = "PAIR_ARBITRAGE"
         metadata = {"test": "data"}
 
         # Execute
         position = await position_crud.create(
-            strategy_id=strategy_id,
+            position_id=position_id,
             strategy_type=strategy_type,
             legs=sample_legs,
             metadata=metadata,
         )
 
         # Verify
-        assert position.position_id is not None
-        assert position.strategy_id == strategy_id
+        assert position.id == position_id
         assert position.strategy_type == strategy_type
         assert position.status == "OPEN"
         assert len(position.legs) == 2
@@ -92,19 +108,17 @@ class TestPositionCRUD:
     async def test_get_by_id_found(self, position_crud, mock_db_pool, mock_connection):
         """Test retrieving a position by ID when it exists."""
         # Setup
-        mock_db_pool.acquire.return_value.__aenter__.return_value = mock_connection
-
         position_id = "pos-123"
         mock_connection.fetchrow = AsyncMock(
             return_value={
                 "position_id": position_id,
-                "strategy_id": "strat-123",
                 "strategy_type": "PAIR_ARBITRAGE",
                 "entry_time": datetime.utcnow(),
                 "close_time": None,
                 "status": "OPEN",
                 "total_realized_pnl": 0.0,
                 "total_unrealized_pnl": 100.0,
+                "total_expected_pnl": 95.0,
                 "metadata": {},
             }
         )
@@ -117,10 +131,13 @@ class TestPositionCRUD:
                     "symbol": "BTCUSDT",
                     "side": "LONG",
                     "entry_price": 50000.0,
+                    "expected_entry_price": 49950.0,
                     "quantity": 0.1,
                     "exit_price": 0.0,
+                    "expected_exit_price": 0.0,
                     "realized_pnl": 0.0,
                     "unrealized_pnl": 50.0,
+                    "expected_pnl": 47.5,
                 },
                 {
                     "leg_id": "leg-2",
@@ -128,10 +145,13 @@ class TestPositionCRUD:
                     "symbol": "ETHUSDT",
                     "side": "SHORT",
                     "entry_price": 3000.0,
+                    "expected_entry_price": 3005.0,
                     "quantity": 1.0,
                     "exit_price": 0.0,
+                    "expected_exit_price": 0.0,
                     "realized_pnl": 0.0,
                     "unrealized_pnl": 50.0,
+                    "expected_pnl": 47.5,
                 },
             ]
         )
@@ -141,7 +161,7 @@ class TestPositionCRUD:
 
         # Verify
         assert position is not None
-        assert position.position_id == position_id
+        assert position.id == position_id
         assert len(position.legs) == 2
         assert position.status == "OPEN"
 
@@ -151,7 +171,6 @@ class TestPositionCRUD:
     ):
         """Test retrieving a position by ID when it doesn't exist."""
         # Setup
-        mock_db_pool.acquire.return_value.__aenter__.return_value = mock_connection
         mock_connection.fetchrow = AsyncMock(return_value=None)
 
         # Execute
@@ -162,24 +181,22 @@ class TestPositionCRUD:
 
     @pytest.mark.asyncio
     async def test_get_by_strategy(self, position_crud, mock_db_pool, mock_connection):
-        """Test retrieving positions by strategy ID."""
+        """Test retrieving positions by strategy type."""
         # Setup
-        mock_db_pool.acquire.return_value.__aenter__.return_value = mock_connection
-
-        strategy_id = "strat-123"
+        strategy_type = "PAIR_ARBITRAGE"
         mock_connection.fetch = AsyncMock(
             side_effect=[
                 # First call returns positions
                 [
                     {
                         "position_id": "pos-1",
-                        "strategy_id": strategy_id,
-                        "strategy_type": "PAIR_ARBITRAGE",
+                        "strategy_type": strategy_type,
                         "entry_time": datetime.utcnow(),
                         "close_time": None,
                         "status": "OPEN",
                         "total_realized_pnl": 0.0,
                         "total_unrealized_pnl": 100.0,
+                        "total_expected_pnl": 95.0,
                         "metadata": {},
                     }
                 ],
@@ -191,21 +208,24 @@ class TestPositionCRUD:
                         "symbol": "BTCUSDT",
                         "side": "LONG",
                         "entry_price": 50000.0,
+                        "expected_entry_price": 49950.0,
                         "quantity": 0.1,
                         "exit_price": 0.0,
+                        "expected_exit_price": 0.0,
                         "realized_pnl": 0.0,
                         "unrealized_pnl": 100.0,
+                        "expected_pnl": 95.0,
                     }
                 ],
             ]
         )
 
         # Execute
-        positions = await position_crud.get_by_strategy(strategy_id)
+        positions = await position_crud.get_by_strategy(strategy_type)
 
         # Verify
         assert len(positions) == 1
-        assert positions[0].strategy_id == strategy_id
+        assert positions[0].strategy_type == strategy_type
         assert len(positions[0].legs) == 1
 
     @pytest.mark.asyncio
@@ -214,32 +234,30 @@ class TestPositionCRUD:
     ):
         """Test retrieving all open positions."""
         # Setup
-        mock_db_pool.acquire.return_value.__aenter__.return_value = mock_connection
-
         mock_connection.fetch = AsyncMock(
             side_effect=[
                 # First call returns open positions
                 [
                     {
                         "position_id": "pos-1",
-                        "strategy_id": "strat-1",
                         "strategy_type": "PAIR_ARBITRAGE",
                         "entry_time": datetime.utcnow(),
                         "close_time": None,
                         "status": "OPEN",
                         "total_realized_pnl": 0.0,
                         "total_unrealized_pnl": 50.0,
+                        "total_expected_pnl": 48.0,
                         "metadata": {},
                     },
                     {
                         "position_id": "pos-2",
-                        "strategy_id": "strat-2",
                         "strategy_type": "MOMENTUM",
                         "entry_time": datetime.utcnow(),
                         "close_time": None,
                         "status": "OPEN",
                         "total_realized_pnl": 0.0,
                         "total_unrealized_pnl": 75.0,
+                        "total_expected_pnl": 72.0,
                         "metadata": {},
                     },
                 ],
@@ -260,22 +278,26 @@ class TestPositionCRUD:
     async def test_update_pnl(self, position_crud, mock_db_pool, mock_connection):
         """Test updating PnL for a position."""
         # Setup
-        mock_db_pool.acquire.return_value.__aenter__.return_value = mock_connection
+        mock_connection.transaction = MagicMock(return_value=AsyncContextMock(None))
         mock_connection.execute = AsyncMock()
         mock_connection.fetchrow = AsyncMock(
             side_effect=[
                 # PnL calculation result
-                {"total_unrealized": 150.0, "total_realized": 0.0},
+                {
+                    "total_unrealized": 150.0,
+                    "total_realized": 0.0,
+                    "total_expected": 145.0,
+                },
                 # get_by_id position result
                 {
                     "position_id": "pos-123",
-                    "strategy_id": "strat-123",
                     "strategy_type": "PAIR_ARBITRAGE",
                     "entry_time": datetime.utcnow(),
                     "close_time": None,
                     "status": "OPEN",
                     "total_realized_pnl": 0.0,
                     "total_unrealized_pnl": 150.0,
+                    "total_expected_pnl": 145.0,
                     "metadata": {},
                 },
             ]
@@ -283,8 +305,8 @@ class TestPositionCRUD:
         mock_connection.fetch = AsyncMock(return_value=[])
 
         leg_updates = [
-            ("leg-1", 100.0, 0.0),
-            ("leg-2", 50.0, 0.0),
+            ("leg-1", 100.0, 0.0, 98.0),
+            ("leg-2", 50.0, 0.0, 47.0),
         ]
 
         # Execute
@@ -299,22 +321,24 @@ class TestPositionCRUD:
     async def test_close_position(self, position_crud, mock_db_pool, mock_connection):
         """Test closing a position."""
         # Setup
-        mock_db_pool.acquire.return_value.__aenter__.return_value = mock_connection
+        mock_connection.transaction = MagicMock(return_value=AsyncContextMock(None))
         mock_connection.execute = AsyncMock()
         mock_connection.fetchrow = AsyncMock(
             side_effect=[
                 # PnL calculation result
                 {"total_realized": 250.0},
+                # Expected PnL calculation result
+                {"total_expected": 240.0},
                 # get_by_id position result
                 {
                     "position_id": "pos-123",
-                    "strategy_id": "strat-123",
                     "strategy_type": "PAIR_ARBITRAGE",
                     "entry_time": datetime.utcnow(),
                     "close_time": datetime.utcnow(),
                     "status": "CLOSED",
                     "total_realized_pnl": 250.0,
                     "total_unrealized_pnl": 0.0,
+                    "total_expected_pnl": 240.0,
                     "metadata": {},
                 },
             ]
@@ -335,7 +359,7 @@ class TestPositionCRUD:
     async def test_delete_position(self, position_crud, mock_db_pool, mock_connection):
         """Test deleting a position."""
         # Setup
-        mock_db_pool.acquire.return_value.__aenter__.return_value = mock_connection
+        mock_connection.transaction = MagicMock(return_value=AsyncContextMock(None))
         mock_connection.execute = AsyncMock(
             side_effect=[
                 "DELETE 2",  # legs deleted
@@ -356,7 +380,7 @@ class TestPositionCRUD:
     ):
         """Test deleting a non-existent position."""
         # Setup
-        mock_db_pool.acquire.return_value.__aenter__.return_value = mock_connection
+        mock_connection.transaction = MagicMock(return_value=AsyncContextMock(None))
         mock_connection.execute = AsyncMock(
             side_effect=[
                 "DELETE 0",  # no legs deleted
@@ -376,7 +400,6 @@ class TestPositionCRUD:
     ):
         """Test getting position summary statistics."""
         # Setup
-        mock_db_pool.acquire.return_value.__aenter__.return_value = mock_connection
         mock_connection.fetchrow = AsyncMock(
             return_value={
                 "total_positions": 10,
@@ -402,29 +425,28 @@ class TestPositionCRUD:
         assert summary["avg_realized_pnl"] == 250.08
 
     @pytest.mark.asyncio
-    async def test_get_position_summary_with_strategy_filter(
+    async def test_get_position_summary_with_position_filter(
         self, position_crud, mock_db_pool, mock_connection
     ):
-        """Test getting position summary for a specific strategy."""
+        """Test getting position summary for a specific position."""
         # Setup
-        mock_db_pool.acquire.return_value.__aenter__.return_value = mock_connection
         mock_connection.fetchrow = AsyncMock(
             return_value={
-                "total_positions": 5,
-                "open_positions": 2,
-                "closed_positions": 3,
+                "total_positions": 1,
+                "open_positions": 1,
+                "closed_positions": 0,
                 "failed_positions": 0,
-                "total_realized_pnl": 750.0,
-                "total_unrealized_pnl": 100.0,
-                "avg_realized_pnl": 250.0,
+                "total_realized_pnl": 0.0,
+                "total_unrealized_pnl": 150.0,
+                "avg_realized_pnl": 0.0,
             }
         )
 
         # Execute
-        summary = await position_crud.get_position_summary(strategy_id="strat-123")
+        summary = await position_crud.get_position_summary(position_id="pos-123")
 
         # Verify
-        assert summary["total_positions"] == 5
-        assert summary["open_positions"] == 2
-        # Verify query was called with strategy_id parameter
+        assert summary["total_positions"] == 1
+        assert summary["open_positions"] == 1
+        # Verify query was called with position_id parameter
         mock_connection.fetchrow.assert_called_once()

@@ -6,7 +6,6 @@ Provides async database operations for managing trading positions and their legs
 import json
 from datetime import datetime
 from typing import List, Optional
-from uuid import uuid4
 
 from loguru import logger
 
@@ -27,7 +26,7 @@ class PositionCRUD:
 
     async def create(
         self,
-        strategy_id: str,
+        position_id: str,
         strategy_type: str,
         legs: List[PositionLeg],
         metadata: Optional[dict] = None,
@@ -35,7 +34,6 @@ class PositionCRUD:
         """Create a new position with legs.
 
         Args:
-            strategy_id: Unique identifier for the strategy
             strategy_type: Type of strategy (e.g., 'PAIR_ARBITRAGE')
             legs: List of position legs to create
             metadata: Additional metadata for the position
@@ -46,12 +44,12 @@ class PositionCRUD:
         Raises:
             asyncpg.PostgresError: If database operation fails
         """
-        position_id = str(uuid4())
         entry_time = datetime.utcnow()
         metadata = metadata or {}
 
         # Calculate initial PnL values
         total_unrealized_pnl = sum(leg.unrealized_pnl for leg in legs)
+        total_expected_pnl = sum(leg.expected_pnl for leg in legs)
 
         async with self.db_pool.acquire() as conn:
             async with conn.transaction():
@@ -59,18 +57,18 @@ class PositionCRUD:
                 await conn.execute(
                     """
                     INSERT INTO positions (
-                        position_id, strategy_id, strategy_type, entry_time,
-                        status, total_realized_pnl, total_unrealized_pnl, metadata
+                        position_id, strategy_type, entry_time,
+                        status, total_realized_pnl, total_unrealized_pnl, total_expected_pnl, metadata
                     )
-                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
                     """,
                     position_id,
-                    strategy_id,
                     strategy_type,
                     entry_time,
                     "OPEN",
                     0.0,
                     total_unrealized_pnl,
+                    total_expected_pnl,
                     json.dumps(metadata),
                 )
 
@@ -79,31 +77,32 @@ class PositionCRUD:
                     await conn.execute(
                         """
                         INSERT INTO position_legs (
-                            leg_id, position_id, symbol, side, entry_price,
-                            quantity, exit_price, realized_pnl, unrealized_pnl
+                            leg_id, position_id, symbol, side, entry_price, expected_entry_price,
+                            quantity, exit_price, realized_pnl, unrealized_pnl, expected_pnl
                         )
-                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
                         """,
                         leg.id,
                         position_id,
                         leg.symbol,
                         leg.side,
                         leg.entry_price,
+                        leg.expected_entry_price,
                         leg.quantity,
                         leg.exit_price,
                         leg.realized_pnl,
                         leg.unrealized_pnl,
+                        leg.expected_pnl,
                     )
                     # Update leg with generated ID
                     leg.position_id = position_id
 
         logger.info(
-            f"Created position {position_id} for strategy {strategy_id} with {len(legs)} legs"
+            f"Created position {position_id} for strategy {strategy_type} with {len(legs)} legs"
         )
 
         return Position(
             id=position_id,
-            strategy_id=strategy_id,
             strategy_type=strategy_type,
             legs=legs,
             entry_time=entry_time,
@@ -111,6 +110,7 @@ class PositionCRUD:
             status="OPEN",
             total_realized_pnl=0.0,
             total_unrealized_pnl=total_unrealized_pnl,
+            total_expected_pnl=total_expected_pnl,
             metadata=metadata,
         )
 
@@ -127,8 +127,8 @@ class PositionCRUD:
             # Fetch position
             row = await conn.fetchrow(
                 """
-                SELECT position_id, strategy_id, strategy_type, entry_time,
-                       close_time, status, total_realized_pnl, total_unrealized_pnl,
+                SELECT position_id, strategy_type, entry_time,
+                       close_time, status, total_realized_pnl, total_unrealized_pnl, total_expected_pnl,
                        metadata
                 FROM positions
                 WHERE position_id = $1
@@ -143,7 +143,8 @@ class PositionCRUD:
             leg_rows = await conn.fetch(
                 """
                 SELECT leg_id, position_id, symbol, side, entry_price,
-                       quantity, exit_price, realized_pnl, unrealized_pnl
+                       quantity, exit_price, realized_pnl, unrealized_pnl,
+                       expected_pnl, expected_exit_price, expected_entry_price
                 FROM position_legs
                 WHERE position_id = $1
                 ORDER BY leg_id
@@ -162,13 +163,15 @@ class PositionCRUD:
                     exit_price=leg_row["exit_price"],
                     realized_pnl=leg_row["realized_pnl"],
                     unrealized_pnl=leg_row["unrealized_pnl"],
+                    expected_pnl=leg_row["expected_pnl"],
+                    expected_exit_price=leg_row["expected_exit_price"],
+                    expected_entry_price=leg_row["expected_entry_price"],
                 )
                 for leg_row in leg_rows
             ]
 
             return Position(
                 id=row["position_id"],
-                strategy_id=row["strategy_id"],
                 strategy_type=row["strategy_type"],
                 legs=legs,
                 entry_time=row["entry_time"],
@@ -176,6 +179,7 @@ class PositionCRUD:
                 status=row["status"],
                 total_realized_pnl=row["total_realized_pnl"],
                 total_unrealized_pnl=row["total_unrealized_pnl"],
+                total_expected_pnl=row["total_expected_pnl"],
                 metadata=(
                     json.loads(row["metadata"])
                     if isinstance(row["metadata"], str)
@@ -189,15 +193,14 @@ class PositionCRUD:
         """Retrieve all positions for a strategy.
 
         Args:
-            strategy_id: Unique identifier for the strategy
             status: Optional status filter ('OPEN', 'CLOSED', 'FAILED')
 
         Returns:
             List of Position objects
         """
         query = """
-            SELECT position_id, strategy_id, strategy_type, entry_time,
-                   close_time, status, total_realized_pnl, total_unrealized_pnl,
+            SELECT position_id, strategy_type, entry_time,
+                   close_time, status, total_realized_pnl, total_unrealized_pnl, total_expected_pnl,
                    metadata
             FROM positions
             WHERE strategy_type = $1
@@ -225,7 +228,8 @@ class PositionCRUD:
                 leg_rows = await conn.fetch(
                     """
                     SELECT leg_id, position_id, symbol, side, entry_price,
-                           quantity, exit_price, realized_pnl, unrealized_pnl
+                           quantity, exit_price, realized_pnl, unrealized_pnl, 
+                           expected_pnl, expected_exit_price, expected_entry_price
                     FROM position_legs
                     WHERE position_id = $1
                     ORDER BY leg_id
@@ -244,6 +248,9 @@ class PositionCRUD:
                         exit_price=leg_row["exit_price"],
                         realized_pnl=leg_row["realized_pnl"],
                         unrealized_pnl=leg_row["unrealized_pnl"],
+                        expected_pnl=leg_row["expected_pnl"],
+                        expected_exit_price=leg_row["expected_exit_price"],
+                        expected_entry_price=leg_row["expected_entry_price"],
                     )
                     for leg_row in leg_rows
                 ]
@@ -251,7 +258,6 @@ class PositionCRUD:
                 positions.append(
                     Position(
                         id=row["position_id"],
-                        strategy_id=row["strategy_id"],
                         strategy_type=row["strategy_type"],
                         legs=legs,
                         entry_time=row["entry_time"],
@@ -259,6 +265,7 @@ class PositionCRUD:
                         status=row["status"],
                         total_realized_pnl=row["total_realized_pnl"],
                         total_unrealized_pnl=row["total_unrealized_pnl"],
+                        total_expected_pnl=row["total_expected_pnl"],
                         metadata=(
                             json.loads(row["metadata"])
                             if isinstance(row["metadata"], str)
@@ -278,8 +285,9 @@ class PositionCRUD:
         async with self.db_pool.acquire() as conn:
             rows = await conn.fetch(
                 """
-                SELECT position_id, strategy_id, strategy_type, entry_time,
+                SELECT position_id, strategy_type, entry_time,
                        close_time, status, total_realized_pnl, total_unrealized_pnl,
+                       total_expected_pnl,
                        metadata
                 FROM positions
                 WHERE status = 'OPEN'
@@ -293,7 +301,8 @@ class PositionCRUD:
                 leg_rows = await conn.fetch(
                     """
                     SELECT leg_id, position_id, symbol, side, entry_price,
-                           quantity, exit_price, realized_pnl, unrealized_pnl
+                           quantity, exit_price, realized_pnl, unrealized_pnl,
+                            expected_pnl, expected_exit_price, expected_entry_price
                     FROM position_legs
                     WHERE position_id = $1
                     ORDER BY leg_id
@@ -312,6 +321,9 @@ class PositionCRUD:
                         exit_price=leg_row["exit_price"],
                         realized_pnl=leg_row["realized_pnl"],
                         unrealized_pnl=leg_row["unrealized_pnl"],
+                        expected_pnl=leg_row["expected_pnl"],
+                        expected_exit_price=leg_row["expected_exit_price"],
+                        expected_entry_price=leg_row["expected_entry_price"],
                     )
                     for leg_row in leg_rows
                 ]
@@ -319,7 +331,6 @@ class PositionCRUD:
                 positions.append(
                     Position(
                         id=row["position_id"],
-                        strategy_id=row["strategy_id"],
                         strategy_type=row["strategy_type"],
                         legs=legs,
                         entry_time=row["entry_time"],
@@ -327,6 +338,7 @@ class PositionCRUD:
                         status=row["status"],
                         total_realized_pnl=row["total_realized_pnl"],
                         total_unrealized_pnl=row["total_unrealized_pnl"],
+                        total_expected_pnl=row["total_expected_pnl"],
                         metadata=(
                             json.loads(row["metadata"])
                             if isinstance(row["metadata"], str)
@@ -340,13 +352,13 @@ class PositionCRUD:
     async def update_pnl(
         self,
         position_id: str,
-        leg_updates: Optional[List[tuple[str, float, float]]] = None,
+        leg_updates: Optional[List[tuple[str, float, float, float]]] = None,
     ) -> Optional[Position]:
         """Update PnL for a position and its legs.
 
         Args:
             position_id: Unique identifier of the position
-            leg_updates: List of tuples (leg_id, unrealized_pnl, realized_pnl)
+            leg_updates: List of tuples (leg_id, unrealized_pnl, realized_pnl, expected_pnl)
 
         Returns:
             Updated Position object if found, None otherwise
@@ -355,15 +367,21 @@ class PositionCRUD:
             async with conn.transaction():
                 # Update legs if provided
                 if leg_updates:
-                    for leg_id, unrealized_pnl, realized_pnl in leg_updates:
+                    for (
+                        leg_id,
+                        unrealized_pnl,
+                        realized_pnl,
+                        expected_pnl,
+                    ) in leg_updates:
                         await conn.execute(
                             """
                             UPDATE position_legs
-                            SET unrealized_pnl = $1, realized_pnl = $2
-                            WHERE leg_id = $3 AND position_id = $4
+                            SET unrealized_pnl = $1, realized_pnl = $2, expected_pnl = $3
+                            WHERE leg_id = $4 AND position_id = $5
                             """,
                             unrealized_pnl,
                             realized_pnl,
+                            expected_pnl,
                             leg_id,
                             position_id,
                         )
@@ -373,7 +391,8 @@ class PositionCRUD:
                     """
                     SELECT
                         COALESCE(SUM(unrealized_pnl), 0) as total_unrealized,
-                        COALESCE(SUM(realized_pnl), 0) as total_realized
+                        COALESCE(SUM(realized_pnl), 0) as total_realized,
+                        COALESCE(SUM(expected_pnl), 0) as total_expected
                     FROM position_legs
                     WHERE position_id = $1
                     """,
@@ -384,11 +403,12 @@ class PositionCRUD:
                 await conn.execute(
                     """
                     UPDATE positions
-                    SET total_unrealized_pnl = $1, total_realized_pnl = $2
-                    WHERE position_id = $3
+                    SET total_unrealized_pnl = $1, total_realized_pnl = $2, total_expected_pnl = $3
+                    WHERE position_id = $4
                     """,
                     pnl_row["total_unrealized"],
                     pnl_row["total_realized"],
+                    pnl_row["total_expected"],
                     position_id,
                 )
 
@@ -399,6 +419,7 @@ class PositionCRUD:
         self,
         position_id: str,
         exit_prices: Optional[dict[str, float]] = None,
+        expected_exit_prices: Optional[dict[str, float]] = None,
         status: str = "CLOSED",
     ) -> Optional[Position]:
         """Close a position and update final PnL.
@@ -428,6 +449,18 @@ class PositionCRUD:
                             leg_id,
                             position_id,
                         )
+                if expected_exit_prices:
+                    for leg_id, expected_exit_price in expected_exit_prices.items():
+                        await conn.execute(
+                            """
+                            UPDATE position_legs
+                            SET expected_exit_price = $1
+                            WHERE leg_id = $2 AND position_id = $3
+                            """,
+                            expected_exit_price,
+                            leg_id,
+                            position_id,
+                        )
 
                 # Calculate final realized PnL for each leg
                 await conn.execute(
@@ -437,6 +470,17 @@ class PositionCRUD:
                                        CASE WHEN side = 'LONG' THEN 1 ELSE -1 END,
                         unrealized_pnl = 0
                     WHERE position_id = $1 AND exit_price > 0
+                    """,
+                    position_id,
+                )
+
+                # calculate expected PnL for each leg
+                await conn.execute(
+                    """
+                    UPDATE position_legs
+                    SET expected_pnl = (expected_exit_price - expected_entry_price) * quantity * 
+                                       CASE WHEN side = 'LONG' THEN 1 ELSE -1 END
+                    WHERE position_id = $1 AND expected_exit_price > 0
                     """,
                     position_id,
                 )
@@ -451,6 +495,15 @@ class PositionCRUD:
                     position_id,
                 )
 
+                expected_pnl_row = await conn.fetchrow(
+                    """
+                    SELECT COALESCE(SUM(expected_pnl), 0) as total_expected
+                    FROM position_legs
+                    WHERE position_id = $1
+                    """,
+                    position_id,
+                )
+
                 # Update position status and close time
                 await conn.execute(
                     """
@@ -458,12 +511,14 @@ class PositionCRUD:
                     SET status = $1,
                         close_time = $2,
                         total_realized_pnl = $3,
-                        total_unrealized_pnl = 0
-                    WHERE position_id = $4
+                        total_unrealized_pnl = 0,
+                        total_expected_pnl = $4
+                    WHERE position_id = $5
                     """,
                     status,
                     close_time,
                     pnl_row["total_realized"],
+                    expected_pnl_row["total_expected"],
                     position_id,
                 )
 
@@ -509,12 +564,11 @@ class PositionCRUD:
 
         return deleted
 
-    async def get_position_summary(self, strategy_id: Optional[str] = None) -> dict:
+    async def get_position_summary(self, position_id: Optional[str] = None) -> dict:
         """Get summary statistics for positions.
 
         Args:
-            strategy_id: Optional filter by strategy
-
+            position_id: Optional filter by position
         Returns:
             Dictionary with position statistics
         """
@@ -531,9 +585,9 @@ class PositionCRUD:
         """
         params = []
 
-        if strategy_id:
-            query += " WHERE strategy_id = $1"
-            params.append(strategy_id)
+        if position_id:
+            query += " WHERE position_id = $1"
+            params.append(position_id)
 
         async with self.db_pool.acquire() as conn:
             row = await conn.fetchrow(query, *params)

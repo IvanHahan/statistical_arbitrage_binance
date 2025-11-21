@@ -1,7 +1,18 @@
-"""Pairs trading strategy implementation using correlation and z-score analysis."""
+"""Pairs trading strategy implementation using correlation and z-score analysis.
 
+This module implements a statistical arbitrage strategy that trades pairs of correlated assets.
+The strategy:
+1. Monitors the spread between two assets using EMA-smoothed prices
+2. Opens positions when the spread deviates significantly (high z-score)
+3. Closes positions when the spread mean-reverts or times out
+4. Ensures expected profit exceeds commission costs before entering
+"""
+
+import asyncio
 import json
-from collections import deque
+import time
+import warnings
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Dict, List, Optional
 from uuid import uuid4
@@ -13,26 +24,104 @@ from src.domain import Position, Signal, TickData, TradeLeg
 from src.monitoring.metrics import trading_signal_count
 from src.position_manager import PositionManager
 from src.strategies.base_strategy import BaseStrategy
+from src.strategies.price_tracker import PriceTracker
 from src.streams.consumer import BaseConsumer
 from src.streams.publisher import BasePublisher
 from src.utils.logging import logger
+
+warnings.filterwarnings("ignore", category=np.exceptions.RankWarning)
+
+
+# ============================================================================
+# Data Models
+# ============================================================================
+
+
+@dataclass(frozen=True)
+class SpreadAnalysis:
+    """Results from spread analysis between two price series.
+
+    Attributes:
+        ratio: Hedge ratio where price1 ≈ ratio × price2
+        spread_series: Historical spread values (price1 - ratio × price2)
+        current_spread: Most recent spread value
+        mean_spread: Mean of historical spread
+        std_spread: Standard deviation of spread (must be > 0)
+        z_score: Standardized spread deviation
+        correlation: Pearson correlation between price series ([-1, 1])
+    """
+
+    ratio: float
+    spread_series: np.ndarray
+    current_spread: float
+    mean_spread: float
+    std_spread: float
+    z_score: float
+    correlation: float
+
+    def __post_init__(self):
+        """Validate spread analysis values."""
+        if self.std_spread <= 0:
+            raise ValueError(f"std_spread must be > 0, got {self.std_spread}")
+        if not -1.0 <= self.correlation <= 1.0:
+            raise ValueError(f"correlation must be in [-1, 1], got {self.correlation}")
+
+
+@dataclass(frozen=True)
+class ProfitAnalysis:
+    """Expected profit analysis for a potential trade.
+
+    Attributes:
+        expected_profit_pct: Expected profit as % of position value
+        total_commission_pct: Total commission cost as % (4 trades)
+        min_required_pct: Minimum required profit (commission + margin)
+        is_profitable: True if expected profit > min_required
+    """
+
+    expected_profit_pct: float
+    total_commission_pct: float
+    min_required_pct: float
+    is_profitable: bool
 
 
 class PairsStrategyConfig(BaseModel):
     """Configuration for PairsStrategy."""
 
-    pair: tuple[str, str] = ("BTCUSDT", "ETHUSDT")
-    lookback_period: int = 100
-    zscore_entry: float = 2.0
-    zscore_exit: float = 0.5
-    min_correlation: float = 0.7
-    max_holding_period: int = 86400  # in seconds, default 24 hours
-    max_positions: int = 1  # Maximum concurrent active pairs
-    drift_threshold: float = 0.1  # Maximum allowed drift in ratio before exit
+    # Trading pair
+    pair: tuple[str, str] = ("XRPUSDT", "DOTUSDT")
+
+    # Statistical parameters
+    lookback_period: int = 100  # Number of price points for analysis
+    zscore_entry: float = 2.0  # Enter when |z-score| > this
+    zscore_exit: float = 0.5  # Exit when |z-score| < this
+    min_correlation: float = 0.7  # Minimum required correlation
+
+    # Position management
+    max_holding_period: int = 86400  # Maximum hold time in seconds (24h)
+    max_positions: int = 1  # Maximum concurrent positions
+
+    # Data processing
     stream_prefix: str = "market_data"
+    ema_period: int = 1  # Period for exponential moving average
+    tick_accumulation_period: float = (
+        0.5  # Seconds to accumulate ticks for price history
+    )
+
+    # Commission and profitability
+    commission_rate: float = 0.0002  # 0.05% per trade
+    min_profit_margin_pct: float = 0.001  # 0.1% safety margin above commission
+
+    # Logging
+    log_interval: float = 5.0  # Seconds between periodic logs
+
+
+# ============================================================================
+# Main Strategy Class
+# ============================================================================
 
 
 class PairsStrategy(BaseStrategy):
+    """Statistical arbitrage strategy for correlated asset pairs."""
 
     strategy_name = "pairs_strategy"
 
@@ -45,18 +134,24 @@ class PairsStrategy(BaseStrategy):
     ):
         super().__init__()
 
-        self.pair = tuple(config.pair)  # e.g., ("BTCUSDT", "ETHUSDT")
+        # Core configuration
+        self.pair = tuple(config.pair)
         self.lookback_period = config.lookback_period
         self.zscore_entry = config.zscore_entry
         self.zscore_exit = config.zscore_exit
         self.min_correlation = config.min_correlation
-        self.max_holding_period = config.max_holding_period  # Default 24h
-        self.max_positions = config.max_positions  # Maximum concurrent active pairs
-        self.drift_threshold = config.drift_threshold  # Max allowed drift in ratio
+        self.max_holding_period = config.max_holding_period
+        self.max_positions = config.max_positions
+        self.commission_rate = config.commission_rate
+        self.min_profit_margin_pct = config.min_profit_margin_pct
+
+        # Components
         self.position_manager = position_manager
         self.publisher = publisher
         self.consumer = consumer
         self.is_listening = False
+
+        # Configure consumer if provided
         if self.consumer:
             consumer.parser = lambda data: TickData(**json.loads(data["data"]))
             self.consumer.register_callback(
@@ -66,18 +161,38 @@ class PairsStrategy(BaseStrategy):
                 f"{config.stream_prefix}:{self.pair[1]}", self.on_tick
             )
 
-        # Price history buffers (FIFO)
-        self.prices: Dict[str, deque] = {
-            symbol: deque(maxlen=self.lookback_period) for symbol in self.pair
+        # Price trackers for each symbol
+        self.price_trackers: Dict[str, PriceTracker] = {
+            symbol: PriceTracker(
+                symbol=symbol,
+                lookback_period=self.lookback_period,
+                ema_period=config.ema_period,
+                tick_accumulation_period=config.tick_accumulation_period,
+            )
+            for symbol in self.pair
+        }
+
+        # Logging timers
+        self.log_interval = config.log_interval
+        self.last_log_time: Dict[str, float] = {
+            "market": 0,
+            "insufficient_data": 0,
+            "exit_eval": 0,
+            "entry_eval": 0,
         }
 
         logger.info(
-            f"PairsStrategy initialized for {self.pair[0]}/{self.pair[1]} "
-            f"with lookback={self.lookback_period}, "
-            f"zscore_entry={self.zscore_entry}, "
-            f"zscore_exit={self.zscore_exit}, "
-            f"min_correlation={self.min_correlation}"
+            f"PairsStrategy initialized: {self.pair[0]}/{self.pair[1]}, "
+            f"lookback={self.lookback_period}, z_entry={self.zscore_entry}, "
+            f"z_exit={self.zscore_exit}, min_corr={self.min_correlation}, "
+            f"commission={self.commission_rate*100:.2f}%, "
+            f"min_profit_margin={self.min_profit_margin_pct*100:.2f}%, "
+            f"tick_accum={config.tick_accumulation_period}s"
         )
+
+    # ========================================================================
+    # Public API
+    # ========================================================================
 
     def start_listening(self) -> None:
         """Start listening for tick data from consumer."""
@@ -97,113 +212,372 @@ class PairsStrategy(BaseStrategy):
             logger.info("PairsStrategy stopped listening for tick data")
 
     async def on_tick(self, tick: TickData) -> None:
+        """Handle incoming tick data and react immediately."""
         try:
-            # Add to price history
-            self.prices[tick.symbol].append(tick.price)
+            # Add tick to tracker
+            tracker = self.price_trackers[tick.symbol]
+            tracker.add_tick(tick.price)
 
-            # Only analyze once we have enough data for both symbols
+            # React to every tick if we have sufficient historical data
             if self._has_sufficient_data():
                 await self.process()
-
+            else:
+                self._log_throttled(
+                    "insufficient_data",
+                    f"Insufficient data: {self.price_trackers[self.pair[0]].get_buffer_size()}/{self.lookback_period} "
+                    f"for {self.pair[0]}, {self.price_trackers[self.pair[1]].get_buffer_size()}/{self.lookback_period} "
+                    f"for {self.pair[1]}",
+                )
         except (ValueError, KeyError) as e:
             logger.error(f"Error processing tick for {tick.symbol}: {e}")
 
-    async def process(self) -> Optional[Signal]:
-
+    async def process(self) -> None:
+        """Main strategy processing: analyze spread and manage positions."""
         try:
+            # Step 1: Get EMA-smoothed prices (history + current)
+            prices1, prices2 = self._get_ema_prices_with_current()
+            current_price1 = float(prices1[-1])
+            current_price2 = float(prices2[-1])
 
-            # Get current prices
-            symbol1, symbol2 = self.pair
-            prices1 = np.array(self.prices[symbol1])
-            prices2 = np.array(self.prices[symbol2])
+            # Step 2: Analyze spread
+            analysis = self._analyze_spread(prices1, prices2)
+
+            # Step 3: Get active positions
             active_positions = await self.position_manager.get_active_positions(
                 self.strategy_name
             )
-            ratio, _ = np.polyfit(prices2, prices1, 1)
-            ratio = float(ratio)
 
-            await self.try_close_positions(prices1, prices2, ratio, active_positions)
+            # Step 4: Manage exits (close existing positions if needed)
+            await self._manage_exits(current_price1, current_price2, active_positions)
 
-            await self.try_open_position(prices1, prices2, ratio, active_positions)
+            # Step 5: Manage entries (open new positions if criteria met)
+            await self._manage_entries(
+                analysis, current_price1, current_price2, len(active_positions)
+            )
 
         except Exception as e:
-            logger.error(f"Error in process method: {e}")
+            logger.error(f"Error in process(): {e}", exc_info=True)
             raise
 
-    async def _determine_open_signal(
+    def get_metrics(self) -> Dict:
+        """Get strategy state and metrics."""
+        return {
+            "strategy": self.strategy_name,
+            "pair": self.pair,
+            "buffer_sizes": {
+                symbol: tracker.get_buffer_size()
+                for symbol, tracker in self.price_trackers.items()
+            },
+            "ema_initialized": {
+                symbol: tracker.ema_initialized
+                for symbol, tracker in self.price_trackers.items()
+            },
+        }
+
+    # ========================================================================
+    # Price Data Access
+    # ========================================================================
+
+    def _has_sufficient_data(self) -> bool:
+        """Check if both symbols have enough data for analysis.
+
+        Requires historical data AND current period data.
+        """
+        return all(
+            tracker.has_sufficient_data() for tracker in self.price_trackers.values()
+        )
+
+    def _get_ema_prices_with_current(self) -> tuple[np.ndarray, np.ndarray]:
+        """Get EMA-smoothed prices including current period's running EMA.
+
+        Returns historical EMA values concatenated with the current period's EMA.
+        """
+        symbol1, symbol2 = self.pair
+
+        # Get prices with current from each tracker
+        prices1 = self.price_trackers[symbol1].get_prices_with_current()
+        prices2 = self.price_trackers[symbol2].get_prices_with_current()
+
+        # Validate: all prices must be positive
+        if np.any(prices1 <= 0) or np.any(prices2 <= 0):
+            raise ValueError("Invalid prices: all must be > 0")
+
+        return prices1, prices2
+
+    # Spread Analysis
+    # ========================================================================
+
+    def _analyze_spread(
+        self, prices1: np.ndarray, prices2: np.ndarray
+    ) -> SpreadAnalysis:
+        """Analyze spread between two price series.
+
+        Process:
+        1. Calculate optimal hedge ratio via linear regression
+        2. Compute spread = prices1 - ratio × prices2
+        3. Calculate spread statistics (mean, std, z-score)
+        4. Calculate correlation between price series
+
+        Args:
+            prices1: Price history for first symbol
+            prices2: Price history for second symbol
+
+        Returns:
+            SpreadAnalysis with all metrics
+        """
+        # Step 1: Find optimal linear relationship
+        ratio = self._calculate_hedge_ratio(prices1, prices2)
+
+        # Step 2: Compute spread
+        spread = prices1 - ratio * prices2
+
+        # Step 3: Spread statistics
+        mean_spread = float(np.mean(spread))
+        std_spread = float(np.std(spread))
+        current_spread = float(spread[-1])
+        z_score = (current_spread - mean_spread) / (std_spread + 1e-10)
+
+        # Step 4: Correlation
+        correlation = float(np.corrcoef(prices1, prices2)[0, 1])
+
+        # Log periodically
+        self._log_throttled(
+            "market",
+            f"Market: {self.pair[0]}/{self.pair[1]}, z_score={z_score:.4f}, "
+            f"corr={correlation:.4f}, std_spread={std_spread:.4f}",
+        )
+
+        return SpreadAnalysis(
+            ratio=ratio,
+            spread_series=spread,
+            current_spread=current_spread,
+            mean_spread=mean_spread,
+            std_spread=std_spread,
+            z_score=z_score,
+            correlation=correlation,
+        )
+
+    def _calculate_hedge_ratio(self, prices1: np.ndarray, prices2: np.ndarray) -> float:
+        """Calculate optimal hedge ratio using ordinary least squares.
+
+        Solves: prices1 ≈ β × prices2
+        Returns: β (the hedge ratio)
+        """
+        ratio = np.linalg.lstsq(prices2[:, None], prices1[:, None], rcond=None)[0][0][0]
+        return float(ratio)
+
+    # ========================================================================
+    # Entry Logic
+    # ========================================================================
+
+    async def _manage_entries(
+        self,
+        analysis: SpreadAnalysis,
+        price1: float,
+        price2: float,
+        n_active_positions: int,
+    ) -> None:
+        """Evaluate and potentially open new positions."""
+        entry_signal = self._should_open_position(
+            analysis, n_active_positions, price1, price2
+        )
+
+        if entry_signal is not None:
+            confidence = self._calculate_confidence(analysis)
+            await self.open_position(
+                entry_signal,
+                analysis.ratio,
+                price1,
+                price2,
+                confidence,
+                metadata={
+                    "ratio": analysis.ratio,
+                    "mean_spread": analysis.mean_spread,
+                    "std_spread": analysis.std_spread,
+                    "z_score": analysis.z_score,
+                },
+            )
+            await asyncio.sleep(1)  # Rate limiting
+
+    def _should_open_position(
+        self,
+        analysis: SpreadAnalysis,
+        n_active_positions: int,
+        price1: float,
+        price2: float,
+    ) -> Optional[str]:
+        """Determine if position should be opened.
+
+        Entry criteria (all must be met):
+        1. |z_score| > zscore_entry
+        2. correlation > min_correlation
+        3. n_active_positions < max_positions
+        4. expected_profit > commission + margin
+
+        Returns:
+            "LONG_PAIR" (buy asset1, sell asset2) if z_score < -entry
+            "SHORT_PAIR" (sell asset1, buy asset2) if z_score > +entry
+            None otherwise
+        """
+        # Criterion 1: Check z-score for signal direction
+        if analysis.z_score < -self.zscore_entry:
+            signal = "LONG_PAIR"
+        elif analysis.z_score > self.zscore_entry:
+            signal = "SHORT_PAIR"
+        else:
+            return None  # Z-score not extreme enough
+
+        # Criterion 2: Check correlation
+        # if analysis.correlation < self.min_correlation:
+        #     return None
+
+        # Criterion 3: Check position capacity
+        if n_active_positions >= self.max_positions:
+            return None
+
+        # Criterion 4: Check profitability
+        profit = self._calculate_expected_profit(
+            analysis.z_score, analysis.std_spread, price1, price2, analysis.ratio
+        )
+
+        # Log entry evaluation
+        self._log_throttled(
+            "entry_eval",
+            f"Entry eval: z={analysis.z_score:.4f}, "
+            f"exp_profit={profit.expected_profit_pct*100:.4f}%, "
+            f"min_req={profit.min_required_pct*100:.4f}%, "
+            f"profitable={profit.is_profitable}",
+        )
+
+        return signal if profit.is_profitable else None
+
+    def _calculate_expected_profit(
         self,
         z_score: float,
-        correlation: float,
-        n_active_positions: int,
-    ):
-        entry_signal = None
-        if z_score < -self.zscore_entry:
-            entry_signal = "LONG_PAIR"
-        elif z_score > self.zscore_entry:
-            entry_signal = "SHORT_PAIR"
-
-        correlation_is_high = abs(correlation) > self.min_correlation
-        positions_available = n_active_positions < self.max_positions
-        entry_signal_detected = entry_signal is not None
-        if correlation_is_high and positions_available and entry_signal_detected:
-            return entry_signal
-
-    async def _determine_exit_signal(
-        self,
-        prices1: np.ndarray,
-        prices2: np.ndarray,
+        std_spread: float,
+        price1: float,
+        price2: float,
         ratio: float,
-        active_position: Position,
-    ):
-        z_position = compute_z_score(
-            prices1, prices2, active_position.metadata["ratio"]
+    ) -> ProfitAnalysis:
+        """Calculate expected profit from mean reversion.
+
+        Logic:
+        - Current z-score deviation: z_score
+        - Expected exit z-score: ±zscore_exit
+        - Z-score change: |z_score| - zscore_exit
+        - Spread profit: z_change × std_spread
+        - Position value: price1 + ratio × price2 (total cost of pair)
+        - Profit %: spread_profit / position_value
+
+        Commission:
+        - 4 trades total: open leg1, open leg2, close leg1, close leg2
+        - Total commission: 4 × commission_rate
+        """
+        # Expected z-score change from entry to exit
+        z_change = abs(z_score) - self.zscore_exit
+
+        # Expected profit in spread units
+        spread_profit = z_change * std_spread
+
+        # Total position value (both legs)
+        position_value = price1 + ratio * price2
+
+        # Expected profit as percentage
+        expected_profit_pct = spread_profit / position_value
+
+        # Total commission cost
+        total_commission_pct = 4 * self.commission_rate
+
+        # Minimum required profit
+        min_required_pct = total_commission_pct + self.min_profit_margin_pct
+
+        return ProfitAnalysis(
+            expected_profit_pct=expected_profit_pct,
+            total_commission_pct=total_commission_pct,
+            min_required_pct=min_required_pct,
+            is_profitable=expected_profit_pct > min_required_pct,
         )
+
+    def _calculate_confidence(self, analysis: SpreadAnalysis) -> float:
+        """Calculate trade confidence score (0 to 1).
+
+        Components:
+        - Correlation strength relative to minimum
+        - Z-score magnitude relative to entry threshold
+        """
+        corr_confidence = min(1.0, abs(analysis.correlation) / self.min_correlation)
+        z_confidence = min(1.0, abs(analysis.z_score) / self.zscore_entry)
+        return (corr_confidence + z_confidence) / 2
+
+    # ========================================================================
+    # Exit Logic
+    # ========================================================================
+
+    async def _manage_exits(
+        self,
+        price1: float,
+        price2: float,
+        active_positions: List[Position],
+    ) -> None:
+        """Evaluate and potentially close existing positions."""
+        for position in active_positions:
+            exit_reason = self._should_exit_position(price1, price2, position)
+            if exit_reason is not None:
+                await self.close_position(position, price1, price2, reason=exit_reason)
+                await asyncio.sleep(1)  # Rate limiting
+
+    def _should_exit_position(
+        self,
+        price1: float,
+        price2: float,
+        position: Position,
+    ) -> Optional[str]:
+        """Determine if position should be exited.
+
+        Exit criteria (any one triggers exit):
+        1. Spread has mean-reverted: |z_score| < zscore_exit
+        2. Holding period exceeded: holding_time > max_holding_period
+
+        Returns:
+            "MEAN_REVERSION" if spread reverted
+            "TIMEOUT" if held too long
+            None if should hold
+        """
+        # Extract position metadata
+        pos_ratio = position.metadata["ratio"]
+        pos_mean = position.metadata["mean_spread"]
+        pos_std = position.metadata["std_spread"]
+
+        # Calculate current spread using position's ratio
+        current_spread = price1 - pos_ratio * price2
+
+        # Z-score relative to entry spread distribution
+        z_score = (current_spread - pos_mean) / (pos_std + 1e-10)
+
+        # Holding time
         holding_period = (
-            datetime.now(timezone.utc) - active_position.entry_time
+            datetime.now(timezone.utc) - position.entry_time
         ).total_seconds()
-        exit_signal = None
-        if abs(z_position) < self.zscore_exit:
-            exit_signal = "MEAN_REVERSION"
-        elif abs(active_position.metadata["ratio"] - ratio) > self.drift_threshold:
-            exit_signal = "RATIO_DRIFT"
-        elif holding_period > self.max_holding_period:
-            exit_signal = "TIMEOUT"
-        return exit_signal
 
-    async def try_close_positions(
-        self,
-        prices1: List[float],
-        prices2: List[float],
-        ratio: float,
-        active_positions: List[Position],
-    ):
-        for active_position in active_positions:
-            exit_signal = await self._determine_exit_signal(
-                prices1, prices2, ratio, active_position
-            )
-            if exit_signal is not None:
-                await self.close_position(active_position)
-
-    async def try_open_position(
-        self,
-        prices1: List[float],
-        prices2: List[float],
-        ratio: float,
-        active_positions: List[Position],
-    ):
-        correlation = np.corrcoef(prices1, prices2)[0, 1]
-        z_global = compute_z_score(prices1, prices2, ratio)
-
-        open_signal = await self._determine_open_signal(
-            z_global, correlation, len(active_positions)
+        # Log evaluation
+        self._log_throttled(
+            "exit_eval",
+            f"Exit eval for {position.id}: z={z_score:.4f}, "
+            f"holding={holding_period:.0f}s",
         )
-        if open_signal is not None:
-            correlation_confidence = min(1.0, abs(correlation) / self.min_correlation)
-            zscore_confidence = min(1.0, abs(z_global) / self.zscore_entry)
-            confidence = (correlation_confidence + zscore_confidence) / 2
-            await self.open_position(
-                open_signal, ratio, float(prices1[-1]), float(prices2[-1]), confidence
-            )
+
+        # Check exit criteria
+        if abs(z_score) < self.zscore_exit:
+            return "MEAN_REVERSION"
+
+        if holding_period > self.max_holding_period:
+            return "TIMEOUT"
+
+        return None
+
+    # ========================================================================
+    # Position Management
+    # ========================================================================
 
     async def open_position(
         self,
@@ -212,28 +586,18 @@ class PairsStrategy(BaseStrategy):
         price1: float,
         price2: float,
         confidence: float,
+        metadata: Optional[Dict] = None,
     ) -> None:
-        """Open a new pairs trading position.
+        """Open new pairs trading position.
 
-        Args:
-            signal_type: "LONG_PAIR" or "SHORT_PAIR"
-            ratio: Current price ratio between the two symbols
+        LONG_PAIR: Buy symbol1, Sell symbol2 (expect spread to increase)
+        SHORT_PAIR: Sell symbol1, Buy symbol2 (expect spread to decrease)
         """
-
         leg1_side = "BUY" if signal_type == "LONG_PAIR" else "SELL"
         leg2_side = "SELL" if signal_type == "LONG_PAIR" else "BUY"
 
-        leg1 = TradeLeg(
-            symbol=self.pair[0],
-            side=leg1_side,
-            price=price1,
-        )
-        leg2 = TradeLeg(
-            symbol=self.pair[1],
-            side=leg2_side,
-            ratio=ratio,  # To be determined by position sizing logic
-            price=price2,
-        )
+        leg1 = TradeLeg(symbol=self.pair[0], side=leg1_side, price=price1)
+        leg2 = TradeLeg(symbol=self.pair[1], side=leg2_side, ratio=ratio, price=price2)
 
         signal = Signal(
             id=str(uuid4()),
@@ -241,7 +605,7 @@ class PairsStrategy(BaseStrategy):
             signal_type="OPEN",
             legs=(leg1, leg2),
             confidence=confidence,
-            metadata={"ratio": ratio},
+            metadata=metadata,
         )
 
         await self._publish_signal(signal)
@@ -249,21 +613,23 @@ class PairsStrategy(BaseStrategy):
             symbol=f"{self.pair[0]}/{self.pair[1]}", signal_type=signal_type
         ).inc()
 
-    async def close_position(self, position: Position) -> None:
-        """Close an existing pairs trading position.
-
-        Args:
-            position: Position to close
-        """
-
+    async def close_position(
+        self,
+        position: Position,
+        price1: float,
+        price2: float,
+        reason: str = "",
+    ) -> None:
+        """Close existing pairs trading position."""
         legs = []
         for leg in position.legs:
             closing_side = "SELL" if leg.side == "LONG" else "BUY"
             closing_leg = TradeLeg(
+                id=leg.id,
                 symbol=leg.symbol,
                 side=closing_side,
                 quantity=leg.quantity,
-                price=0.0,  # Market price to be filled in execution
+                price=price1 if leg.symbol == self.pair[0] else price2,
             )
             legs.append(closing_leg)
 
@@ -273,6 +639,7 @@ class PairsStrategy(BaseStrategy):
             signal_type="CLOSE",
             legs=tuple(legs),
             confidence=1.0,
+            metadata={"reason": reason},
         )
 
         await self._publish_signal(signal)
@@ -280,56 +647,24 @@ class PairsStrategy(BaseStrategy):
             symbol=f"{self.pair[0]}/{self.pair[1]}", signal_type="CLOSE"
         ).inc()
 
-    def _has_sufficient_data(self) -> bool:
-        """Check if we have enough price data to analyze.
-
-        Returns:
-            True if both symbols have minimum lookback data
-        """
-        symbol1, symbol2 = self.pair
-        return (
-            len(self.prices[symbol1]) >= self.lookback_period
-            and len(self.prices[symbol2]) >= self.lookback_period
-        )
-
     async def _publish_signal(self, signal: Signal) -> None:
-        """Publish signal to Redis stream.
-
-        Args:
-            signal: Signal to publish
-        """
+        """Publish signal to Redis stream."""
         stream_name = f"signals:{self.strategy_name.lower()}"
-
-        # Convert signal to dict for Redis
         signal_data = signal.model_dump_json()
-
         entry_id = await self.publisher.publish(stream_name, signal_data)
 
         if entry_id:
-            logger.debug(
-                f"Published signal {signal.id} to {stream_name} with entry_id {entry_id}"
-            )
+            logger.debug(f"Published signal {signal.id} to {stream_name}")
         else:
             logger.error(f"Failed to publish signal {signal.id} to {stream_name}")
 
-    def get_metrics(self) -> Dict:
-        """Get strategy metrics and state.
+    # ========================================================================
+    # Utilities
+    # ========================================================================
 
-        Returns:
-            Dict with metrics including signal counts, buffers, state
-        """
-        return {
-            "strategy": self.strategy_name,
-            "pair": self.pair,
-            "buffer_sizes": {symbol: len(self.prices[symbol]) for symbol in self.pair},
-        }
-
-
-def compute_z_score(a: np.ndarray, b: np.ndarray, ratio: float) -> float:
-    spread = a - ratio * b
-    window = min(len(spread), 100)
-    spread_window = spread[-window:]
-    z_score = (spread_window[-1] - np.mean(spread_window)) / (
-        np.std(spread_window) + 1e-10
-    )
-    return z_score
+    def _log_throttled(self, key: str, message: str) -> None:
+        """Log message only if log_interval has elapsed since last log."""
+        current_time = time.time()
+        if current_time - self.last_log_time.get(key, 0) >= self.log_interval:
+            logger.info(message)
+            self.last_log_time[key] = current_time

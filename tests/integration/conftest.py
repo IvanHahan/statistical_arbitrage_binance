@@ -7,6 +7,10 @@ import pytest_asyncio
 
 from src.execution import ExecutionConfig, ExecutionEngine
 from src.infra.exchange import BinanceClient
+from src.infra.exchange.binance_client import (
+    BinanceClientConfig,
+    BinanceRestClientConfig,
+)
 from src.infra.exchange.binance_ws_client_off import BinanceWebSocketClient
 from src.infra.exchange.utils import CircuitBreakerConfig, RateLimitConfig, RetryConfig
 from src.infra.redis_client import RedisClient
@@ -32,12 +36,14 @@ def skip_if_no_credentials():
 async def testnet_binance_futures_client(skip_if_no_credentials):
     """Create a BinanceFuturesClient instance connected to testnet."""
     client = BinanceClient(
-        api_key=os.getenv("BINANCE_FUTURES_API_KEY"),
-        secret_key=os.getenv("BINANCE_FUTURES_SECRET_KEY"),
-        testnet=True,  # Use testnet
-        rate_limit_config=RateLimitConfig(limit_per_minute=1200),
-        retry_config=RetryConfig(max_retries=3),
-        circuit_breaker_config=CircuitBreakerConfig(failure_threshold=5),
+        config=BinanceRestClientConfig(
+            futures_api_key=os.getenv("BINANCE_FUTURES_API_KEY"),
+            futures_secret_key=os.getenv("BINANCE_FUTURES_SECRET_KEY"),
+            testnet=True,  # Use testnet
+            rate_limit_config=RateLimitConfig(limit_per_minute=1200),
+            retry_config=RetryConfig(max_retries=3),
+            circuit_breaker_config=CircuitBreakerConfig(failure_threshold=5),
+        ),
     )
     yield client
 
@@ -45,9 +51,11 @@ async def testnet_binance_futures_client(skip_if_no_credentials):
 @pytest_asyncio.fixture
 async def binance_ws_client():
     client = BinanceWebSocketClient(
-        api_key=os.getenv("BINANCE_FUTURES_API_KEY"),
-        secret_key=os.getenv("BINANCE_FUTURES_SECRET_KEY"),
-        testnet=True,
+        BinanceClientConfig(
+            futures_api_key=os.getenv("BINANCE_FUTURES_API_KEY"),
+            futures_secret_key=os.getenv("BINANCE_FUTURES_SECRET_KEY"),
+            testnet=True,
+        )
     )
     yield client
     await client.close()

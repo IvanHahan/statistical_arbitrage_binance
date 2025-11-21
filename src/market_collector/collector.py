@@ -25,7 +25,7 @@ from .data_model import CollectorMetrics
 
 class MarketCollectorConfig(BaseModel):
 
-    symbols: List[str] = ["BTCUSDT", "ETHUSDT"]
+    symbols: List[str] = ["XRPUSDT", "DOTUSDT"]
     stream_prefix: str = "market_data"
 
 
@@ -96,10 +96,10 @@ class MarketDataCollector:
         try:
             # Convert ticker to TickData
             tick = self._parse_ticker(symbol, ticker)
-
             self.metrics.total_ticks_received += 1
             self.metrics.last_update_timestamp = datetime.utcnow()
             self.metrics.connection_state = "connected"
+            logger.debug(f"Received tick for {symbol} at {tick.timestamp}")
 
             # Emit Prometheus metric for tick received
             try:

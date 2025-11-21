@@ -48,7 +48,7 @@ class BinanceWebSocketClient:
         Raises:
             ValueError: If API credentials are invalid
         """
-        if not config.api_key or not config.secret_key:
+        if not config.futures_api_key or not config.futures_secret_key:
             raise ValueError("API key and secret key are required")
 
         self.config = config
@@ -75,8 +75,8 @@ class BinanceWebSocketClient:
             else "https://fapi.binance.com"
         )
         binance_config = ConfigurationRestAPI(
-            api_key=self.config.api_key,
-            api_secret=self.config.secret_key,
+            api_key=self.config.futures_api_key,
+            api_secret=self.config.futures_secret_key,
             base_path=base_url,
         )
         self._client = DerivativesTradingUsdsFutures(
@@ -90,8 +90,8 @@ class BinanceWebSocketClient:
             else "https://api.binance.com"
         )
         binance_config = ConfigurationRestAPI(
-            api_key=self.config.api_key,
-            api_secret=self.config.secret_key,
+            api_key=self.config.spot_api_key,
+            api_secret=self.config.spot_secret_key,
             base_path=base_url,
         )
         self._client = Spot(
