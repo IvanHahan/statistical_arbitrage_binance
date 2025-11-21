@@ -45,11 +45,37 @@ Base strategy interface with async processing. Strategies consume market data an
 
 
 
+**MultivariantStategyArbitrageStrategy (Multivariate Arbitrage):**
+- Monitors price relationships across 3-5 correlated assets using pre-computed PCA statistics
+- **Statistical Model (Offline Pre-Computation):**
+  - Statistics computed offline via `scripts/compute_pca_statistics.py` on historical data (weeks/months)
+  - Pre-computed & stored: eigenvectors, eigenvalues, historical z-score distributions (mean/std)
+  - Updated periodically (e.g., weekly/monthly) by re-running script
+  - **Live Bot Operation:** Load pre-computed stats, project live prices onto eigenvectors
+  - Compute z-score of principal components using pre-computed mean/std: z_i = (PC_i - mean_PC_i) / std_PC_i
+  - Entry signal when any |z_i| > entry_threshold (e.g., 2.0) and expected_profit > commission
+  - Exit signal when |z_i| drops below exit_threshold (0.5) or max_holding_period exceeded
+- **Pre-Computed Statistics Storage:**
+  - Format: JSON file or PostgreSQL table with basket_id, eigenvectors, eigenvalues, z_score_stats
+  - Content: eigenvectors (for projection), historical z-score mean/std (for normalization), variance explained
+  - Lifecycle: Compute once, load on bot startup, update on schedule via separate script
+- **Multi-Leg Position:**
+  - Asset basket (e.g., BTCUSDT, ETHUSDT, BNBUSDT) with hedge ratios from pre-computed eigenvectors
+  - Long overvalued assets, short undervalued assets (or vice versa based on component direction)
+  - Hedge ratios scale position sizes: legs_quantities = eigenvector × basket_capital / basket_price
+  - Total position legs: 3-10 assets (depending on basket size)
+- **Validation:**
+  - Minimum correlation between assets (e.g., 0.6) from historical data
+  - Variance explained by first 2-3 components > 70% (from pre-computed stats)
+  - No single asset dominates (max component weight < 50%)
+  - Statistics must exist and be fresh (e.g., <30 days old)
+- **Output:** `Signal(OPEN/CLOSE)` with 3-10 legs, hedge ratios from eigenvectors
+
 ### Execution Engine (Stateless)
 Single unified engine configurable by client type (Futures/Spot).
 - Client-agnostic abstraction over BinanceClient
 - Validates configuration based on market type (futures requires leverage/margin_mode, spot forbids them)
-- Atomic multi-leg execution with concurrent leg processing
+- Atomic multi-leg execution with concurrent leg processing (supports 2-10 legs)
 - Automatic rollback on any leg failure
 - Retries with exponential backoff for transient failures
 - Order lifecycle: polling with configurable timeout, partial fill handling
@@ -84,7 +110,32 @@ Single source of truth for positions with in-memory cache and PostgreSQL persist
 
 ---
 
-## 4. State Management
+## 3.5 Multivariate Strategy Data Flow
+
+**Pre-Computation Phase (Offline):**
+1. Run `scripts/compute_pca_statistics.py` with historical data (weeks/months)
+2. Script fetches OHLCV data for asset basket
+3. Computes rolling covariance matrix → PCA → eigenvectors, eigenvalues
+4. Computes historical z-score distributions (mean, std per component)
+5. Stores to JSON file or PostgreSQL table with metadata (computation date, assets, variance explained)
+6. Human operator reviews and deploys (or triggers auto-update)
+
+**Live Trading Phase (Online):**
+1. Bot startup: Load pre-computed PCA statistics from file/DB
+2. Market Collector ingests 3-5 asset prices (e.g., BTC, ETH, BNB)
+3. PriceTracker accumulates EMA-smoothed prices for all assets
+4. MultivariantStrategy projects current prices onto pre-computed eigenvectors
+5. Computes z-scores using pre-computed mean/std: z_i = (PC_i - mean_PC_i) / std_PC_i
+6. If |z_score| > 2.0 (entry threshold) and expected_profit > commission:
+   - Generates Signal with 3-10 legs (one per asset)
+   - Publishes to Redis Streams
+7. ExecutionEngine executes signal with concurrent multi-leg execution
+
+**Scheduled Update Phase (Weekly/Monthly):**
+1. Re-run `scripts/compute_pca_statistics.py` to refresh statistics
+2. Validate new statistics (variance explained, correlation)
+3. Deploy new statistics to bot (can be hot-reloaded or require restart)
+4. Log old vs new statistics for audit trail
 
 | Component | State | Storage | Cache | Recovery |
 |-----------|-------|---------|-------|----------|
@@ -174,7 +225,453 @@ Core data models defined in `src/domain.py` using Pydantic for validation and se
 
 ---
 
-## 7. Position & Risk Management
+## 6.5 Multivariate Strategy Configuration & Technical Design
+
+### Two-Script Architecture
+
+**1. `scripts/compute_pca_statistics.py` (Offline Computation)**
+- Input: Historical OHLCV data (weeks/months), asset basket, date range
+- Output: PCA statistics JSON/DB table
+- Runs periodically (weekly/monthly) or on-demand
+- Computes: eigenvectors, eigenvalues, z-score mean/std distributions
+- Stores metadata: computation date, data period, assets, variance explained, correlation matrix
+
+**2. `src/strategies/multivariant_strategy.py` (Live Trading)**
+- Input: Pre-computed statistics file/DB, live market data
+- Output: Trading signals
+- Fast projection of prices onto eigenvectors (no PCA computation)
+- Uses pre-computed mean/std for z-score normalization
+- Pure projection + thresholding (no heavy statistical computation)
+
+### Live Bot Configuration Schema
+
+```python
+class MultivariantStrategyConfig(BaseModel):
+    """Configuration for multivariate arbitrage strategy (uses pre-computed stats)."""
+    
+    # Reference to pre-computed statistics
+    pca_stats_id: str = "basket_btc_eth_bnb_v1"  # ID of pre-computed PCA stats
+    pca_stats_path: Optional[str] = "config/pca_stats.json"  # Alternative: load from file
+    
+    # Entry/exit thresholds (applied to pre-computed z-scores)
+    zscore_entry: float = 2.0  # Entry when any |PC z-score| > this
+    zscore_exit: float = 0.5  # Exit when |PC z-score| < this
+    
+    # Position management
+    basket_capital_usd: float = 1000.0  # Total capital to allocate
+    max_positions: int = 1  # Max concurrent active baskets
+    max_holding_period: int = 86400  # Seconds, default 24 hours
+    
+    # Risk filters
+    min_correlation: float = 0.6  # Min correlation (from pre-computed stats)
+    max_component_weight: float = 0.5  # No single asset dominates
+    min_variance_explained: float = 0.70  # Min variance from pre-computed stats
+    max_stats_age_days: int = 30  # Alert if stats are older than 30 days
+    
+    # Commission & profitability
+    commission_rate: float = 0.0005  # 0.05% per trade
+    min_profit_margin_pct: float = 0.003  # 0.3% safety margin
+    
+    # Stream configuration
+    stream_prefix: str = "market_data"
+```
+
+### Offline Statistics Computation Script
+
+```python
+# scripts/compute_pca_statistics.py
+class PCAStatisticsComputer:
+    """Computes and stores PCA statistics from historical data."""
+    
+    def __init__(self, assets: List[str], lookback_days: int = 180):
+        self.assets = assets  # e.g., ["BTCUSDT", "ETHUSDT", "BNBUSDT"]
+        self.lookback_days = lookback_days
+    
+    async def fetch_historical_data(self, start_date: datetime, end_date: datetime) -> pd.DataFrame:
+        """Fetch OHLCV data for all assets from Binance."""
+        # Returns: DataFrame with columns [timestamp, BTCUSDT, ETHUSDT, BNBUSDT, ...]
+    
+    def compute_pca_statistics(self, price_data: np.ndarray) -> Dict:
+        """
+        Input: price_data shape (n_samples, n_assets)
+        Output: {
+            "eigenvectors": np.ndarray(n_assets, n_components),
+            "eigenvalues": np.ndarray(n_components,),
+            "variance_explained": float (0-1),
+            "correlation_matrix": np.ndarray(n_assets, n_assets),
+            "z_score_stats": {
+                "pc_1": {"mean": float, "std": float},
+                "pc_2": {"mean": float, "std": float},
+            },
+            "metadata": {
+                "assets": ["BTCUSDT", "ETHUSDT", "BNBUSDT"],
+                "computation_date": "2025-11-21T12:34:56Z",
+                "data_start": "2025-05-21",
+                "data_end": "2025-11-21",
+                "n_samples": 16800,
+                "lookback_days": 180,
+            }
+        }
+        """
+    
+    async def run(self) -> Dict:
+        """Main execution: fetch data, compute PCA, store results."""
+        data = await self.fetch_historical_data(...)
+        stats = self.compute_pca_statistics(data)
+        stats.save_to_json("config/pca_stats.json")  # or DB
+        return stats
+```
+
+### Pre-Computed Statistics Storage Format
+
+**Option 1: JSON File (`config/pca_stats.json`)**
+```json
+{
+  "basket_id": "btc_eth_bnb_v1",
+  "assets": ["BTCUSDT", "ETHUSDT", "BNBUSDT"],
+  "computation_date": "2025-11-21T12:34:56Z",
+  "data_period": {
+    "start": "2025-05-21",
+    "end": "2025-11-21",
+    "days": 184
+  },
+  "pca": {
+    "n_components": 2,
+    "variance_explained": [0.82, 0.15],
+    "cumulative_variance": [0.82, 0.97],
+    "eigenvectors": [
+      [0.60, 0.40, -0.10],
+      [-0.45, 0.50, 0.20]
+    ],
+    "eigenvalues": [125.3, 22.8, 4.1]
+  },
+  "z_score_stats": {
+    "pc_1": {"mean": 0.02, "std": 1.05},
+    "pc_2": {"mean": -0.01, "std": 0.98}
+  },
+  "correlation_matrix": [
+    [1.00, 0.92, 0.45],
+    [0.92, 1.00, 0.52],
+    [0.45, 0.52, 1.00]
+  ],
+  "quality_checks": {
+    "min_correlation": 0.45,
+    "max_correlation": 0.92,
+    "n_assets_correlated": 3,
+    "variance_explained_2d": 0.97
+  }
+}
+```
+
+**Option 2: PostgreSQL Table**
+```sql
+CREATE TABLE pca_statistics (
+    id SERIAL PRIMARY KEY,
+    basket_id VARCHAR(255) UNIQUE,
+    assets TEXT[],  -- Array of asset symbols
+    eigenvectors NUMERIC[][],  -- n_assets x n_components
+    eigenvalues NUMERIC[],  -- n_components
+    variance_explained NUMERIC[],  -- cumulative variance per component
+    z_score_mean NUMERIC[],  -- mean per component
+    z_score_std NUMERIC[],  -- std per component
+    correlation_matrix NUMERIC[][],  -- correlation between assets
+    computation_date TIMESTAMP,
+    data_start_date DATE,
+    data_end_date DATE,
+    lookback_days INTEGER,
+    metadata JSONB,
+    created_at TIMESTAMP DEFAULT NOW(),
+    updated_at TIMESTAMP DEFAULT NOW()
+);
+```
+
+### Live Strategy Implementation (Lightweight)
+
+```python
+class MultivariantStrategy(BaseStrategy):
+    """Strategy using pre-computed PCA statistics."""
+    
+    async def load_statistics(self, stats_path: str) -> None:
+        """Load pre-computed PCA stats from JSON or DB."""
+        self.eigenvectors = ...  # np.ndarray (n_assets, n_components)
+        self.z_score_mean = ...  # dict or array
+        self.z_score_std = ...   # dict or array
+        self.correlation_matrix = ...
+        self.stats_date = ...
+    
+    async def compute_z_scores(self, prices: np.ndarray) -> np.ndarray:
+        """
+        Project prices onto eigenvectors and compute z-scores.
+        
+        Lightweight operation: ~0.1ms for 3-5 assets
+        """
+        # 1. Project current prices onto eigenvectors
+        pcs = prices @ self.eigenvectors  # (n_assets,) @ (n_assets, n_components) = (n_components,)
+        
+        # 2. Compute z-scores using pre-computed mean/std
+        z_scores = (pcs - self.z_score_mean) / self.z_score_std
+        
+        return z_scores
+    
+    async def process(self) -> Optional[Signal]:
+        """Process market data (fast, no PCA computation)."""
+        prices = self.current_prices  # Latest prices from all assets
+        z_scores = await self.compute_z_scores(prices)
+        
+        # Check entry thresholds
+        if any(abs(z) > self.zscore_entry for z in z_scores):
+            if await self._should_open_position(z_scores):
+                await self.open_position(z_scores)
+        
+        # Check exit for active positions
+        active = await self.position_manager.get_active_positions(self.strategy_name)
+        for position in active:
+            if await self._should_exit_position(position, z_scores):
+                await self.close_position(position)
+```
+
+### Update Workflow
+
+**Scheduled Update (e.g., Weekly):**
+```bash
+# 1. Compute new statistics
+python scripts/compute_pca_statistics.py \
+  --assets BTCUSDT,ETHUSDT,BNBUSDT \
+  --lookback-days 180 \
+  --output config/pca_stats_new.json
+
+# 2. Validate new statistics
+python scripts/validate_pca_statistics.py \
+  --stats-file config/pca_stats_new.json \
+  --check-quality
+
+# 3. Compare old vs new
+python scripts/compare_pca_statistics.py \
+  --old config/pca_stats.json \
+  --new config/pca_stats_new.json \
+  --report reports/pca_comparison.txt
+
+# 4. Deploy (swap file or update DB)
+mv config/pca_stats_new.json config/pca_stats.json
+
+# 5. Restart bot or trigger hot-reload
+# (depends on deployment strategy)
+```
+
+### Mathematical Formulas (Offline Computation)
+
+**1. Covariance Matrix (Historical Data):**
+```
+Σ = Cov(prices[asset_1], prices[asset_2], ..., prices[asset_n])
+  where prices are close prices over lookback_days
+```
+
+**2. PCA Decomposition:**
+```
+λ₁, λ₂, ... = eigenvalues of Σ (sorted descending)
+v₁, v₂, ... = eigenvectors of Σ
+variance_explained_i = λ_i / sum(λ)
+```
+
+**3. Historical Z-Score Distribution:**
+```
+PC_i(t) = v_i · [price_asset_1(t), ..., price_asset_n(t)]ᵀ  for all historical t
+mean_PC_i = mean(PC_i over all t)
+std_PC_i = std(PC_i over all t)
+# Store: mean_PC_i, std_PC_i for each component i
+```
+
+**4. Live Z-Score Computation (Using Pre-Computed Stats):**
+```
+current_PC_i = v_i · [current_price_1, ..., current_price_n]ᵀ
+z_score_i = (current_PC_i - mean_PC_i) / std_PC_i
+# This is fast: just vector projection + normalization
+```
+
+### Hedge Ratios & Position Sizing
+
+For PCA eigenvector v = [v_1, v_2, ..., v_n]:
+```
+# Long/short allocation based on component sign
+leg_allocation = v × basket_capital / current_prices
+
+# Example: v = [0.6, 0.4, 0.1] for [BTC, ETH, BNB]
+#   If v positive: long BTC (60% weight), long ETH (40%), long BNB (10%)
+#   If v negative: short all (inverse positions)
+#   Total position: 1.1 units of the basket spread
+```
+
+### Expected Profit Calculation
+
+```
+# Assume z-score reverts from entry (2.0) to exit (0.5)
+z_change = |z_score_entry| - |z_score_exit| = 1.5 std deviations
+
+# Expected profit in percent of basket value
+spread_profit_pct = z_change / basket_price  # Approximate
+commission_total = 2 × n_legs × commission_rate  # open + close
+min_required = commission_total + min_profit_margin_pct
+
+# Entry only if expected profit exceeds costs
+is_profitable = spread_profit_pct > min_required
+```
+
+### Multi-Leg Position Example
+
+Example position from 3-asset basket (BTC, ETH, BNB):
+```python
+position = Position(
+    id="uuid",
+    strategy_id="multivariant_basket_1",
+    strategy_type="multivariant_arbitrage",
+    legs=[
+        PositionLeg(symbol="BTCUSDT", side="LONG", entry_price=43250, quantity=0.023),
+        PositionLeg(symbol="ETHUSDT", side="LONG", entry_price=2845, quantity=0.345),
+        PositionLeg(symbol="BNBUSDT", side="SHORT", entry_price=615, quantity=1.62),
+    ],
+    entry_time=datetime.now(timezone.utc),
+    status="OPEN",
+    metadata={
+        "eigenvector": [0.6, 0.4, -0.1],  # Component weights
+        "z_score_at_entry": 2.1,
+        "principal_component": 1,  # Which PC triggered entry
+        "pca_stats_id": "basket_btc_eth_bnb_v1",
+        "stats_date": "2025-11-21",
+    }
+)
+```
+
+### Atomic Multi-Leg Execution
+
+**Execution guarantees (5-10 legs):**
+- All legs execute concurrently (not sequentially)
+- **Success path:** all legs filled → create Position in DB
+- **Failure path:** any leg fails
+  - Rollback: cancel unfilled legs, reverse filled legs
+  - No position created
+  - Return ExecutionResult(success=False, error="Leg N failed: ...")
+- **Timeout:** if any leg exceeds order_timeout_seconds, cancel all pending
+
+### Entry Criteria (All must be true)
+
+1. **Pre-computed statistics must exist** and be recent (< max_stats_age_days)
+2. **Any principal component triggers:** |z_score_i| > zscore_entry (2.0)
+3. **Variance threshold met:** Variance explained by components ≥ min_variance_explained (70%)
+4. **Correlation check:** Min asset correlation ≥ min_correlation (0.6)
+5. **No single asset dominates:** Max component weight < max_component_weight (50%)
+6. **Capacity available:** n_active_positions < max_positions (1)
+7. **Profitability check:** expected_profit_pct > commission_total + min_profit_margin_pct
+8. **Liquidity sufficient:** All assets can execute at current prices
+
+### Exit Criteria (Any trigger)
+
+1. **Mean reversion:** |z_score_i| < zscore_exit (0.5)
+2. **Timeout:** holding_period > max_holding_period (86400s)
+3. **Statistics stale:** pca_stats_age > max_stats_age_days (30 days) → conservative exit
+4. **Correlation breakdown:** Current correlation < min_correlation
+5. **Manual signal:** External circuit breaker or operator stop
+
+### Live Strategy Implementation Notes
+
+- **Pre-computed stats:** Loaded once on bot startup, reloaded on file/DB update
+- **No real-time PCA:** All projection/z-score computation uses pre-computed values (fast, ~0.1ms)
+- **Statistical stationarity:** Assumes PC z-scores remain mean-reverting over deployment period
+- **Regime changes:** Monitor correlation breakdown; exit position if stats become invalid
+- **Capital allocation:** Each leg sized by eigenvector component × basket_capital / price
+- **Offline optimization:** Can experiment with different lookback periods without affecting live bot
+
+### Data Flow Diagram (ASCII - Live Trading)
+
+```
+Pre-Computed PCA Stats (loaded at startup)
+    ↓
+Market Data (3-5 assets)
+    ↓
+PriceTracker (EMA-smoothed prices)
+    ↓
+Project onto Eigenvectors (fast: ~0.1ms)
+    ↓
+Compute Z-Scores (using pre-computed mean/std)
+    ↓
+Entry Check: |z_score| > 2.0 + profitability?
+    ↓
+Generate Multi-Leg Signal (3-10 legs)
+    ↓
+Execution Engine (concurrent multi-leg execution)
+    ↓
+Position Manager (persist multi-leg position)
+    ↓
+Monitor: Exit on |z_score| < 0.5 or timeout
+    ↓
+Execution Engine (concurrent multi-leg execution)
+    ↓
+Position Manager (create 5-10 leg position if all succeed)
+    ↓
+Monitor z-score for exit (|z_score| < 0.5?)
+    ↓
+Close Position (execute exit legs, calculate P&L)
+```
+
+### Position Manager Multi-Leg Support
+
+Position Manager must handle:
+- **Storage:** Persist positions with 5-10 legs to PostgreSQL
+- **P&L tracking:** Sum P&L across all legs
+- **State queries:** Retrieve multi-leg positions by strategy/status
+- **Concurrent execution:** Handle atomic multi-leg transactions
+- **Rollback:** Ensure consistent state on partial execution failures
+
+### Position Schema Updates
+
+Current schema (2-leg pairs) needs validation for 5-10 legs:
+
+```sql
+-- positions table (unchanged, supports any leg count)
+CREATE TABLE positions (
+    position_id UUID PRIMARY KEY,
+    strategy_id VARCHAR(255),
+    strategy_type VARCHAR(100),  -- 'pair_arbitrage' or 'multivariant_arbitrage'
+    entry_time TIMESTAMP,
+    close_time TIMESTAMP,
+    status VARCHAR(20),  -- OPEN, CLOSED, FAILED
+    total_realized_pnl NUMERIC(20, 8),
+    total_unrealized_pnl NUMERIC(20, 8),
+    metadata JSONB,  -- stores pca_loadings, z_score, etc.
+    ...
+);
+
+-- position_legs table (unchanged, supports N legs per position)
+CREATE TABLE position_legs (
+    leg_id UUID PRIMARY KEY,
+    position_id UUID REFERENCES positions(position_id) ON DELETE CASCADE,
+    symbol VARCHAR(100),
+    side VARCHAR(10),  -- LONG or SHORT
+    entry_price NUMERIC(20, 8),
+    quantity NUMERIC(20, 8),
+    exit_price NUMERIC(20, 8),
+    realized_pnl NUMERIC(20, 8),
+    unrealized_pnl NUMERIC(20, 8),
+    ...
+);
+```
+
+### File Structure (New)
+
+```
+src/
+├── strategies/
+│   ├── multivariant_strategy.py      # New multivariate strategy implementation
+│   ├── pca_calculator.py              # New PCA computation utilities
+│   └── ...
+├── ...
+```
+
+### Testing Requirements
+
+1. **Unit tests:** PCA calculations, z-score computation, hedge ratio generation
+2. **Integration tests:** Multi-leg execution with 5-10 legs, rollback on failures
+3. **Backtesting:** Validate strategy performance on historical multi-asset data
+4. **Edge cases:** Correlation breakdown, variance below threshold, capital constraints
 
 **Position State Models:**
 - **Position:** Aggregates multiple legs from an execution with entry/exit tracking and P&L
@@ -243,11 +740,18 @@ statistical_arbitrage_binance/
 │   ├── database.yaml           # DB connection settings
 │   ├── risk.yaml               # Risk thresholds
 │   ├── prometheus.yml          # Metrics config
+│   ├── pca_stats.json          # Pre-computed PCA statistics (NEW)
 │   └── grafana/                # Dashboards & provisioning
 ├── alembic/                    # Database migrations
 ├── docs/                       # Documentation
 ├── logs/                       # Application logs
 ├── scripts/                    # Helper scripts (DB init, backtesting)
+│   ├── reset_database.py       # Reset DB and run migrations
+│   ├── example_position_crud.py # CRUD operation examples
+│   ├── compute_pca_statistics.py    # Offline PCA statistics computation (NEW)
+│   ├── validate_pca_statistics.py   # Validate PCA statistics quality (NEW)
+│   ├── compare_pca_statistics.py    # Compare old vs new statistics (NEW)
+│   └── run_backtest.py         # Backtesting script
 ├── src/
 │   ├── main.py                 # FastAPI entry point & Runner
 │   ├── domain.py               # Domain models (Signal, Position, Order, TickData, etc.)
@@ -261,6 +765,8 @@ statistical_arbitrage_binance/
 │   ├── strategies/             # Stateless: Signal generation
 │   │   ├── base_strategy.py    # Abstract base strategy interface
 │   │   ├── pair_strategy.py    # Pair arbitrage strategy implementation
+│   │   ├── multivariant_strategy.py    # Multivariate arbitrage strategy (NEW)
+│   │   ├── pca_calculator.py   # PCA computation utilities (NEW)
 │   │   ├── price_tracker.py    # EMA-smoothed price tracking
 │   │   └── __init__.py         # Strategy factory
 │   │

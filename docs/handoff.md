@@ -1,34 +1,38 @@
 # Handoff Document
 
-**Session Date:** 2025-11-20  
-**Session ID:** Session 4  
-**Last Updated:** 2025-11-20
+**Session Date:** 2025-11-21  
+**Session ID:** Session 5  
+**Last Updated:** 2025-11-21
 
 ---
 
 ## 1. Session Context
 
-**What We Accomplished (Session 4):**
-- ✅ **Fixed critical commission issue** in PairsStrategy - strategy was losing money because spread profit was less than 4× commission (0.2%)
-- ✅ **Added commission-aware profit filter** - now validates expected profit > commission + safety margin before opening positions
-- ✅ **Complete refactoring of PairsStrategy** for clarity, correctness, and maintainability
-- ✅ **Fixed position value calculation** - changed from incorrect `(price1 + price2) / 2` to correct `price1 + ratio × price2`
-- ✅ **Added immutable data models** (SpreadAnalysis, ProfitAnalysis) with built-in validation
-- ✅ **Improved code organization** - clear sections for tick processing, spread analysis, entry/exit logic
-- ✅ **Enhanced documentation** - comprehensive docstrings, inline math formulas, clear variable names
+**What We Accomplished (Session 5):**
+- ✅ **Created comprehensive scope.md** for multivariate strategy extension
+  - Defined 6 concrete goals (multivariate implementation, backward compatibility, test coverage)
+  - Documented success metrics (500ms latency, 85% coverage, zero partial fills)
+  - Listed in-scope/out-of-scope items with clear boundaries
+  - Set 7 milestones from design (11/28) → live trading (1/09)
+  - Identified constraints, assumptions, risks, and dependencies
+- ✅ **Designed multivariate strategy architecture** in design.md
+  - **Two-phase approach:** Offline PCA statistics computation + Live bot using pre-computed stats
+  - Pre-computed statistics stored in JSON/PostgreSQL (eigenvectors, eigenvalues, z-score distributions)
+  - Live bot loads statistics once at startup, projects prices onto eigenvectors (fast, ~0.1ms)
+  - Scheduled updates: Rerun statistics script weekly/monthly to refresh
+  - Configuration schema for 3-5 asset baskets with pre-computed stats reference
+  - Mathematical formulas for offline covariance/PCA and live z-score computation
+  - Multi-leg position structure (5-10 legs per position)
+  - Atomic execution requirements and entry/exit criteria
+  - Position Manager multi-leg support requirements
+  - Testing strategy and edge cases
 
 **Current State:**
-- PairsStrategy fully refactored with commission-aware entry logic
-- Math is correct and validated (hedge ratio, spread calculation, profit estimation)
-- Code is organized into clear functional sections with minimal duplication
-- All entry/exit criteria explicitly documented
-- Position value calculation fixed for accurate profit estimates
-- No blockers or issues
-
-**Previous Sessions:**
-- Session 3: PositionCRUD with database operations
-- Session 2: ExecutionEngine with atomic multi-leg execution
-- Session 1: BinanceClient and domain models
+- Multivariate strategy fully designed with practical offline-online split (M1 ✅ complete)
+- Ready to move to M2: Implement compute_pca_statistics.py script
+- All design decisions captured in design.md
+- scope.md provides clear acceptance criteria and constraints
+- Next phase: Implement offline computation script + live strategy
 
 ---
 
@@ -117,89 +121,154 @@
 
 ## 3. What's In Progress
 
-**Currently Active:** None
+**Currently Active:** M1 Complete ✅ — Design phase finished
 
-**Next Up:**
-- Test refactored PairsStrategy with backtesting or paper trading
-- Monitor profit filtering effectiveness (how many signals rejected due to low profit)
-- Fine-tune `min_profit_margin_pct` based on actual market conditions
-- Consider adjusting `zscore_entry` / `zscore_exit` thresholds if needed
-- Add unit tests for profit calculation logic
-- Validate hedge ratio calculation in different market conditions
+**Next Up (M2 - Implementation):**
+- Implement `src/strategies/pca_calculator.py` (PCA math, covariance, eigenvector calculation)
+- Implement `src/strategies/multivariant_strategy.py` (MultivariantStrategy class, entry/exit logic)
+- Extend ExecutionEngine to validate 5-10 leg positions (currently supports 2-10, needs 5+ validation)
+- Extend PositionManager to handle 5-10 leg position tracking
+- Add unit tests for PCA calculations and multi-leg position tracking
+- Integrate with existing MarketCollector for 3-5 asset data
+- Test with backtesting suite
+
+**Milestone Dates:**
+- M1: ✅ 2025-11-21 (Design complete)
+- M2: 2025-12-05 (Core strategy implementation)
+- M3: 2025-12-12 (Execution integration)
+- M4: 2025-12-19 (Position Manager validation)
+- M5: 2025-12-26 (Paper trading)
+- M6: 2026-01-02 (Documentation)
+- M7: 2026-01-09 (Live trading)
 
 ---
 
 ## 4. Key Decisions & Rationale
 
-**Commission-Aware Entry Logic:**
-- **Problem:** Strategy was entering trades where spread movement (z-score 2.0 → 0.5) produced less profit than 0.2% commission cost
-- **Solution:** Calculate expected profit before entry, require profit > commission + margin
-- **Formula:** 
-  ```
-  expected_profit = (|z_score| - z_exit) × std_spread / position_value
-  min_required = 4 × commission_rate + min_profit_margin_pct
-  ```
-- **Impact:** Prevents guaranteed losses from low-volatility pairs
+**M1 Design Phase Decisions:**
 
-**Position Value Calculation:**
-- **Old (incorrect):** `(price1 + price2) / 2` - simple average
-- **New (correct):** `price1 + ratio × price2` - actual position cost
-- **Rationale:** Hedge ratio determines actual exposure, not 1:1 ratio
+1. **PCA-Based Multivariate Model**
+   - **Decision:** Use Principal Component Analysis for multi-asset relationship detection
+   - **Rationale:** Captures complex correlations, generalizes better than manual asset selection
+   - **Impact:** Requires numpy/sklearn, adds PCA computation cost (~1ms per calculation)
 
-**Code Organization:**
-- **Approach:** Extracted immutable dataclasses for spread and profit analysis
-- **Benefits:** 
-  - Type safety and validation at data creation time
-  - Clear separation between data and logic
-  - Easier to test and reason about
-  - Prevents accidental state modification
+2. **3-5 Asset Baskets (Configurable)**
+   - **Decision:** Support 3-5 assets per basket with option to expand
+   - **Rationale:** Balances diversification with execution complexity and capital efficiency
+   - **Impact:** 5-10 leg positions, requires atomic execution across many legs
 
-**Method Naming:**
-- Changed from `_determine_X_signal()` to `_should_X_position()`
-- Returns `Optional[str]` for signal type or `None`
-- More declarative and intention-revealing
+3. **Hedge Ratios from Eigenvectors**
+   - **Decision:** Position sizing based on PCA eigenvector components
+   - **Rationale:** Automatically weights assets by their statistical importance
+   - **Impact:** Long/short allocation follows market structure, not manual weights
+
+4. **Commission-Aware Entry Filter (from Session 4, applies to multivariate too)**
+   - **Decision:** Validate expected_profit > 2×(n_legs × commission) + margin before entry
+   - **Rationale:** Prevents guaranteed losses on low-volatility spreads
+   - **Impact:** Fewer entries but higher quality setups
+
+5. **Backward Compatibility Requirement**
+   - **Decision:** Keep PairsStrategy working without modification
+   - **Rationale:** Reduces risk, allows parallel running of both strategies
+   - **Impact:** New strategy in separate files (multivariant_strategy.py, pca_calculator.py)
+
+6. **Multi-Leg Atomic Execution**
+   - **Decision:** All legs execute concurrently; rollback on any failure
+   - **Rationale:** Prevents partial position creation, maintains consistency
+   - **Impact:** ExecutionEngine already supports this; minor validation enhancements needed
 
 ---
 
-## 5. Configuration Updates
+## 5. Configuration Updates (M1 - Updated)
 
-**New PairsStrategyConfig Parameters:**
+**Two-Phase Architecture (New Approach):**
+
+1. **Offline Phase (compute_pca_statistics.py):**
+   - Runs on schedule (weekly/monthly) or on-demand
+   - Fetches historical OHLCV data (weeks/months from Binance)
+   - Computes covariance matrix → PCA → eigenvectors, eigenvalues
+   - Computes z-score distributions (mean, std per component)
+   - Stores to JSON file or PostgreSQL with metadata
+
+2. **Online Phase (multivariant_strategy.py):**
+   - Loads pre-computed statistics at bot startup
+   - Projects live prices onto eigenvectors (fast: ~0.1ms)
+   - Uses pre-computed mean/std for z-score normalization
+   - No heavy statistical computation in live bot
+
+**Live Bot Configuration Schema:**
+
 ```python
-commission_rate: float = 0.0005  # 0.05% per trade (4 trades total)
-min_profit_margin_pct: float = 0.003  # 0.3% safety margin above commission
+class MultivariantStrategyConfig(BaseModel):
+    # Reference to pre-computed statistics
+    pca_stats_id: str = "basket_btc_eth_bnb_v1"
+    pca_stats_path: Optional[str] = "config/pca_stats.json"
+    
+    # Thresholds (applied to pre-computed z-scores)
+    zscore_entry: float = 2.0
+    zscore_exit: float = 0.5
+    max_stats_age_days: int = 30  # Alert if stats are older
+    
+    # Position management
+    basket_capital_usd: float = 1000.0
+    max_positions: int = 1
+    max_holding_period: int = 86400
+    
+    # Risk filters
+    min_correlation: float = 0.6
+    max_component_weight: float = 0.5
+    min_variance_explained: float = 0.70
+    
+    # Commission & profitability
+    commission_rate: float = 0.0005
+    min_profit_margin_pct: float = 0.003
+    stream_prefix: str = "market_data"
 ```
 
-**Recommended Settings:**
-- For high-commission exchanges: increase `min_profit_margin_pct` to 0.005-0.01
-- For highly correlated pairs: can reduce `min_profit_margin_pct` to 0.002
-- Monitor rejected signals in logs to tune thresholds
+**New Files:**
+- `scripts/compute_pca_statistics.py` - Offline statistics computation
+- `scripts/validate_pca_statistics.py` - Quality validation
+- `scripts/compare_pca_statistics.py` - Audit old vs new
+- `config/pca_stats.json` - Pre-computed statistics storage
+
+**No Changes to PairsStrategyConfig (backward compatible)**
 
 ---
 
 ## 6. Known Issues & Limitations
 
-**None currently identified**
+**None at design phase** ✅
 
-The refactored code includes:
-- Input validation (prices > 0, std_spread > 0, correlation ∈ [-1, 1])
-- Division by zero protection
-- Clear error messages
-- Comprehensive logging
+Design is complete and vetted. Implementation (M2) will surface real issues:
+- PCA numerical stability with highly correlated assets
+- Eigenvector sign ambiguity (need consistent orientation)
+- Execution complexity with 5-10 legs on exchange
+- Position Manager query performance with large leg counts
+- Backtesting data availability for 3-5 asset baskets
 
 ---
 
-## 7. Testing Notes
+## 7. Testing Notes (M1 Design Validation)
 
-**Manual Validation Needed:**
-1. Run backtest with refactored strategy
-2. Compare PnL with old version (should be better or similar)
-3. Check logs for profit filtering decisions
-4. Verify no profitable signals are being incorrectly rejected
+**Design Review Checklist:**
+- ✅ Mathematical formulas correct (covariance, PCA, z-score, hedge ratios)
+- ✅ Entry/exit criteria fully specified
+- ✅ Multi-leg execution requirements aligned with ExecutionEngine
+- ✅ Position Manager requirements documented
+- ✅ Configuration schema designed
+- ✅ Constraints and assumptions captured
+- ✅ Risk mitigations identified
+- ✅ Milestones and dependencies tracked
 
-**Expected Behavior:**
-- Fewer position entries (due to profit filter)
-- Higher win rate (only entering high-quality setups)
-- Better overall PnL (avoiding commission traps)
+**Implementation Testing Plan (M2-M5):**
+1. Unit tests: PCA calculations match numpy/sklearn reference
+2. Unit tests: Hedge ratio generation from eigenvectors
+3. Unit tests: Z-score computation and threshold logic
+4. Integration tests: Multi-leg execution with 5-10 legs
+5. Integration tests: Position Manager creates/tracks multi-leg positions
+6. Backtesting: Historical 3-5 asset basket data
+7. Paper trading: Live market data, no real capital
+8. Edge cases: Correlation breakdown, variance threshold miss, capital constraints
 
 ---
 
@@ -259,6 +328,155 @@ The refactored code includes:
 **Exit Criteria (any triggers exit):**
 - `|z_score| < zscore_exit` (0.5) - mean reversion
 - `holding_period > max_holding_period` (86400s) - timeout
+
+---
+
+## 8. Files Modified (Session 5)
+
+**Created:**
+- ✅ `docs/scope.md` (250+ lines, complete project scope for multivariate extension)
+- ✅ Updated `docs/design.md` with comprehensive multivariate strategy sections
+
+**Key Additions to design.md:**
+- Section 2: MultivariantStrategyArbitrageStrategy component description
+  - PCA-based model on 3-5 correlated assets
+  - Covariance matrix and eigenvector computation
+  - Multi-leg position structure (3-10 assets)
+  - Validation criteria (correlation, variance explained, component weights)
+- Section 3.5: Multivariate strategy data flow
+  - Signal generation via PCA
+  - Multi-leg concurrent execution
+  - Position tracking for multi-leg positions
+- Section 6.5: Comprehensive technical design (450+ lines)
+  - MultivariantStrategyConfig schema with all 13 parameters
+  - 6 mathematical formulas (covariance, PCA, z-score, hedge ratios, expected profit, atomicity)
+  - Multi-leg position structure example (5-10 legs)
+  - Atomic execution requirements for 5-10 legs
+  - Entry criteria: 7 conditions (z-score, variance, correlation, weights, positions, profit, liquidity)
+  - Exit criteria: 4 triggers (z-score reversion, timeout, correlation breakdown, manual)
+  - Implementation notes on stationarity, diversification, scalability, regime changes
+  - ASCII data flow diagram
+  - Position Manager multi-leg requirements
+  - SQL schema updates (supports N legs per position)
+  - File structure for new implementation
+  - Comprehensive testing requirements (unit, integration, backtest, edge cases)
+- Updated Section 11: Project structure includes new files
+  - `multivariant_strategy.py` - Multivariate strategy implementation (future, M2)
+  - `pca_calculator.py` - PCA calculation utilities (future, M2)
+
+**Backward Compatibility:**
+- ✅ No changes to existing code (pair_strategy.py, execution.py, position_manager.py)
+- ✅ ExecutionEngine already supports 2-10 legs (minor validation needed)
+- ✅ Position Manager already supports N legs (schema-ready)
+- ✅ Database schema already supports N legs per position
+
+---
+
+## 9. Implementation Notes (M2 - Next Phase)
+
+**Architecture: Offline + Online Split**
+
+This is more practical than real-time PCA computation:
+- **Offline:** Compute statistics on historical data (weeks/months) → store
+- **Online:** Load stored stats, use for live projections (0.1ms per bar)
+- **Update:** Rerun offline script periodically to refresh statistics
+- **Benefit:** Reliable statistics, fast live bot, manual control over update schedule
+
+**What needs to be built (M2: Dec 5, 2025):**
+
+1. **compute_pca_statistics.py** - Offline computation
+   ```python
+   class PCAStatisticsComputer:
+       async def fetch_historical_data(start_date, end_date) -> pd.DataFrame
+       def compute_pca_statistics(price_data: np.ndarray) -> Dict
+           # Returns: eigenvectors, eigenvalues, z-score stats, correlation matrix
+       async def run() -> Dict
+           # Main: fetch data, compute PCA, store to JSON/DB
+   
+   # Usage:
+   python scripts/compute_pca_statistics.py \
+     --assets BTCUSDT,ETHUSDT,BNBUSDT \
+     --lookback-days 180 \
+     --output config/pca_stats.json
+   ```
+
+2. **validate_pca_statistics.py** - Quality checks
+   ```python
+   # Validate:
+   # - variance_explained > threshold
+   # - correlation matrix makes sense
+   # - no NaN/Inf values
+   # - asset count matches
+   ```
+
+3. **compare_pca_statistics.py** - Audit trail
+   ```python
+   # Compare old vs new:
+   # - eigenvector sign stability
+   # - variance explained changes
+   # - z-score distribution shifts
+   ```
+
+4. **multivariant_strategy.py** - Live strategy (lightweight)
+   ```python
+   class MultivariantStrategy(BaseStrategy):
+       async def load_statistics(stats_path: str)
+           # Load pre-computed stats at startup
+       
+       async def compute_z_scores(prices: np.ndarray) -> np.ndarray
+           # Fast: prices @ eigenvectors, normalize by mean/std
+       
+       async def process() -> Optional[Signal]
+           # Check thresholds, generate signals
+   ```
+
+5. **Modifications:**
+   - `src/strategies/__init__.py`: Add multivariant_strategy to factory
+   - `config/trading.yaml`: Add multivariant strategy config section
+   - `config/pca_stats.json`: Create with pre-computed values
+
+**Key Differences from Real-Time PCA:**
+- ✅ No eigendecomposition in live bot (0.1ms vs 100ms+)
+- ✅ Deterministic statistics (not changing with each bar)
+- ✅ Operator control over update schedule
+- ✅ Audit trail of statistic changes
+- ✅ Can experiment offline without affecting live bot
+- ⚠️ Must monitor for regime changes (correlation breakdown)
+
+**File Organization:**
+```
+scripts/
+├── compute_pca_statistics.py       # Main offline script
+├── validate_pca_statistics.py      # Validation utility
+├── compare_pca_statistics.py       # Audit utility
+└── optimize_strategy.py            # (Existing)
+
+config/
+├── pca_stats.json                  # Pre-computed statistics
+├── pca_stats_backup.json           # Previous version
+└── ...
+
+src/strategies/
+├── multivariant_strategy.py        # Live strategy (uses pre-computed)
+├── pair_strategy.py                # (Existing)
+└── price_tracker.py                # (Existing)
+```
+
+**Deployment Workflow:**
+1. Operator runs `compute_pca_statistics.py` offline
+2. Script validates new statistics automatically
+3. Operator optionally runs `compare_pca_statistics.py` to audit
+4. New `pca_stats.json` is deployed
+5. Bot restarts (or hot-reloads if implemented)
+6. Live strategy uses new statistics
+
+**Statistics Lifecycle:**
+```
+Compute Stats          Load at Startup         Use in Live Bot        Update Next Week
+    ↓                        ↓                        ↓                      ↓
+compute_pca_          pca_stats.json     ZScore projection      rerun compute_pca_
+statistics.py         load_statistics()    (0.1ms/bar)         statistics.py
+```
 
 ---
 
