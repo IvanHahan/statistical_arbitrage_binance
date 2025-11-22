@@ -132,16 +132,6 @@ class TickData(BaseModel):
 
 
 class Candlestick(BaseModel):
-    """Represents a single OHLCV candlestick from Binance.
-
-    Attributes:
-        timestamp: Candle open time in milliseconds since epoch
-        open: Opening price
-        high: Highest price in period
-        low: Lowest price in period
-        close: Closing price
-        volume: Base asset volume (quote volume * average price)
-    """
 
     timestamp: int
     open: float
@@ -183,3 +173,52 @@ class PositionLeg(BaseModel):
     realized_pnl: float = 0.0
     unrealized_pnl: float = 0.0
     expected_pnl: float = 0.0
+
+
+class ZScoreStats(BaseModel):
+    mean: float
+    std: float
+
+
+class PCAComponentStats(BaseModel):
+
+    n_components: int
+    variance_explained: List[float]
+    cumulative_variance: List[float]
+    eigenvectors: List[List[float]]
+    eigenvalues: List[float]
+    correlation_matrix: List[List[float]]
+
+    class Config:
+        json_schema_extra = {
+            "description": "PCA decomposition results from historical data"
+        }
+
+
+class PCAStatisticsMetadata(BaseModel):
+
+    assets: List[str]
+    computation_date: str
+    data_start: str
+    data_end: str
+    n_samples: int
+    n_assets: int
+    n_components: int
+    lookback_days: int
+    timeframe: str
+
+
+class PCABasketStatistics(BaseModel):
+
+    basket_id: str
+    assets: List[str]
+    computation_date: str
+    data_period: Dict[str, Any]  # {"start": str, "end": str, "days": int}
+    pca: PCAComponentStats
+    z_score_stats: Dict[str, ZScoreStats]
+    metadata: PCAStatisticsMetadata
+
+    class Config:
+        json_schema_extra = {
+            "description": "Pre-computed PCA statistics for multivariate arbitrage strategy"
+        }

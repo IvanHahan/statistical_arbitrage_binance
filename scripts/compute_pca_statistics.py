@@ -27,6 +27,12 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
+from src.domain import (
+    PCABasketStatistics,
+    PCAComponentStats,
+    PCAStatisticsMetadata,
+    ZScoreStats,
+)
 from src.infra.exchange import BinanceClient
 from src.utils.config import Settings
 from src.utils.logging import configure_logging, logger
@@ -315,14 +321,14 @@ class PCAStatisticsComputer:
             },
         }
 
-    async def run(self, output_path: Path) -> Dict:
+    async def run(self, output_path: Path) -> PCABasketStatistics:
         """Main execution: fetch data, compute PCA, validate, and save results.
 
         Args:
             output_path: Path to save output JSON file
 
         Returns:
-            Dictionary with computed PCA statistics
+            PCABasketStatistics object with computed PCA statistics
 
         Raises:
             ValueError: If computation or validation fails
@@ -340,42 +346,64 @@ class PCAStatisticsComputer:
         # Compute PCA statistics
         stats_dict = self.compute_pca_statistics(price_data)
 
-        # Wrap in basket structure
-        output_data = {
-            "basket_id": f"{'_'.join([a.lower() for a in self.assets])}_v1",
-            "assets": self.assets,
-            "computation_date": self.computation_date.isoformat() + "Z",
-            "data_period": {
+        # Create metadata object
+        metadata = PCAStatisticsMetadata(
+            assets=self.assets,
+            computation_date=self.computation_date.isoformat() + "Z",
+            data_start=price_data.index[0].isoformat(),
+            data_end=price_data.index[-1].isoformat(),
+            n_samples=stats_dict["metadata"]["n_samples"],
+            n_assets=stats_dict["metadata"]["n_assets"],
+            n_components=stats_dict["metadata"]["n_components"],
+            lookback_days=self.lookback_days,
+            timeframe=self.timeframe,
+        )
+
+        # Create PCA component stats object
+        pca_stats = PCAComponentStats(
+            n_components=stats_dict["metadata"]["n_components"],
+            variance_explained=stats_dict["variance_explained"],
+            cumulative_variance=stats_dict["cumulative_variance"],
+            eigenvectors=stats_dict["eigenvectors"],
+            eigenvalues=stats_dict["eigenvalues"],
+            correlation_matrix=stats_dict["correlation_matrix"],
+        )
+
+        # Create z-score stats objects
+        z_score_stats_obj = {
+            pc_key: ZScoreStats(**stats)
+            for pc_key, stats in stats_dict["z_score_stats"].items()
+        }
+
+        # Create basket statistics object
+        basket_stats = PCABasketStatistics(
+            basket_id=f"{'_'.join([a.lower() for a in self.assets])}_v1",
+            assets=self.assets,
+            computation_date=self.computation_date.isoformat() + "Z",
+            data_period={
                 "start": price_data.index[0].isoformat(),
                 "end": price_data.index[-1].isoformat(),
                 "days": self.lookback_days,
             },
-            "pca": {
-                "n_components": stats_dict["metadata"]["n_components"],
-                "variance_explained": stats_dict["variance_explained"],
-                "cumulative_variance": stats_dict["cumulative_variance"],
-                "eigenvectors": stats_dict["eigenvectors"],
-                "eigenvalues": stats_dict["eigenvalues"],
-                "correlation_matrix": stats_dict["correlation_matrix"],
-            },
-            "z_score_stats": stats_dict["z_score_stats"],
-            "metadata": stats_dict["metadata"],
-        }
+            pca=pca_stats,
+            z_score_stats=z_score_stats_obj,
+            metadata=metadata,
+        )
 
-        # Validate output
-        is_valid, error_msg = self._validate_output(output_data)
+        # Validate using dict form (for backward compatibility with existing validation)
+        is_valid, error_msg = self._validate_output(basket_stats.model_dump())
         if not is_valid:
             raise ValueError(f"Validation failed: {error_msg}")
 
         logger.info(f"Validation passed")
 
-        # Save to JSON
+        # Save to JSON using model_dump to ensure proper serialization
         output_path.parent.mkdir(parents=True, exist_ok=True)
         with open(output_path, "w") as f:
-            json.dump(output_data, f, indent=2)
+            json.dump(basket_stats.model_dump(), f, indent=2)
 
         logger.info(f"PCA statistics saved to {output_path}")
-        return output_data
+        return basket_stats
 
 
 async def main():
