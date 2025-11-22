@@ -139,21 +139,25 @@ class PCAStatisticsComputer:
                     symbol=symbol, timeframe=self.timeframe, limit=limit
                 )
 
-                if not response.success:
-                    raise ValueError(f"Failed to fetch {symbol}: {response.error}")
+                try:
+                    candlesticks = await self.client.fetch_ohlcv(
+                        symbol=symbol, timeframe=self.timeframe, limit=limit
+                    )
+                except Exception as e:
+                    raise ValueError(f"Failed to fetch {symbol}: {e}")
 
-                # response.data is list of [timestamp, open, high, low, close, volume, ...]
-                # Binance returns 11+ columns, we only need first 6
-                if not response.data:
+                if not candlesticks:
                     raise ValueError(f"No data returned for {symbol}")
 
-                # Extract first 6 columns and convert to DataFrame
-                klines_data = [
-                    [row[i] for i in range(min(6, len(row)))] for row in response.data
-                ]
+                # Convert Candlestick objects to DataFrame with close prices
+                timestamps = [c.timestamp for c in candlesticks]
+                closes = [c.close for c in candlesticks]
+
                 df = pd.DataFrame(
-                    klines_data,
-                    columns=["timestamp", "open", "high", "low", "close", "volume"],
+                    {
+                        "timestamp": timestamps,
+                        "close": closes,
+                    }
                 )
                 df["timestamp"] = pd.to_datetime(df["timestamp"], unit="ms")
                 df = df.set_index("timestamp")

@@ -131,6 +131,31 @@ class TickData(BaseModel):
     ask_volume: float
 
 
+class Candlestick(BaseModel):
+    """Represents a single OHLCV candlestick from Binance.
+
+    Attributes:
+        timestamp: Candle open time in milliseconds since epoch
+        open: Opening price
+        high: Highest price in period
+        low: Lowest price in period
+        close: Closing price
+        volume: Base asset volume (quote volume * average price)
+    """
+
+    timestamp: int
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: float
+
+    class Config:
+        json_schema_extra = {
+            "description": "OHLCV candlestick data from Binance futures"
+        }
+
+
 class Position(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     strategy_type: str

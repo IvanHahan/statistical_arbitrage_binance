@@ -30,7 +30,7 @@ from binance_sdk_derivatives_trading_usds_futures.derivatives_trading_usds_futur
 from binance_sdk_spot.spot import Spot
 from pydantic_settings import BaseSettings
 
-from src.domain import LotSizeFilter, Order, SymbolInfo
+from src.domain import Candlestick, LotSizeFilter, Order, SymbolInfo
 
 # Import metrics
 from src.monitoring.metrics import (
@@ -363,7 +363,7 @@ class BinanceClient:
 
     async def fetch_ohlcv(
         self, symbol: str, timeframe: str = "1m", limit: int = 100
-    ) -> APIResponse:
+    ) -> list[Candlestick]:
         """Fetch OHLCV (candlestick) data for a futures symbol.
 
         Args:
@@ -372,7 +372,10 @@ class BinanceClient:
             limit: Number of candles to return (default 100)
 
         Returns:
-            APIResponse with OHLCV data or error information
+            List of Candlestick objects with OHLCV data
+
+        Raises:
+            BinanceClientError: If API call fails
         """
         start_time = time.time()
 
@@ -387,12 +390,34 @@ class BinanceClient:
 
         latency_ms = (time.time() - start_time) * 1000
 
-        return APIResponse(
-            success=success,
-            data=data if success else None,
-            error={"code": "API_ERROR", "message": error} if error else None,
-            latency_ms=latency_ms,
+        if not success:
+            raise BinanceClientError(f"Failed to fetch OHLCV data: {error}")
+
+        if not data:
+            return []
+
+        # Parse raw data into Candlestick objects
+        # Binance returns list of [timestamp, open, high, low, close, volume, ...]
+        candlesticks = []
+        for row in data:
+            try:
+                candlestick = Candlestick(
+                    timestamp=int(row[0]),
+                    open=float(row[1]),
+                    high=float(row[2]),
+                    low=float(row[3]),
+                    close=float(row[4]),
+                    volume=float(row[5]),
+                )
+                candlesticks.append(candlestick)
+            except (ValueError, IndexError, TypeError) as e:
+                logger.warning(f"Failed to parse candlestick data: {e}, row: {row}")
+                continue
+
+        logger.debug(
+            f"Fetched {len(candlesticks)} candlesticks for {symbol} (latency: {latency_ms:.2f}ms)"
         )
+        return candlesticks
 
     async def fetch_pos_info(self, symbol: str) -> APIResponse:
         start_time = time.time()
