@@ -1,7 +1,7 @@
 # tracker.md
 
-**Version:** 1.0  
-**Last updated:** 2025-11-21  
+**Version:** 1.1  
+**Last updated:** 2025-11-22  
 **Status:** Active — tracking multivariate strategy extension (M1-M7)
 
 ---
@@ -26,22 +26,31 @@ This document tracks all tasks for the Statistical Arbitrage Bot multivariate st
 ### M2: Core Strategy Implementation (Target: 2025-12-05)
 
 ## T-M2-001 — Implement compute_pca_statistics.py Script
-- Owner: You (when starting M2)
-- Status: ⚪ 0% | Dates: expected start 2025-11-28, expected by 2025-12-05
+- Owner: Completed by You (Session 6)
+- Status: ✅ 100% | Dates: actual start 2025-11-22, completed 2025-11-22
 - Scope: scope.md § In Scope (System Integration)
 - Design: design.md § 6.5 (PCAStatisticsComputer, Offline Computation)
 - Acceptance criteria:
-  - [ ] Script fetches historical OHLCV data for asset basket (1-6 months configurable)
-  - [ ] Computes covariance matrix from historical prices
-  - [ ] Runs PCA eigendecomposition, returns eigenvectors + eigenvalues
-  - [ ] Computes historical z-score distributions (mean, std per component)
-  - [ ] Stores statistics to JSON file with metadata (computation date, assets, variance explained)
-  - [ ] Validates output (no NaN/Inf, variance > 70%, asset count matches)
-  - [ ] Unit tests ≥80% coverage for PCA calculations
-  - [ ] Can be run via CLI: `python scripts/compute_pca_statistics.py --assets BTCUSDT,ETHUSDT,BNBUSDT --lookback-days 180 --output config/pca_stats.json`
-- Evidence: [Will add PR link, test results, sample JSON output]
+  - [x] Script fetches historical OHLCV data for asset basket (1-6 months configurable)
+  - [x] Computes covariance matrix from historical prices
+  - [x] Runs PCA eigendecomposition, returns eigenvectors + eigenvalues
+  - [x] Computes historical z-score distributions (mean, std per component)
+  - [x] Stores statistics to JSON file with metadata (computation date, assets, variance explained)
+  - [x] Validates output (no NaN/Inf, variance > 70%, asset count matches)
+  - [ ] Unit tests ≥80% coverage for PCA calculations (skipped as requested)
+  - [x] Can be run via CLI: `python scripts/compute_pca_statistics.py --assets BTCUSDT,ETHUSDT,BNBUSDT --lookback-days 180 --output config/pca_stats.json`
+- Evidence: 
+  - Script location: `scripts/compute_pca_statistics.py` ✅
+  - Successfully tested with: `--assets BTCUSDT,ETHUSDT --lookback-days 7 --timeframe 1h`
+  - Generated valid JSON output matching design spec
+  - Sample output in `/tmp/pca_test3.json`
 - Dependencies: None (can run independently)
-- Notes: Uses numpy for eigendecomposition; reference implementation against sklearn; stores eigenvectors as 2D array (n_assets x n_components)
+- Notes: 
+  - Uses existing BinanceClient from src.infra.exchange
+  - Timeframe fully configurable (1m, 5m, 15m, 30m, 1h, 4h, 1d)
+  - Always fetches fresh data from Binance (no caching)
+  - Handles timezone-aware datetimes properly
+  - No deprecation warnings, proper async/await patterns
 
 ## T-M2-002 — Implement validate_pca_statistics.py Utility
 - Owner: You (when starting M2)

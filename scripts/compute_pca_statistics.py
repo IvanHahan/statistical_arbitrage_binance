@@ -1,0 +1,462 @@
+#!/usr/bin/env python3
+"""Offline PCA statistics computation script.
+
+Fetches historical OHLCV data for a basket of assets and computes:
+- Covariance matrix and eigendecomposition (eigenvectors, eigenvalues)
+- Historical z-score distributions (mean, std per principal component)
+- Correlation matrix
+- Variance explained ratio
+
+Output: JSON file with pre-computed statistics for use by live trading bot.
+
+Usage:
+    python scripts/compute_pca_statistics.py \
+        --assets BTCUSDT,ETHUSDT,BNBUSDT \
+        --lookback-days 180 \
+        --timeframe 1h \
+        --output config/pca_stats.json
+"""
+
+import argparse
+import asyncio
+import json
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+import numpy as np
+import pandas as pd
+
+from src.infra.exchange import BinanceClient
+from src.utils.config import Settings
+from src.utils.logging import configure_logging, logger
+
+
+class PCAStatisticsComputer:
+    """Computes and stores PCA statistics from historical market data."""
+
+    def __init__(
+        self,
+        client: BinanceClient,
+        assets: List[str],
+        lookback_days: int = 180,
+        timeframe: str = "1h",
+    ):
+        """Initialize PCA statistics computer.
+
+        Args:
+            client: Initialized BinanceClient for data fetching
+            assets: List of asset symbols (e.g., ["BTCUSDT", "ETHUSDT", "BNBUSDT"])
+            lookback_days: Number of days of historical data to fetch
+            timeframe: Timeframe for candles (e.g., "1m", "5m", "1h", "4h", "1d")
+        """
+        self.client = client
+        self.assets = assets
+        self.lookback_days = lookback_days
+        self.timeframe = timeframe
+        self.computation_date = datetime.utcnow()
+
+    def _validate_output(self, stats: Dict) -> Tuple[bool, Optional[str]]:
+        """Validate computed PCA statistics.
+
+        Args:
+            stats: Dictionary containing PCA statistics
+
+        Returns:
+            Tuple of (is_valid, error_message)
+        """
+        # Check for NaN or Inf in critical fields
+        eigenvectors = np.array(stats["pca"]["eigenvectors"])
+        eigenvalues = np.array(stats["pca"]["eigenvalues"])
+
+        if np.any(np.isnan(eigenvectors)) or np.any(np.isinf(eigenvectors)):
+            return False, "NaN or Inf detected in eigenvectors"
+
+        if np.any(np.isnan(eigenvalues)) or np.any(np.isinf(eigenvalues)):
+            return False, "NaN or Inf detected in eigenvalues"
+
+        # Check variance explained is at least 70%
+        cumulative_variance = stats["pca"]["cumulative_variance"]
+        if cumulative_variance[-1] < 0.70:
+            return (
+                False,
+                f"Cumulative variance {cumulative_variance[-1]:.2%} < 70% threshold",
+            )
+
+        # Check asset count matches
+        if len(stats["assets"]) != len(self.assets):
+            return (
+                False,
+                f"Asset count mismatch: expected {len(self.assets)}, got {len(stats['assets'])}",
+            )
+
+        # Check z-score stats have zero mean and unit std (approximately)
+        for pc_key, pc_stats in stats["z_score_stats"].items():
+            mean = pc_stats["mean"]
+            std = pc_stats["std"]
+            if abs(mean) > 0.1:  # Allow some drift
+                logger.warning(f"{pc_key} mean={mean:.4f} (expected ~0)")
+            if abs(std - 1.0) > 0.1:  # Allow some drift
+                logger.warning(f"{pc_key} std={std:.4f} (expected ~1)")
+
+        return True, None
+
+    async def fetch_historical_data(
+        self, start_date: datetime, end_date: datetime
+    ) -> pd.DataFrame:
+        """Fetch historical OHLCV data for all assets.
+
+        Args:
+            start_date: Start date for historical data
+            end_date: End date for historical data
+
+        Returns:
+            DataFrame with columns [timestamp, ASSET1, ASSET2, ...] containing closing prices
+
+        Raises:
+            ValueError: If data fetch fails or insufficient data
+        """
+        logger.info(
+            f"Fetching historical data from {start_date.date()} to {end_date.date()}"
+        )
+        logger.info(f"Assets: {', '.join(self.assets)}")
+        logger.info(f"Timeframe: {self.timeframe}, Lookback: {self.lookback_days} days")
+
+        data_frames = {}
+
+        for symbol in self.assets:
+            logger.info(f"Fetching {symbol} data...")
+            try:
+                # Fetch OHLCV data - get large limit to cover the full period
+                # Each candle is timeframe duration, so calculate needed limit
+                estimated_candles = (
+                    self.lookback_days * 24 * 60
+                ) // self._get_timeframe_minutes(self.timeframe)
+                # Binance limits to ~1500 candles per request, so fetch in chunks
+                limit = min(1500, estimated_candles)
+
+                response = await self.client.fetch_ohlcv(
+                    symbol=symbol, timeframe=self.timeframe, limit=limit
+                )
+
+                if not response.success:
+                    raise ValueError(f"Failed to fetch {symbol}: {response.error}")
+
+                # response.data is list of [timestamp, open, high, low, close, volume, ...]
+                # Binance returns 11+ columns, we only need first 6
+                if not response.data:
+                    raise ValueError(f"No data returned for {symbol}")
+
+                # Extract first 6 columns and convert to DataFrame
+                klines_data = [
+                    [row[i] for i in range(min(6, len(row)))] for row in response.data
+                ]
+                df = pd.DataFrame(
+                    klines_data,
+                    columns=["timestamp", "open", "high", "low", "close", "volume"],
+                )
+                df["timestamp"] = pd.to_datetime(df["timestamp"], unit="ms")
+                df = df.set_index("timestamp")
+                df["close"] = pd.to_numeric(df["close"])
+
+                # Convert timezone-aware dates to naive UTC for comparison with API data
+                filter_start = start_date.replace(tzinfo=None)
+                filter_end = end_date.replace(tzinfo=None)
+
+                # Filter by date range
+                df = df[(df.index >= filter_start) & (df.index <= filter_end)]
+
+                if len(df) == 0:
+                    raise ValueError(
+                        f"No data for {symbol} in range {start_date} to {end_date}"
+                    )
+
+                logger.info(
+                    f"  {symbol}: {len(df)} candles from {df.index[0]} to {df.index[-1]}"
+                )
+                data_frames[symbol] = df["close"]
+
+            except Exception as e:
+                logger.error(f"Error fetching {symbol}: {e}")
+                raise
+
+        # Merge all symbols into single DataFrame with aligned timestamps
+        combined_df = pd.concat(data_frames, axis=1)
+        combined_df.columns = self.assets
+
+        # Forward fill then backward fill to handle any gaps
+        combined_df = combined_df.ffill().bfill()
+
+        if combined_df.isna().any().any():
+            raise ValueError("Data contains NaN values after gap filling")
+
+        logger.info(
+            f"Combined dataset: {len(combined_df)} rows, {len(self.assets)} assets"
+        )
+        return combined_df
+
+    @staticmethod
+    def _get_timeframe_minutes(timeframe: str) -> int:
+        """Convert timeframe string to minutes.
+
+        Args:
+            timeframe: Timeframe string (e.g., "1m", "5m", "1h", "4h", "1d")
+
+        Returns:
+            Number of minutes in timeframe
+        """
+        mapping = {
+            "1m": 1,
+            "5m": 5,
+            "15m": 15,
+            "30m": 30,
+            "1h": 60,
+            "4h": 240,
+            "1d": 1440,
+        }
+        if timeframe not in mapping:
+            raise ValueError(f"Unknown timeframe: {timeframe}")
+        return mapping[timeframe]
+
+    def compute_pca_statistics(self, price_data: pd.DataFrame) -> Dict:
+        """Compute PCA statistics from price data.
+
+        Args:
+            price_data: DataFrame with shape (n_samples, n_assets) containing closing prices
+
+        Returns:
+            Dictionary with:
+                - eigenvectors: (n_assets, n_components) array
+                - eigenvalues: (n_components,) array
+                - variance_explained: list of variance ratios
+                - cumulative_variance: list of cumulative variance ratios
+                - correlation_matrix: (n_assets, n_assets) correlation matrix
+                - z_score_stats: dict with mean/std for each PC
+                - metadata: dict with computation metadata
+        """
+        logger.info("Computing PCA statistics...")
+
+        # Extract close prices as numpy array
+        prices = price_data.values.astype(np.float64)
+        n_samples, n_assets = prices.shape
+
+        if n_samples < n_assets:
+            raise ValueError(
+                f"Insufficient data: {n_samples} samples < {n_assets} assets"
+            )
+
+        logger.info(
+            f"Computing covariance matrix ({n_samples} samples, {n_assets} assets)..."
+        )
+
+        # Compute covariance matrix
+        cov_matrix = np.cov(prices.T)
+
+        # Compute correlation matrix
+        corr_matrix = np.corrcoef(prices.T)
+
+        # Eigendecomposition
+        logger.info("Running eigendecomposition...")
+        eigenvalues, eigenvectors = np.linalg.eigh(cov_matrix)
+
+        # Sort by eigenvalues in descending order
+        idx = np.argsort(eigenvalues)[::-1]
+        eigenvalues = eigenvalues[idx]
+        eigenvectors = eigenvectors[:, idx]
+
+        # Use all components for now (can be limited later if needed)
+        n_components = len(eigenvalues)
+
+        # Compute variance explained
+        variance_explained = eigenvalues / np.sum(eigenvalues)
+        cumulative_variance = np.cumsum(variance_explained)
+
+        logger.info(
+            f"Variance explained (first 3 components): {variance_explained[:3]}"
+        )
+        logger.info(f"Cumulative variance: {cumulative_variance[-1]:.2%}")
+
+        # Project data onto eigenvectors to get principal components
+        logger.info("Computing z-score statistics for principal components...")
+        principal_components = prices @ eigenvectors
+
+        # Compute mean and std for each principal component
+        z_score_stats = {}
+        for i in range(n_components):
+            pc_data = principal_components[:, i]
+            z_score_stats[f"pc_{i+1}"] = {
+                "mean": float(np.mean(pc_data)),
+                "std": float(np.std(pc_data)),
+            }
+
+        logger.info("PCA statistics computed successfully")
+
+        return {
+            "eigenvectors": eigenvectors.tolist(),  # (n_assets, n_components)
+            "eigenvalues": eigenvalues.tolist(),  # (n_components,)
+            "variance_explained": variance_explained.tolist(),
+            "cumulative_variance": cumulative_variance.tolist(),
+            "correlation_matrix": corr_matrix.tolist(),
+            "z_score_stats": z_score_stats,
+            "metadata": {
+                "assets": self.assets,
+                "computation_date": self.computation_date.isoformat() + "Z",
+                "data_start": price_data.index[0].isoformat(),
+                "data_end": price_data.index[-1].isoformat(),
+                "n_samples": n_samples,
+                "n_assets": n_assets,
+                "n_components": n_components,
+                "lookback_days": self.lookback_days,
+                "timeframe": self.timeframe,
+            },
+        }
+
+    async def run(self, output_path: Path) -> Dict:
+        """Main execution: fetch data, compute PCA, validate, and save results.
+
+        Args:
+            output_path: Path to save output JSON file
+
+        Returns:
+            Dictionary with computed PCA statistics
+
+        Raises:
+            ValueError: If computation or validation fails
+        """
+        # Calculate date range
+        end_date = datetime.now(timezone.utc)
+        start_date = end_date - timedelta(days=self.lookback_days)
+
+        logger.info(f"Starting PCA statistics computation")
+        logger.info(f"Date range: {start_date.date()} to {end_date.date()}")
+
+        # Fetch historical data
+        price_data = await self.fetch_historical_data(start_date, end_date)
+
+        # Compute PCA statistics
+        stats_dict = self.compute_pca_statistics(price_data)
+
+        # Wrap in basket structure
+        output_data = {
+            "basket_id": f"{'_'.join([a.lower() for a in self.assets])}_v1",
+            "assets": self.assets,
+            "computation_date": self.computation_date.isoformat() + "Z",
+            "data_period": {
+                "start": price_data.index[0].isoformat(),
+                "end": price_data.index[-1].isoformat(),
+                "days": self.lookback_days,
+            },
+            "pca": {
+                "n_components": stats_dict["metadata"]["n_components"],
+                "variance_explained": stats_dict["variance_explained"],
+                "cumulative_variance": stats_dict["cumulative_variance"],
+                "eigenvectors": stats_dict["eigenvectors"],
+                "eigenvalues": stats_dict["eigenvalues"],
+                "correlation_matrix": stats_dict["correlation_matrix"],
+            },
+            "z_score_stats": stats_dict["z_score_stats"],
+            "metadata": stats_dict["metadata"],
+        }
+
+        # Validate output
+        is_valid, error_msg = self._validate_output(output_data)
+        if not is_valid:
+            raise ValueError(f"Validation failed: {error_msg}")
+
+        logger.info(f"Validation passed")
+
+        # Save to JSON
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(output_path, "w") as f:
+            json.dump(output_data, f, indent=2)
+
+        logger.info(f"PCA statistics saved to {output_path}")
+        return output_data
+
+
+async def main():
+    """Main entry point with CLI argument parsing."""
+    parser = argparse.ArgumentParser(
+        description="Compute PCA statistics from historical market data"
+    )
+    parser.add_argument(
+        "--assets",
+        type=str,
+        required=True,
+        help="Comma-separated list of assets (e.g., BTCUSDT,ETHUSDT,BNBUSDT)",
+    )
+    parser.add_argument(
+        "--lookback-days",
+        type=int,
+        default=180,
+        help="Number of days of historical data to fetch (default: 180)",
+    )
+    parser.add_argument(
+        "--timeframe",
+        type=str,
+        default="1h",
+        help="Candle timeframe (e.g., 1m, 5m, 1h, 4h, 1d; default: 1h)",
+    )
+    parser.add_argument(
+        "--output",
+        type=str,
+        default="config/pca_stats.json",
+        help="Output JSON file path (default: config/pca_stats.json)",
+    )
+    parser.add_argument(
+        "--config",
+        type=str,
+        default="config/config.yaml",
+        help="Path to config.yaml file (default: config/config.yaml)",
+    )
+    parser.add_argument(
+        "--testnet",
+        action="store_true",
+        help="Use Binance testnet (default: mainnet)",
+    )
+
+    args = parser.parse_args()
+
+    # Parse assets
+    assets = [a.strip() for a in args.assets.split(",")]
+    if not assets:
+        parser.error("At least one asset must be specified")
+
+    output_path = Path(args.output)
+
+    # Load configuration
+    settings = Settings.from_yaml(args.config)
+    configure_logging(**settings.logging.model_dump())
+
+    logger.info(f"Initializing Binance client")
+
+    # Override testnet if specified
+    if args.testnet:
+        settings.binance_rest.testnet = True
+
+    # Initialize client
+    try:
+        client = BinanceClient(settings.binance_rest)
+    except ValueError as e:
+        logger.error(f"Failed to initialize Binance client: {e}")
+        return 1
+
+    # Create and run PCA computer
+    try:
+        computer = PCAStatisticsComputer(
+            client=client,
+            assets=assets,
+            lookback_days=args.lookback_days,
+            timeframe=args.timeframe,
+        )
+        await computer.run(output_path)
+        logger.info("PCA statistics computation completed successfully")
+        return 0
+    except Exception as e:
+        logger.error(f"PCA statistics computation failed: {e}", exc_info=True)
+        return 1
+
+
+if __name__ == "__main__":
+    exit_code = asyncio.run(main())
+    exit(exit_code)

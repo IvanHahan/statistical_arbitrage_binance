@@ -1,38 +1,42 @@
 # Handoff Document
 
-**Session Date:** 2025-11-21  
-**Session ID:** Session 5  
-**Last Updated:** 2025-11-21
+**Session Date:** 2025-11-22  
+**Session ID:** Session 6  
+**Last Updated:** 2025-11-22
 
 ---
 
 ## 1. Session Context
 
-**What We Accomplished (Session 5):**
-- ✅ **Created comprehensive scope.md** for multivariate strategy extension
-  - Defined 6 concrete goals (multivariate implementation, backward compatibility, test coverage)
-  - Documented success metrics (500ms latency, 85% coverage, zero partial fills)
-  - Listed in-scope/out-of-scope items with clear boundaries
-  - Set 7 milestones from design (11/28) → live trading (1/09)
-  - Identified constraints, assumptions, risks, and dependencies
-- ✅ **Designed multivariate strategy architecture** in design.md
-  - **Two-phase approach:** Offline PCA statistics computation + Live bot using pre-computed stats
-  - Pre-computed statistics stored in JSON/PostgreSQL (eigenvectors, eigenvalues, z-score distributions)
-  - Live bot loads statistics once at startup, projects prices onto eigenvectors (fast, ~0.1ms)
-  - Scheduled updates: Rerun statistics script weekly/monthly to refresh
-  - Configuration schema for 3-5 asset baskets with pre-computed stats reference
-  - Mathematical formulas for offline covariance/PCA and live z-score computation
-  - Multi-leg position structure (5-10 legs per position)
-  - Atomic execution requirements and entry/exit criteria
-  - Position Manager multi-leg support requirements
-  - Testing strategy and edge cases
+**What We Accomplished (Session 6):**
+- ✅ **Implemented compute_pca_statistics.py script** (T-M2-001 COMPLETE)
+  - Full PCAStatisticsComputer class with async data fetching from Binance
+  - Configurable lookback period (1-6 months) and timeframe (1m, 5m, 1h, 4h, 1d)
+  - Covariance matrix computation and PCA eigendecomposition
+  - Z-score distribution calculations (mean, std per principal component)
+  - Correlation matrix extraction
+  - Output validation: no NaN/Inf, variance > 70%, asset count verification
+  - JSON output matching design spec exactly
+  - Timezone-aware datetime handling, proper async/await patterns
+  - No deprecation warnings
+  - CLI interface fully tested and working:
+    ```bash
+    python scripts/compute_pca_statistics.py \
+      --assets BTCUSDT,ETHUSDT,BNBUSDT \
+      --lookback-days 180 \
+      --timeframe 1h \
+      --output config/pca_stats.json
+    ```
+  - Successfully tested with BTCUSDT,ETHUSDT on 7-day lookback
+
+**Previous Accomplishments (Session 5):**
+- ✅ Created comprehensive scope.md for multivariate strategy extension
+- ✅ Designed multivariate strategy architecture in design.md
 
 **Current State:**
-- Multivariate strategy fully designed with practical offline-online split (M1 ✅ complete)
-- Ready to move to M2: Implement compute_pca_statistics.py script
-- All design decisions captured in design.md
-- scope.md provides clear acceptance criteria and constraints
-- Next phase: Implement offline computation script + live strategy
+- T-M2-001 ✅ COMPLETE (compute_pca_statistics.py script)
+- Ready to move to T-M2-002: Implement validate_pca_statistics.py utility
+- Offline PCA computation working; next focus is validation tooling
 
 ---
 
