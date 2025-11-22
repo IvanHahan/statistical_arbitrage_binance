@@ -222,3 +222,57 @@ class PCABasketStatistics(BaseModel):
         json_schema_extra = {
             "description": "Pre-computed PCA statistics for multivariate arbitrage strategy"
         }
+
+
+class Ticker24h(BaseModel):
+    """24-hour ticker statistics for a trading symbol."""
+
+    symbol: str
+    open_time: int
+    open_price: float
+    high_price: float
+    low_price: float
+    last_price: float
+    volume: float
+    close_time: int
+    quote_volume: float
+    count: int
+    taker_buy_volume: float
+    taker_buy_quote_volume: float
+    price_change: float
+    price_change_percent: float
+    weighted_avg_price: float
+    first_id: int
+    last_id: int
+
+
+class ExchangeSymbol(BaseModel):
+    """Symbol information from exchange."""
+
+    symbol: str
+    status: str
+    base_asset: str
+    quote_asset: str
+    base_asset_precision: int
+    quote_precision: int
+    quote_asset_precision: int
+    base_commission_precision: int
+    quote_commission_precision: int
+    order_types: List[str] = Field(default_factory=list)
+    iceberg_allowed: bool = False
+    oco_allowed: bool = False
+    quote_order_qty_market_allowed: bool = False
+    allow_trailing_stop: bool = False
+    cancel_replace_allowed: bool = False
+    is_spot_trading_allowed: bool = False
+    is_margin_trading_allowed: bool = False
+    filters: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+class ExchangeInfo(BaseModel):
+    """Exchange information containing all trading symbols."""
+
+    timezone: str
+    server_time: int
+    symbols: List[ExchangeSymbol]
+    rate_limits: List[Dict[str, Any]] = Field(default_factory=list)

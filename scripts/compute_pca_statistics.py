@@ -9,12 +9,19 @@ Fetches historical OHLCV data for a basket of assets and computes:
 
 Output: JSON file with pre-computed statistics for use by live trading bot.
 
-Usage:
+Usage (with explicit assets):
     python scripts/compute_pca_statistics.py \
         --assets BTCUSDT,ETHUSDT,BNBUSDT \
         --lookback-days 180 \
         --timeframe 1h \
         --output config/pca_stats.json
+
+Usage (with top-K assets by volume):
+    python scripts/compute_pca_statistics.py \
+        --top-k 10 \
+        --quote-asset USDT \
+        --lookback-days 180 \
+        --timeframe 1h
 """
 
 import argparse
@@ -61,6 +68,97 @@ class PCAStatisticsComputer:
         self.lookback_days = lookback_days
         self.timeframe = timeframe
         self.computation_date = datetime.utcnow()
+
+    async def get_top_k_assets(
+        self, k: int, quote_asset: str = "USDT", exclude_indices: bool = True
+    ) -> List[str]:
+        """Fetch top K assets by 24h trading volume.
+
+        Args:
+            k: Number of top assets to retrieve
+            quote_asset: Quote asset to filter by (default: USDT)
+            exclude_indices: Whether to exclude index/derivative assets (default: True)
+
+        Returns:
+            List of top K asset symbols
+
+        Raises:
+            BinanceClientError: If unable to fetch market data
+        """
+        logger.info(f"Fetching top {k} assets by 24h volume (quote: {quote_asset})...")
+
+        # Common index/derivative tokens to exclude
+        index_keywords = (
+            {
+                "DOM",  # Dominance indices (BTCDOM, ETHDOM, etc.)
+                "DEFI",  # DeFi indices
+                "NFT",  # NFT indices
+                "LEVERAGE",  # Leverage tokens
+                "BULL",  # Leveraged bullish tokens
+                "BEAR",  # Leveraged bearish tokens
+            }
+            if exclude_indices
+            else set()
+        )
+
+        try:
+            # Fetch all trading pairs
+            exchange_info = await self.client.get_exchange_info()
+
+            # Filter symbols with the specified quote asset, excluding indices
+            usdt_symbols = [
+                s["symbol"]
+                for s in exchange_info.get("symbols", [])
+                if s["symbol"].endswith(quote_asset)
+                and s.get("status") == "TRADING"
+                and not any(idx in s["symbol"] for idx in index_keywords)
+            ]
+
+            logger.info(
+                f"Found {len(usdt_symbols)} active trading pairs with {quote_asset}"
+                + (" (excluding indices)" if exclude_indices else "")
+            )
+
+            # Fetch 24h ticker data for all symbols to get volume
+            volumes = {}
+            failed_symbols = []
+
+            for i, symbol in enumerate(usdt_symbols):
+                if (i + 1) % 50 == 0:
+                    logger.info(f"Fetching volume data: {i+1}/{len(usdt_symbols)}")
+
+                try:
+                    ticker_data = await self.client.get_ticker_24h(symbol)
+                    # Use quote_volume for 24h volume in quote asset (USDT)
+                    # This is the most reliable measure of trading activity
+                    volume = float(ticker_data.get("quote_volume", 0))
+                    if volume > 0:
+                        volumes[symbol] = volume
+                except Exception as e:
+                    logger.debug(f"Failed to fetch ticker for {symbol}: {e}")
+                    failed_symbols.append(symbol)
+
+            if failed_symbols:
+                logger.warning(
+                    f"Failed to fetch volume for {len(failed_symbols)} symbols"
+                )
+
+            if not volumes:
+                raise Exception("No volume data could be retrieved")
+
+            # Sort by volume and get top K
+            sorted_assets = sorted(volumes.items(), key=lambda x: x[1], reverse=True)
+            top_k_assets = [symbol for symbol, _ in sorted_assets[:k]]
+
+            logger.info(f"Top {k} assets by 24h volume:")
+            for i, (symbol, volume) in enumerate(sorted_assets[:k], 1):
+                logger.info(f"  {i}. {symbol}: {volume:.0f}")
+
+            return top_k_assets
+
+        except Exception as e:
+            logger.error(f"Error fetching top K assets: {e}")
+            raise
 
     def _validate_output(self, stats: Dict) -> Tuple[bool, Optional[str]]:
         """Validate computed PCA statistics.
@@ -414,8 +512,20 @@ async def main():
     parser.add_argument(
         "--assets",
         type=str,
-        required=True,
-        help="Comma-separated list of assets (e.g., BTCUSDT,ETHUSDT,BNBUSDT)",
+        default=None,
+        help="Comma-separated list of assets (e.g., BTCUSDT,ETHUSDT,BNBUSDT). Either --assets or --top-k must be specified.",
+    )
+    parser.add_argument(
+        "--top-k",
+        type=int,
+        default=None,
+        help="Fetch top K assets by 24h trading volume instead of specifying assets manually (e.g., 10, 20)",
+    )
+    parser.add_argument(
+        "--quote-asset",
+        type=str,
+        default="USDT",
+        help="Quote asset to filter by when using --top-k (default: USDT)",
     )
     parser.add_argument(
         "--lookback-days",
@@ -449,10 +559,21 @@ async def main():
 
     args = parser.parse_args()
 
+    # Validate that either --assets or --top-k is specified
+    if not args.assets and not args.top_k:
+        parser.error("Either --assets or --top-k must be specified")
+
+    if args.assets and args.top_k:
+        parser.error("Cannot specify both --assets and --top-k")
+
     # Parse assets
-    assets = [a.strip() for a in args.assets.split(",")]
-    if not assets:
-        parser.error("At least one asset must be specified")
+    if args.assets:
+        assets = [a.strip() for a in args.assets.split(",")]
+        if not assets:
+            parser.error("At least one asset must be specified")
+    else:
+        # Will fetch top-k assets later
+        assets = None
 
     output_path = Path(args.output)
 
@@ -473,14 +594,32 @@ async def main():
         logger.error(f"Failed to initialize Binance client: {e}")
         return 1
 
-    # Create and run PCA computer
+    # Create PCA computer instance
     try:
         computer = PCAStatisticsComputer(
             client=client,
-            assets=assets,
+            assets=assets or [],  # Placeholder if fetching top-k
             lookback_days=args.lookback_days,
             timeframe=args.timeframe,
         )
+
+        # Fetch top-k assets if specified
+        if args.top_k:
+            try:
+                assets = await computer.get_top_k_assets(
+                    k=args.top_k, quote_asset=args.quote_asset
+                )
+                computer.assets = assets
+                # Update output path to include top-k info
+                if args.output == "config/pca_stats.json":
+                    output_path = Path(
+                        f"config/pca_stats_top{args.top_k}_{args.quote_asset}.json"
+                    )
+            except Exception as e:
+                logger.error(f"Failed to fetch top {args.top_k} assets: {e}")
+                return 1
+
+        # Run PCA computation
         await computer.run(output_path)
         logger.info("PCA statistics computation completed successfully")
         return 0

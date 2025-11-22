@@ -746,6 +746,55 @@ class BinanceClient:
             latency_ms=latency_ms,
         )
 
+    async def get_exchange_info(self) -> Dict[str, Any]:
+        """Fetch exchange information including all trading symbols.
+
+        Returns:
+            Dictionary with exchange info and list of all trading symbols
+
+        Raises:
+            BinanceClientError: If API call fails
+        """
+        start_time = time.time()
+        success, data, error = await self._make_request_with_retry(
+            "exchange_information", {}, weight=10
+        )
+
+        if not success:
+            raise BinanceClientError(f"Failed to get exchange info: {error}")
+
+        latency_ms = (time.time() - start_time) * 1000
+        logger.debug(f"Fetched exchange info (latency={latency_ms:.2f}ms)")
+
+        return data
+
+    async def get_ticker_24h(self, symbol: str) -> Dict[str, Any]:
+        """Fetch 24-hour ticker data for a symbol.
+
+        Args:
+            symbol: Trading pair symbol (e.g., 'BTCUSDT')
+
+        Returns:
+            Dictionary with 24h ticker data including volume
+
+        Raises:
+            BinanceClientError: If API call fails
+        """
+        start_time = time.time()
+        success, data, error = await self._make_request_with_retry(
+            "ticker24hr_price_change_statistics",
+            {"symbol": symbol},
+            weight=1,
+        )
+
+        if not success:
+            raise BinanceClientError(f"Failed to get ticker for {symbol}: {error}")
+
+        latency_ms = (time.time() - start_time) * 1000
+        logger.debug(f"Fetched ticker for {symbol} (latency={latency_ms:.2f}ms)")
+
+        return data
+
     def get_status(self) -> Dict[str, Any]:
         """Get client status information.
 
