@@ -213,7 +213,7 @@ class PCAStatisticsMetadata(BaseModel):
     n_samples: int
     n_assets: int
     n_components: int
-    lookback_days: int
+    lookback_hours: int
     timeframe: str
     uses_returns: bool = (
         True  # Whether PCA was computed from returns (True) or prices (False)

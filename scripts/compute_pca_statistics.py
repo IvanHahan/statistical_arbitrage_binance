@@ -12,7 +12,7 @@ Output: JSON file with pre-computed statistics for use by live trading bot.
 Usage (with explicit assets):
     python scripts/compute_pca_statistics.py \
         --assets BTCUSDT,ETHUSDT,BNBUSDT \
-        --lookback-days 180 \
+        --lookback-hours 4320 \
         --timeframe 1h \
         --output config/pca_stats.json
 
@@ -20,7 +20,7 @@ Usage (with top-K assets by volume):
     python scripts/compute_pca_statistics.py \
         --top-k 10 \
         --quote-asset USDT \
-        --lookback-days 180 \
+        --lookback-hours 4320 \
         --timeframe 1h
 """
 
@@ -53,7 +53,7 @@ class PCAStatisticsComputer:
         self,
         client: BinanceClient,
         assets: List[str],
-        lookback_days: int = 180,
+        lookback_hours: int = 4320,
         timeframe: str = "1h",
     ):
         """Initialize PCA statistics computer.
@@ -61,12 +61,12 @@ class PCAStatisticsComputer:
         Args:
             client: Initialized BinanceClient for data fetching
             assets: List of asset symbols (e.g., ["BTCUSDT", "ETHUSDT", "BNBUSDT"])
-            lookback_days: Number of days of historical data to fetch
+            lookback_hours: Number of hours of historical data to fetch (default: 4320 = 180 days)
             timeframe: Timeframe for candles (e.g., "1m", "5m", "1h", "4h", "1d")
         """
         self.client = client
         self.assets = assets
-        self.lookback_days = lookback_days
+        self.lookback_hours = lookback_hours
         self.timeframe = timeframe
         self.computation_date = datetime.utcnow()
 
@@ -225,7 +225,9 @@ class PCAStatisticsComputer:
             f"Fetching historical data from {start_date.date()} to {end_date.date()}"
         )
         logger.info(f"Assets: {', '.join(self.assets)}")
-        logger.info(f"Timeframe: {self.timeframe}, Lookback: {self.lookback_days} days")
+        logger.info(
+            f"Timeframe: {self.timeframe}, Lookback: {self.lookback_hours} hours"
+        )
 
         data_frames = {}
 
@@ -235,7 +237,7 @@ class PCAStatisticsComputer:
                 # Fetch OHLCV data in batches
                 # Each candle is timeframe duration, so calculate needed limit
                 estimated_candles = (
-                    self.lookback_days * 24 * 60
+                    self.lookback_hours * 60
                 ) // self._get_timeframe_minutes(self.timeframe)
 
                 # Fetch in batches of max 500 candles
@@ -495,7 +497,7 @@ class PCAStatisticsComputer:
                 "n_price_samples": n_samples_prices,
                 "n_assets": n_assets,
                 "n_components": n_components,
-                "lookback_days": self.lookback_days,
+                "lookback_hours": self.lookback_hours,
                 "timeframe": self.timeframe,
                 "uses_returns": True,
             },
@@ -515,7 +517,7 @@ class PCAStatisticsComputer:
         """
         # Calculate date range
         end_date = datetime.now(timezone.utc)
-        start_date = end_date - timedelta(days=self.lookback_days)
+        start_date = end_date - timedelta(hours=self.lookback_hours)
 
         logger.info(f"Starting PCA statistics computation")
         logger.info(f"Date range: {start_date.date()} to {end_date.date()}")
@@ -535,7 +537,7 @@ class PCAStatisticsComputer:
             n_samples=stats_dict["metadata"]["n_samples"],
             n_assets=stats_dict["metadata"]["n_assets"],
             n_components=stats_dict["metadata"]["n_components"],
-            lookback_days=self.lookback_days,
+            lookback_hours=self.lookback_hours,
             timeframe=self.timeframe,
             uses_returns=stats_dict["metadata"]["uses_returns"],
         )
@@ -570,7 +572,7 @@ class PCAStatisticsComputer:
             data_period={
                 "start": price_data.index[0].isoformat(),
                 "end": price_data.index[-1].isoformat(),
-                "days": self.lookback_days,
+                "hours": self.lookback_hours,
             },
             pca=pca_stats,
             z_score_stats=z_score_stats_obj,
@@ -618,10 +620,10 @@ async def main():
         help="Quote asset to filter by when using --top-k (default: USDT)",
     )
     parser.add_argument(
-        "--lookback-days",
+        "--lookback-hours",
         type=int,
-        default=180,
-        help="Number of days of historical data to fetch (default: 180)",
+        default=4320,
+        help="Number of hours of historical data to fetch (default: 4320 = 180 days)",
     )
     parser.add_argument(
         "--timeframe",
@@ -689,7 +691,7 @@ async def main():
         computer = PCAStatisticsComputer(
             client=client,
             assets=assets or [],  # Placeholder if fetching top-k
-            lookback_days=args.lookback_days,
+            lookback_hours=args.lookback_hours,
             timeframe=args.timeframe,
         )
 
