@@ -628,8 +628,8 @@ class MultivariantStrategy(BaseStrategy):
 
         # Criterion 5: No single component dominates
         dominant_weight = abs(self.eigenvectors[:, projection.dominant_component_idx])
-        if np.max(dominant_weight) > self.config.max_component_weight:
-            return None
+        # if np.max(dominant_weight) > self.config.max_component_weight:
+        #     return None
 
         # Criterion 6: Residuals not too large (model still valid)
         # If residuals are large, PCA model is breaking down
@@ -853,9 +853,7 @@ class MultivariantStrategy(BaseStrategy):
             )
 
         # Record signal metric
-        trading_signal_count.labels(
-            strategy=self.strategy_name, signal_type="OPEN"
-        ).inc()
+        trading_signal_count.labels(symbol=self.strategy_name, signal_type="OPEN").inc()
 
         logger.info(
             f"Opened position {signal.id}: {len(legs)} legs, "
@@ -894,7 +892,7 @@ class MultivariantStrategy(BaseStrategy):
 
         # Record signal metric
         trading_signal_count.labels(
-            strategy=self.strategy_name, signal_type="CLOSE"
+            symbol=self.strategy_name, signal_type="CLOSE"
         ).inc()
 
         logger.info(
