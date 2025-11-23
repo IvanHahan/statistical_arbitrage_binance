@@ -238,7 +238,7 @@ class PCAStatisticsComputer:
                 ) // self._get_timeframe_minutes(self.timeframe)
 
                 # Fetch in batches of max 500 candles
-                batch_size = 500
+                batch_size = 1000
                 timeframe_minutes = self._get_timeframe_minutes(self.timeframe)
                 batch_duration_ms = int(batch_size * timeframe_minutes * 60 * 1000)
 
@@ -298,7 +298,7 @@ class PCAStatisticsComputer:
                     current_start_time = last_candle_time + (
                         timeframe_minutes * 60 * 1000
                     )
-                    await asyncio.sleep(1)
+                    await asyncio.sleep(10)
 
                 if not all_candlesticks:
                     raise ValueError(f"No data returned for {symbol}")

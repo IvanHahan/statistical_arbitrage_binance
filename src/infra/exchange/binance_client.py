@@ -368,7 +368,7 @@ class BinanceClient:
         start_time: int = None,
         end_time: int = None,
         limit: int = 100,
-        timeout: float = 5.0,
+        timeout: float = 5,
         max_retries: int = 5,
     ) -> list[Candlestick]:
         """Fetch OHLCV (candlestick) data for a futures symbol with timeout and retry.

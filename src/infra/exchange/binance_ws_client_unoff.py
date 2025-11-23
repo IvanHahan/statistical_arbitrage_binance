@@ -12,6 +12,8 @@ from binance.ws.streams import BinanceSocketManager
 
 from src.utils.logging import logger
 
+from .binance_client import BinanceClientConfig
+
 
 class BinanceWebSocketClientError(Exception):
     """Base exception for Binance WebSocket errors."""
@@ -28,9 +30,7 @@ class BinanceWebSocketClient:
 
     def __init__(
         self,
-        api_key: str,
-        secret_key: str,
-        testnet: bool = False,
+        config: BinanceClientConfig,
     ):
         """Initialize Binance Futures WebSocket client.
 
@@ -42,34 +42,33 @@ class BinanceWebSocketClient:
         Raises:
             ValueError: If API credentials are invalid
         """
-        if not api_key or not secret_key:
+        if not config.futures_secret_key or not config.futures_api_key:
             raise ValueError("API key and secret key are required")
 
-        self.api_key = api_key
-        self.secret_key = secret_key
-        self.testnet = testnet
-
+        self.config = config
         # WebSocket state
         self._client: Optional[AsyncClient] = None
         self._socket_manager: Optional[BinanceSocketManager] = None
         self._event_loop: Optional[asyncio.AbstractEventLoop] = None
         self._active_sockets: Dict[str, Any] = {}
 
-        logger.info(f"BinanceWebSocketClient (Futures) initialized (testnet={testnet})")
+        logger.info(
+            f"BinanceWebSocketClient (Futures) initialized (testnet={config.testnet})"
+        )
 
     async def _ensure_client(self) -> None:
         """Ensure async client is initialized for futures."""
         if self._client is None:
             # Determine the futures API endpoint
-            if self.testnet:
+            if self.config.testnet:
                 futures_url = "https://testnet.binancefuture.com"
             else:
                 futures_url = "https://fapi.binance.com"
 
             self._client = await AsyncClient.create(
-                api_key=self.api_key,
-                api_secret=self.secret_key,
-                testnet=self.testnet,
+                api_key=self.config.futures_api_key,
+                api_secret=self.config.futures_secret_key,
+                testnet=self.config.testnet,
             )
             # Create socket manager with futures=True flag
             self._socket_manager = BinanceSocketManager(self._client, user_timeout=60)

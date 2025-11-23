@@ -25,7 +25,7 @@ from typing import Dict, List, Optional
 os.environ["ARES_NO_ADDR"] = "1"
 
 from src.domain import Position, PositionLeg, Signal
-from src.infra.exchange import BinanceWebSocketClient
+from src.infra.exchange import BinanceWebSocketClientUnoff
 from src.infra.redis_client import RedisClient
 from src.market_collector import MarketDataCollector
 from src.monitoring import metrics
@@ -341,7 +341,7 @@ class MultivariantBacktestRunner:
     def __init__(self, config: Settings):
         self.config = config
         self.redis = RedisClient(config.redis)
-        self.exchange_ws_client = BinanceWebSocketClient(config.binance)
+        self.exchange_ws_client = BinanceWebSocketClientUnoff(config.binance)
         self.market_collector = MarketDataCollector(
             config.market_collector,
             self.exchange_ws_client,
