@@ -18,6 +18,7 @@ from src.infra.exchange.binance_client import (
 )
 from src.infra.redis_client import RedisConfig
 from src.market_collector import MarketCollectorConfig
+from src.strategies.multivariant_strategy import MultivariantStrategyConfig
 from src.strategies.pair_strategy import PairsStrategyConfig
 
 
@@ -50,6 +51,7 @@ class Settings(PydanticBaseSettings):
     binance_rest: BinanceRestClientConfig = BinanceRestClientConfig()
     strategies: dict = {
         "pairs_strategy": PairsStrategyConfig(),
+        "multivariant_strategy": MultivariantStrategyConfig(),
     }
     execution: ExecutionConfig = ExecutionConfig()
 
