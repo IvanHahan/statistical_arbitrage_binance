@@ -1,21 +1,3 @@
-"""Multivariate arbitrage strategy using pre-computed PCA statistics.
-
-This module implements a statistical arbitrage strategy that trades baskets
-of correlated assets using Principal Component Analysis (PCA):
-
-1. Loads pre-computed PCA statistics (eigenvectors, eigenvalues, z-score distributions)
-2. Projects live prices onto eigenvectors in real-time
-3. Opens positions when principal components deviate significantly (high z-score)
-4. Closes positions when components mean-revert or positions timeout
-5. Ensures expected profit exceeds commission costs before entering
-
-Key differences from PairsStrategy:
-- Uses pre-computed statistics (computed offline) instead of computing on-the-fly
-- Handles 3-10 correlated assets instead of just 2
-- Fast projection (no PCA computation): <0.2ms per bar
-- Multi-leg signals with hedge ratios from eigenvectors
-"""
-
 import asyncio
 import json
 import time
@@ -55,18 +37,6 @@ warnings.filterwarnings("ignore", category=np.exceptions.RankWarning)
 
 @dataclass(frozen=True)
 class PCAProjection:
-    """Results from projecting prices onto PCA eigenvectors.
-
-    Attributes:
-        principal_components: Projected PC values (one per component)
-        z_scores: Standardized PC values using pre-computed mean/std
-        max_z_score: Maximum absolute z-score across all components
-        dominant_component_idx: Index of component with largest |z-score|
-        residuals: Unexplained returns (actual - reconstructed)
-        residual_z_scores: Standardized residuals per asset using pre-computed stats
-        max_residual_z_score: Maximum absolute residual z-score across assets
-    """
-
     principal_components: np.ndarray
     z_scores: np.ndarray
     max_z_score: float
@@ -85,15 +55,6 @@ class PCAProjection:
 
 @dataclass(frozen=True)
 class ProfitAnalysis:
-    """Expected profit analysis for a potential trade.
-
-    Attributes:
-        expected_profit_pct: Expected profit as % of position value
-        total_commission_pct: Total commission cost as % (n_assets trades × 2)
-        min_required_pct: Minimum required profit (commission + margin)
-        is_profitable: True if expected profit > min_required
-    """
-
     expected_profit_pct: float
     total_commission_pct: float
     min_required_pct: float
@@ -101,11 +62,6 @@ class ProfitAnalysis:
 
 
 class MultivariantStrategyConfig(BaseModel):
-    """Configuration for MultivariantStrategy using pre-computed PCA statistics.
-
-    All parameters must be specified; no defaults except where noted.
-    """
-
     # Reference to pre-computed statistics
     pca_stats_id: str = "basket_btc_eth_bnb_v1"  # Identifier for this basket
     pca_stats_path: Optional[str] = (
@@ -399,15 +355,6 @@ class MultivariantStrategy(BaseStrategy):
             # React to every tick if we have sufficient historical data
             if self._has_sufficient_data():
                 await self.process()
-            else:
-                self._log_throttled(
-                    "insufficient_data",
-                    f"Insufficient data for some assets: "
-                    + ", ".join(
-                        f"{asset}={self.price_trackers[asset].get_buffer_size()}/100"
-                        for asset in self.assets
-                    ),
-                )
         except Exception as e:
             logger.error(f"Error processing tick for {tick.symbol}: {e}")
 
