@@ -586,9 +586,6 @@ class MultivariantStrategy(BaseStrategy):
         # Criterion 5: No single component dominates
         dominant_weight = abs(self.eigenvectors[:, projection.dominant_component_idx])
         if np.max(dominant_weight) > self.config.max_component_weight:
-            logger.warning(
-                f"Component {projection.dominant_component_idx} too dominant; skipping trade"
-            )
             return None
 
         # Criterion 6 & 7: Already validated at load time
