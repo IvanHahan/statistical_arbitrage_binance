@@ -89,6 +89,11 @@ class MultivariantStrategyConfig(BaseModel):
     commission_rate: float = 0.0005  # 0.05% per trade
     min_profit_margin_pct: float = 0.003  # 0.3% safety margin above commission
 
+    # Model validity
+    max_residual_z_score_threshold: float = (
+        2.0  # Reject trade if residuals exceed this (sigma units)
+    )
+
     # Data processing
     stream_prefix: str = "market_data"
     ema_period: int = 1  # Period for exponential moving average
@@ -129,6 +134,7 @@ class MultivariantStrategy(BaseStrategy):
         self.commission_rate = config.commission_rate
         self.min_profit_margin_pct = config.min_profit_margin_pct
         self.max_stats_age_days = config.max_stats_age_days
+        self.max_residual_z_score_threshold = config.max_residual_z_score_threshold
 
         # Components
         self.position_manager = position_manager
@@ -627,11 +633,10 @@ class MultivariantStrategy(BaseStrategy):
 
         # Criterion 6: Residuals not too large (model still valid)
         # If residuals are large, PCA model is breaking down
-        max_residual_threshold = 2.0  # 2 sigma residual threshold
-        if projection.max_residual_z_score > max_residual_threshold:
+        if projection.max_residual_z_score > self.max_residual_z_score_threshold:
             self._log_throttled(
                 "entry_eval",
-                f"Residual check failed: max_residual_z={projection.max_residual_z_score:.4f} > {max_residual_threshold}",
+                f"Residual check failed: max_residual_z={projection.max_residual_z_score:.4f} > {self.max_residual_z_score_threshold}",
             )
             return None
 
@@ -822,7 +827,6 @@ class MultivariantStrategy(BaseStrategy):
                 side=side,
                 ratio=weight,  # Hedge ratio (weight in eigenvector)
                 price=float(prices[i]),
-                quantity=float(quantity),
             )
             legs.append(leg)
 
