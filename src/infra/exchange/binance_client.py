@@ -368,62 +368,81 @@ class BinanceClient:
         start_time: int = None,
         end_time: int = None,
         limit: int = 100,
+        timeout: float = 5.0,
+        max_retries: int = 5,
     ) -> list[Candlestick]:
-        """Fetch OHLCV (candlestick) data for a futures symbol.
+        """Fetch OHLCV (candlestick) data for a futures symbol with timeout and retry.
 
         Args:
             symbol: Futures pair symbol (e.g., 'BTCUSDT')
             timeframe: Timeframe (default '1m')
             limit: Number of candles to return (default 100)
+            timeout: Timeout in seconds for each request (default 10.0)
+            max_retries: Number of retries on failure (default 3)
 
         Returns:
             List of Candlestick objects with OHLCV data
 
         Raises:
-            BinanceClientError: If API call fails
+            BinanceClientError: If API call fails after retries
         """
-
-        # Futures API uses 'kline_candlestick_data' for OHLCV data
-        # Weight: 1 per 100 candles (TODO: verify actual weight calculation)
         weight = max(1, limit // 100)
-        success, data, error = await self._make_request_with_retry(
-            "kline_candlestick_data",
-            {
-                "symbol": symbol,
-                "interval": timeframe,
-                "limit": limit,
-                "start_time": start_time,
-                "end_time": end_time,
-            },
-            weight=weight,
-        )
-
-        if not success:
-            raise BinanceClientError(f"Failed to fetch OHLCV data: {error}")
-
-        if not data:
-            return []
-
-        # Parse raw data into Candlestick objects
-        # Binance returns list of [timestamp, open, high, low, close, volume, ...]
-        candlesticks = []
-        for row in data:
+        last_error = None
+        for attempt in range(1, max_retries + 1):
             try:
-                candlestick = Candlestick(
-                    timestamp=int(row[0]),
-                    open=float(row[1]),
-                    high=float(row[2]),
-                    low=float(row[3]),
-                    close=float(row[4]),
-                    volume=float(row[5]),
+                # Use asyncio.wait_for to enforce timeout
+                coro = self._make_request_with_retry(
+                    "kline_candlestick_data",
+                    {
+                        "symbol": symbol,
+                        "interval": timeframe,
+                        "limit": limit,
+                        "start_time": start_time,
+                        "end_time": end_time,
+                    },
+                    weight=weight,
                 )
-                candlesticks.append(candlestick)
-            except (ValueError, IndexError, TypeError) as e:
-                logger.warning(f"Failed to parse candlestick data: {e}, row: {row}")
-                continue
-
-        logger.debug(f"Fetched {len(candlesticks)} candlesticks for {symbol}")
-        return candlesticks
+                success, data, error = await asyncio.wait_for(coro, timeout=timeout)
+                if not success:
+                    last_error = error
+                    logger.warning(f"fetch_ohlcv attempt {attempt} failed: {error}")
+                    await asyncio.sleep(1.5 * attempt)
+                    continue
+                if not data:
+                    return []
+                # Parse raw data into Candlestick objects
+                candlesticks = []
+                for row in data:
+                    try:
+                        candlestick = Candlestick(
+                            timestamp=int(row[0]),
+                            open=float(row[1]),
+                            high=float(row[2]),
+                            low=float(row[3]),
+                            close=float(row[4]),
+                            volume=float(row[5]),
+                        )
+                        candlesticks.append(candlestick)
+                    except (ValueError, IndexError, TypeError) as e:
+                        logger.warning(
+                            f"Failed to parse candlestick data: {e}, row: {row}"
+                        )
+                        continue
+                logger.debug(f"Fetched {len(candlesticks)} candlesticks for {symbol}")
+                return candlesticks
+            except asyncio.TimeoutError:
+                last_error = f"Timeout after {timeout}s"
+                logger.warning(
+                    f"fetch_ohlcv attempt {attempt} timed out after {timeout}s"
+                )
+                await asyncio.sleep(1.5 * attempt)
+            except Exception as e:
+                last_error = str(e)
+                logger.warning(f"fetch_ohlcv attempt {attempt} exception: {e}")
+                await asyncio.sleep(1.5 * attempt)
+        raise BinanceClientError(
+            f"Failed to fetch OHLCV data after {max_retries} attempts: {last_error}"
+        )
 
     async def fetch_pos_info(self, symbol: str) -> APIResponse:
         start_time = time.time()
