@@ -334,33 +334,12 @@ async def main():
         await runner.start()
 
         # Run periodically to update and print stats
-        stats_task = asyncio.create_task(runner.run_periodically())
+        # stats_task = asyncio.create_task(runner.run_periodically())
 
-        # Wait indefinitely (interrupted by signal)
         await asyncio.Event().wait()
 
     except KeyboardInterrupt:
         logger.info("Received interrupt signal, generating final report...")
-
-        # Print final backtest report
-        final_report = runner.engine.get_backtest_report()
-        logger.info("=" * 80)
-        logger.info("FINAL BACKTEST REPORT")
-        logger.info("=" * 80)
-        logger.info(f"Total Trades: {final_report['total_trades']}")
-        logger.info(f"Closed Trades: {final_report['closed_trades']}")
-        logger.info(f"Open Trades: {final_report['open_trades']}")
-        logger.info(f"Winning Trades: {final_report['winning_trades']}")
-        logger.info(f"Losing Trades: {final_report['losing_trades']}")
-        logger.info(f"Win Rate: {final_report['win_rate']*100:.2f}%")
-        logger.info(f"Total Realized PnL: ${final_report['total_realized_pnl']:.2f}")
-        logger.info(
-            f"Total Unrealized PnL: ${final_report['total_unrealized_pnl']:.2f}"
-        )
-        logger.info(
-            f"Average Realized PnL per Trade: ${final_report['avg_realized_pnl']:.2f}"
-        )
-        logger.info("=" * 80)
 
     except asyncio.CancelledError:
         logger.info("Tasks cancelled, shutting down...")
