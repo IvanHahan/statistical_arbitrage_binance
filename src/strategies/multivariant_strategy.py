@@ -569,9 +569,14 @@ class MultivariantStrategy(BaseStrategy):
                 # Fallback if residual stats missing
                 residual_z_scores[i] = 0.0
 
-        # Find dominant component and max residual
-        max_z_score = float(np.max(np.abs(z_scores)))
-        dominant_idx = int(np.argmax(np.abs(z_scores)))
+        # Find dominant component (skip PC1 which represents market trend, not spread)
+        # We want PC2+ which capture relative mispricings that mean-revert
+        z_scores_abs = np.abs(z_scores)
+        # Find max z-score among PC2, PC3, ... (indices 1+)
+        max_z_in_spreads = np.max(z_scores_abs[1:])
+        dominant_idx = int(np.argmax(z_scores_abs[1:])) + 1  # +1 to skip PC1
+        max_z_score = float(max_z_in_spreads)
+
         max_residual_z_score = float(np.max(np.abs(residual_z_scores)))
 
         # Log periodically
