@@ -38,6 +38,7 @@ from src.domain import (
     PCABasketStatistics,
     PCAComponentStats,
     PCAStatisticsMetadata,
+    ResidualStats,
     ZScoreStats,
 )
 from src.infra.exchange import BinanceClient
@@ -377,7 +378,7 @@ class PCAStatisticsComputer:
         return mapping[timeframe]
 
     def compute_pca_statistics(self, price_data: pd.DataFrame) -> Dict:
-        """Compute PCA statistics from price data.
+        """Compute PCA statistics from price data using log returns.
 
         Args:
             price_data: DataFrame with shape (n_samples, n_assets) containing closing prices
@@ -389,29 +390,37 @@ class PCAStatisticsComputer:
                 - variance_explained: list of variance ratios
                 - cumulative_variance: list of cumulative variance ratios
                 - correlation_matrix: (n_assets, n_assets) correlation matrix
-                - z_score_stats: dict with mean/std for each PC
+                - z_score_stats: dict with mean/std for each PC (from returns)
+                - residual_stats: dict with mean/std for residuals
                 - metadata: dict with computation metadata
         """
         logger.info("Computing PCA statistics...")
 
         # Extract close prices as numpy array
         prices = price_data.values.astype(np.float64)
-        n_samples, n_assets = prices.shape
+        n_samples_prices, n_assets = prices.shape
+
+        logger.info(
+            f"Computing log returns from {n_samples_prices} price samples for {n_assets} assets..."
+        )
+
+        # Compute log returns: r_t = log(P_t / P_{t-1})
+        # This makes the data stationary and more suitable for PCA
+        returns = np.log(prices[1:] / prices[:-1])
+        n_samples = returns.shape[0]
 
         if n_samples < n_assets:
             raise ValueError(
-                f"Insufficient data: {n_samples} samples < {n_assets} assets"
+                f"Insufficient data: {n_samples} return samples < {n_assets} assets"
             )
 
-        logger.info(
-            f"Computing covariance matrix ({n_samples} samples, {n_assets} assets)..."
-        )
+        logger.info(f"Computing covariance matrix from {n_samples} return samples...")
 
-        # Compute covariance matrix
-        cov_matrix = np.cov(prices.T)
+        # Compute covariance matrix from returns
+        cov_matrix = np.cov(returns.T)
 
-        # Compute correlation matrix
-        corr_matrix = np.corrcoef(prices.T)
+        # Compute correlation matrix from returns
+        corr_matrix = np.corrcoef(returns.T)
 
         # Eigendecomposition
         logger.info("Running eigendecomposition...")
@@ -434,11 +443,11 @@ class PCAStatisticsComputer:
         )
         logger.info(f"Cumulative variance: {cumulative_variance[-1]:.2%}")
 
-        # Project data onto eigenvectors to get principal components
+        # Project returns onto eigenvectors to get principal components
         logger.info("Computing z-score statistics for principal components...")
-        principal_components = prices @ eigenvectors
+        principal_components = returns @ eigenvectors
 
-        # Compute mean and std for each principal component
+        # Compute mean and std for each principal component (from returns)
         z_score_stats = {}
         for i in range(n_components):
             pc_data = principal_components[:, i]
@@ -447,6 +456,26 @@ class PCAStatisticsComputer:
                 "std": float(np.std(pc_data)),
             }
 
+        # Compute residuals: difference between actual returns and PCA reconstruction
+        logger.info("Computing residual statistics...")
+        # Reconstruct returns using all principal components
+        reconstructed_returns = principal_components @ eigenvectors.T
+        residuals = returns - reconstructed_returns
+
+        # Compute residual statistics (per asset)
+        residual_stats = {}
+        for i, asset in enumerate(self.assets):
+            asset_residuals = residuals[:, i]
+            residual_stats[asset] = {
+                "mean": float(np.mean(asset_residuals)),
+                "std": float(np.std(asset_residuals)),
+                "min": float(np.min(asset_residuals)),
+                "max": float(np.max(asset_residuals)),
+            }
+
+        logger.info(
+            f"Residual analysis: mean abs residual = {np.mean(np.abs(residuals)):.6f}"
+        )
         logger.info("PCA statistics computed successfully")
 
         return {
@@ -456,16 +485,19 @@ class PCAStatisticsComputer:
             "cumulative_variance": cumulative_variance.tolist(),
             "correlation_matrix": corr_matrix.tolist(),
             "z_score_stats": z_score_stats,
+            "residual_stats": residual_stats,
             "metadata": {
                 "assets": self.assets,
                 "computation_date": self.computation_date.isoformat() + "Z",
                 "data_start": price_data.index[0].isoformat(),
                 "data_end": price_data.index[-1].isoformat(),
                 "n_samples": n_samples,
+                "n_price_samples": n_samples_prices,
                 "n_assets": n_assets,
                 "n_components": n_components,
                 "lookback_days": self.lookback_days,
                 "timeframe": self.timeframe,
+                "uses_returns": True,
             },
         }
 
@@ -505,6 +537,7 @@ class PCAStatisticsComputer:
             n_components=stats_dict["metadata"]["n_components"],
             lookback_days=self.lookback_days,
             timeframe=self.timeframe,
+            uses_returns=stats_dict["metadata"]["uses_returns"],
         )
 
         # Create PCA component stats object
@@ -523,6 +556,12 @@ class PCAStatisticsComputer:
             for pc_key, stats in stats_dict["z_score_stats"].items()
         }
 
+        # Create residual stats objects
+        residual_stats_obj = {
+            asset: ResidualStats(**stats)
+            for asset, stats in stats_dict["residual_stats"].items()
+        }
+
         # Create basket statistics object
         basket_stats = PCABasketStatistics(
             basket_id=f"{'_'.join([a.lower() for a in self.assets])}_v1",
@@ -535,6 +574,7 @@ class PCAStatisticsComputer:
             },
             pca=pca_stats,
             z_score_stats=z_score_stats_obj,
+            residual_stats=residual_stats_obj,
             metadata=metadata,
         )
 

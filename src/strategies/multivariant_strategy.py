@@ -388,7 +388,7 @@ class MultivariantStrategy(BaseStrategy):
             logger.error(f"Error processing tick for {tick.symbol}: {e}")
 
     async def process(self) -> Optional[Signal]:
-        """Main strategy processing: project prices, manage positions.
+        """Main strategy processing: compute returns, project, manage positions.
 
         Returns:
             Signal if opened, None otherwise
@@ -397,18 +397,29 @@ class MultivariantStrategy(BaseStrategy):
             # Step 1: Get current prices for all assets
             prices = self._get_current_prices()
 
-            # Step 2: Project onto eigenvectors and compute z-scores
-            projection = self._project_and_normalize(prices)
+            # Step 2: Compute log returns from previous prices
+            returns = self._compute_returns(prices)
 
-            # Step 3: Get active positions
+            # Skip processing on first tick (no returns yet)
+            if returns is None:
+                self._log_throttled(
+                    "insufficient_data",
+                    "First observation: storing prices, no returns to process yet",
+                )
+                return None
+
+            # Step 3: Project returns onto eigenvectors and compute z-scores
+            projection = self._project_and_normalize(returns)
+
+            # Step 4: Get active positions
             active_positions = await self.position_manager.get_active_positions(
                 self.strategy_name
             )
 
-            # Step 4: Manage exits (close existing positions if needed)
+            # Step 5: Manage exits (close existing positions if needed)
             await self._manage_exits(projection, active_positions)
 
-            # Step 5: Manage entries (open new positions if criteria met)
+            # Step 6: Manage entries (open new positions if criteria met)
             await self._manage_entries(projection, prices, len(active_positions))
 
         except Exception as e:
@@ -462,26 +473,54 @@ class MultivariantStrategy(BaseStrategy):
 
         return prices
 
-    # ========================================================================
+    def _compute_returns(self, current_prices: np.ndarray) -> Optional[np.ndarray]:
+        """Compute log returns from previous to current prices using price trackers.
+
+        Args:
+            current_prices: Current prices shape (n_assets,) (same as current_ema)
+
+        Returns:
+            Log returns shape (n_assets,) or None if insufficient historical data
+        """
+        # Get historical prices + current for each asset
+        previous_prices = []
+        for asset in self.assets:
+            tracker = self.price_trackers[asset]
+            prices_with_current = tracker.get_prices_with_current()
+
+            # Need at least 2 price points to compute return
+            if len(prices_with_current) < 2:
+                return None
+
+            # Use the second-to-last price (previous stored EMA)
+            previous_prices.append(prices_with_current[-2])
+
+        previous_prices = np.array(previous_prices)
+
+        # Compute log returns: r_t = log(P_t / P_{t-1})
+        returns = np.log(current_prices / previous_prices)
+
+        return returns  # ========================================================================
+
     # PCA Projection
     # ========================================================================
 
-    def _project_and_normalize(self, prices: np.ndarray) -> PCAProjection:
-        """Project current prices onto eigenvectors and compute z-scores.
+    def _project_and_normalize(self, returns: np.ndarray) -> PCAProjection:
+        """Project current returns onto eigenvectors and compute z-scores.
 
         Lightweight operation: <0.2ms for 3-5 assets.
 
         Args:
-            prices: Current prices shape (n_assets,)
+            returns: Current log returns shape (n_assets,)
 
         Returns:
             PCAProjection with principal components and z-scores
         """
-        # Project prices onto eigenvectors
-        # prices (n_assets,) @ eigenvectors (n_assets, n_components) = (n_components,)
-        principal_components = prices @ self.eigenvectors
+        # Project returns onto eigenvectors
+        # returns (n_assets,) @ eigenvectors (n_assets, n_components) = (n_components,)
+        principal_components = returns @ self.eigenvectors
 
-        # Compute z-scores using pre-computed mean/std
+        # Compute z-scores using pre-computed mean/std from training data
         z_scores = np.zeros(self.n_components)
         for i in range(self.n_components):
             pc_key = f"pc_{i + 1}"

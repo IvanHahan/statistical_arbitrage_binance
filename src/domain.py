@@ -180,6 +180,15 @@ class ZScoreStats(BaseModel):
     std: float
 
 
+class ResidualStats(BaseModel):
+    """Statistics for PCA residuals per asset."""
+
+    mean: float
+    std: float
+    min: float
+    max: float
+
+
 class PCAComponentStats(BaseModel):
 
     n_components: int
@@ -206,6 +215,9 @@ class PCAStatisticsMetadata(BaseModel):
     n_components: int
     lookback_days: int
     timeframe: str
+    uses_returns: bool = (
+        True  # Whether PCA was computed from returns (True) or prices (False)
+    )
 
 
 class PCABasketStatistics(BaseModel):
@@ -216,6 +228,9 @@ class PCABasketStatistics(BaseModel):
     data_period: Dict[str, Any]  # {"start": str, "end": str, "days": int}
     pca: PCAComponentStats
     z_score_stats: Dict[str, ZScoreStats]
+    residual_stats: Optional[Dict[str, ResidualStats]] = (
+        None  # Per-asset residual statistics
+    )
     metadata: PCAStatisticsMetadata
 
     class Config:
