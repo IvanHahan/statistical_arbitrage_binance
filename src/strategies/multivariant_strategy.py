@@ -101,7 +101,7 @@ class MultivariantStrategyConfig(BaseModel):
     # Reference to pre-computed statistics
     pca_stats_id: str = "basket_btc_eth_bnb_v1"  # Identifier for this basket
     pca_stats_path: Optional[str] = (
-        None  # Path to JSON file; if None, load from pca_stats_id
+        "config/pca_stats.json"  # Path to JSON file; if None, load from pca_stats_id
     )
 
     # Entry/exit thresholds (applied to pre-computed z-scores)
@@ -269,7 +269,7 @@ class MultivariantStrategy(BaseStrategy):
                 if isinstance(stats.z_score_stats[f"pc_{i}"], ZScoreStats)
                 else ZScoreStats(**stats.z_score_stats[f"pc_{i}"])
             )
-            for i in range(self.n_components)
+            for i in range(1, self.n_components + 1)
         }
 
         # Initialize price trackers for each asset
@@ -484,7 +484,7 @@ class MultivariantStrategy(BaseStrategy):
         # Compute z-scores using pre-computed mean/std
         z_scores = np.zeros(self.n_components)
         for i in range(self.n_components):
-            pc_key = f"pc_{i}"
+            pc_key = f"pc_{i + 1}"
             mean = self.z_score_stats[pc_key].mean
             std = self.z_score_stats[pc_key].std
             z_scores[i] = (principal_components[i] - mean) / (std + 1e-10)
@@ -626,7 +626,7 @@ class MultivariantStrategy(BaseStrategy):
 
         # Estimate PC profit (conservative: use average PC std)
         avg_pc_std = np.mean(
-            [self.z_score_stats[f"pc_{i}"].std for i in range(self.n_components)]
+            [self.z_score_stats[f"pc_{i+1}"].std for i in range(self.n_components)]
         )
         pc_profit_estimate = z_change * avg_pc_std
 
@@ -837,5 +837,5 @@ class MultivariantStrategy(BaseStrategy):
         """Log message if enough time has passed since last log of this type."""
         now = time.time()
         if now - self.last_log_time[key] >= self.log_interval:
-            logger.debug(message)
+            logger.info(message)
             self.last_log_time[key] = now
