@@ -62,17 +62,25 @@ class PCAProjection:
         z_scores: Standardized PC values using pre-computed mean/std
         max_z_score: Maximum absolute z-score across all components
         dominant_component_idx: Index of component with largest |z-score|
+        residuals: Unexplained returns (actual - reconstructed)
+        residual_z_scores: Standardized residuals per asset using pre-computed stats
+        max_residual_z_score: Maximum absolute residual z-score across assets
     """
 
     principal_components: np.ndarray
     z_scores: np.ndarray
     max_z_score: float
     dominant_component_idx: int
+    residuals: np.ndarray
+    residual_z_scores: np.ndarray
+    max_residual_z_score: float
 
     def __post_init__(self):
         """Validate projection results."""
         if len(self.z_scores) != len(self.principal_components):
             raise ValueError("z_scores and principal_components must have same length")
+        if len(self.residual_z_scores) != len(self.residuals):
+            raise ValueError("residual_z_scores and residuals must have same length")
 
 
 @dataclass(frozen=True)
@@ -179,6 +187,7 @@ class MultivariantStrategy(BaseStrategy):
         self.n_components: int = 0
         self.eigenvectors: Optional[np.ndarray] = None
         self.z_score_stats: Dict[str, ZScoreStats] = {}
+        self.residual_stats: Dict[str, dict] = {}  # Per-asset residual mean/std
 
         # Price trackers for each asset in basket
         self.price_trackers: Dict[str, PriceTracker] = {}
@@ -260,9 +269,8 @@ class MultivariantStrategy(BaseStrategy):
         self.assets = stats.assets
         self.n_assets = len(self.assets)
         self.n_components = stats.pca.n_components
-        self.eigenvectors = np.array(
-            stats.pca.eigenvectors
-        ).T  # Transpose to (n_assets, n_components)
+        self.eigenvectors = np.array(stats.pca.eigenvectors)
+
         self.z_score_stats = {
             f"pc_{i}": (
                 stats.z_score_stats[f"pc_{i}"]
@@ -272,11 +280,20 @@ class MultivariantStrategy(BaseStrategy):
             for i in range(1, self.n_components + 1)
         }
 
+        # Load residual statistics (per asset)
+        self.residual_stats = {}
+        if stats.residual_stats:
+            for asset, res_stats in stats.residual_stats.items():
+                if isinstance(res_stats, dict):
+                    self.residual_stats[asset] = res_stats
+                else:
+                    self.residual_stats[asset] = res_stats.model_dump()
+
         # Initialize price trackers for each asset
         for asset in self.assets:
             self.price_trackers[asset] = PriceTracker(
                 symbol=asset,
-                lookback_period=100,  # Fixed lookback for Z-score baseline
+                lookback_period=1,  # Fixed lookback for Z-score baseline
                 ema_period=self.config.ema_period,
                 tick_accumulation_period=self.config.tick_accumulation_period,
             )
@@ -308,6 +325,13 @@ class MultivariantStrategy(BaseStrategy):
             logger.warning(
                 f"PCA statistics are {age_days} days old (max {self.max_stats_age_days}); "
                 f"consider recomputing"
+            )
+
+        # Check that PCA was computed from returns (required for our projection logic)
+        if not stats.metadata.uses_returns:
+            raise ValueError(
+                "PCA statistics must be computed from log returns, not raw prices. "
+                "Please recompute statistics with uses_returns=True."
             )
 
         # Check variance explained
@@ -497,8 +521,8 @@ class MultivariantStrategy(BaseStrategy):
 
         previous_prices = np.array(previous_prices)
 
-        # Compute log returns: r_t = log(P_t / P_{t-1})
-        returns = np.log(current_prices / previous_prices)
+        # Compute log returns: r_t = log(P_t) - log(P_{t-1})
+        returns = np.log(current_prices) - np.log(previous_prices)
 
         return returns  # ========================================================================
 
@@ -508,13 +532,14 @@ class MultivariantStrategy(BaseStrategy):
     def _project_and_normalize(self, returns: np.ndarray) -> PCAProjection:
         """Project current returns onto eigenvectors and compute z-scores.
 
+        Also computes residuals (unexplained returns) for signal quality check.
         Lightweight operation: <0.2ms for 3-5 assets.
 
         Args:
             returns: Current log returns shape (n_assets,)
 
         Returns:
-            PCAProjection with principal components and z-scores
+            PCAProjection with principal components, z-scores, and residuals
         """
         # Project returns onto eigenvectors
         # returns (n_assets,) @ eigenvectors (n_assets, n_components) = (n_components,)
@@ -528,16 +553,34 @@ class MultivariantStrategy(BaseStrategy):
             std = self.z_score_stats[pc_key].std
             z_scores[i] = (principal_components[i] - mean) / (std + 1e-10)
 
-        # Find dominant component
+        # Compute residuals: difference between actual returns and PCA reconstruction
+        # reconstructed = PC @ eigenvectors.T gives the part explained by PCA
+        reconstructed_returns = principal_components @ self.eigenvectors.T
+        residuals = returns - reconstructed_returns
+
+        # Compute residual z-scores using pre-computed residual stats
+        residual_z_scores = np.zeros(self.n_assets)
+        for i, asset in enumerate(self.assets):
+            if asset in self.residual_stats:
+                res_mean = self.residual_stats[asset].get("mean", 0.0)
+                res_std = self.residual_stats[asset].get("std", 1.0)
+                residual_z_scores[i] = (residuals[i] - res_mean) / (res_std + 1e-10)
+            else:
+                # Fallback if residual stats missing
+                residual_z_scores[i] = 0.0
+
+        # Find dominant component and max residual
         max_z_score = float(np.max(np.abs(z_scores)))
         dominant_idx = int(np.argmax(np.abs(z_scores)))
+        max_residual_z_score = float(np.max(np.abs(residual_z_scores)))
 
         # Log periodically
         self._log_throttled(
             "market",
             f"PCA projection: dominant_pc={dominant_idx}, "
             f"z_score={z_scores[dominant_idx]:.4f}, "
-            f"max_abs_z={max_z_score:.4f}",
+            f"max_abs_z={max_z_score:.4f}, "
+            f"max_residual_z={max_residual_z_score:.4f}",
         )
 
         return PCAProjection(
@@ -545,6 +588,9 @@ class MultivariantStrategy(BaseStrategy):
             z_scores=z_scores,
             max_z_score=max_z_score,
             dominant_component_idx=dominant_idx,
+            residuals=residuals,
+            residual_z_scores=residual_z_scores,
+            max_residual_z_score=max_residual_z_score,
         )
 
     # ========================================================================
@@ -627,7 +673,17 @@ class MultivariantStrategy(BaseStrategy):
         if np.max(dominant_weight) > self.config.max_component_weight:
             return None
 
-        # Criterion 6 & 7: Already validated at load time
+        # Criterion 6: Residuals not too large (model still valid)
+        # If residuals are large, PCA model is breaking down
+        max_residual_threshold = 2.0  # 2 sigma residual threshold
+        if projection.max_residual_z_score > max_residual_threshold:
+            self._log_throttled(
+                "entry_eval",
+                f"Residual check failed: max_residual_z={projection.max_residual_z_score:.4f} > {max_residual_threshold}",
+            )
+            return None
+
+        # Criterion 7 & 8: Already validated at load time
 
         return {
             "dominant_component_idx": projection.dominant_component_idx,
@@ -660,20 +716,38 @@ class MultivariantStrategy(BaseStrategy):
         max_z = np.max(np.abs(z_scores))
         z_change = max_z - self.zscore_exit
 
-        # Estimate PC profit (conservative: use average PC std)
-        avg_pc_std = np.mean(
-            [self.z_score_stats[f"pc_{i+1}"].std for i in range(self.n_components)]
-        )
-        pc_profit_estimate = z_change * avg_pc_std
+        # Find dominant component for profit estimate
+        dominant_idx = int(np.argmax(np.abs(z_scores)))
+        dominant_pc_std = self.z_score_stats[f"pc_{dominant_idx+1}"].std
 
-        # Total position value (sum of all asset prices)
-        position_value = np.sum(prices)
+        # Estimate PC profit: z_change in std units × std of dominant PC
+        # This gives expected change in the principal component value (in log-return space)
+        pc_profit_estimate = z_change * dominant_pc_std
+
+        # Use basket capital as position value (this is our total allocation)
+        position_value = self.basket_capital_usd
 
         # Expected profit as percentage
-        expected_profit_pct = pc_profit_estimate / (position_value + 1e-10)
+        # Note: This is approximate - PC profit is in log-return space
+        # For small returns, log-return ≈ simple return
+        # The PC represents a weighted combination of asset returns,
+        # so the profit estimate applies to the entire basket
+        expected_profit_pct = pc_profit_estimate
 
-        # Total commission cost (open and close all n_assets legs)
-        total_commission_pct = 2 * self.n_assets * self.commission_rate
+        # Calculate commission cost weighted by actual leg allocation
+        # Each leg is allocated proportionally to its eigenvector weight
+        eigenvector = self.eigenvectors[:, dominant_idx]
+        abs_weights = np.abs(eigenvector)
+        total_abs_weight = np.sum(abs_weights)
+
+        # Total commission is sum of commission on each leg (open + close)
+        # commission_per_leg = (leg_allocation / basket_capital) * commission_rate * 2
+        # Sum over all legs = sum(abs_weight/total_abs_weight * commission_rate * 2)
+        #                   = (commission_rate * 2) * sum(abs_weight/total_abs_weight)
+        #                   = (commission_rate * 2) * 1.0
+        # But we need to count only non-negligible weights
+        active_legs = np.sum(abs_weights > 1e-6)
+        total_commission_pct = 2 * active_legs * self.commission_rate
 
         # Minimum required profit
         min_required_pct = total_commission_pct + self.min_profit_margin_pct
@@ -760,22 +834,35 @@ class MultivariantStrategy(BaseStrategy):
         eigenvector = self.eigenvectors[:, dominant_idx]
 
         # Determine direction: long or short based on z-score sign
+        # Mean-reversion logic:
+        # - Positive z-score → PC too high (overvalued) → expect reversion DOWN → SHORT
+        # - Negative z-score → PC too low (undervalued) → expect reversion UP → LONG
         z_dominant = z_scores[dominant_idx]
         if z_dominant > 0:
-            # Short undervalued, long overvalued
-            direction = 1  # positive eigenvector components = long
+            # PC is overvalued (above mean) → short to profit from mean reversion
+            direction = -1  # negative = short the eigenvector direction
         else:
-            # Long undervalued, short overvalued
-            direction = -1
+            # PC is undervalued (below mean) → long to profit from mean reversion
+            direction = 1  # positive = long the eigenvector direction
 
-        # Build legs with hedge ratios
+        # Build legs with hedge ratios and position sizing
+        # Step 1: Calculate absolute weights for normalization
+        abs_weights = np.abs(eigenvector)
+        total_abs_weight = np.sum(abs_weights)
+
+        if total_abs_weight < 1e-10:
+            logger.warning("Eigenvector has zero total weight; cannot size position")
+            return
+
         legs: List[TradeLeg] = []
         for i, asset in enumerate(self.assets):
-            weight = abs(eigenvector[i])  # Normalize to [0, 1]
+            weight = abs(eigenvector[i])
             if weight < 1e-6:
                 continue  # Skip negligible weights
 
-            # Determine side based on direction and weight
+            # Determine side based on direction and eigenvector sign
+            # direction=-1 (short PC): positive eigenvector component -> SELL
+            # direction=+1 (long PC): positive eigenvector component -> BUY
             side = "BUY" if (direction * eigenvector[i] > 0) else "SELL"
 
             leg = TradeLeg(
@@ -783,6 +870,7 @@ class MultivariantStrategy(BaseStrategy):
                 side=side,
                 ratio=weight,  # Hedge ratio (weight in eigenvector)
                 price=float(prices[i]),
+                quantity=float(quantity),
             )
             legs.append(leg)
 
