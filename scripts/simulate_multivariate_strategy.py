@@ -324,40 +324,6 @@ class MultivariantBacktestRunner:
         await self.redis.disconnect()
         logger.info("Cleanup complete")
 
-    async def run_periodically(self):
-        """Periodically update prices and print backtest statistics."""
-        while self.engine.is_listening:
-            try:
-                # Get current prices from all price trackers in strategy
-                if self.strategy.assets:
-                    current_prices = {}
-                    for asset in self.strategy.assets:
-                        if asset in self.strategy.price_trackers:
-                            price = self.strategy.price_trackers[
-                                asset
-                            ].get_current_price()
-                            if price and price > 0:
-                                current_prices[asset] = price
-
-                    if current_prices:
-                        self.engine.update_prices(current_prices)
-
-                # Print backtest report
-                report = self.engine.get_backtest_report()
-                logger.info(
-                    f"[BACKTEST REPORT] "
-                    f"Closed: {report['closed_trades']}, "
-                    f"Open: {report['open_trades']}, "
-                    f"Realized PnL: ${report['total_realized_pnl']:.2f}, "
-                    f"Unrealized PnL: ${report['total_unrealized_pnl']:.2f}, "
-                    f"Win Rate: {report['win_rate']*100:.1f}%"
-                )
-
-                await asyncio.sleep(self.stats_update_interval)
-            except Exception as e:
-                logger.error(f"Error in periodic update: {e}")
-                await asyncio.sleep(self.stats_update_interval)
-
 
 async def main():
     """Main entry point for backtesting."""
