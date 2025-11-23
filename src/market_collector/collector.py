@@ -25,7 +25,16 @@ from .data_model import CollectorMetrics
 
 class MarketCollectorConfig(BaseModel):
 
-    symbols: List[str] = ["XRPUSDT", "DOTUSDT"]
+    symbols: List[str] = [
+        "XRPUSDT",
+        "DOTUSDT",
+        "SOLUSDT",
+        "BTCUSDT",
+        "BNBUSDT",
+        "DOGEUSDT",
+        "ETHUSDT",
+        "ADAUSDT",
+    ]
     stream_prefix: str = "market_data"
 
 

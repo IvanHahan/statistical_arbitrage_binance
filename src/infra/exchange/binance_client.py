@@ -362,7 +362,12 @@ class BinanceClient:
         )
 
     async def fetch_ohlcv(
-        self, symbol: str, timeframe: str = "1m", limit: int = 100
+        self,
+        symbol: str,
+        timeframe: str = "1m",
+        start_time: int = None,
+        end_time: int = None,
+        limit: int = 100,
     ) -> list[Candlestick]:
         """Fetch OHLCV (candlestick) data for a futures symbol.
 
@@ -377,18 +382,21 @@ class BinanceClient:
         Raises:
             BinanceClientError: If API call fails
         """
-        start_time = time.time()
 
         # Futures API uses 'kline_candlestick_data' for OHLCV data
         # Weight: 1 per 100 candles (TODO: verify actual weight calculation)
         weight = max(1, limit // 100)
         success, data, error = await self._make_request_with_retry(
             "kline_candlestick_data",
-            {"symbol": symbol, "interval": timeframe, "limit": limit},
+            {
+                "symbol": symbol,
+                "interval": timeframe,
+                "limit": limit,
+                "start_time": start_time,
+                "end_time": end_time,
+            },
             weight=weight,
         )
-
-        latency_ms = (time.time() - start_time) * 1000
 
         if not success:
             raise BinanceClientError(f"Failed to fetch OHLCV data: {error}")
@@ -414,9 +422,7 @@ class BinanceClient:
                 logger.warning(f"Failed to parse candlestick data: {e}, row: {row}")
                 continue
 
-        logger.debug(
-            f"Fetched {len(candlesticks)} candlesticks for {symbol} (latency: {latency_ms:.2f}ms)"
-        )
+        logger.debug(f"Fetched {len(candlesticks)} candlesticks for {symbol}")
         return candlesticks
 
     async def fetch_pos_info(self, symbol: str) -> APIResponse:

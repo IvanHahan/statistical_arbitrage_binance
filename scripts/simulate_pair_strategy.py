@@ -138,9 +138,20 @@ class Runner:
         self.config = config
         self.redis = RedisClient(config.redis)
         self.exchange_ws_client = BinanceWebSocketClient(config.binance)
-        self.market_collector = MarketDataCollector(
-            config.market_collector, self.exchange_ws_client, RedisPublisher(self.redis)
-        )
+        assets = config.market_collector.symbols
+        # Partition assets into groups of at most 4
+        asset_groups = [assets[i : i + 4] for i in range(0, len(assets), 4)]
+
+        # Create a collector for each group
+        self.market_collectors = [
+            MarketDataCollector(
+                config.market_collector,
+                self.exchange_ws_client,
+                RedisPublisher(self.redis),
+                symbols=group,
+            )
+            for group in asset_groups
+        ]
         self.position_manager = PositionManager()
         self.strategies: List[BaseStrategy] = [
             get_strategy_class(strategy_name)(
@@ -158,14 +169,16 @@ class Runner:
 
     async def start(self):
         await self.redis.connect()
-        self.market_collector.start()
+        for market_collector in self.market_collectors:
+            market_collector.start()
         for strategy in self.strategies:
             strategy.start_listening()
         self.engine.start_listening()
 
     async def stop(self):
         """Stop all running tasks and cleanup resources."""
-        self.market_collector.stop()
+        for market_collector in self.market_collectors:
+            market_collector.stop()
         for strategy in self.strategies:
             strategy.stop_listening()
         self.engine.stop_listening()

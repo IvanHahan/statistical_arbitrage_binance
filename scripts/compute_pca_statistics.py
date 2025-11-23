@@ -231,31 +231,81 @@ class PCAStatisticsComputer:
         for symbol in self.assets:
             logger.info(f"Fetching {symbol} data...")
             try:
-                # Fetch OHLCV data - get large limit to cover the full period
+                # Fetch OHLCV data in batches
                 # Each candle is timeframe duration, so calculate needed limit
                 estimated_candles = (
                     self.lookback_days * 24 * 60
                 ) // self._get_timeframe_minutes(self.timeframe)
-                # Binance limits to ~1500 candles per request, so fetch in chunks
-                limit = min(1500, estimated_candles)
 
-                response = await self.client.fetch_ohlcv(
-                    symbol=symbol, timeframe=self.timeframe, limit=limit
-                )
+                # Fetch in batches of max 500 candles
+                batch_size = 500
+                timeframe_minutes = self._get_timeframe_minutes(self.timeframe)
+                batch_duration_ms = int(batch_size * timeframe_minutes * 60 * 1000)
 
-                try:
-                    candlesticks = await self.client.fetch_ohlcv(
-                        symbol=symbol, timeframe=self.timeframe, limit=limit
+                all_candlesticks = []
+                current_start_time = int(start_date.timestamp() * 1000)
+                end_time_ms = int(end_date.timestamp() * 1000)
+
+                batch_count = 0
+                total_candles_fetched = 0
+
+                while current_start_time < end_time_ms:
+                    batch_count += 1
+                    current_end_time = min(
+                        current_start_time + batch_duration_ms, end_time_ms
                     )
-                except Exception as e:
-                    raise ValueError(f"Failed to fetch {symbol}: {e}")
 
-                if not candlesticks:
+                    # Log batch info
+                    batch_start_dt = datetime.fromtimestamp(
+                        current_start_time / 1000, tz=timezone.utc
+                    )
+                    batch_end_dt = datetime.fromtimestamp(
+                        current_end_time / 1000, tz=timezone.utc
+                    )
+                    logger.info(
+                        f"  {symbol} batch {batch_count}: fetching {batch_start_dt.date()} to {batch_end_dt.date()}"
+                    )
+
+                    try:
+                        candlesticks = await self.client.fetch_ohlcv(
+                            symbol=symbol,
+                            timeframe=self.timeframe,
+                            limit=batch_size,
+                            start_time=current_start_time,
+                            end_time=current_end_time,
+                        )
+                    except Exception as e:
+                        raise ValueError(
+                            f"Failed to fetch {symbol} batch {batch_count}: {e}"
+                        )
+
+                    if not candlesticks:
+                        # No more data available
+                        logger.info(
+                            f"  {symbol} batch {batch_count}: no more data available"
+                        )
+                        break
+
+                    all_candlesticks.extend(candlesticks)
+                    total_candles_fetched += len(candlesticks)
+
+                    logger.info(
+                        f"  {symbol} batch {batch_count}: fetched {len(candlesticks)} candles (total: {total_candles_fetched})"
+                    )
+
+                    # Move to next batch (start from last candle's end time)
+                    last_candle_time = candlesticks[-1].timestamp
+                    current_start_time = last_candle_time + (
+                        timeframe_minutes * 60 * 1000
+                    )
+                    await asyncio.sleep(1)
+
+                if not all_candlesticks:
                     raise ValueError(f"No data returned for {symbol}")
 
                 # Convert Candlestick objects to DataFrame with close prices
-                timestamps = [c.timestamp for c in candlesticks]
-                closes = [c.close for c in candlesticks]
+                timestamps = [c.timestamp for c in all_candlesticks]
+                closes = [c.close for c in all_candlesticks]
 
                 df = pd.DataFrame(
                     {
@@ -280,7 +330,7 @@ class PCAStatisticsComputer:
                     )
 
                 logger.info(
-                    f"  {symbol}: {len(df)} candles from {df.index[0]} to {df.index[-1]}"
+                    f"  {symbol}: {len(df)} candles from {df.index[0]} to {df.index[-1]} ({batch_count} batches)"
                 )
                 data_frames[symbol] = df["close"]
 
