@@ -158,6 +158,7 @@ class BacktestExecutionEngine:
         self.consumer.register_callback(
             f"signals:multivariant_strategy", self._on_signal
         )
+        self.executed_positions = deque(maxlen=10)
 
         # Track simulated trades
         self.trade_records: Dict[str, SimulatedTradeRecord] = {}
