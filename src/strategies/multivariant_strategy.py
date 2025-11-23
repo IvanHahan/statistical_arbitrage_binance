@@ -691,20 +691,12 @@ class MultivariantStrategy(BaseStrategy):
         # so the profit estimate applies to the entire basket
         expected_profit_pct = pc_profit_estimate
 
-        # Calculate commission cost weighted by actual leg allocation
-        # Each leg is allocated proportionally to its eigenvector weight
-        eigenvector = self.eigenvectors[:, dominant_idx]
-        abs_weights = np.abs(eigenvector)
-        total_abs_weight = np.sum(abs_weights)
-
         # Total commission is sum of commission on each leg (open + close)
-        # commission_per_leg = (leg_allocation / basket_capital) * commission_rate * 2
-        # Sum over all legs = sum(abs_weight/total_abs_weight * commission_rate * 2)
-        #                   = (commission_rate * 2) * sum(abs_weight/total_abs_weight)
-        #                   = (commission_rate * 2) * 1.0
-        # But we need to count only non-negligible weights
-        active_legs = np.sum(abs_weights > 1e-6)
-        total_commission_pct = 2 * active_legs * self.commission_rate
+        # Each leg's commission is: (leg_weight / total_weight) * commission_rate * 2
+        # Sum over all legs = commission_rate * 2 * sum(abs_weight / total_weight)
+        #                   = commission_rate * 2 * 1.0
+        # This applies to the entire basket notional regardless of number of legs
+        total_commission_pct = 2 * self.commission_rate
 
         # Minimum required profit
         min_required_pct = total_commission_pct + self.min_profit_margin_pct
