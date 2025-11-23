@@ -19,12 +19,12 @@ import json
 import os
 from collections import deque
 from datetime import datetime, timezone
-from typing import Dict, List, Optional
+from typing import Dict, Optional
 
 # Suppress pycares DNS resolution warnings after event loop closes
 os.environ["ARES_NO_ADDR"] = "1"
 
-from src.domain import Position, PositionLeg, Signal
+from src.domain import Position, Signal
 from src.infra.exchange import BinanceWebSocketClientUnoff
 from src.infra.redis_client import RedisClient
 from src.market_collector import MarketDataCollector
@@ -190,149 +190,82 @@ class BacktestExecutionEngine:
                 logger.debug(f"Position {position_id}: unrealized PnL = ${pnl:.2f}")
 
     async def _on_signal(self, signal: Signal) -> None:
-        """Handle incoming signal by creating or closing simulated positions."""
+        """Handle incoming signal by creating or closing positions in cache.
+
+        Args:
+            signal: Trading signal to process
+        """
         try:
             if signal.signal_type == "OPEN":
-                await self._handle_open_signal(signal)
+                # Create a mock execution result for OPEN signals
+                from src.domain import ExecutionResult, Order
+
+                orders = []
+                for leg in signal.legs:
+                    # Mock filled order at signal price
+                    order = Order(
+                        symbol=leg.symbol,
+                        side=leg.side,
+                        order_type="market",
+                        filled_qty=1000 / leg.price,
+                        avg_price=leg.price,
+                        qty=leg.ratio * 1000 / leg.price,
+                        status="FILLED",
+                    )
+                    orders.append(order)
+
+                execution_result = ExecutionResult(
+                    signal_id=signal.id,
+                    success=True,
+                    orders=orders,
+                    total_latency_ms=0,
+                )
+
+                position = await self.position_manager.create_position(
+                    signal=signal,
+                    execution_result=execution_result,
+                )
+                logger.info(
+                    f"Created position from signal {signal.id} with entry prices {[leg.entry_price for leg in position.legs]}"
+                )
 
             elif signal.signal_type == "CLOSE":
-                await self._handle_close_signal(signal)
+                # Find and close the position matching this signal
+                active_positions = await self.position_manager.get_active_positions(
+                    signal.strategy
+                )
+
+                for position in active_positions:
+                    # Match by strategy and close first open position
+                    exit_prices = {leg.id: leg.price for leg in signal.legs}
+                    position = await self.position_manager.close_position(
+                        position_id=position.id,
+                        exit_prices=exit_prices,
+                        expected_exit_prices=exit_prices,
+                        status="CLOSED",
+                    )
+                    self.executed_positions.append(position)
+                    logger.info(
+                        f"Closed position {position.id}. Reason: {signal.metadata.get('reason', 'N/A')} Realized PnL: ${position.total_realized_pnl:.2f}, Exit prices: {[leg.exit_price for leg in position.legs]}"
+                    )
+                    break
 
             elif signal.signal_type == "REBALANCE":
-                await self._handle_rebalance_signal(signal)
+                # Update P&L for all positions with current prices
+                current_prices = {leg.symbol: leg.price for leg in signal.legs}
+                active_positions = (
+                    await self.position_manager.get_all_active_positions()
+                )
+
+                for position in active_positions:
+                    await self.position_manager.update_position_pnl(
+                        position_id=position.id,
+                        current_prices=current_prices,
+                    )
+                logger.info(f"Updated P&L for {len(active_positions)} positions")
 
         except Exception as e:
-            logger.error(f"Error processing signal {signal.id}: {e}", exc_info=True)
-
-    async def _handle_open_signal(self, signal: Signal) -> None:
-        """Open a simulated position."""
-        # Extract metadata for context
-        metadata = signal.metadata
-        dominant_component = metadata.get("dominant_component", -1)
-        z_scores = metadata.get("z_scores", [])
-        eigenvector_weights = metadata.get("eigenvector_weights", [])
-        n_legs = metadata.get("n_legs", len(signal.legs))
-
-        # Create position legs
-        legs: List[PositionLeg] = []
-        for i, trade_leg in enumerate(signal.legs):
-            leg = PositionLeg(
-                symbol=trade_leg.symbol,
-                side="LONG" if trade_leg.side == "BUY" else "SHORT",
-                entry_price=float(trade_leg.price),
-                expected_entry_price=float(trade_leg.price),
-                quantity=1.0,  # Normalized to 1 for ratio tracking
-            )
-            legs.append(leg)
-
-        # Create position
-        position = Position(
-            strategy_type="multivariant_strategy",
-            legs=legs,
-            status="OPEN",
-            metadata={
-                "dominant_component": dominant_component,
-                "z_scores": z_scores,
-                "eigenvector_weights": eigenvector_weights,
-                "confidence": signal.confidence,
-                "n_legs": n_legs,
-            },
-        )
-
-        # Create trade record
-        record = SimulatedTradeRecord(position)
-
-        # Set leg ratios from eigenvector weights
-        for i, leg in enumerate(legs):
-            if i < len(eigenvector_weights):
-                record.leg_ratios[leg.symbol] = abs(eigenvector_weights[i])
-
-        self.trade_records[position.id] = record
-
-        logger.info(
-            f"[BACKTEST] Opened simulated position {position.id}: "
-            f"{n_legs} legs, dominant_pc={dominant_component}, "
-            f"z_scores={[f'{z:.4f}' for z in z_scores[:3]]}..., "
-            f"confidence={signal.confidence:.2f}"
-        )
-
-    async def _handle_close_signal(self, signal: Signal) -> None:
-        """Close a simulated position."""
-        position_id = signal.metadata.get("position_id")
-        close_reason = signal.metadata.get("close_reason", "UNKNOWN")
-
-        if position_id not in self.trade_records:
-            logger.warning(f"Close signal for unknown position {position_id}")
-            return
-
-        record = self.trade_records[position_id]
-
-        # Use current prices as exit prices
-        exit_prices = {
-            leg.symbol: self.current_prices.get(leg.symbol, leg.entry_price)
-            for leg in record.position.legs
-        }
-
-        # Close position
-        realized_pnl = record.close(exit_prices, close_reason)
-
-        # Move to closed trades
-        del self.trade_records[position_id]
-        self.closed_trades.append(record)
-
-        # Calculate metrics
-        holding_time_seconds = (record.close_time - record.entry_time).total_seconds()
-        holding_time_minutes = holding_time_seconds / 60.0
-
-        logger.info(
-            f"[BACKTEST] Closed position {position_id}: "
-            f"reason={close_reason}, "
-            f"holding_time={holding_time_minutes:.1f}min, "
-            f"realized_pnl=${realized_pnl:.2f}"
-        )
-
-    async def _handle_rebalance_signal(self, signal: Signal) -> None:
-        """Update prices from rebalance signal."""
-        current_prices = {leg.symbol: leg.price for leg in signal.legs}
-        self.update_prices(current_prices)
-
-    def get_backtest_report(self) -> Dict:
-        """Generate backtest report with statistics."""
-        all_trades = list(self.closed_trades) + list(self.trade_records.values())
-
-        if not all_trades:
-            return {
-                "total_trades": 0,
-                "closed_trades": 0,
-                "open_trades": 0,
-                "total_realized_pnl": 0.0,
-                "total_unrealized_pnl": 0.0,
-                "winning_trades": 0,
-                "losing_trades": 0,
-                "win_rate": 0.0,
-            }
-
-        closed_trades = list(self.closed_trades)
-        realized_pnls = [t.total_realized_pnl for t in closed_trades]
-        unrealized_pnls = [t.total_unrealized_pnl for t in self.trade_records.values()]
-
-        winning_trades = sum(1 for pnl in realized_pnls if pnl > 0)
-        losing_trades = sum(1 for pnl in realized_pnls if pnl < 0)
-        win_rate = winning_trades / len(realized_pnls) if realized_pnls else 0.0
-
-        return {
-            "total_trades": len(all_trades),
-            "closed_trades": len(closed_trades),
-            "open_trades": len(self.trade_records),
-            "total_realized_pnl": sum(realized_pnls),
-            "total_unrealized_pnl": sum(unrealized_pnls),
-            "winning_trades": winning_trades,
-            "losing_trades": losing_trades,
-            "win_rate": win_rate,
-            "avg_realized_pnl": (
-                sum(realized_pnls) / len(realized_pnls) if realized_pnls else 0.0
-            ),
-        }
+            logger.error(f"Error processing signal {signal.id}: {e}")
 
 
 class MultivariantBacktestRunner:

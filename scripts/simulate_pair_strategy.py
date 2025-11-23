@@ -73,7 +73,7 @@ class ExecutionEngineStub:
                         order_type="market",
                         filled_qty=1000 / leg.price,
                         avg_price=leg.price,
-                        qty=leg.quantity,
+                        qty=leg.ratio * 1000 / leg.price,
                         status="FILLED",
                     )
                     orders.append(order)
