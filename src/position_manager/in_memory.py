@@ -108,6 +108,7 @@ class InMemoryPositionManager(BasePositionManager):
         exit_prices: Optional[Dict[str, float]] = None,
         expected_exit_prices: Optional[Dict[str, float]] = None,
         status: str = "CLOSED",
+        reason: Optional[str] = None,
     ) -> Optional[Position]:
         """Close a position in memory and calculate final P&L.
 
@@ -123,6 +124,7 @@ class InMemoryPositionManager(BasePositionManager):
         position = self._remove_position_from_cache(position_id)
         if not position:
             return None
+        position.metadata["reason"] = reason or "N/A"
 
         # Update leg P&L
         for leg in position.legs:
@@ -142,7 +144,7 @@ class InMemoryPositionManager(BasePositionManager):
         position.close_time = datetime.now(timezone.utc)
 
         logger.info(
-            f"Closed position {position_id} with profit: {position.total_realized_pnl} and expected profit: {position.total_expected_pnl}"
+            f"Closed position {position_id} with profit: {position.total_realized_pnl} and expected profit: {position.total_expected_pnl}. Reason {position.metadata.get('reason', 'N/A') }"
         )
 
         return position

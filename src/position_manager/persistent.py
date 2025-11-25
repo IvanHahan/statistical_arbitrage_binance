@@ -169,7 +169,7 @@ class PersistentPositionManager(BasePositionManager):
                 break
 
         logger.info(
-            f"Closed position {position_id} with profit: {position.total_realized_pnl} and expected profit: {position.total_expected_pnl}"
+            f"Closed position {position_id} with profit: {position.total_realized_pnl} and expected profit: {position.total_expected_pnl}. Reason {position.metadata.get('reason', 'N/A') }"
         )
 
         return position

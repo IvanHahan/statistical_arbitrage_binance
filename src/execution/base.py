@@ -232,6 +232,7 @@ class BaseExecutionEngine(ABC):
                         o.client_order_id: l.price
                         for o, l in zip(execution_result.orders, signal.legs)
                     },
+                    reason=signal.metadata.get("reason", None),
                 )
                 self.total_trades += 1
             logger.info(f"Synchronized position {position.id} to database.")
