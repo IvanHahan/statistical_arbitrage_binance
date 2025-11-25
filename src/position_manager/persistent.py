@@ -140,6 +140,7 @@ class PersistentPositionManager(BasePositionManager):
         exit_prices: Optional[Dict[str, float]] = None,
         expected_exit_prices: Optional[Dict[str, float]] = None,
         status: str = "CLOSED",
+        reason: Optional[str] = None,
     ) -> Optional[Position]:
         """Close a position in database and calculate final P&L.
 
@@ -157,6 +158,7 @@ class PersistentPositionManager(BasePositionManager):
             exit_prices=exit_prices,
             expected_exit_prices=expected_exit_prices,
             status=status,
+            metadata={"reason": reason or "N/A"},
         )
 
         # Remove from cache using strategy_type for direct lookup
