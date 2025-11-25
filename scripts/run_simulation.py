@@ -27,6 +27,7 @@ os.environ["ARES_NO_ADDR"] = "1"
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.execution import BaseExecutionEngine, create_execution_engine
+from src.infra.db import DatabasePool
 from src.infra.exchange import BinanceClient, BinanceWebSocketClientUnoff
 from src.infra.redis_client import RedisClient
 from src.market_collector import MarketDataCollector
@@ -54,6 +55,8 @@ class SimulationRunner:
         """
         self.config = config
         self.redis: Optional[RedisClient] = None
+        self.db_pool: Optional[DatabasePool] = None
+        self.binance_client: Optional[BinanceClient] = None
         self.market_collector: Optional[MarketDataCollector] = None
         self.position_manager: Optional[BasePositionManager] = None
         self.execution_engine: Optional[BaseExecutionEngine] = None
@@ -74,8 +77,26 @@ class SimulationRunner:
         await self.redis.connect()
         logger.info("Redis connected")
 
+        # Initialize database pool if position manager uses persistent storage
+        if self.config.position_manager.mode == "persistent":
+            self.db_pool = DatabasePool(
+                config=self.config.database,
+                min_size=self.config.database.min_pool_size,
+                max_size=self.config.database.max_pool_size,
+                timeout=self.config.database.pool_timeout,
+            )
+            await self.db_pool.initialize()
+            logger.info("Database pool initialized for persistent position manager")
+
+        # Initialize Binance client if execution engine requires real exchange interaction
+        if self.config.execution.execution_mode == "exchange":
+            self.binance_client = BinanceClient(self.config.binance_rest)
+            logger.info("Binance REST client initialized for exchange execution")
+
         # Initialize position manager using factory function
-        self.position_manager = create_position_manager(self.config.position_manager)
+        self.position_manager = create_position_manager(
+            self.config.position_manager, self.db_pool
+        )
         logger.info(
             f"Position manager initialized: {self.config.position_manager.mode}"
         )
@@ -115,7 +136,7 @@ class SimulationRunner:
         # Initialize execution engine using factory function
         self.execution_engine = create_execution_engine(
             config=self.config.execution,
-            client=BinanceClient(self.config.binance_rest),
+            client=self.binance_client or BinanceClient(self.config.binance_rest),
             position_manager=self.position_manager,
             consumer=RedisStreamConsumer(self.redis, process_latest_only=False),
             publisher=RedisPublisher(self.redis),
@@ -153,6 +174,11 @@ class SimulationRunner:
 
         # Print final report
         await self._print_final_report()
+
+        # Close database pool if initialized
+        if self.db_pool:
+            await self.db_pool.close()
+            logger.info("Database pool closed")
 
         if self.redis:
             await self.redis.disconnect()
