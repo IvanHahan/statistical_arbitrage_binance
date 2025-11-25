@@ -23,7 +23,7 @@ market_collector:
   stream_prefix: market_data
 
 execution:
-  execution_mode: paper
+  execution_mode: exchange
   client_type: futures
   slippage_bps: 5.0
   position_budget_usd: 1000.0
@@ -54,7 +54,7 @@ strategies:
     min_adx: 25.0                # Minimum ADX for trend confirmation
 
     # Entry parameters
-    min_ema_diff_pct: 0.0001      # Minimum EMA difference (0.1%)
+    min_ema_diff_pct: 0.00001      # Minimum EMA difference (0.1%)
     lookback_period: 100         # Number of price points for analysis
 
     # Risk management
