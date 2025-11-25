@@ -19,9 +19,14 @@ binance:
 
 market_collector:
   symbols:
-    - BTCUSDT
-    - ETHUSDT
+    - XRPUSDT
+    - DOTUSDT
+    - SOLUSDT
     - BNBUSDT
+    - ETHUSDT
+    - BTCUSDT
+    - ADAUSDT
+    - DOGEUSDT
   stream_prefix: market_data
 
 execution:
@@ -44,8 +49,8 @@ strategies:
     max_component_weight: 0.5
     min_variance_explained: 0.70
     max_stats_age_days: 30
-    commission_rate: 0.0005
-    min_profit_margin_pct: 0.003
+    commission_rate: 0.000
+    min_profit_margin_pct: 0.00
     max_residual_z_score_threshold: 2.0
     stream_prefix: market_data
     ema_period: 1
