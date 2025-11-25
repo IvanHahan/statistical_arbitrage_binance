@@ -141,6 +141,10 @@ class InMemoryPositionManager(BasePositionManager):
         position.total_unrealized_pnl = 0.0
         position.close_time = datetime.now(timezone.utc)
 
+        logger.info(
+            f"Closed position {position_id} with profit: {position.total_realized_pnl} and expected profit: {position.total_expected_pnl}"
+        )
+
         return position
 
     async def update_position_pnl(
