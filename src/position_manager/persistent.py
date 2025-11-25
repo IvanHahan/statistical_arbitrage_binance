@@ -31,16 +31,6 @@ class PersistentPositionManager(BasePositionManager):
         self.position_crud = PositionCRUD(db_pool)
         self._active_positions_cache: Dict[str, Dict[str, Position]] = {}
 
-    def _invalidate_strategy_cache(self, strategy_type: str) -> None:
-        """Invalidate in-memory cache for a strategy.
-
-        Args:
-            strategy_type: Strategy type identifier
-        """
-        if strategy_type in self._active_positions_cache:
-            del self._active_positions_cache[strategy_type]
-            logger.debug(f"Invalidated cache for strategy {strategy_type}")
-
     async def create_position(
         self,
         signal: Signal,
@@ -134,6 +124,13 @@ class PersistentPositionManager(BasePositionManager):
             List of all open positions
         """
         positions = await self.position_crud.get_open_positions()
+
+        # Update cache with fetched positions grouped by strategy
+        for position in positions:
+            if position.strategy_type not in self._active_positions_cache:
+                self._active_positions_cache[position.strategy_type] = {}
+            self._active_positions_cache[position.strategy_type][position.id] = position
+
         logger.debug(f"Retrieved {len(positions)} total active positions")
         return positions
 
@@ -162,11 +159,10 @@ class PersistentPositionManager(BasePositionManager):
             status=status,
         )
 
-        # Remove from cache if present
-        for positions_dict in self._active_positions_cache.values():
-            if position_id in positions_dict:
-                del positions_dict[position_id]
-                break
+        # Remove from cache using strategy_type for direct lookup
+        if position and position.strategy_type in self._active_positions_cache:
+            self._active_positions_cache[position.strategy_type].pop(position_id, None)
+            logger.debug(f"Removed position {position_id} from cache")
 
         logger.info(
             f"Closed position {position_id} with profit: {position.total_realized_pnl} and expected profit: {position.total_expected_pnl}. Reason {position.metadata.get('reason', 'N/A') }"
@@ -215,6 +211,16 @@ class PersistentPositionManager(BasePositionManager):
             position_id=position_id,
             leg_updates=leg_updates,
         )
+
+        # Update cache with new position data
+        if (
+            updated_position
+            and updated_position.strategy_type in self._active_positions_cache
+        ):
+            self._active_positions_cache[updated_position.strategy_type][
+                position_id
+            ] = updated_position
+
         return updated_position
 
     async def get_position_summary(self, position_id: Optional[str] = None) -> Dict:

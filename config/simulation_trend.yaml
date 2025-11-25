@@ -31,8 +31,8 @@ execution:
   max_trades: 100
 
 position_manager:
-  mode: in_memory
-  commission_rate: 0.0002
+  mode: persistent
+  commission_rate: 0.0005
 
 strategies:
   trend_strategy:
