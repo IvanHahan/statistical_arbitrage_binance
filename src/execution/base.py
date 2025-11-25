@@ -26,6 +26,7 @@ class ExecutionConfig(BaseModel):
     - Spot clients MUST NOT provide leverage_ratio or margin_mode
 
     Attributes:
+        execution_mode: Execution engine type ('paper' for simulation, 'exchange' for real trading)
         client_type: Type of exchange client ('futures' or 'spot')
         order_timeout_seconds: Maximum time to wait for order execution
         max_retries: Maximum number of retry attempts for transient failures
@@ -34,6 +35,7 @@ class ExecutionConfig(BaseModel):
         slippage_bps: Simulated slippage in basis points (paper trading only)
     """
 
+    execution_mode: Literal["paper", "exchange"] = "exchange"
     client_type: Literal["futures", "spot"] = "futures"
     order_timeout_seconds: int = 30
     max_retries: int = 3

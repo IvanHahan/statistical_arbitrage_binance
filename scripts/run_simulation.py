@@ -26,8 +26,8 @@ os.environ["ARES_NO_ADDR"] = "1"
 # Add project root to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from src.execution import PaperExecutionEngine
-from src.infra.exchange import BinanceWebSocketClientUnoff
+from src.execution import BaseExecutionEngine, create_execution_engine
+from src.infra.exchange import BinanceClient, BinanceWebSocketClientUnoff
 from src.infra.redis_client import RedisClient
 from src.market_collector import MarketDataCollector
 from src.monitoring import metrics
@@ -56,7 +56,7 @@ class SimulationRunner:
         self.redis: Optional[RedisClient] = None
         self.market_collector: Optional[MarketDataCollector] = None
         self.position_manager: Optional[InMemoryPositionManager] = None
-        self.execution_engine: Optional[PaperExecutionEngine] = None
+        self.execution_engine: Optional[BaseExecutionEngine] = None
         self.strategies: List[BaseStrategy] = []
         self.start_time: datetime = datetime.now(timezone.utc)
 
@@ -110,9 +110,10 @@ class SimulationRunner:
                 await strategy.load_pca_statistics()
                 logger.info("PCA statistics loaded for multivariate strategy")
 
-        # Initialize execution engine using PaperExecutionEngine
-        self.execution_engine = PaperExecutionEngine(
+        # Initialize execution engine using factory function
+        self.execution_engine = create_execution_engine(
             config=self.config.execution,
+            client=BinanceClient(self.config.binance_rest),
             position_manager=self.position_manager,
             consumer=RedisStreamConsumer(self.redis, process_latest_only=False),
             publisher=RedisPublisher(self.redis),

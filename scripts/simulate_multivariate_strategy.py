@@ -20,7 +20,7 @@ import os
 # Suppress pycares DNS resolution warnings after event loop closes
 os.environ["ARES_NO_ADDR"] = "1"
 
-from src.execution import PaperExecutionEngine
+from src.execution import create_execution_engine
 from src.infra.exchange import BinanceWebSocketClientUnoff
 from src.infra.redis_client import RedisClient
 from src.market_collector import MarketDataCollector
@@ -61,7 +61,8 @@ class MultivariantBacktestRunner:
         )
 
         # Create execution engine
-        self.engine = PaperExecutionEngine(
+        self.engine = create_execution_engine(
+            config=self.config.execution,
             consumer=RedisStreamConsumer(self.redis, process_latest_only=False),
             position_manager=self.position_manager,
         )

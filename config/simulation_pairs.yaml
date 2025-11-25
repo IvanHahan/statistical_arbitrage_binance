@@ -24,6 +24,7 @@ market_collector:
   stream_prefix: market_data
 
 execution:
+  execution_mode: paper
   client_type: futures
   slippage_bps: 5.0
   position_budget_usd: 1000.0
