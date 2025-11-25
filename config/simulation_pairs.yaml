@@ -31,6 +31,10 @@ execution:
   max_positions: 10
   max_trades: 100
 
+position_manager:
+  mode: in_memory
+  commission_rate: 0.0002
+
 strategies:
   pairs_strategy:
     pair:

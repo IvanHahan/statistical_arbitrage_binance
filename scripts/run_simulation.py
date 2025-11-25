@@ -31,7 +31,7 @@ from src.infra.exchange import BinanceClient, BinanceWebSocketClientUnoff
 from src.infra.redis_client import RedisClient
 from src.market_collector import MarketDataCollector
 from src.monitoring import metrics
-from src.position_manager import InMemoryPositionManager
+from src.position_manager import BasePositionManager, create_position_manager
 from src.strategies import get_strategy_class
 from src.strategies.base_strategy import BaseStrategy
 from src.strategies.multivariant_strategy import MultivariantStrategy
@@ -55,7 +55,7 @@ class SimulationRunner:
         self.config = config
         self.redis: Optional[RedisClient] = None
         self.market_collector: Optional[MarketDataCollector] = None
-        self.position_manager: Optional[InMemoryPositionManager] = None
+        self.position_manager: Optional[BasePositionManager] = None
         self.execution_engine: Optional[BaseExecutionEngine] = None
         self.strategies: List[BaseStrategy] = []
         self.start_time: datetime = datetime.now(timezone.utc)
@@ -74,9 +74,11 @@ class SimulationRunner:
         await self.redis.connect()
         logger.info("Redis connected")
 
-        # Initialize position manager (in-memory for simulation)
-        self.position_manager = InMemoryPositionManager()
-        logger.info("Position manager initialized: InMemoryPositionManager")
+        # Initialize position manager using factory function
+        self.position_manager = create_position_manager(self.config.position_manager)
+        logger.info(
+            f"Position manager initialized: {self.config.position_manager.mode}"
+        )
 
         # Initialize market data collector
         self.exchange_ws_client = BinanceWebSocketClientUnoff(self.config.binance)

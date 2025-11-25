@@ -37,6 +37,10 @@ execution:
   max_positions: 10
   max_trades: 100
 
+position_manager:
+  mode: in_memory
+  commission_rate: 0.0002
+
 strategies:
   multivariant_strategy:
     pca_stats_id: basket_btc_eth_bnb_v1
