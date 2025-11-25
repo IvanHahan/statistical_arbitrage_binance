@@ -532,13 +532,25 @@ class TrendStrategy(BaseStrategy):
         atr = self._calculate_atr()
         volatility_pct = atr / current_price if current_price > 0 else 0
 
+        # Total commission cost for round-trip (entry + exit)
+        total_commission_pct = 2 * self.commission_rate
+        min_profit_pct = total_commission_pct + self.min_profit_margin_pct
+
         # Calculate stop-loss and take-profit based on trend direction
         if trend_direction == 1:  # Long position
             stop_loss_price = current_price - (atr * self.stop_loss_atr_multiplier)
-            take_profit_price = current_price + (atr * self.take_profit_atr_multiplier)
+            # Adjust take-profit to account for commission and profit margin
+            atr_adjusted = atr * self.take_profit_atr_multiplier
+            take_profit_price = current_price + max(
+                atr_adjusted, current_price * min_profit_pct
+            )
         elif trend_direction == -1:  # Short position
             stop_loss_price = current_price + (atr * self.stop_loss_atr_multiplier)
-            take_profit_price = current_price - (atr * self.take_profit_atr_multiplier)
+            # Adjust take-profit to account for commission and profit margin
+            atr_adjusted = atr * self.take_profit_atr_multiplier
+            take_profit_price = current_price - max(
+                atr_adjusted, current_price * min_profit_pct
+            )
         else:  # Neutral
             stop_loss_price = current_price
             take_profit_price = current_price
