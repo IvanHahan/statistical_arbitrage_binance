@@ -30,7 +30,7 @@ from binance_sdk_derivatives_trading_usds_futures.derivatives_trading_usds_futur
 from binance_sdk_spot.spot import Spot
 from pydantic_settings import BaseSettings
 
-from src.domain import LotSizeFilter, Order, SymbolInfo
+from src.domain import Candlestick, LotSizeFilter, Order, SymbolInfo
 
 # Import metrics
 from src.monitoring.metrics import (
@@ -362,36 +362,86 @@ class BinanceClient:
         )
 
     async def fetch_ohlcv(
-        self, symbol: str, timeframe: str = "1m", limit: int = 100
-    ) -> APIResponse:
-        """Fetch OHLCV (candlestick) data for a futures symbol.
+        self,
+        symbol: str,
+        timeframe: str = "1m",
+        start_time: int = None,
+        end_time: int = None,
+        limit: int = 100,
+        timeout: float = 5,
+        max_retries: int = 5,
+    ) -> list[Candlestick]:
+        """Fetch OHLCV (candlestick) data for a futures symbol with timeout and retry.
 
         Args:
             symbol: Futures pair symbol (e.g., 'BTCUSDT')
             timeframe: Timeframe (default '1m')
             limit: Number of candles to return (default 100)
+            timeout: Timeout in seconds for each request (default 10.0)
+            max_retries: Number of retries on failure (default 3)
 
         Returns:
-            APIResponse with OHLCV data or error information
+            List of Candlestick objects with OHLCV data
+
+        Raises:
+            BinanceClientError: If API call fails after retries
         """
-        start_time = time.time()
-
-        # Futures API uses 'kline_candlestick_data' for OHLCV data
-        # Weight: 1 per 100 candles (TODO: verify actual weight calculation)
         weight = max(1, limit // 100)
-        success, data, error = await self._make_request_with_retry(
-            "kline_candlestick_data",
-            {"symbol": symbol, "interval": timeframe, "limit": limit},
-            weight=weight,
-        )
-
-        latency_ms = (time.time() - start_time) * 1000
-
-        return APIResponse(
-            success=success,
-            data=data if success else None,
-            error={"code": "API_ERROR", "message": error} if error else None,
-            latency_ms=latency_ms,
+        last_error = None
+        for attempt in range(1, max_retries + 1):
+            try:
+                # Use asyncio.wait_for to enforce timeout
+                coro = self._make_request_with_retry(
+                    "kline_candlestick_data",
+                    {
+                        "symbol": symbol,
+                        "interval": timeframe,
+                        "limit": limit,
+                        "start_time": start_time,
+                        "end_time": end_time,
+                    },
+                    weight=weight,
+                )
+                success, data, error = await asyncio.wait_for(coro, timeout=timeout)
+                if not success:
+                    last_error = error
+                    logger.warning(f"fetch_ohlcv attempt {attempt} failed: {error}")
+                    await asyncio.sleep(1.5 * attempt)
+                    continue
+                if not data:
+                    return []
+                # Parse raw data into Candlestick objects
+                candlesticks = []
+                for row in data:
+                    try:
+                        candlestick = Candlestick(
+                            timestamp=int(row[0]),
+                            open=float(row[1]),
+                            high=float(row[2]),
+                            low=float(row[3]),
+                            close=float(row[4]),
+                            volume=float(row[5]),
+                        )
+                        candlesticks.append(candlestick)
+                    except (ValueError, IndexError, TypeError) as e:
+                        logger.warning(
+                            f"Failed to parse candlestick data: {e}, row: {row}"
+                        )
+                        continue
+                logger.debug(f"Fetched {len(candlesticks)} candlesticks for {symbol}")
+                return candlesticks
+            except asyncio.TimeoutError:
+                last_error = f"Timeout after {timeout}s"
+                logger.warning(
+                    f"fetch_ohlcv attempt {attempt} timed out after {timeout}s"
+                )
+                await asyncio.sleep(1.5 * attempt)
+            except Exception as e:
+                last_error = str(e)
+                logger.warning(f"fetch_ohlcv attempt {attempt} exception: {e}")
+                await asyncio.sleep(1.5 * attempt)
+        raise BinanceClientError(
+            f"Failed to fetch OHLCV data after {max_retries} attempts: {last_error}"
         )
 
     async def fetch_pos_info(self, symbol: str) -> APIResponse:
@@ -720,6 +770,55 @@ class BinanceClient:
             error={"code": "FUNDING_RATE_ERROR", "message": error} if error else None,
             latency_ms=latency_ms,
         )
+
+    async def get_exchange_info(self) -> Dict[str, Any]:
+        """Fetch exchange information including all trading symbols.
+
+        Returns:
+            Dictionary with exchange info and list of all trading symbols
+
+        Raises:
+            BinanceClientError: If API call fails
+        """
+        start_time = time.time()
+        success, data, error = await self._make_request_with_retry(
+            "exchange_information", {}, weight=10
+        )
+
+        if not success:
+            raise BinanceClientError(f"Failed to get exchange info: {error}")
+
+        latency_ms = (time.time() - start_time) * 1000
+        logger.debug(f"Fetched exchange info (latency={latency_ms:.2f}ms)")
+
+        return data
+
+    async def get_ticker_24h(self, symbol: str) -> Dict[str, Any]:
+        """Fetch 24-hour ticker data for a symbol.
+
+        Args:
+            symbol: Trading pair symbol (e.g., 'BTCUSDT')
+
+        Returns:
+            Dictionary with 24h ticker data including volume
+
+        Raises:
+            BinanceClientError: If API call fails
+        """
+        start_time = time.time()
+        success, data, error = await self._make_request_with_retry(
+            "ticker24hr_price_change_statistics",
+            {"symbol": symbol},
+            weight=1,
+        )
+
+        if not success:
+            raise BinanceClientError(f"Failed to get ticker for {symbol}: {error}")
+
+        latency_ms = (time.time() - start_time) * 1000
+        logger.debug(f"Fetched ticker for {symbol} (latency={latency_ms:.2f}ms)")
+
+        return data
 
     def get_status(self) -> Dict[str, Any]:
         """Get client status information.

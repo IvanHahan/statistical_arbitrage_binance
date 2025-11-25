@@ -1,0 +1,52 @@
+# Simulation Configuration - Pairs Strategy
+#
+# Usage: python scripts/run_simulation.py --config config/simulation_pairs.yaml
+
+environment: simulation
+
+logging:
+  verbosity: INFO
+  debug: false
+  log_dir: ./logs/
+
+redis:
+  host: localhost
+  port: 6379
+  db: 0
+
+binance:
+  testnet: true
+
+market_collector:
+  symbols:
+    - BTCUSDT
+    - ETHUSDT
+  stream_prefix: market_data
+
+execution:
+  execution_mode: paper
+  client_type: futures
+  slippage_bps: 5.0
+  position_budget_usd: 1000.0
+  max_positions: 10
+  max_trades: 100
+
+position_manager:
+  mode: in_memory
+  commission_rate: 0.0002
+
+strategies:
+  pairs_strategy:
+    pair:
+      - BTCUSDT
+      - ETHUSDT
+    lookback_period: 100
+    zscore_entry: 2.0
+    zscore_exit: 0.5
+    min_correlation: 0.7
+    max_holding_period: 86400
+    position_budget_usd: 1000.0
+    commission_rate: 0.0004
+    min_profit_margin_pct: 0.002
+    stream_prefix: market_data
+    ema_period: 5

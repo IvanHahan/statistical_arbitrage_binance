@@ -1,0 +1,62 @@
+# Simulation Configuration - Multivariant Strategy
+#
+# Usage: python scripts/run_simulation.py --config config/simulation_multivariant.yaml
+
+environment: simulation
+
+logging:
+  verbosity: INFO
+  debug: false
+  log_dir: ./logs/
+
+redis:
+  host: localhost
+  port: 6379
+  db: 0
+
+binance:
+  testnet: true
+
+market_collector:
+  symbols:
+    - XRPUSDT
+    - DOTUSDT
+    - SOLUSDT
+    - BNBUSDT
+    - ETHUSDT
+    - BTCUSDT
+    - ADAUSDT
+    - DOGEUSDT
+  stream_prefix: market_data
+
+execution:
+  execution_mode: paper
+  client_type: futures
+  slippage_bps: 5.0
+  position_budget_usd: 1000.0
+  max_positions: 10
+  max_trades: 100
+
+position_manager:
+  mode: in_memory
+  commission_rate: 0.0002
+
+strategies:
+  multivariant_strategy:
+    pca_stats_id: basket_btc_eth_bnb_v1
+    pca_stats_path: config/pca_stats.json
+    zscore_entry: 2.0
+    zscore_exit: 0.5
+    basket_capital_usd: 1000.0
+    max_positions: 1
+    max_holding_period: 86400
+    min_correlation: 0.6
+    max_component_weight: 0.5
+    min_variance_explained: 0.70
+    max_stats_age_days: 30
+    commission_rate: 0.000
+    min_profit_margin_pct: 0.00
+    max_residual_z_score_threshold: 2.0
+    stream_prefix: market_data
+    ema_period: 1
+    tick_accumulation_period: 0.5

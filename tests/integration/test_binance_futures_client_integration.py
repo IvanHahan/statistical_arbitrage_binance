@@ -91,26 +91,29 @@ class TestMarketData:
     @pytest.mark.asyncio
     async def test_fetch_ohlcv(self, testnet_binance_futures_client):
         """Test fetching OHLCV (candlestick) data."""
+        from src.domain import Candlestick
+
         symbol = "BNBUSDT"
         interval = "1h"
         limit = 5
-        response = await testnet_binance_futures_client.fetch_ohlcv(
+        candlesticks = await testnet_binance_futures_client.fetch_ohlcv(
             symbol, timeframe=interval, limit=limit
         )
 
-        assert response.success is True
-        assert response.data is not None
-        assert isinstance(response.data, list)
-        assert len(response.data) <= limit
+        assert isinstance(candlesticks, list)
+        assert len(candlesticks) <= limit
 
         # Verify candle structure
-        if response.data:
-            candle = response.data[0]
-            assert (
-                len(candle) >= 11
-            )  # Binance returns [openTime, open, high, low, close, volume, ...]
+        if candlesticks:
+            candle = candlesticks[0]
+            assert isinstance(candle, Candlestick)
+            assert candle.timestamp > 0
+            assert candle.open > 0
+            assert candle.high >= candle.low
+            assert candle.close > 0
+            assert candle.volume >= 0
             print(
-                f"\n✓ OHLCV {symbol} ({interval}): Latest close ${candle[4]}, volume {candle[5]}"
+                f"\n✓ OHLCV {symbol} ({interval}): Latest close ${candle.close}, volume {candle.volume}"
             )
 
     @pytest.mark.asyncio

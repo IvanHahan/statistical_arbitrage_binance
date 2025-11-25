@@ -4,7 +4,7 @@ Provides async database operations for managing trading positions and their legs
 """
 
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import List, Optional
 
 from loguru import logger
@@ -44,7 +44,7 @@ class PositionCRUD:
         Raises:
             asyncpg.PostgresError: If database operation fails
         """
-        entry_time = datetime.utcnow()
+        entry_time = datetime.now(timezone.utc)
         metadata = metadata or {}
 
         # Calculate initial PnL values
@@ -421,21 +421,39 @@ class PositionCRUD:
         exit_prices: Optional[dict[str, float]] = None,
         expected_exit_prices: Optional[dict[str, float]] = None,
         status: str = "CLOSED",
+        metadata: Optional[dict] = None,
     ) -> Optional[Position]:
         """Close a position and update final PnL.
 
         Args:
             position_id: Unique identifier of the position
             exit_prices: Optional dict mapping leg_id to exit_price
+            expected_exit_prices: Optional dict mapping leg_id to expected_exit_price
             status: Final status ('CLOSED' or 'FAILED')
+            metadata: Optional metadata to merge with existing position metadata
 
         Returns:
             Updated Position object if found, None otherwise
         """
-        close_time = datetime.utcnow()
+        close_time = datetime.now(timezone.utc)
 
         async with self.db_pool.acquire() as conn:
             async with conn.transaction():
+                # Fetch current metadata if we need to merge
+                if metadata:
+                    current_row = await conn.fetchrow(
+                        "SELECT metadata FROM positions WHERE position_id = $1",
+                        position_id,
+                    )
+                    if current_row:
+                        current_metadata = (
+                            json.loads(current_row["metadata"])
+                            if isinstance(current_row["metadata"], str)
+                            else current_row["metadata"]
+                        ) or {}
+                        current_metadata.update(metadata)
+                        metadata = current_metadata
+
                 # Update exit prices if provided
                 if exit_prices:
                     for leg_id, exit_price in exit_prices.items():
@@ -512,13 +530,15 @@ class PositionCRUD:
                         close_time = $2,
                         total_realized_pnl = $3,
                         total_unrealized_pnl = 0,
-                        total_expected_pnl = $4
-                    WHERE position_id = $5
+                        total_expected_pnl = $4,
+                        metadata = $5
+                    WHERE position_id = $6
                     """,
                     status,
                     close_time,
                     pnl_row["total_realized"],
                     expected_pnl_row["total_expected"],
+                    json.dumps(metadata) if metadata else None,
                     position_id,
                 )
 

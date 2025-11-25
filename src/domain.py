@@ -131,6 +131,21 @@ class TickData(BaseModel):
     ask_volume: float
 
 
+class Candlestick(BaseModel):
+
+    timestamp: int
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: float
+
+    class Config:
+        json_schema_extra = {
+            "description": "OHLCV candlestick data from Binance futures"
+        }
+
+
 class Position(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     strategy_type: str
@@ -158,3 +173,121 @@ class PositionLeg(BaseModel):
     realized_pnl: float = 0.0
     unrealized_pnl: float = 0.0
     expected_pnl: float = 0.0
+
+
+class ZScoreStats(BaseModel):
+    mean: float
+    std: float
+
+
+class ResidualStats(BaseModel):
+    """Statistics for PCA residuals per asset."""
+
+    mean: float
+    std: float
+    min: float
+    max: float
+
+
+class PCAComponentStats(BaseModel):
+
+    n_components: int
+    variance_explained: List[float]
+    cumulative_variance: List[float]
+    eigenvectors: List[List[float]]
+    eigenvalues: List[float]
+    correlation_matrix: List[List[float]]
+
+    class Config:
+        json_schema_extra = {
+            "description": "PCA decomposition results from historical data"
+        }
+
+
+class PCAStatisticsMetadata(BaseModel):
+
+    assets: List[str]
+    computation_date: str
+    data_start: str
+    data_end: str
+    n_samples: int
+    n_assets: int
+    n_components: int
+    lookback_hours: int
+    timeframe: str
+    uses_returns: bool = (
+        True  # Whether PCA was computed from returns (True) or prices (False)
+    )
+
+
+class PCABasketStatistics(BaseModel):
+
+    basket_id: str
+    assets: List[str]
+    computation_date: str
+    data_period: Dict[str, Any]  # {"start": str, "end": str, "days": int}
+    pca: PCAComponentStats
+    z_score_stats: Dict[str, ZScoreStats]
+    residual_stats: Optional[Dict[str, ResidualStats]] = (
+        None  # Per-asset residual statistics
+    )
+    metadata: PCAStatisticsMetadata
+
+    class Config:
+        json_schema_extra = {
+            "description": "Pre-computed PCA statistics for multivariate arbitrage strategy"
+        }
+
+
+class Ticker24h(BaseModel):
+    """24-hour ticker statistics for a trading symbol."""
+
+    symbol: str
+    open_time: int
+    open_price: float
+    high_price: float
+    low_price: float
+    last_price: float
+    volume: float
+    close_time: int
+    quote_volume: float
+    count: int
+    taker_buy_volume: float
+    taker_buy_quote_volume: float
+    price_change: float
+    price_change_percent: float
+    weighted_avg_price: float
+    first_id: int
+    last_id: int
+
+
+class ExchangeSymbol(BaseModel):
+    """Symbol information from exchange."""
+
+    symbol: str
+    status: str
+    base_asset: str
+    quote_asset: str
+    base_asset_precision: int
+    quote_precision: int
+    quote_asset_precision: int
+    base_commission_precision: int
+    quote_commission_precision: int
+    order_types: List[str] = Field(default_factory=list)
+    iceberg_allowed: bool = False
+    oco_allowed: bool = False
+    quote_order_qty_market_allowed: bool = False
+    allow_trailing_stop: bool = False
+    cancel_replace_allowed: bool = False
+    is_spot_trading_allowed: bool = False
+    is_margin_trading_allowed: bool = False
+    filters: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+class ExchangeInfo(BaseModel):
+    """Exchange information containing all trading symbols."""
+
+    timezone: str
+    server_time: int
+    symbols: List[ExchangeSymbol]
+    rate_limits: List[Dict[str, Any]] = Field(default_factory=list)

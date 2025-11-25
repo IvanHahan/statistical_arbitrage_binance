@@ -15,7 +15,7 @@ from typing import Callable, Dict, List, Optional
 from pydantic import BaseModel
 
 from src.domain import TickData
-from src.infra.exchange import BinanceWebSocketClient
+from src.infra.exchange import BinanceWebSocketClientUnoff
 from src.monitoring.metrics import market_data_ticks_received
 from src.streams.publisher import BasePublisher
 from src.utils.logging import logger
@@ -25,8 +25,22 @@ from .data_model import CollectorMetrics
 
 class MarketCollectorConfig(BaseModel):
 
-    symbols: List[str] = ["XRPUSDT", "DOTUSDT"]
+    symbols: List[str] = [
+        "XRPUSDT",
+        "DOTUSDT",
+        "SOLUSDT",
+        "BTCUSDT",
+        "BNBUSDT",
+        "DOGEUSDT",
+        "ETHUSDT",
+        "ADAUSDT",
+    ]
     stream_prefix: str = "market_data"
+
+    def with_symbols(self, symbols: List[str]) -> "MarketCollectorConfig":
+        new_config = self.model_copy()
+        new_config.symbols = symbols
+        return new_config
 
 
 class MarketDataCollector:
@@ -35,7 +49,7 @@ class MarketDataCollector:
     def __init__(
         self,
         config: MarketCollectorConfig,
-        exchange_client: BinanceWebSocketClient,
+        exchange_client: BinanceWebSocketClientUnoff,
         publisher: Optional[BasePublisher] = None,
     ):
         """Initialize market data collector.

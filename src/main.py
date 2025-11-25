@@ -7,13 +7,13 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse, Response
 from prometheus_client import CONTENT_TYPE_LATEST, REGISTRY, generate_latest
 
-from src.execution import ExecutionEngine
+from src.execution import create_execution_engine
 from src.infra.db import DatabasePool
-from src.infra.exchange import BinanceClient, BinanceWebSocketClient
+from src.infra.exchange import BinanceClient, BinanceWebSocketClientUnoff
 from src.infra.redis_client import RedisClient
 from src.market_collector import MarketDataCollector
 from src.monitoring import metrics
-from src.position_manager import PositionManager
+from src.position_manager import create_position_manager
 from src.strategies import get_strategy_class
 from src.strategies.base_strategy import BaseStrategy
 from src.streams.consumer import RedisStreamConsumer
@@ -42,8 +42,10 @@ class Runner:
         self.db = DatabasePool(config.database)
         self.redis = RedisClient(config.redis)
         self.exchange_client = BinanceClient(config.binance_rest)
-        self.exchange_ws_client = BinanceWebSocketClient(config.binance)
-        self.position_manager = PositionManager(self.db)
+        self.exchange_ws_client = BinanceWebSocketClientUnoff(config.binance)
+        self.position_manager = create_position_manager(
+            config.position_manager, db_pool=self.db
+        )
         self.market_collector = MarketDataCollector(
             config.market_collector, self.exchange_ws_client, RedisPublisher(self.redis)
         )
@@ -56,9 +58,9 @@ class Runner:
             )
             for strategy_name, strategy_config in config.strategies.items()
         ]
-        self.engine = ExecutionEngine(
-            client=self.exchange_client,
+        self.engine = create_execution_engine(
             config=config.execution,
+            client=self.exchange_client,
             position_manager=self.position_manager,
             consumer=RedisStreamConsumer(self.redis),
             publisher=RedisPublisher(self.redis),

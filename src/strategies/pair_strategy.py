@@ -88,7 +88,7 @@ class PairsStrategyConfig(BaseModel):
     """Configuration for PairsStrategy."""
 
     # Trading pair
-    pair: tuple[str, str] = ("XRPUSDT", "DOTUSDT")
+    pair: tuple[str, str] = ("BTCUSDT", "ETHUSDT")
 
     # Statistical parameters
     lookback_period: int = 100  # Number of price points for analysis
@@ -108,8 +108,8 @@ class PairsStrategyConfig(BaseModel):
     )
 
     # Commission and profitability
-    commission_rate: float = 0.0002  # 0.05% per trade
-    min_profit_margin_pct: float = 0.001  # 0.1% safety margin above commission
+    commission_rate: float = 0.0005  # 0.05% per trade
+    min_profit_margin_pct: float = 0.003  # 0.1% safety margin above commission
 
     # Logging
     log_interval: float = 5.0  # Seconds between periodic logs

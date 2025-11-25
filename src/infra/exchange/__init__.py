@@ -1,5 +1,8 @@
 from .binance_client import BinanceClient, BinanceClientConfig, BinanceClientError
-from .binance_ws_client_off import BinanceWebSocketClient
+from .binance_ws_client_off import BinanceWebSocketClient as BinanceWebSocketClientOff
+from .binance_ws_client_unoff import (
+    BinanceWebSocketClient as BinanceWebSocketClientUnoff,
+)
 from .utils import (
     APIResponse,
     CircuitBreaker,
@@ -18,6 +21,7 @@ __all__ = [
     "RateLimiter",
     "RetryConfig",
     "BinanceClientError",
-    "BinanceWebSocketClient",
+    "BinanceWebSocketClientOff",
+    "BinanceWebSocketClientUnoff",
     "BinanceClientConfig",
 ]

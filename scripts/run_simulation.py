@@ -1,0 +1,278 @@
+"""Universal simulation runner for strategy backtesting and paper trading.
+
+This script provides a configurable simulation framework that supports:
+1. Multiple strategy types (pairs trading, multivariate)
+2. Paper trading (real-time prices, simulated execution)
+3. Configurable via YAML
+
+Usage:
+    python scripts/run_simulation.py --config config/simulation.yaml
+    python scripts/run_simulation.py --config config/simulation_pairs.yaml
+    python scripts/run_simulation.py --config config/simulation_multivariant.yaml
+    python scripts/run_simulation.py --config config/simulation.yaml --log-level DEBUG
+"""
+
+import argparse
+import asyncio
+import os
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import List, Optional
+
+# Suppress pycares DNS resolution warnings after event loop closes
+os.environ["ARES_NO_ADDR"] = "1"
+
+# Add project root to path
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
+from src.execution import BaseExecutionEngine, create_execution_engine
+from src.infra.db import DatabasePool
+from src.infra.exchange import BinanceClient, BinanceWebSocketClientUnoff
+from src.infra.redis_client import RedisClient
+from src.market_collector import MarketDataCollector
+from src.monitoring import metrics
+from src.position_manager import BasePositionManager, create_position_manager
+from src.strategies import get_strategy_class
+from src.strategies.base_strategy import BaseStrategy
+from src.strategies.multivariant_strategy import MultivariantStrategy
+from src.streams.consumer import RedisStreamConsumer
+from src.streams.publisher import RedisPublisher
+from src.utils.config import Settings
+from src.utils.logging import configure_logging, logger
+
+__all__ = ["metrics"]
+
+
+class SimulationRunner:
+    """Universal simulation runner supporting multiple strategies."""
+
+    def __init__(self, config: Settings):
+        """Initialize the simulation runner.
+
+        Args:
+            config: Settings loaded from YAML configuration
+        """
+        self.config = config
+        self.redis: Optional[RedisClient] = None
+        self.db_pool: Optional[DatabasePool] = None
+        self.binance_client: Optional[BinanceClient] = None
+        self.market_collector: Optional[MarketDataCollector] = None
+        self.position_manager: Optional[BasePositionManager] = None
+        self.execution_engine: Optional[BaseExecutionEngine] = None
+        self.strategies: List[BaseStrategy] = []
+        self.start_time: datetime = datetime.now(timezone.utc)
+
+    async def start(self):
+        """Start all simulation components."""
+        logger.info("=" * 60)
+        logger.info("SIMULATION RUNNER STARTING")
+        logger.info("=" * 60)
+
+        active_strategies = list(self.config.strategies.keys())
+        logger.info(f"Active strategies: {active_strategies}")
+
+        # Initialize Redis
+        self.redis = RedisClient(self.config.redis)
+        await self.redis.connect()
+        logger.info("Redis connected")
+
+        # Initialize database pool if position manager uses persistent storage
+        if self.config.position_manager.mode == "persistent":
+            self.db_pool = DatabasePool(
+                config=self.config.database,
+                min_size=self.config.database.min_pool_size,
+                max_size=self.config.database.max_pool_size,
+                timeout=self.config.database.pool_timeout,
+            )
+            await self.db_pool.initialize()
+            logger.info("Database pool initialized for persistent position manager")
+
+        # Initialize Binance client if execution engine requires real exchange interaction
+        if self.config.execution.execution_mode == "exchange":
+            self.binance_client = BinanceClient(self.config.binance_rest)
+            logger.info("Binance REST client initialized for exchange execution")
+
+        # Initialize position manager using factory function
+        self.position_manager = create_position_manager(
+            self.config.position_manager, self.db_pool
+        )
+        logger.info(
+            f"Position manager initialized: {self.config.position_manager.mode}"
+        )
+
+        # Initialize market data collector
+        self.exchange_ws_client = BinanceWebSocketClientUnoff(self.config.binance)
+        self.market_collector = MarketDataCollector(
+            self.config.market_collector,
+            self.exchange_ws_client,
+            RedisPublisher(self.redis),
+        )
+
+        # Initialize strategies
+        for strategy_name, strategy_config in self.config.strategies.items():
+            strategy_class = get_strategy_class(strategy_name)
+
+            if strategy_class is None:
+                logger.warning(
+                    f"No implementation for strategy '{strategy_name}', skipping"
+                )
+                continue
+
+            strategy = strategy_class(
+                config=strategy_config,
+                consumer=RedisStreamConsumer(self.redis, process_latest_only=True),
+                publisher=RedisPublisher(self.redis),
+                position_manager=self.position_manager,
+            )
+            self.strategies.append(strategy)
+            logger.info(f"Strategy initialized: {strategy_name}")
+
+            # Load PCA statistics for multivariate strategy
+            if isinstance(strategy, MultivariantStrategy):
+                await strategy.load_pca_statistics()
+                logger.info("PCA statistics loaded for multivariate strategy")
+
+        # Initialize execution engine using factory function
+        self.execution_engine = create_execution_engine(
+            config=self.config.execution,
+            client=self.binance_client or BinanceClient(self.config.binance_rest),
+            position_manager=self.position_manager,
+            consumer=RedisStreamConsumer(self.redis, process_latest_only=False),
+            publisher=RedisPublisher(self.redis),
+        )
+        self.execution_engine.register_strategies(active_strategies)
+
+        # Start components
+        self.market_collector.start()
+        logger.info("Market data collector started")
+
+        for strategy in self.strategies:
+            strategy.start_listening()
+        logger.info(f"Started {len(self.strategies)} strategies")
+
+        self.execution_engine.start_listening()
+        logger.info("Execution engine started")
+
+        logger.info("=" * 60)
+        logger.info("SIMULATION RUNNING - Press Ctrl+C to stop")
+        logger.info("=" * 60)
+
+    async def stop(self):
+        """Stop all components and generate final report."""
+        logger.info("Stopping simulation runner...")
+
+        # Stop components
+        if self.market_collector:
+            self.market_collector.stop()
+
+        for strategy in self.strategies:
+            strategy.stop_listening()
+
+        if self.execution_engine:
+            self.execution_engine.stop_listening()
+
+        # Print final report
+        await self._print_final_report()
+
+        # Close database pool if initialized
+        if self.db_pool:
+            await self.db_pool.close()
+            logger.info("Database pool closed")
+
+        if self.redis:
+            await self.redis.disconnect()
+
+        logger.info("Simulation runner stopped")
+
+    async def _print_final_report(self):
+        """Print final simulation report."""
+        runtime = datetime.now(timezone.utc) - self.start_time
+        runtime_str = str(runtime).split(".")[0]
+
+        active_positions = await self.position_manager.get_all_active_positions()
+        total_trades = (
+            self.execution_engine.total_trades if self.execution_engine else 0
+        )
+
+        logger.info("=" * 60)
+        logger.info("FINAL SIMULATION REPORT")
+        logger.info("=" * 60)
+        logger.info(f"Total runtime: {runtime_str}")
+        logger.info(f"Trades completed: {total_trades}")
+        logger.info(f"Active positions remaining: {len(active_positions)}")
+
+        if active_positions:
+            total_unrealized = sum(p.total_unrealized_pnl for p in active_positions)
+            logger.info(f"Total unrealized P&L: ${total_unrealized:.2f}")
+
+        logger.info("=" * 60)
+
+
+def parse_args():
+    """Parse command line arguments."""
+    parser = argparse.ArgumentParser(
+        description="Universal simulation runner for trading strategies",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  python scripts/run_simulation.py --config config/simulation.yaml
+  python scripts/run_simulation.py --config config/simulation_pairs.yaml
+  python scripts/run_simulation.py --config config/simulation_multivariant.yaml
+  python scripts/run_simulation.py --config config/simulation.yaml --log-level DEBUG
+        """,
+    )
+
+    parser.add_argument(
+        "--config",
+        "-c",
+        type=str,
+        default="config/simulation_trend.yaml",
+        help="Path to YAML configuration file",
+    )
+
+    parser.add_argument(
+        "--log-level",
+        "-l",
+        type=str,
+        choices=["DEBUG", "INFO", "WARNING", "ERROR"],
+        default=None,
+        help="Override log level from config",
+    )
+
+    return parser.parse_args()
+
+
+async def main():
+    """Main entry point for simulation."""
+    args = parse_args()
+
+    # Load config from YAML
+    config = Settings.from_yaml(args.config)
+
+    # Override log level if specified
+    if args.log_level:
+        config.logging.verbosity = args.log_level
+
+    # Configure logging
+    configure_logging(**config.logging.model_dump())
+
+    runner = SimulationRunner(config)
+
+    try:
+        await runner.start()
+        await asyncio.Event().wait()
+
+    except KeyboardInterrupt:
+        logger.info("Received interrupt signal...")
+    except asyncio.CancelledError:
+        logger.info("Tasks cancelled...")
+    finally:
+        await runner.stop()
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        pass
