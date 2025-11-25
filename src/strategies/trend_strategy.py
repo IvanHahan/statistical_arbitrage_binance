@@ -597,7 +597,7 @@ class TrendStrategy(BaseStrategy):
                     "take_profit": risk.take_profit_price,
                 },
             )
-            await asyncio.sleep(1)  # Rate limiting
+            await asyncio.sleep(5)  # Rate limiting
 
     def _should_open_position(
         self,
@@ -722,7 +722,7 @@ class TrendStrategy(BaseStrategy):
                 # Clean up tracking
                 self.highest_since_entry.pop(position.id, None)
                 self.lowest_since_entry.pop(position.id, None)
-                await asyncio.sleep(1)  # Rate limiting
+                await asyncio.sleep(5)  # Rate limiting
 
     def _should_exit_position(
         self,
