@@ -198,7 +198,7 @@ Examples:
         "--config",
         "-c",
         type=str,
-        default="config/simulation_multivariant.yaml",
+        default="config/simulation_trend.yaml",
         help="Path to YAML configuration file",
     )
 

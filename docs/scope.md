@@ -14,18 +14,19 @@ This document defines what we're building, why we're building it, what success l
 
 ## Vision
 
-Extend the Statistical Arbitrage Trading Bot with advanced multivariate statistical strategies while maintaining the existing pair arbitrage engine. The bot will evolve from handling bivariate relationships (two-asset pairs) to multivariate relationships (3+ correlated assets), enabling detection and exploitation of more complex arbitrage opportunities in cryptocurrency markets. This allows traders to capture statistical mispricings across larger baskets of assets, improving diversification and reducing single-pair concentration risk.
+Extend the Statistical Arbitrage Trading Bot with advanced multivariate statistical strategies and trend-following capabilities while maintaining the existing pair arbitrage engine. The bot will evolve from handling bivariate relationships (two-asset pairs) to multivariate relationships (3+ correlated assets) and directional trend strategies, enabling detection and exploitation of more complex arbitrage opportunities and momentum-based trades in cryptocurrency markets. This allows traders to capture statistical mispricings across larger baskets of assets and trend-following profits, improving diversification and reducing single-strategy concentration risk.
 
 ---
 
 ## Goals (what success looks like)
 
 - **Goal 1:** Multivariate strategy implementation complete with configurable asset baskets (3-5 assets per basket) using Principal Component Analysis (PCA) or cointegration for statistical relationships
-- **Goal 2:** Existing pair strategy remains production-ready and fully backward-compatible; no breaking changes to position tracking or execution engine
-- **Goal 3:** Multivariate strategy passes all integration tests with live/simulated market data and produces trade signals within expected latency bounds
-- **Goal 4:** Strategy configuration schema supports both pair and multivariate strategies with clear, documented interface
-- **Goal 5:** Position Manager correctly handles multi-leg positions (5+ legs) with atomic execution and rollback guarantees
-- **Goal 6:** Documentation updated with multivariate strategy design, statistical assumptions, risk model, and operational runbook
+- **Goal 2:** Trend-following strategy implementation complete with EMA crossovers, RSI, and ADX indicators for single-asset directional trading
+- **Goal 3:** Existing pair strategy remains production-ready and fully backward-compatible; no breaking changes to position tracking or execution engine
+- **Goal 4:** All strategies (pair, multivariate, trend) pass integration tests with live/simulated market data and produce trade signals within expected latency bounds
+- **Goal 5:** Strategy configuration schema supports pair, multivariate, and trend strategies with clear, documented interface
+- **Goal 6:** Position Manager correctly handles multi-leg positions (5+ legs) and single-leg trend positions with atomic execution and rollback guarantees
+- **Goal 7:** Documentation updated with multivariate and trend strategy design, statistical assumptions, risk model, and operational runbook
 
 ---
 
@@ -44,27 +45,29 @@ Extend the Statistical Arbitrage Trading Bot with advanced multivariate statisti
 
 **Strategy Development:**
 - Multivariate statistical strategy implementation (PCA + z-score entry/exit, or cointegration-based)
+- Trend-following strategy implementation (EMA crossovers, RSI, ADX indicators)
 - Configurable asset basket support (3-5 assets per basket, extensible to more)
-- Entry/exit logic based on statistical thresholds and correlation regime
-- Portfolio-level P&L tracking across multi-leg positions
+- Single-asset trend strategy with momentum indicators
+- Entry/exit logic based on statistical thresholds, correlation regime, and technical indicators
+- Portfolio-level P&L tracking across multi-leg and single-leg positions
 
 **System Integration:**
 - Extend existing execution engine to handle 5+ leg orders atomically
-- Update Position Manager to track multi-leg positions with proper accounting
-- Add multivariate strategy configuration schema (YAML or dataclass)
-- Support strategy switching (pair ↔ multivariate) without redeployment
+- Update Position Manager to track multi-leg positions and single-leg trend positions with proper accounting
+- Add multivariate and trend strategy configuration schemas (YAML or dataclass)
+- Support strategy switching (pair ↔ multivariate ↔ trend) without redeployment
 
 **Testing & Validation:**
-- Unit tests for statistical calculations (PCA, cointegration, z-scores)
+- Unit tests for statistical calculations (PCA, cointegration, z-scores) and technical indicators (EMA, RSI, ADX, ATR)
 - Integration tests with live market collector and execution engine
 - Backtesting suite to validate strategy performance on historical data
-- Risk model validation (correlation breakdowns, regime changes)
+- Risk model validation (correlation breakdowns, regime changes, trend reversals)
 
 **Documentation:**
-- Update `design.md` with multivariate strategy architecture
+- Update `design.md` with multivariate and trend strategy architecture
 - Add strategy configuration examples (YAML templates)
 - Operational runbook: monitoring, alerting, parameter tuning
-- Risk disclaimers and statistical assumptions
+- Risk disclaimers and statistical/technical assumptions
 
 ---
 
@@ -149,9 +152,10 @@ Extend the Statistical Arbitrage Trading Bot with advanced multivariate statisti
 A successful completion of this scope means:
 
 1. ✅ Multivariate strategy successfully identifies and trades statistical arbitrage opportunities on 3-5 asset baskets
-2. ✅ Pair strategy continues to operate without disruption; existing positions close normally
-3. ✅ All integration tests pass (collector → strategy → execution → position manager)
-4. ✅ No data loss or position tracking errors across strategy transitions
-5. ✅ Operator can configure, launch, monitor, and stop both strategies from YAML config
-6. ✅ Documentation is clear enough for a future operator to understand strategy logic and troubleshoot issues
-7. ✅ Live paper trading for ≥ 1 week shows reasonable trade signals with no crashes
+2. ✅ Trend-following strategy successfully identifies and trades momentum opportunities on single assets
+3. ✅ Pair strategy continues to operate without disruption; existing positions close normally
+4. ✅ All integration tests pass (collector → strategy → execution → position manager) for all three strategy types
+5. ✅ No data loss or position tracking errors across strategy transitions
+6. ✅ Operator can configure, launch, monitor, and stop all strategies (pair, multivariate, trend) from YAML config
+7. ✅ Documentation is clear enough for a future operator to understand strategy logic and troubleshoot issues
+8. ✅ Live paper trading for ≥ 1 week shows reasonable trade signals with no crashes

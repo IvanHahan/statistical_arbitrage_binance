@@ -20,6 +20,7 @@ from src.infra.redis_client import RedisConfig
 from src.market_collector import MarketCollectorConfig
 from src.strategies.multivariant_strategy import MultivariantStrategyConfig
 from src.strategies.pair_strategy import PairsStrategyConfig
+from src.strategies.trend_strategy import TrendStrategyConfig
 
 
 class LoggingConfig(BaseModel):
@@ -52,6 +53,7 @@ class Settings(PydanticBaseSettings):
     strategies: dict = {
         "pairs_strategy": PairsStrategyConfig(),
         "multivariant_strategy": MultivariantStrategyConfig(),
+        "trend_strategy": TrendStrategyConfig(),
     }
     execution: ExecutionConfig = ExecutionConfig()
 
@@ -70,6 +72,8 @@ class Settings(PydanticBaseSettings):
                     strategies[name] = PairsStrategyConfig(**config)
                 elif name == "multivariant_strategy":
                     strategies[name] = MultivariantStrategyConfig(**config)
+                elif name == "trend_strategy":
+                    strategies[name] = TrendStrategyConfig(**config)
                 else:
                     strategies[name] = config  # Keep as dict for unknown strategies
             data["strategies"] = strategies

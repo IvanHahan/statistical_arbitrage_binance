@@ -1,0 +1,74 @@
+# Simulation Configuration - Trend Strategy
+#
+# Usage: python scripts/run_simulation.py --config config/simulation_trend.yaml
+
+environment: simulation
+
+logging:
+  verbosity: INFO
+  debug: false
+  log_dir: ./logs/
+
+redis:
+  host: localhost
+  port: 6379
+  db: 0
+
+binance:
+  testnet: true
+
+market_collector:
+  symbols:
+    - BTCUSDT
+  stream_prefix: market_data
+
+execution:
+  client_type: futures
+  slippage_bps: 5.0
+  position_budget_usd: 1000.0
+  max_positions: 10
+  max_trades: 100
+
+strategies:
+  trend_strategy:
+    # Trading symbol
+    symbol: BTCUSDT
+
+    # EMA parameters
+    fast_ema_period: 12          # Fast EMA period
+    slow_ema_period: 26          # Slow EMA period
+    signal_ema_period: 9         # Signal line period
+
+    # RSI parameters
+    rsi_period: 14               # RSI calculation period
+    rsi_overbought: 70.0         # RSI overbought threshold
+    rsi_oversold: 30.0           # RSI oversold threshold
+
+    # ADX parameters
+    adx_period: 14               # ADX calculation period
+    min_adx: 25.0                # Minimum ADX for trend confirmation
+
+    # Entry parameters
+    min_ema_diff_pct: 0.001      # Minimum EMA difference (0.1%)
+    lookback_period: 100         # Number of price points for analysis
+
+    # Risk management
+    stop_loss_atr_multiplier: 2.0     # ATR multiplier for stop-loss
+    take_profit_atr_multiplier: 3.0   # ATR multiplier for take-profit
+    max_holding_period: 86400         # Maximum hold time in seconds (24h)
+    trailing_stop_pct: 0.02           # Trailing stop percentage (2%)
+
+    # Position management
+    max_positions: 1             # Maximum concurrent positions
+
+    # Data processing
+    stream_prefix: market_data
+    ema_period: 1                # Period for price smoothing
+    tick_accumulation_period: 0.5  # Seconds to accumulate ticks
+
+    # Commission and profitability
+    commission_rate: 0.0005      # 0.05% per trade
+    min_profit_margin_pct: 0.005 # 0.5% safety margin
+
+    # Logging
+    log_interval: 5.0            # Seconds between periodic logs

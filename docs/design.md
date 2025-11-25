@@ -71,6 +71,30 @@ Base strategy interface with async processing. Strategies consume market data an
   - Statistics must exist and be fresh (e.g., <30 days old)
 - **Output:** `Signal(OPEN/CLOSE)` with 3-10 legs, hedge ratios from eigenvectors
 
+**TrendStrategy (Trend Following):**
+- Follows market trends using momentum indicators on a single asset
+- **Technical Indicators:**
+  - EMA Crossover: Fast EMA (12-period) vs Slow EMA (26-period) for trend direction
+  - RSI (14-period): Relative Strength Index for overbought/oversold filtering
+  - ADX (14-period): Average Directional Index for trend strength confirmation
+  - ATR (14-period): Average True Range for volatility-based position sizing
+- **Entry Logic (all conditions must be met):**
+  - LONG: Fast EMA > Slow EMA (uptrend) + RSI < 70 (not overbought) + ADX > 25 (strong trend)
+  - SHORT: Fast EMA < Slow EMA (downtrend) + RSI > 30 (not oversold) + ADX > 25 (strong trend)
+  - n_active_positions < max_positions
+- **Exit Logic (any condition triggers exit):**
+  - Stop-loss: Price crosses ATR-based stop (2× ATR from entry)
+  - Take-profit: Price reaches ATR-based target (3× ATR from entry)
+  - Trailing stop: Price retraces 2% from highest (long) or lowest (short) since entry
+  - Trend reversal: EMA crossover in opposite direction
+  - Timeout: max_holding_period exceeded (default 24 hours)
+- **Risk Management:**
+  - ATR-based position sizing adjusts for volatility
+  - Trailing stop locks in profits while allowing trend continuation
+  - RSI filter prevents buying tops / selling bottoms
+- **Single-Leg Position:** One asset per signal (e.g., BTCUSDT)
+- **Output:** `Signal(OPEN/CLOSE)` with single leg
+
 ### Execution Engine (Stateless)
 Single unified engine configurable by client type (Futures/Spot).
 - Client-agnostic abstraction over BinanceClient
@@ -672,6 +696,241 @@ src/
 2. **Integration tests:** Multi-leg execution with 5-10 legs, rollback on failures
 3. **Backtesting:** Validate strategy performance on historical multi-asset data
 4. **Edge cases:** Correlation breakdown, variance below threshold, capital constraints
+
+---
+
+## 6.6 Trend Strategy Configuration & Technical Design
+
+### Strategy Overview
+
+The Trend Strategy follows market momentum using technical indicators on a single asset. Unlike mean-reversion strategies, it enters positions in the direction of the trend and exits when the trend reverses or risk limits are hit.
+
+### Configuration Schema
+
+```python
+class TrendStrategyConfig(BaseModel):
+    """Configuration for trend-following strategy."""
+    
+    # Trading symbol
+    symbol: str = "BTCUSDT"
+    
+    # EMA parameters
+    fast_ema_period: int = 12      # Fast EMA (default 12-period)
+    slow_ema_period: int = 26      # Slow EMA (default 26-period)
+    signal_ema_period: int = 9     # Signal line for MACD-like behavior
+    
+    # RSI parameters
+    rsi_period: int = 14           # RSI calculation period
+    rsi_overbought: float = 70.0   # RSI overbought threshold
+    rsi_oversold: float = 30.0     # RSI oversold threshold
+    
+    # ADX parameters
+    adx_period: int = 14           # ADX calculation period
+    min_adx: float = 25.0          # Minimum ADX for trend confirmation
+    
+    # Entry parameters
+    min_ema_diff_pct: float = 0.001  # Minimum EMA difference (0.1%)
+    lookback_period: int = 100       # Price points for analysis
+    
+    # Risk management
+    stop_loss_atr_multiplier: float = 2.0   # ATR multiplier for stop-loss
+    take_profit_atr_multiplier: float = 3.0 # ATR multiplier for take-profit
+    max_holding_period: int = 86400         # Max hold time (24h default)
+    trailing_stop_pct: float = 0.02         # Trailing stop (2%)
+    
+    # Position management
+    max_positions: int = 1         # Max concurrent positions
+    
+    # Commission & profitability
+    commission_rate: float = 0.0005        # 0.05% per trade
+    min_profit_margin_pct: float = 0.005   # 0.5% safety margin
+    
+    # Stream configuration
+    stream_prefix: str = "market_data"
+    ema_period: int = 1                    # Price smoothing period
+    tick_accumulation_period: float = 0.5  # Tick accumulation (seconds)
+```
+
+### Technical Indicators
+
+**1. Exponential Moving Average (EMA):**
+```
+EMA_t = price_t × α + EMA_(t-1) × (1 - α)
+α = 2 / (period + 1)
+
+Fast EMA (12-period): Quick response to price changes
+Slow EMA (26-period): Smoothed trend direction
+Trend Direction: Fast EMA > Slow EMA → Uptrend, else Downtrend
+```
+
+**2. Relative Strength Index (RSI):**
+```
+RS = Average Gain / Average Loss (over period)
+RSI = 100 - (100 / (1 + RS))
+
+Overbought: RSI > 70 (avoid LONG entries)
+Oversold: RSI < 30 (avoid SHORT entries)
+```
+
+**3. Average Directional Index (ADX):**
+```
++DM = High_t - High_(t-1) (if positive and > -DM)
+-DM = Low_(t-1) - Low_t (if positive and > +DM)
+TR = max(High-Low, |High-Close_(t-1)|, |Low-Close_(t-1)|)
+
++DI = 100 × EMA(+DM) / EMA(TR)
+-DI = 100 × EMA(-DM) / EMA(TR)
+DX = 100 × |+DI - -DI| / (+DI + -DI)
+ADX = EMA(DX)
+
+Strong Trend: ADX > 25
+Weak/No Trend: ADX < 20
+```
+
+**4. Average True Range (ATR):**
+```
+TR = max(High-Low, |High-Close_(t-1)|, |Low-Close_(t-1)|)
+ATR = SMA(TR, period)
+
+Used for: Stop-loss (2×ATR), Take-profit (3×ATR), Position sizing
+```
+
+### Entry Criteria (All must be true)
+
+| Criterion | LONG Entry | SHORT Entry |
+|-----------|------------|-------------|
+| EMA Crossover | Fast EMA > Slow EMA | Fast EMA < Slow EMA |
+| EMA Separation | ema_diff_pct > min_ema_diff_pct | ema_diff_pct < -min_ema_diff_pct |
+| Trend Strength | ADX > min_adx (25) | ADX > min_adx (25) |
+| RSI Filter | RSI < rsi_overbought (70) | RSI > rsi_oversold (30) |
+| Position Capacity | n_active_positions < max_positions | n_active_positions < max_positions |
+
+### Exit Criteria (Any triggers exit)
+
+| Exit Type | LONG Position | SHORT Position |
+|-----------|---------------|----------------|
+| Stop-Loss | price ≤ entry - (ATR × 2.0) | price ≥ entry + (ATR × 2.0) |
+| Take-Profit | price ≥ entry + (ATR × 3.0) | price ≤ entry - (ATR × 3.0) |
+| Trailing Stop | price < highest × (1 - 2%) | price > lowest × (1 + 2%) |
+| Trend Reversal | Fast EMA crosses below Slow EMA | Fast EMA crosses above Slow EMA |
+| Timeout | holding_period > max_holding_period | holding_period > max_holding_period |
+
+### Trailing Stop Logic
+
+```python
+# For LONG position:
+if position.side == "LONG":
+    highest_since_entry = max(highest_since_entry, current_price)
+    trailing_stop = highest_since_entry * (1 - trailing_stop_pct)
+    if current_price < trailing_stop and current_price > entry_price:
+        exit("TRAILING_STOP")
+
+# For SHORT position:
+if position.side == "SHORT":
+    lowest_since_entry = min(lowest_since_entry, current_price)
+    trailing_stop = lowest_since_entry * (1 + trailing_stop_pct)
+    if current_price > trailing_stop and current_price < entry_price:
+        exit("TRAILING_STOP")
+```
+
+### Confidence Calculation
+
+```python
+def calculate_confidence(analysis: TrendAnalysis) -> float:
+    # ADX component (trend strength)
+    adx_confidence = min(1.0, analysis.adx / 50.0)
+    
+    # EMA separation component
+    ema_confidence = min(1.0, abs(analysis.ema_diff_pct) / 0.005)
+    
+    # RSI distance from extremes
+    rsi_distance = min(
+        abs(analysis.rsi - rsi_overbought),
+        abs(analysis.rsi - rsi_oversold)
+    )
+    rsi_confidence = min(1.0, rsi_distance / 20.0)
+    
+    return (adx_confidence + ema_confidence + rsi_confidence) / 3
+```
+
+### Single-Leg Position Example
+
+```python
+position = Position(
+    id="uuid",
+    strategy_type="trend_strategy",
+    legs=[
+        PositionLeg(
+            symbol="BTCUSDT",
+            side="LONG",
+            entry_price=50000.0,
+            quantity=0.1,
+        )
+    ],
+    entry_time=datetime.now(timezone.utc),
+    status="OPEN",
+    metadata={
+        "fast_ema": 50200.0,
+        "slow_ema": 50000.0,
+        "rsi": 55.0,
+        "adx": 32.0,
+        "atr": 500.0,
+        "stop_loss": 49000.0,    # entry - 2×ATR
+        "take_profit": 51500.0,  # entry + 3×ATR
+    }
+)
+```
+
+### Data Flow Diagram (ASCII)
+
+```
+Market Data (single asset, e.g., BTCUSDT)
+    ↓
+PriceTracker (EMA-smoothed prices + high/low tracking)
+    ↓
+Calculate Indicators:
+  ├── Fast EMA (12) vs Slow EMA (26) → Trend Direction
+  ├── RSI (14) → Overbought/Oversold Filter
+  ├── ADX (14) → Trend Strength
+  └── ATR (14) → Stop-Loss/Take-Profit Levels
+    ↓
+Entry Check: EMA crossover + ADX > 25 + RSI filter?
+    ↓
+Generate Single-Leg Signal (LONG or SHORT)
+    ↓
+Execution Engine (single-leg execution)
+    ↓
+Position Manager (persist single-leg position)
+    ↓
+Monitor: Stop-loss, Take-profit, Trailing stop, Trend reversal?
+    ↓
+Close Position (execute exit, calculate P&L)
+```
+
+### Testing Requirements (Trend Strategy)
+
+1. **Unit tests:** EMA calculation, RSI calculation, ADX calculation, ATR calculation
+2. **Entry tests:** LONG/SHORT signal generation under various conditions
+3. **Exit tests:** Stop-loss, take-profit, trailing stop, trend reversal triggers
+4. **Edge cases:** Flat markets (low ADX), extreme RSI values, rapid trend changes
+5. **Integration tests:** Full flow from market data to position closure
+
+### File Structure
+
+```
+src/
+├── strategies/
+│   ├── trend_strategy.py         # Trend-following strategy implementation
+│   ├── multivariant_strategy.py  # Multivariate arbitrage strategy
+│   ├── pair_strategy.py          # Pairs trading strategy
+│   └── base_strategy.py          # Base strategy interface
+├── ...
+config/
+├── simulation_trend.yaml         # Trend strategy configuration
+├── simulation_pairs.yaml         # Pairs strategy configuration
+├── simulation_multivariant.yaml  # Multivariate strategy configuration
+├── ...
+```
 
 **Position State Models:**
 - **Position:** Aggregates multiple legs from an execution with entry/exit tracking and P&L
