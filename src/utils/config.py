@@ -61,6 +61,17 @@ class Settings(PydanticBaseSettings):
         if not path.exists():
             return cls()  # just load from env / defaults
         data = yaml.safe_load(path.read_text()) or {}
-        # If YAML nests milvus under "milvus_client_config", keep it structured:
-        # e.g. { "milvus_client_config": { "url": "...", "token": "..." } }
+
+        # Convert strategy dicts to proper config objects
+        if "strategies" in data:
+            strategies = {}
+            for name, config in data["strategies"].items():
+                if name == "pairs_strategy":
+                    strategies[name] = PairsStrategyConfig(**config)
+                elif name == "multivariant_strategy":
+                    strategies[name] = MultivariantStrategyConfig(**config)
+                else:
+                    strategies[name] = config  # Keep as dict for unknown strategies
+            data["strategies"] = strategies
+
         return cls(**data)

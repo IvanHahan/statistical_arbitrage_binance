@@ -15,21 +15,17 @@ Key differences from simulate_pair_strategy.py:
 """
 
 import asyncio
-import json
 import os
-from collections import deque
-from datetime import datetime, timezone
-from typing import Dict, Optional
 
 # Suppress pycares DNS resolution warnings after event loop closes
 os.environ["ARES_NO_ADDR"] = "1"
 
-from src.domain import Position, Signal
+from src.execution import PaperExecutionEngine
 from src.infra.exchange import BinanceWebSocketClientUnoff
 from src.infra.redis_client import RedisClient
 from src.market_collector import MarketDataCollector
 from src.monitoring import metrics
-from src.position_manager import PositionManager
+from src.position_manager import InMemoryPositionManager
 from src.strategies.multivariant_strategy import MultivariantStrategy
 from src.streams.consumer import RedisStreamConsumer
 from src.streams.publisher import RedisPublisher
@@ -40,233 +36,6 @@ __all__ = ["metrics"]
 
 settings = Settings.from_yaml("config/config.yaml")
 configure_logging(**settings.logging.model_dump())
-
-
-class SimulatedTradeRecord:
-    """Record of a simulated trade for backtesting analysis."""
-
-    def __init__(self, position: Position):
-        self.position = position
-        self.entry_time = position.entry_time
-        self.close_time: Optional[datetime] = None
-        self.exit_reason: Optional[str] = None
-        self.total_realized_pnl: float = 0.0
-        self.total_unrealized_pnl: float = 0.0
-        self.entry_prices: Dict[str, float] = {}
-        self.exit_prices: Dict[str, float] = {}
-        self.leg_ratios: Dict[str, float] = {}
-
-        # Extract entry prices and ratios from position
-        for leg in position.legs:
-            self.entry_prices[leg.symbol] = leg.entry_price
-            self.leg_ratios[leg.symbol] = 1.0  # Will be set from signal metadata
-
-    def calculate_pnl(self, current_prices: Dict[str, float]) -> float:
-        """Calculate current unrealized P&L based on price changes.
-
-        Uses leg_ratios (from eigenvector weights) to scale P&L contributions.
-        """
-        total_pnl = 0.0
-
-        for symbol, entry_price in self.entry_prices.items():
-            if symbol not in current_prices:
-                continue
-
-            current_price = current_prices[symbol]
-            ratio = self.leg_ratios[symbol]
-
-            # Find the leg to get side (LONG or SHORT)
-            leg_side = None
-            for leg in self.position.legs:
-                if leg.symbol == symbol:
-                    leg_side = leg.side
-                    break
-
-            if leg_side is None:
-                continue
-
-            # Calculate price change
-            price_change = current_price - entry_price
-
-            # P&L calculation:
-            # LONG position: profit if price goes up
-            # SHORT position: profit if price goes down
-            if leg_side == "LONG":
-                leg_pnl = price_change * ratio
-            else:  # SHORT
-                leg_pnl = -price_change * ratio
-
-            total_pnl += leg_pnl
-
-        self.total_unrealized_pnl = total_pnl
-        return total_pnl
-
-    def close(
-        self,
-        exit_prices: Dict[str, float],
-        exit_reason: str,
-    ) -> float:
-        """Close position and realize P&L."""
-        self.close_time = datetime.now(timezone.utc)
-        self.exit_reason = exit_reason
-        self.exit_prices = exit_prices
-
-        # Calculate realized P&L
-        total_realized = 0.0
-
-        for symbol, entry_price in self.entry_prices.items():
-            if symbol not in exit_prices:
-                continue
-
-            exit_price = exit_prices[symbol]
-            ratio = self.leg_ratios[symbol]
-
-            # Find leg side
-            leg_side = None
-            for leg in self.position.legs:
-                if leg.symbol == symbol:
-                    leg_side = leg.side
-                    break
-
-            if leg_side is None:
-                continue
-
-            price_change = exit_price - entry_price
-
-            if leg_side == "LONG":
-                leg_pnl = price_change * ratio
-            else:  # SHORT
-                leg_pnl = -price_change * ratio
-
-            total_realized += leg_pnl
-
-        self.total_realized_pnl = total_realized
-        return total_realized
-
-
-class BacktestExecutionEngine:
-    """Backtesting engine that simulates trades without actual execution."""
-
-    def __init__(
-        self,
-        consumer: RedisStreamConsumer,
-        position_manager: PositionManager,
-    ):
-        self.position_manager = position_manager
-        self.consumer = consumer
-        self.consumer.parser = lambda data: Signal(**json.loads(data["data"]))
-        self.consumer.register_callback(
-            f"signals:multivariant_strategy", self._on_signal
-        )
-        self.executed_positions = deque(maxlen=10)
-
-        # Track simulated trades
-        self.trade_records: Dict[str, SimulatedTradeRecord] = {}
-        self.closed_trades: deque = deque(maxlen=100)
-
-        # Track current prices for P&L updates
-        self.current_prices: Dict[str, float] = {}
-        self.is_listening = False
-
-    def start_listening(self):
-        """Start listening to signals from Redis stream."""
-        self.consumer.start()
-        self.is_listening = True
-        logger.info("BacktestExecutionEngine started listening to signals")
-
-    def stop_listening(self):
-        """Stop listening to signals."""
-        self.consumer.stop()
-        self.is_listening = False
-        logger.info("BacktestExecutionEngine stopped listening")
-
-    def update_prices(self, prices: Dict[str, float]) -> None:
-        """Update current market prices for P&L calculation."""
-        self.current_prices.update(prices)
-
-        # Update unrealized P&L for all open trades
-        for position_id, record in self.trade_records.items():
-            pnl = record.calculate_pnl(self.current_prices)
-            if pnl != 0:
-                logger.debug(f"Position {position_id}: unrealized PnL = ${pnl:.2f}")
-
-    async def _on_signal(self, signal: Signal) -> None:
-        """Handle incoming signal by creating or closing positions in cache.
-
-        Args:
-            signal: Trading signal to process
-        """
-        try:
-            if signal.signal_type == "OPEN":
-                # Create a mock execution result for OPEN signals
-                from src.domain import ExecutionResult, Order
-
-                orders = []
-                for leg in signal.legs:
-                    # Mock filled order at signal price
-                    order = Order(
-                        symbol=leg.symbol,
-                        side=leg.side,
-                        order_type="market",
-                        filled_qty=1000 / leg.price,
-                        avg_price=leg.price,
-                        qty=leg.ratio * 1000 / leg.price,
-                        status="FILLED",
-                    )
-                    orders.append(order)
-
-                execution_result = ExecutionResult(
-                    signal_id=signal.id,
-                    success=True,
-                    orders=orders,
-                    total_latency_ms=0,
-                )
-
-                position = await self.position_manager.create_position(
-                    signal=signal,
-                    execution_result=execution_result,
-                )
-                logger.info(
-                    f"Created position from signal {signal.id} with entry prices {[leg.entry_price for leg in position.legs]}"
-                )
-
-            elif signal.signal_type == "CLOSE":
-                # Find and close the position matching this signal
-                active_positions = await self.position_manager.get_active_positions(
-                    signal.strategy
-                )
-
-                for position in active_positions:
-                    # Match by strategy and close first open position
-                    exit_prices = {leg.id: leg.price for leg in signal.legs}
-                    position = await self.position_manager.close_position(
-                        position_id=position.id,
-                        exit_prices=exit_prices,
-                        expected_exit_prices=exit_prices,
-                        status="CLOSED",
-                    )
-                    self.executed_positions.append(position)
-                    logger.info(
-                        f"Closed position {position.id}. Reason: {signal.metadata.get('reason', 'N/A')} Realized PnL: ${position.total_realized_pnl:.2f}, Exit prices: {[leg.exit_price for leg in position.legs]}"
-                    )
-                    break
-
-            elif signal.signal_type == "REBALANCE":
-                # Update P&L for all positions with current prices
-                current_prices = {leg.symbol: leg.price for leg in signal.legs}
-                active_positions = (
-                    await self.position_manager.get_all_active_positions()
-                )
-
-                for position in active_positions:
-                    await self.position_manager.update_position_pnl(
-                        position_id=position.id,
-                        current_prices=current_prices,
-                    )
-                logger.info(f"Updated P&L for {len(active_positions)} positions")
-
-        except Exception as e:
-            logger.error(f"Error processing signal {signal.id}: {e}")
 
 
 class MultivariantBacktestRunner:
@@ -281,7 +50,7 @@ class MultivariantBacktestRunner:
             self.exchange_ws_client,
             RedisPublisher(self.redis),
         )
-        self.position_manager = PositionManager()
+        self.position_manager = InMemoryPositionManager()
 
         # Create strategy
         self.strategy = MultivariantStrategy(
@@ -292,7 +61,7 @@ class MultivariantBacktestRunner:
         )
 
         # Create execution engine
-        self.engine = BacktestExecutionEngine(
+        self.engine = PaperExecutionEngine(
             consumer=RedisStreamConsumer(self.redis, process_latest_only=False),
             position_manager=self.position_manager,
         )
