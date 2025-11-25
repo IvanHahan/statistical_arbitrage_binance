@@ -14,12 +14,12 @@ class Order(BaseModel):
     qty: Optional[float] = None  # Quantity to trade
     quote_qty: Optional[float] = None  # Quote amount for the trade
     order_type: Literal["limit", "market"]  # 'limit' or 'market'
-    price: Optional[float] = None  # Required for limit orders
+    price: Optional[float | str] = None  # Required for limit orders
     client_order_id: str = Field(
         default_factory=lambda: str(uuid.uuid4()),
         json_schema_extra={"description": "GUID for idempotency"},
     )
-    status: Literal["NEW", "FILLED", "PARTIAL", "CANCELED", "REJECTED"] = "NEW"
+    status: Literal["NEW", "FILLED", "PARTIALLY_FILLED", "CANCELED", "REJECTED"] = "NEW"
     order_id: Optional[str] = None  # Exchange-assigned order ID
     filled_qty: float = 0.0
     avg_price: float = 0.0
@@ -106,6 +106,7 @@ class SymbolInfo(BaseModel):
     quote_precision: int
     price_precision: int
     lot_size_filter: "LotSizeFilter"
+    price_filter: "PriceFilter"
 
 
 class LotSizeFilter(BaseModel):
@@ -114,6 +115,14 @@ class LotSizeFilter(BaseModel):
     min_qty: float
     max_qty: float
     step_size: float
+
+
+class PriceFilter(BaseModel):
+    """Price filter for a trading symbol."""
+
+    min_price: float
+    max_price: float
+    tick_size: float
 
 
 class TickData(BaseModel):
@@ -152,7 +161,9 @@ class Position(BaseModel):
     legs: List["PositionLeg"]
     entry_time: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     close_time: Optional[datetime] = None
-    status: Literal["OPEN", "PARTIAL", "CLOSED", "FAILED"]  # OPEN, CLOSED, FAILED
+    status: Literal[
+        "OPEN", "PARTIALLY_FILLED", "CLOSED", "FAILED"
+    ]  # OPEN, CLOSED, FAILED
     total_realized_pnl: float = 0.0
     total_unrealized_pnl: float = 0.0
     total_expected_pnl: float = 0.0

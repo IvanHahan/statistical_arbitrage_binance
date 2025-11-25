@@ -118,6 +118,7 @@ class TrendStrategyConfig(BaseModel):
 
     # Risk management
     stop_loss_atr_multiplier: float = 2.0  # ATR multiplier for stop-loss
+    stop_loss_pct: float = 0.02  # Stop-loss percentage (2%)
     take_profit_atr_multiplier: float = 3.0  # ATR multiplier for take-profit
     max_holding_period: int = 86400  # Maximum hold time in seconds (24h)
     trailing_stop_pct: float = 0.02  # Trailing stop percentage (2%)
@@ -170,6 +171,7 @@ class TrendStrategy(BaseStrategy):
         self.min_ema_diff_pct = config.min_ema_diff_pct
         self.lookback_period = config.lookback_period
         self.stop_loss_atr_multiplier = config.stop_loss_atr_multiplier
+        self.stop_loss_pct = config.stop_loss_pct
         self.take_profit_atr_multiplier = config.take_profit_atr_multiplier
         self.max_holding_period = config.max_holding_period
         self.trailing_stop_pct = config.trailing_stop_pct
@@ -516,6 +518,45 @@ class TrendStrategy(BaseStrategy):
     # Risk Analysis
     # ========================================================================
 
+    def _calculate_position_exit_levels(
+        self, entry_price: float, is_long: bool
+    ) -> tuple[float, float]:
+        """Calculate stop-loss and take-profit levels based on actual entry price.
+
+        Stop-loss uses the maximum of ATR-based and percentage-based approaches.
+
+        Args:
+            entry_price: Actual position entry price
+            is_long: True if long position, False if short
+
+        Returns:
+            Tuple of (stop_loss, take_profit) prices
+        """
+        atr = self._calculate_atr()
+
+        # Total commission cost for round-trip (entry + exit)
+        total_commission_pct = 2 * self.commission_rate
+        min_profit_pct = total_commission_pct + self.min_profit_margin_pct
+
+        if is_long:
+            # Stop-loss: use maximum of ATR-based and percentage-based
+            atr_stop_loss = entry_price - (atr * self.stop_loss_atr_multiplier)
+            pct_stop_loss = entry_price * (1 - self.stop_loss_pct)
+            stop_loss = min(atr_stop_loss, pct_stop_loss)  # More protective (lower)
+
+            atr_adjusted = atr * self.take_profit_atr_multiplier
+            take_profit = entry_price + max(atr_adjusted, entry_price * min_profit_pct)
+        else:
+            # Stop-loss: use maximum of ATR-based and percentage-based
+            atr_stop_loss = entry_price + (atr * self.stop_loss_atr_multiplier)
+            pct_stop_loss = entry_price * (1 + self.stop_loss_pct)
+            stop_loss = max(atr_stop_loss, pct_stop_loss)  # More protective (higher)
+
+            atr_adjusted = atr * self.take_profit_atr_multiplier
+            take_profit = entry_price - max(atr_adjusted, entry_price * min_profit_pct)
+
+        return stop_loss, take_profit
+
     def _calculate_risk(
         self, prices: np.ndarray, current_price: float, trend_direction: int
     ) -> RiskAnalysis:
@@ -538,14 +579,26 @@ class TrendStrategy(BaseStrategy):
 
         # Calculate stop-loss and take-profit based on trend direction
         if trend_direction == 1:  # Long position
-            stop_loss_price = current_price - (atr * self.stop_loss_atr_multiplier)
+            # Stop-loss: use maximum of ATR-based and percentage-based
+            atr_stop_loss = current_price - (atr * self.stop_loss_atr_multiplier)
+            pct_stop_loss = current_price * (1 - self.stop_loss_pct)
+            stop_loss_price = min(
+                atr_stop_loss, pct_stop_loss
+            )  # More protective (lower)
+
             # Adjust take-profit to account for commission and profit margin
             atr_adjusted = atr * self.take_profit_atr_multiplier
             take_profit_price = current_price + max(
                 atr_adjusted, current_price * min_profit_pct
             )
         elif trend_direction == -1:  # Short position
-            stop_loss_price = current_price + (atr * self.stop_loss_atr_multiplier)
+            # Stop-loss: use maximum of ATR-based and percentage-based
+            atr_stop_loss = current_price + (atr * self.stop_loss_atr_multiplier)
+            pct_stop_loss = current_price * (1 + self.stop_loss_pct)
+            stop_loss_price = max(
+                atr_stop_loss, pct_stop_loss
+            )  # More protective (higher)
+
             # Adjust take-profit to account for commission and profit margin
             atr_adjusted = atr * self.take_profit_atr_multiplier
             take_profit_price = current_price - max(
@@ -716,6 +769,7 @@ class TrendStrategy(BaseStrategy):
     ) -> None:
         """Evaluate and potentially close existing positions."""
         for position in active_positions:
+
             exit_reason = self._should_exit_position(current_price, analysis, position)
             if exit_reason is not None:
                 await self.close_position(position, current_price, reason=exit_reason)
@@ -745,8 +799,12 @@ class TrendStrategy(BaseStrategy):
         # Get position info
         entry_price = position.legs[0].entry_price
         is_long = position.legs[0].side == "LONG"
-        stop_loss = position.metadata.get("stop_loss", 0)
-        take_profit = position.metadata.get("take_profit", 0)
+
+        # Recalculate stop_loss and take_profit based on actual entry price
+        # since execution price may differ from signal price
+        stop_loss, take_profit = self._calculate_position_exit_levels(
+            entry_price, is_long
+        )
 
         # Holding time
         holding_period = (

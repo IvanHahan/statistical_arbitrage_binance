@@ -30,7 +30,7 @@ from binance_sdk_derivatives_trading_usds_futures.derivatives_trading_usds_futur
 from binance_sdk_spot.spot import Spot
 from pydantic_settings import BaseSettings
 
-from src.domain import Candlestick, LotSizeFilter, Order, SymbolInfo
+from src.domain import Candlestick, LotSizeFilter, Order, PriceFilter, SymbolInfo
 
 # Import metrics
 from src.monitoring.metrics import (
@@ -659,6 +659,11 @@ class BinanceClient:
             None,
         )
 
+        price_filter = next(
+            (f for f in filters if f["filter_type"] == "PRICE_FILTER"),
+            None,
+        )
+
         logger.debug(
             f"Fetched futures symbol info for {symbol} (latency={latency_ms:.2f}ms)"
         )
@@ -673,6 +678,11 @@ class BinanceClient:
                 min_qty=lot_size_filter["min_qty"],
                 max_qty=lot_size_filter["max_qty"],
                 step_size=lot_size_filter["step_size"],
+            ),
+            price_filter=PriceFilter(
+                min_price=price_filter["min_price"],
+                max_price=price_filter["max_price"],
+                tick_size=price_filter["tick_size"],
             ),
         )
 

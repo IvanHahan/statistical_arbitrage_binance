@@ -104,6 +104,7 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
             side=leg.side,
             qty=quantity,
             order_type="market",
+            # price=leg.price,
             market="futures" if self.config.client_type == "futures" else "spot",
             client_order_id=leg.id,
         )
@@ -225,17 +226,16 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
             order.qty = calibrated_qty
 
         # Calibrate price (limit orders only)
-        if order.order_type == "limit" and order.price and order.price > 0:
+        if order.order_type == "limit" and order.price and float(order.price) > 0:
+            price_filter = symbol_info.price_filter
             decimal_price = Decimal(str(order.price))
-            precision = symbol_info.price_precision
+            decimal_tick = Decimal(str(price_filter.tick_size))
 
-            # Build quantize string: "0.XX" where X count = precision
-            quantize_str = "1" if precision == 0 else "0." + "0" * precision
-
-            # Round down to precision
-            calibrated_price = float(
-                decimal_price.quantize(Decimal(quantize_str), rounding=ROUND_DOWN)
-            )
-            order.price = calibrated_price
+            # Round to nearest tick size
+            # Store as string to preserve trailing zeros (e.g., "232.20" not 232.2)
+            calibrated_price = (decimal_price / decimal_tick).quantize(
+                Decimal("1"), rounding=ROUND_DOWN
+            ) * decimal_tick
+            order.price = str(calibrated_price)
 
         return order
