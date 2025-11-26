@@ -10,15 +10,12 @@ when risk thresholds are breached. It:
 
 import asyncio
 import json
-from typing import Dict, Literal, Optional, Set
+from typing import Dict, List, Literal, Optional, Set
 
 from pydantic import BaseModel
 
 from src.domain import Position, PositionLeg, Signal, TickData, TradeLeg
-from src.monitoring.metrics import (
-    risk_force_close_signals,
-    risk_stop_loss_triggered,
-)
+from src.monitoring.metrics import risk_force_close_signals, risk_stop_loss_triggered
 from src.position_manager.base import BasePositionManager
 from src.streams.consumer import BaseConsumer
 from src.streams.publisher import BasePublisher
@@ -49,6 +46,9 @@ class RiskManagerConfig(BaseModel):
     stop_loss_mode: Literal["fixed", "trailing"] = "trailing"
     stream_prefix: str = "market_data"
     commission_rate: float = 0.0005  # 0.05% default commission (Binance futures)
+    symbols: List[str] = [
+        "BTCUSDT",
+    ]
 
 
 class RiskManager:
@@ -91,6 +91,10 @@ class RiskManager:
 
         # Configure consumer parser for TickData
         self.consumer.parser = lambda data: TickData(**json.loads(data["data"]))
+        for symbol in config.symbols:
+            self.consumer.register_callback(
+                f"{config.stream_prefix}:{symbol}", self.on_tick
+            )
 
         # Track latest prices per symbol
         self._current_prices: Dict[str, float] = {}
