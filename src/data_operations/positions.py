@@ -412,7 +412,6 @@ class PositionCRUD:
                     position_id,
                 )
 
-        logger.info(f"Updated PnL for position {position_id}")
         return await self.get_by_id(position_id)
 
     async def close_position(

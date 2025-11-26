@@ -619,18 +619,12 @@ class TrendStrategy(BaseStrategy):
         entry_price = position.legs[0].entry_price
         is_long = position.legs[0].side == "LONG"
 
-        # Current P&L
-        if is_long:
-            pnl_pct = (current_price - entry_price) / entry_price
-        else:
-            pnl_pct = (entry_price - current_price) / entry_price
-
         # Log evaluation
         self._log_throttled(
             "exit_eval",
             f"Exit eval for {position.id}: is_long={is_long}, "
             f"entry={entry_price:.2f}, current={current_price:.2f}, "
-            f"pnl={pnl_pct*100:.2f}%",
+            f"pnl={position.total_unrealized_pnl}%",
         )
 
         # Check trend reversal (only risk-related check for strategy)
