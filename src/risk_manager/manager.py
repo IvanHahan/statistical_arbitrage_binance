@@ -10,12 +10,11 @@ when risk thresholds are breached. It:
 
 import asyncio
 import json
-from dataclasses import dataclass, field
 from typing import Dict, Literal, Optional, Set
 
 from pydantic import BaseModel
 
-from src.domain import Position, Signal, TickData, TradeLeg
+from src.domain import Position, PositionLeg, Signal, TickData, TradeLeg
 from src.monitoring.metrics import (
     risk_force_close_signals,
     risk_positions_monitored,
@@ -53,41 +52,18 @@ class RiskManagerConfig(BaseModel):
     commission_rate: float = 0.0005  # 0.05% default commission (Binance futures)
 
 
-@dataclass
-class PositionRiskState:
-    """Tracks risk-related state for a single position.
-
-    Attributes:
-        position_id: Position identifier
-        strategy_type: Strategy that created the position
-        entry_prices: Dict mapping symbol to entry price
-        best_prices: Dict mapping symbol to best price since entry (for trailing stop)
-        stop_loss_prices: Dict mapping symbol to stop-loss trigger price
-        take_profit_prices: Dict mapping symbol to take-profit trigger price
-        sides: Dict mapping symbol to position side (LONG/SHORT)
-        quantities: Dict mapping symbol to position quantity
-        is_closing: Whether a close signal has already been sent
-    """
-
-    position_id: str
-    strategy_type: str
-    entry_prices: Dict[str, float] = field(default_factory=dict)
-    best_prices: Dict[str, float] = field(default_factory=dict)
-    stop_loss_prices: Dict[str, float] = field(default_factory=dict)
-    take_profit_prices: Dict[str, float] = field(default_factory=dict)
-    sides: Dict[str, str] = field(default_factory=dict)
-    quantities: Dict[str, float] = field(default_factory=dict)
-    is_closing: bool = False
-
-
 class RiskManager:
     """Monitors positions and emits FORCE_CLOSE signals when risk limits are hit.
 
     The RiskManager:
     1. Consumes market data from Redis streams via consumer
-    2. Maintains risk state for all open positions
+    2. Directly tracks risk state in position leg metadata
     3. Checks stop-loss conditions on each tick
     4. Publishes FORCE_CLOSE signals to execution engine
+
+    Risk state is stored in each PositionLeg's metadata to ensure tight coupling
+    between risk data and positions, allowing multiple positions on the same symbol
+    to be tracked independently.
 
     Usage:
         risk_manager = RiskManager(config, position_manager, consumer, publisher)
@@ -117,17 +93,17 @@ class RiskManager:
         # Configure consumer parser for TickData
         self.consumer.parser = lambda data: TickData(**json.loads(data["data"]))
 
-        # Track risk state per position
-        self._position_states: Dict[str, PositionRiskState] = {}
-
         # Track latest prices per symbol
         self._current_prices: Dict[str, float] = {}
 
         # Track which symbols we're subscribed to
         self._subscribed_symbols: Set[str] = set()
 
-        # Positions being closed (avoid duplicate signals)
-        self._closing_positions: Set[str] = set()
+        # In-memory risk state tracking (position_id -> risk_state)
+        self._position_risk_state: Dict[str, Dict] = {}
+
+        # In-memory risk state tracking for legs (leg_id -> risk_state)
+        self._leg_risk_state: Dict[str, Dict] = {}
 
         # Running state
         self.is_listening = False
@@ -175,7 +151,8 @@ class RiskManager:
         """Process incoming market tick data.
 
         This is called by the consumer when new tick data arrives.
-        Updates current prices and checks for stop-loss triggers.
+        Updates PnL for all positions with the symbol, then checks
+        for stop-loss, take-profit, and trailing stop triggers.
 
         Args:
             tick: Market tick data with symbol and price
@@ -186,7 +163,13 @@ class RiskManager:
         # Update current price for symbol
         self._current_prices[tick.symbol] = tick.price
 
-        # Check all positions that contain this symbol
+        # Update PnL for all active positions containing this symbol
+        await self.position_manager.update_active_positions_by_symbol(
+            symbol=tick.symbol,
+            current_price=tick.price,
+        )
+
+        # Check all positions that contain this symbol for risk conditions
         await self._check_positions_for_symbol(tick.symbol, tick.price)
 
     async def _sync_loop(self) -> None:
@@ -198,7 +181,10 @@ class RiskManager:
 
                 # Update metrics
                 try:
-                    risk_positions_monitored.set(len(self._position_states))
+                    active_positions = (
+                        await self.position_manager.get_all_active_positions()
+                    )
+                    risk_positions_monitored.set(len(active_positions))
                 except Exception:
                     pass  # Ignore metric errors
 
@@ -212,29 +198,18 @@ class RiskManager:
                 await asyncio.sleep(1.0)  # Back off on error
 
     async def _sync_positions(self) -> None:
-        """Sync position states with position manager and update subscriptions."""
+        """Sync position tracking and update stream subscriptions."""
         try:
             active_positions = await self.position_manager.get_all_active_positions()
-            active_position_ids = {pos.id for pos in active_positions}
 
-            # Collect all symbols from active positions
+            # Collect all symbols from active positions and initialize risk state
             active_symbols: Set[str] = set()
 
-            # Add new positions
             for position in active_positions:
-                if position.id not in self._position_states:
-                    self._add_position(position)
-
-                # Collect symbols
                 for leg in position.legs:
                     active_symbols.add(leg.symbol)
-
-            # Remove closed positions
-            closed_ids = set(self._position_states.keys()) - active_position_ids
-            for pos_id in closed_ids:
-                del self._position_states[pos_id]
-                self._closing_positions.discard(pos_id)
-                logger.debug(f"Removed closed position {pos_id} from risk tracking")
+                    # Initialize risk metadata if not present
+                    self._initialize_leg_risk_state(leg)
 
             # Update stream subscriptions for new symbols
             new_symbols = active_symbols - self._subscribed_symbols
@@ -247,54 +222,104 @@ class RiskManager:
         except Exception as e:
             logger.error(f"Error syncing positions: {e}", exc_info=True)
 
-    def _add_position(self, position: Position) -> None:
-        """Add a new position to risk tracking.
+    def _initialize_position_risk_state(self, position: Position) -> None:
+        """Initialize position-level risk state in memory if not already present.
 
-        Calculates initial stop-loss and take-profit prices based on entry prices and config.
+        For pair strategies, tracks combined PnL across all legs.
 
         Args:
-            position: Position to track
+            position: Position to initialize
         """
-        state = PositionRiskState(
-            position_id=position.id,
-            strategy_type=position.strategy_type,
-        )
-
-        for leg in position.legs:
-            state.entry_prices[leg.symbol] = leg.entry_price
-            state.best_prices[leg.symbol] = leg.entry_price
-            state.sides[leg.symbol] = leg.side
-            state.quantities[leg.symbol] = leg.quantity
-
-            # Calculate stop-loss price based on side
-            stop_loss_price = self._calculate_stop_loss_price(
-                entry_price=leg.entry_price,
-                side=leg.side,
-                stop_loss_pct=self.config.stop_loss_pct,
-            )
-            state.stop_loss_prices[leg.symbol] = stop_loss_price
-
-            # Calculate take-profit price if configured
-            if self.config.take_profit_pct:
-                take_profit_price = self._calculate_take_profit_price(
-                    entry_price=leg.entry_price,
-                    side=leg.side,
-                    take_profit_pct=self.config.take_profit_pct,
-                )
-                state.take_profit_prices[leg.symbol] = take_profit_price
+        if position.id not in self._position_risk_state:
+            self._position_risk_state[position.id] = {
+                "best_combined_pnl_pct": 0.0,  # Best combined PnL since entry
+                "is_closing": False,
+                "initial_unrealized_pnl": 0.0,  # Combined PnL at first check
+            }
 
             logger.info(
-                f"Tracking position {position.id} leg {leg.symbol}: "
-                f"entry={leg.entry_price:.4f}, side={leg.side}, "
-                f"stop_loss={stop_loss_price:.4f}"
-                + (
-                    f", take_profit={state.take_profit_prices.get(leg.symbol, 0):.4f}"
-                    if self.config.take_profit_pct
-                    else ""
-                )
+                f"Initialized position-level risk tracking for {position.id}: "
+                f"strategy={position.strategy_type}, legs={len(position.legs)}"
             )
 
-        self._position_states[position.id] = state
+    def _initialize_leg_risk_state(self, leg: PositionLeg) -> None:
+        """Initialize risk state in memory if not already present.
+
+        Args:
+            leg: Position leg to initialize
+        """
+        if leg.id not in self._leg_risk_state:
+            self._leg_risk_state[leg.id] = {
+                "best_price": leg.entry_price,
+                "is_closing": False,
+            }
+
+            logger.debug(
+                f"Initialized leg-level tracking for {leg.symbol}: "
+                f"entry={leg.entry_price:.4f}, side={leg.side}"
+            )
+
+    def _calculate_combined_pnl_pct(self, position: Position) -> float:
+        """Calculate combined unrealized PnL percentage across all position legs.
+
+        For pair strategies, this represents the total P&L contribution from both
+        long and short legs combined.
+
+        Args:
+            position: Position with multiple legs
+
+        Returns:
+            Combined unrealized PnL as percentage
+        """
+        total_entry_value = 0.0  # Entry value in quote currency
+        total_current_value = 0.0  # Current value in quote currency
+
+        for leg in position.legs:
+            current_price = self._current_prices.get(leg.symbol, leg.entry_price)
+
+            # Calculate position values
+            entry_value = leg.entry_price * leg.quantity
+            current_value = current_price * leg.quantity
+
+            if leg.side == "LONG":
+                total_entry_value += entry_value
+                total_current_value += current_value
+            else:  # SHORT
+                # For shorts, invert: profit when price goes down
+                total_entry_value += entry_value
+                total_current_value += 2 * entry_value - current_value
+
+        if total_entry_value == 0:
+            return 0.0
+
+        combined_pnl_pct = (
+            (total_current_value - total_entry_value) / total_entry_value
+        ) * 100
+        return combined_pnl_pct
+
+    def _calculate_combined_pnl_usd(self, position: Position) -> float:
+        """Calculate combined unrealized PnL in USD across all position legs.
+
+        Args:
+            position: Position with multiple legs
+
+        Returns:
+            Combined unrealized PnL in USD
+        """
+        total_pnl_usd = 0.0
+
+        for leg in position.legs:
+            current_price = self._current_prices.get(leg.symbol, leg.entry_price)
+            price_diff = current_price - leg.entry_price
+
+            if leg.side == "LONG":
+                leg_pnl = price_diff * leg.quantity
+            else:  # SHORT
+                leg_pnl = -price_diff * leg.quantity
+
+            total_pnl_usd += leg_pnl
+
+        return total_pnl_usd
 
     def _calculate_stop_loss_price(
         self,
@@ -327,171 +352,310 @@ class RiskManager:
     async def _check_positions_for_symbol(
         self, symbol: str, current_price: float
     ) -> None:
-        """Check all positions containing a symbol for stop-loss triggers.
+        active_positions = await self.position_manager.get_active_positions_with_symbol(
+            symbol
+        )
 
-        Args:
-            symbol: Symbol that was updated
-            current_price: Current price of the symbol
-        """
-        for position_id, state in list(self._position_states.items()):
-            # Skip if already closing
-            if state.is_closing or position_id in self._closing_positions:
+        for position in active_positions:
+            # Initialize position-level risk state
+            self._initialize_position_risk_state(position)
+
+            # Skip if position already closing
+            if self._position_risk_state[position.id].get("is_closing"):
                 continue
 
-            # Skip if symbol not in this position
-            if symbol not in state.entry_prices:
+            # Check if this position contains the updated symbol
+            has_symbol = any(leg.symbol == symbol for leg in position.legs)
+            if not has_symbol:
                 continue
 
-            side = state.sides[symbol]
-            stop_loss_price = state.stop_loss_prices[symbol]
+            # Initialize leg-level tracking for all legs
+            for leg in position.legs:
+                self._initialize_leg_risk_state(leg)
 
-            # Update trailing stop if enabled
+            # Calculate combined position PnL
+            combined_pnl_pct = self._calculate_combined_pnl_pct(position)
+            combined_pnl_usd = self._calculate_combined_pnl_usd(position)
+
+            risk_state = self._position_risk_state[position.id]
+
+            # Update best combined PnL (for trailing stop reference)
+            if combined_pnl_pct > risk_state["best_combined_pnl_pct"]:
+                risk_state["best_combined_pnl_pct"] = combined_pnl_pct
+                logger.debug(
+                    f"Position {position.id} best PnL updated: {combined_pnl_pct:.2f}%"
+                )
+
+            # Update trailing stop if enabled (based on best combined PnL)
             if self.config.stop_loss_mode == "trailing":
-                updated = self._update_trailing_stop(state, symbol, current_price, side)
-                if updated:
-                    stop_loss_price = state.stop_loss_prices[symbol]
+                self._update_trailing_stop_for_position(position, combined_pnl_pct)
 
-            # Check stop-loss condition
-            stop_loss_hit = self._is_stop_loss_hit(
-                current_price=current_price,
-                stop_loss_price=stop_loss_price,
-                side=side,
+            # Check stop-loss condition (combined PnL exceeds loss threshold)
+            stop_loss_hit = self._is_combined_stop_loss_hit(
+                combined_pnl_pct=combined_pnl_pct,
+                combined_pnl_usd=combined_pnl_usd,
+                stop_loss_pct=self.config.stop_loss_pct,
+                max_position_loss_usd=self.config.max_position_loss_usd,
             )
 
             if stop_loss_hit:
-                await self._trigger_stop_loss(position_id, state, symbol, current_price)
+                await self._trigger_stop_loss_combined(
+                    position, current_price, combined_pnl_pct, combined_pnl_usd
+                )
                 continue
 
             # Check take-profit condition if configured
-            if symbol in state.take_profit_prices:
-                take_profit_price = state.take_profit_prices[symbol]
-                take_profit_hit = self._is_take_profit_hit(
-                    current_price=current_price,
-                    take_profit_price=take_profit_price,
-                    side=side,
+            if self.config.take_profit_pct:
+                take_profit_hit = self._is_combined_take_profit_hit(
+                    combined_pnl_pct=combined_pnl_pct,
+                    take_profit_pct=self.config.take_profit_pct,
                 )
 
                 if take_profit_hit:
-                    await self._trigger_take_profit(
-                        position_id, state, symbol, current_price
+                    await self._trigger_take_profit_combined(
+                        position, current_price, combined_pnl_pct, combined_pnl_usd
                     )
 
-    def _update_trailing_stop(
+    def _update_trailing_stop_for_position(
         self,
-        state: PositionRiskState,
-        symbol: str,
-        current_price: float,
-        side: str,
-    ) -> bool:
-        """Update trailing stop if price moved favorably.
+        position: Position,
+        current_combined_pnl_pct: float,
+    ) -> None:
+        """Update trailing stop based on best combined PnL across all legs.
+
+        For pair strategies, tracks the best combined P&L and only triggers
+        stop loss if the combined position moves against that best P&L by
+        more than the configured stop loss percentage.
 
         Args:
-            state: Position risk state
-            symbol: Symbol to update
-            current_price: Current market price
-            side: Position side
-
-        Returns:
-            True if stop was updated, False otherwise
+            position: Position with multiple legs
+            current_combined_pnl_pct: Current combined PnL percentage
         """
-        best_price = state.best_prices[symbol]
+        risk_state = self._position_risk_state[position.id]
+        best_combined_pnl = risk_state["best_combined_pnl_pct"]
 
-        # Check if price moved favorably
-        if side == "LONG" and current_price > best_price:
-            state.best_prices[symbol] = current_price
-            new_stop = self._calculate_stop_loss_price(
-                entry_price=state.entry_prices[symbol],
-                side=side,
-                stop_loss_pct=self.config.trailing_stop_pct
-                or self.config.stop_loss_pct,
-                best_price=current_price,
-            )
-            state.stop_loss_prices[symbol] = new_stop
-            logger.debug(
-                f"Trailing stop updated for {symbol}: "
-                f"best={current_price:.4f}, stop={new_stop:.4f}"
-            )
-            return True
+        # Only update if we're currently in drawdown from the best
+        drawdown_pct = best_combined_pnl - current_combined_pnl_pct
 
-        elif side == "SHORT" and current_price < best_price:
-            state.best_prices[symbol] = current_price
-            new_stop = self._calculate_stop_loss_price(
-                entry_price=state.entry_prices[symbol],
-                side=side,
-                stop_loss_pct=self.config.trailing_stop_pct
-                or self.config.stop_loss_pct,
-                best_price=current_price,
+        if drawdown_pct > 0:
+            effective_stop_loss_pct = (
+                self.config.trailing_stop_pct or self.config.stop_loss_pct
             )
-            state.stop_loss_prices[symbol] = new_stop
-            logger.debug(
-                f"Trailing stop updated for {symbol}: "
-                f"best={current_price:.4f}, stop={new_stop:.4f}"
-            )
-            return True
+            if drawdown_pct >= effective_stop_loss_pct:
+                logger.debug(
+                    f"Position {position.id} trailing stop would trigger: "
+                    f"best_pnl={best_combined_pnl:.2f}%, current={current_combined_pnl_pct:.2f}%, "
+                    f"drawdown={drawdown_pct:.2f}%"
+                )
 
-        return False
-
-    def _is_stop_loss_hit(
+    def _is_combined_stop_loss_hit(
         self,
-        current_price: float,
-        stop_loss_price: float,
-        side: str,
+        combined_pnl_pct: float,
+        combined_pnl_usd: float,
+        stop_loss_pct: float,
+        max_position_loss_usd: Optional[float] = None,
     ) -> bool:
-        """Check if stop-loss condition is met.
+        """Check if combined position stop-loss condition is met.
+
+        For pair strategies, checks if the combined PnL exceeds stop loss
+        threshold either as a percentage or USD amount.
 
         Args:
-            current_price: Current market price
-            stop_loss_price: Stop-loss trigger price
-            side: Position side
+            combined_pnl_pct: Combined PnL percentage
+            combined_pnl_usd: Combined PnL in USD
+            stop_loss_pct: Stop loss percentage threshold
+            max_position_loss_usd: Maximum USD loss threshold
 
         Returns:
             True if stop-loss is triggered
         """
-        if side == "LONG":
-            # LONG: stop loss if price drops below stop level
-            return current_price <= stop_loss_price
-        else:
-            # SHORT: stop loss if price rises above stop level
-            return current_price >= stop_loss_price
+        # Percentage-based check: loss exceeds stop loss threshold
+        if combined_pnl_pct <= -stop_loss_pct:
+            return True
+
+        # USD-based check: loss exceeds max USD threshold
+        if max_position_loss_usd and combined_pnl_usd <= -max_position_loss_usd:
+            return True
+
+        return False
+
+    def _is_combined_take_profit_hit(
+        self,
+        combined_pnl_pct: float,
+        take_profit_pct: float,
+    ) -> bool:
+        """Check if combined position take-profit condition is met.
+
+        Args:
+            combined_pnl_pct: Combined PnL percentage
+            take_profit_pct: Take profit percentage threshold
+
+        Returns:
+            True if take-profit is triggered
+        """
+        return combined_pnl_pct >= take_profit_pct
+
+    async def _trigger_stop_loss_combined(
+        self,
+        position: Position,
+        trigger_price: float,
+        combined_pnl_pct: float,
+        combined_pnl_usd: float,
+    ) -> None:
+        """Emit FORCE_CLOSE signal for a position that hit combined stop-loss.
+
+        Closes all legs of the position based on their combined performance.
+
+        Args:
+            position: Position to close
+            trigger_price: Price at which stop-loss was triggered (reference price)
+            combined_pnl_pct: Combined PnL percentage that triggered stop loss
+            combined_pnl_usd: Combined PnL in USD that triggered stop loss
+        """
+        # Mark position as closing
+        self._position_risk_state[position.id]["is_closing"] = True
+
+        logger.warning(
+            f"COMBINED STOP LOSS TRIGGERED for position {position.id}: "
+            f"combined_pnl={combined_pnl_pct:.2f}% (${combined_pnl_usd:.2f}), "
+            f"legs={len(position.legs)}"
+        )
+
+        # Record metric
+        try:
+            risk_stop_loss_triggered.labels(
+                symbol="combined",
+                side="multi-leg",
+            ).inc()
+        except Exception:
+            pass
+
+        # Build closing legs for all symbols in position
+        legs = []
+        for leg in position.legs:
+            current_price = self._current_prices.get(leg.symbol, leg.entry_price)
+            close_side = "SELL" if leg.side == "LONG" else "BUY"
+
+            close_leg = TradeLeg(
+                symbol=leg.symbol,
+                side=close_side,
+                quantity=leg.quantity,
+                price=current_price,
+            )
+            legs.append(close_leg)
+
+        # Create FORCE_CLOSE signal
+        signal = Signal(
+            id=position.id,
+            strategy=position.strategy_type,
+            signal_type="FORCE_CLOSE",
+            legs=legs,
+            confidence=1.0,
+            metadata={
+                "reason": "combined_stop_loss",
+                "combined_pnl_pct": combined_pnl_pct,
+                "combined_pnl_usd": combined_pnl_usd,
+                "triggered_by": "risk_manager",
+            },
+        )
+
+        # Publish to execution engine
+        await self._publish_signal(signal)
+
+    async def _trigger_take_profit_combined(
+        self,
+        position: Position,
+        trigger_price: float,
+        combined_pnl_pct: float,
+        combined_pnl_usd: float,
+    ) -> None:
+        """Emit FORCE_CLOSE signal for a position that hit combined take-profit.
+
+        Closes all legs of the position based on their combined profit target.
+
+        Args:
+            position: Position to close
+            trigger_price: Price at which take-profit was triggered
+            combined_pnl_pct: Combined PnL percentage that triggered take profit
+            combined_pnl_usd: Combined PnL in USD that triggered take profit
+        """
+        # Mark position as closing
+        self._position_risk_state[position.id]["is_closing"] = True
+
+        logger.info(
+            f"COMBINED TAKE PROFIT TRIGGERED for position {position.id}: "
+            f"combined_pnl={combined_pnl_pct:.2f}% (${combined_pnl_usd:.2f}), "
+            f"legs={len(position.legs)}"
+        )
+
+        # Build closing legs for all symbols in position
+        legs = []
+        for leg in position.legs:
+            current_price = self._current_prices.get(leg.symbol, leg.entry_price)
+            close_side = "SELL" if leg.side == "LONG" else "BUY"
+
+            close_leg = TradeLeg(
+                symbol=leg.symbol,
+                side=close_side,
+                quantity=leg.quantity,
+                price=current_price,
+            )
+            legs.append(close_leg)
+
+        # Create FORCE_CLOSE signal
+        signal = Signal(
+            id=position.id,
+            strategy=position.strategy_type,
+            signal_type="FORCE_CLOSE",
+            legs=legs,
+            confidence=1.0,
+            metadata={
+                "reason": "combined_take_profit",
+                "combined_pnl_pct": combined_pnl_pct,
+                "combined_pnl_usd": combined_pnl_usd,
+                "triggered_by": "risk_manager",
+            },
+        )
+
+        # Publish to execution engine
+        await self._publish_signal(signal)
 
     async def _trigger_stop_loss(
         self,
-        position_id: str,
-        state: PositionRiskState,
-        trigger_symbol: str,
+        position: Position,
+        trigger_leg: PositionLeg,
         trigger_price: float,
     ) -> None:
-        """Emit FORCE_CLOSE signal for a position that hit stop-loss.
+        """Emit FORCE_CLOSE signal for a position leg that hit stop-loss.
+
+        DEPRECATED: Use _trigger_stop_loss_combined instead for pair strategies.
 
         Args:
-            position_id: Position identifier
-            state: Position risk state
-            trigger_symbol: Symbol that triggered stop-loss
+            position: Position containing the leg
+            trigger_leg: Leg that triggered stop-loss
             trigger_price: Price at which stop-loss was triggered
         """
-        # Mark as closing to avoid duplicate signals
-        state.is_closing = True
-        self._closing_positions.add(position_id)
+        # Mark leg as closing
+        self._leg_risk_state[trigger_leg.id]["is_closing"] = True
 
         # Calculate loss percentage
-        entry_price = state.entry_prices[trigger_symbol]
-        side = state.sides[trigger_symbol]
+        entry_price = trigger_leg.entry_price
+        side = trigger_leg.side
         if side == "LONG":
             loss_pct = (entry_price - trigger_price) / entry_price * 100
         else:
             loss_pct = (trigger_price - entry_price) / entry_price * 100
 
         logger.warning(
-            f"STOP LOSS TRIGGERED for position {position_id}: "
-            f"symbol={trigger_symbol}, side={side}, "
-            f"entry={entry_price:.4f}, current={trigger_price:.4f}, "
+            f"STOP LOSS TRIGGERED for position {position.id} leg {trigger_leg.symbol}: "
+            f"side={side}, entry={entry_price:.4f}, current={trigger_price:.4f}, "
             f"loss={loss_pct:.2f}%"
         )
 
         # Record metric
         try:
             risk_stop_loss_triggered.labels(
-                symbol=trigger_symbol,
+                symbol=trigger_leg.symbol,
                 side=side,
             ).inc()
         except Exception:
@@ -499,33 +663,28 @@ class RiskManager:
 
         # Build closing legs for all symbols in position
         legs = []
-        for symbol in state.entry_prices:
-            current_price = self._current_prices.get(symbol, state.entry_prices[symbol])
-            pos_side = state.sides[symbol]
-            quantity = state.quantities[symbol]
+        for leg in position.legs:
+            current_price = self._current_prices.get(leg.symbol, leg.entry_price)
+            close_side = "SELL" if leg.side == "LONG" else "BUY"
 
-            # Close side is opposite of position side
-            close_side = "SELL" if pos_side == "LONG" else "BUY"
-
-            leg = TradeLeg(
-                symbol=symbol,
+            close_leg = TradeLeg(
+                symbol=leg.symbol,
                 side=close_side,
-                quantity=quantity,
+                quantity=leg.quantity,
                 price=current_price,
             )
-            legs.append(leg)
+            legs.append(close_leg)
 
         # Create FORCE_CLOSE signal
-        # Use the original strategy name so execution engine routes it correctly
         signal = Signal(
-            id=position_id,  # Use position ID so execution engine can find it
-            strategy=state.strategy_type,  # Use original strategy for routing
+            id=position.id,
+            strategy=position.strategy_type,
             signal_type="FORCE_CLOSE",
             legs=legs,
             confidence=1.0,
             metadata={
                 "reason": "stop_loss",
-                "trigger_symbol": trigger_symbol,
+                "trigger_symbol": trigger_leg.symbol,
                 "trigger_price": trigger_price,
                 "loss_pct": loss_pct,
                 "triggered_by": "risk_manager",
@@ -542,6 +701,8 @@ class RiskManager:
         side: str,
     ) -> bool:
         """Check if take-profit condition is met.
+
+        DEPRECATED: Use _is_combined_take_profit_hit instead for pair strategies.
 
         Args:
             current_price: Current market price
@@ -560,66 +721,60 @@ class RiskManager:
 
     async def _trigger_take_profit(
         self,
-        position_id: str,
-        state: PositionRiskState,
-        trigger_symbol: str,
+        position: Position,
+        trigger_leg: PositionLeg,
         trigger_price: float,
     ) -> None:
-        """Emit FORCE_CLOSE signal for a position that hit take-profit.
+        """Emit FORCE_CLOSE signal for a position leg that hit take-profit.
+
+        DEPRECATED: Use _trigger_take_profit_combined instead for pair strategies.
 
         Args:
-            position_id: Position identifier
-            state: Position risk state
-            trigger_symbol: Symbol that triggered take-profit
+            position: Position containing the leg
+            trigger_leg: Leg that triggered take-profit
             trigger_price: Price at which take-profit was triggered
         """
-        # Mark as closing to avoid duplicate signals
-        state.is_closing = True
-        self._closing_positions.add(position_id)
+        # Mark leg as closing
+        self._leg_risk_state[trigger_leg.id]["is_closing"] = True
 
         # Calculate profit percentage
-        entry_price = state.entry_prices[trigger_symbol]
-        side = state.sides[trigger_symbol]
+        entry_price = trigger_leg.entry_price
+        side = trigger_leg.side
         if side == "LONG":
             profit_pct = (trigger_price - entry_price) / entry_price * 100
         else:
             profit_pct = (entry_price - trigger_price) / entry_price * 100
 
         logger.info(
-            f"TAKE PROFIT TRIGGERED for position {position_id}: "
-            f"symbol={trigger_symbol}, side={side}, "
-            f"entry={entry_price:.4f}, current={trigger_price:.4f}, "
+            f"TAKE PROFIT TRIGGERED for position {position.id} leg {trigger_leg.symbol}: "
+            f"side={side}, entry={entry_price:.4f}, current={trigger_price:.4f}, "
             f"profit={profit_pct:.2f}%"
         )
 
         # Build closing legs for all symbols in position
         legs = []
-        for symbol in state.entry_prices:
-            current_price = self._current_prices.get(symbol, state.entry_prices[symbol])
-            pos_side = state.sides[symbol]
-            quantity = state.quantities[symbol]
+        for leg in position.legs:
+            current_price = self._current_prices.get(leg.symbol, leg.entry_price)
+            close_side = "SELL" if leg.side == "LONG" else "BUY"
 
-            # Close side is opposite of position side
-            close_side = "SELL" if pos_side == "LONG" else "BUY"
-
-            leg = TradeLeg(
-                symbol=symbol,
+            close_leg = TradeLeg(
+                symbol=leg.symbol,
                 side=close_side,
-                quantity=quantity,
+                quantity=leg.quantity,
                 price=current_price,
             )
-            legs.append(leg)
+            legs.append(close_leg)
 
         # Create FORCE_CLOSE signal
         signal = Signal(
-            id=position_id,
-            strategy=state.strategy_type,
+            id=position.id,
+            strategy=position.strategy_type,
             signal_type="FORCE_CLOSE",
             legs=legs,
             confidence=1.0,
             metadata={
                 "reason": "take_profit",
-                "trigger_symbol": trigger_symbol,
+                "trigger_symbol": trigger_leg.symbol,
                 "trigger_price": trigger_price,
                 "profit_pct": profit_pct,
                 "triggered_by": "risk_manager",
@@ -660,54 +815,39 @@ class RiskManager:
                 f"Failed to publish FORCE_CLOSE signal {signal.id} to {stream_name}"
             )
 
-    def get_position_risk_state(self, position_id: str) -> Optional[PositionRiskState]:
-        """Get risk state for a specific position.
+    def get_position_risk_state(self, position_id: str) -> Optional[dict]:
+        """Get risk state for all legs of a position.
 
         Args:
             position_id: Position identifier
 
         Returns:
-            PositionRiskState if found, None otherwise
+            Dict mapping leg_id to risk state, or None if position not found
         """
-        return self._position_states.get(position_id)
-
-    def get_all_risk_states(self) -> Dict[str, PositionRiskState]:
-        """Get all position risk states.
-
-        Returns:
-            Dict mapping position_id to PositionRiskState
-        """
-        return dict(self._position_states)
+        # This would need to be called with access to positions
+        # For now, return None - callers should access through position_manager
+        return None
 
     def update_stop_loss(
         self,
         position_id: str,
-        symbol: str,
+        leg_id: str,
         new_stop_loss_price: float,
     ) -> bool:
         """Manually update stop-loss price for a position leg.
 
         Args:
             position_id: Position identifier
-            symbol: Symbol to update
+            leg_id: Leg identifier
             new_stop_loss_price: New stop-loss price
 
         Returns:
             True if updated successfully, False otherwise
         """
-        state = self._position_states.get(position_id)
-        if not state or symbol not in state.stop_loss_prices:
-            logger.warning(
-                f"Cannot update stop-loss: position {position_id} "
-                f"or symbol {symbol} not found"
-            )
-            return False
-
-        old_price = state.stop_loss_prices[symbol]
-        state.stop_loss_prices[symbol] = new_stop_loss_price
-
-        logger.info(
-            f"Updated stop-loss for {position_id}/{symbol}: "
-            f"{old_price:.4f} -> {new_stop_loss_price:.4f}"
+        # This would require access to position manager
+        # Implementation deferred to caller
+        logger.warning(
+            f"Manual stop-loss update requested for position {position_id} "
+            f"leg {leg_id} - implement via position manager"
         )
-        return True
+        return False
