@@ -17,7 +17,6 @@ from pydantic import BaseModel
 from src.domain import Position, PositionLeg, Signal, TickData, TradeLeg
 from src.monitoring.metrics import (
     risk_force_close_signals,
-    risk_positions_monitored,
     risk_stop_loss_triggered,
 )
 from src.position_manager.base import BasePositionManager
@@ -126,9 +125,6 @@ class RiskManager:
 
         self.is_listening = True
 
-        # Start the position sync task
-        self._sync_task = asyncio.create_task(self._sync_loop())
-
         # Start the consumer
         self.consumer.start()
 
@@ -138,10 +134,6 @@ class RiskManager:
         """Stop listening for market data."""
         logger.info("Stopping RiskManager")
         self.is_listening = False
-
-        if self._sync_task:
-            self._sync_task.cancel()
-            self._sync_task = None
 
         self.consumer.stop()
 
@@ -171,56 +163,6 @@ class RiskManager:
 
         # Check all positions that contain this symbol for risk conditions
         await self._check_positions_for_symbol(tick.symbol, tick.price)
-
-    async def _sync_loop(self) -> None:
-        """Background loop to sync positions from position manager."""
-        while self.is_listening:
-            try:
-                # Sync positions from position manager
-                await self._sync_positions()
-
-                # Update metrics
-                try:
-                    active_positions = (
-                        await self.position_manager.get_all_active_positions()
-                    )
-                    risk_positions_monitored.set(len(active_positions))
-                except Exception:
-                    pass  # Ignore metric errors
-
-                # Wait for next sync interval
-                await asyncio.sleep(self.config.sync_interval_ms / 1000)
-
-            except asyncio.CancelledError:
-                break
-            except Exception as e:
-                logger.error(f"Error in risk sync loop: {e}", exc_info=True)
-                await asyncio.sleep(1.0)  # Back off on error
-
-    async def _sync_positions(self) -> None:
-        """Sync position tracking and update stream subscriptions."""
-        try:
-            active_positions = await self.position_manager.get_all_active_positions()
-
-            # Collect all symbols from active positions and initialize risk state
-            active_symbols: Set[str] = set()
-
-            for position in active_positions:
-                for leg in position.legs:
-                    active_symbols.add(leg.symbol)
-                    # Initialize risk metadata if not present
-                    self._initialize_leg_risk_state(leg)
-
-            # Update stream subscriptions for new symbols
-            new_symbols = active_symbols - self._subscribed_symbols
-            for symbol in new_symbols:
-                stream_key = f"{self.config.stream_prefix}:{symbol}"
-                self.consumer.register_callback(stream_key, self.on_tick)
-                self._subscribed_symbols.add(symbol)
-                logger.info(f"RiskManager subscribed to {stream_key}")
-
-        except Exception as e:
-            logger.error(f"Error syncing positions: {e}", exc_info=True)
 
     def _initialize_position_risk_state(self, position: Position) -> None:
         """Initialize position-level risk state in memory if not already present.
@@ -455,21 +397,6 @@ class RiskManager:
         stop_loss_pct: float,
         max_position_loss_usd: Optional[float] = None,
     ) -> bool:
-        """Check if combined position stop-loss condition is met.
-
-        For pair strategies, checks if the combined PnL exceeds stop loss
-        threshold either as a percentage or USD amount.
-
-        Args:
-            combined_pnl_pct: Combined PnL percentage
-            combined_pnl_usd: Combined PnL in USD
-            stop_loss_pct: Stop loss percentage threshold
-            max_position_loss_usd: Maximum USD loss threshold
-
-        Returns:
-            True if stop-loss is triggered
-        """
-        # Percentage-based check: loss exceeds stop loss threshold
         if combined_pnl_pct <= -stop_loss_pct:
             return True
 
@@ -484,15 +411,6 @@ class RiskManager:
         combined_pnl_pct: float,
         take_profit_pct: float,
     ) -> bool:
-        """Check if combined position take-profit condition is met.
-
-        Args:
-            combined_pnl_pct: Combined PnL percentage
-            take_profit_pct: Take profit percentage threshold
-
-        Returns:
-            True if take-profit is triggered
-        """
         return combined_pnl_pct >= take_profit_pct
 
     async def _trigger_stop_loss_combined(
@@ -502,16 +420,6 @@ class RiskManager:
         combined_pnl_pct: float,
         combined_pnl_usd: float,
     ) -> None:
-        """Emit FORCE_CLOSE signal for a position that hit combined stop-loss.
-
-        Closes all legs of the position based on their combined performance.
-
-        Args:
-            position: Position to close
-            trigger_price: Price at which stop-loss was triggered (reference price)
-            combined_pnl_pct: Combined PnL percentage that triggered stop loss
-            combined_pnl_usd: Combined PnL in USD that triggered stop loss
-        """
         # Mark position as closing
         self._position_risk_state[position.id]["is_closing"] = True
 
