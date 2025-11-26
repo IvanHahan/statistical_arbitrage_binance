@@ -19,7 +19,7 @@ from uuid import uuid4
 import numpy as np
 from pydantic import BaseModel
 
-from src.domain import Position, Signal, TickData, TradeLeg
+from src.domain import Candlestick, Position, Signal, TickData, TradeLeg
 from src.monitoring.metrics import trading_signal_count
 from src.position_manager import PositionManager
 from src.strategies.base_strategy import BaseStrategy
@@ -205,6 +205,26 @@ class TrendStrategy(BaseStrategy):
         if self.consumer:
             self.consumer.stop()
             logger.info("TrendStrategy stopped listening for tick data")
+
+    def load_historical_data(self, ticks_histories: Dict[str, Candlestick]) -> None:
+        """Load historical tick data into the price tracker.
+
+        Args:
+            ticks_histories: Mapping of symbol to list of Candlestick data
+        """
+        if self.symbol not in ticks_histories:
+            logger.warning(
+                f"No historical data for {self.symbol} to load into TrendStrategy"
+            )
+            return
+
+        historical_data = ticks_histories[self.symbol]
+        for candle in historical_data:
+            self.price_tracker.add_tick(candle)
+
+        logger.info(
+            f"Loaded {len(historical_data)} historical data points for {self.symbol}"
+        )
 
     async def on_tick(self, tick: TickData) -> None:
         """Handle incoming tick data and react immediately."""

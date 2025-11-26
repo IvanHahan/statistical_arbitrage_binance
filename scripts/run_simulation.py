@@ -103,6 +103,14 @@ class SimulationRunner:
             f"Position manager initialized: {self.config.position_manager.mode}"
         )
 
+        ticks_histories = dict()
+        for symbol in self.config.market_collector.symbols:
+            tick_history = await self.binance_client.fetch_ohlcv(
+                symbol, timeframe="1m", limit=100
+            )
+            ticks_histories[symbol] = tick_history
+            await asyncio.sleep(0.1)  # Avoid rate limits
+
         # Initialize risk manager
         self.config.risk_manager.symbols = self.config.market_collector.symbols
         self.risk_manager = RiskManager(
@@ -136,6 +144,7 @@ class SimulationRunner:
                 publisher=RedisPublisher(self.redis),
                 position_manager=self.position_manager,
             )
+            strategy.load_historical_data(ticks_histories)
             self.strategies.append(strategy)
             logger.info(f"Strategy initialized: {strategy_name}")
 
