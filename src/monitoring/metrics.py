@@ -176,6 +176,29 @@ execution_margin_utilization = Gauge(
     labelnames=["asset"],
 )
 
+risk_stop_loss_triggered = Counter(
+    "risk_stop_loss_triggered",
+    "Count of stop-loss events triggered by risk manager",
+    labelnames=["symbol", "side"],
+)
+
+risk_positions_monitored = Gauge(
+    "risk_positions_monitored",
+    "Number of positions currently being monitored by risk manager",
+)
+
+risk_drawdown_current = Gauge(
+    "risk_drawdown_current",
+    "Current drawdown percentage for a position",
+    labelnames=["position_id", "symbol"],
+)
+
+risk_force_close_signals = Counter(
+    "risk_force_close_signals",
+    "Count of FORCE_CLOSE signals emitted by risk manager",
+    labelnames=["reason"],
+)
+
 # =============================================================================
 # SECTION 3: Binance API Health Metrics
 # =============================================================================

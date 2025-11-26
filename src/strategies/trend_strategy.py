@@ -13,7 +13,6 @@ import json
 import time
 import warnings
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from typing import Dict, List, Optional
 from uuid import uuid4
 
@@ -73,25 +72,6 @@ class TrendAnalysis:
             )
 
 
-@dataclass(frozen=True)
-class RiskAnalysis:
-    """Risk analysis for position sizing and stop-loss.
-
-    Attributes:
-        atr: Average True Range
-        volatility_pct: Volatility as percentage of price
-        stop_loss_price: Calculated stop-loss price
-        take_profit_price: Calculated take-profit price
-        position_size_factor: Suggested position size adjustment (0-1)
-    """
-
-    atr: float
-    volatility_pct: float
-    stop_loss_price: float
-    take_profit_price: float
-    position_size_factor: float
-
-
 class TrendStrategyConfig(BaseModel):
     """Configuration for TrendStrategy."""
 
@@ -115,13 +95,6 @@ class TrendStrategyConfig(BaseModel):
     # Entry parameters
     min_ema_diff_pct: float = 0.001  # Minimum EMA difference (0.1%)
     lookback_period: int = 100  # Number of price points for analysis
-
-    # Risk management
-    stop_loss_atr_multiplier: float = 2.0  # ATR multiplier for stop-loss
-    stop_loss_pct: float = 0.02  # Stop-loss percentage (2%)
-    take_profit_atr_multiplier: float = 3.0  # ATR multiplier for take-profit
-    max_holding_period: int = 86400  # Maximum hold time in seconds (24h)
-    trailing_stop_pct: float = 0.02  # Trailing stop percentage (2%)
 
     # Position management
     max_positions: int = 1  # Maximum concurrent positions
@@ -170,11 +143,6 @@ class TrendStrategy(BaseStrategy):
         self.min_adx = config.min_adx
         self.min_ema_diff_pct = config.min_ema_diff_pct
         self.lookback_period = config.lookback_period
-        self.stop_loss_atr_multiplier = config.stop_loss_atr_multiplier
-        self.stop_loss_pct = config.stop_loss_pct
-        self.take_profit_atr_multiplier = config.take_profit_atr_multiplier
-        self.max_holding_period = config.max_holding_period
-        self.trailing_stop_pct = config.trailing_stop_pct
         self.max_positions = config.max_positions
         self.commission_rate = config.commission_rate
         self.min_profit_margin_pct = config.min_profit_margin_pct
@@ -206,10 +174,6 @@ class TrendStrategy(BaseStrategy):
         self.high_prices: List[float] = []
         self.low_prices: List[float] = []
         self.close_prices: List[float] = []
-
-        # Trailing stop tracking
-        self.highest_since_entry: Dict[str, float] = {}  # position_id -> highest price
-        self.lowest_since_entry: Dict[str, float] = {}  # position_id -> lowest price
 
         # Logging timers
         self.log_interval = config.log_interval
@@ -281,23 +245,19 @@ class TrendStrategy(BaseStrategy):
             # Step 2: Analyze trend
             analysis = self._analyze_trend(prices)
 
-            # Step 3: Calculate risk metrics
-            risk = self._calculate_risk(prices, current_price, analysis.trend_direction)
-
-            # Step 4: Get active positions
+            # Step 3: Get active positions
             active_positions = await self.position_manager.get_active_positions(
                 self.strategy_name
             )
 
-            # Step 5: Update trailing stops
-            self._update_trailing_stops(current_price, active_positions)
+            # Step 4: Manage exits (close existing positions if needed)
+            await self._manage_exits(current_price, analysis, active_positions)
 
-            # Step 6: Manage exits (close existing positions if needed)
-            await self._manage_exits(current_price, analysis, risk, active_positions)
-
-            # Step 7: Manage entries (open new positions if criteria met)
+            # Step 5: Manage entries (open new positions if criteria met)
             await self._manage_entries(
-                analysis, risk, current_price, len(active_positions)
+                analysis,
+                current_price,
+                len(active_positions),
             )
 
         except Exception as e:
@@ -515,118 +475,12 @@ class TrendStrategy(BaseStrategy):
         return float(np.mean(tr))
 
     # ========================================================================
-    # Risk Analysis
-    # ========================================================================
-
-    def _calculate_position_exit_levels(
-        self, entry_price: float, is_long: bool
-    ) -> tuple[float, float]:
-        """Calculate stop-loss and take-profit levels based on actual entry price.
-
-        Stop-loss uses the maximum of ATR-based and percentage-based approaches.
-
-        Args:
-            entry_price: Actual position entry price
-            is_long: True if long position, False if short
-
-        Returns:
-            Tuple of (stop_loss, take_profit) prices
-        """
-        atr = self._calculate_atr()
-
-        # Total commission cost for round-trip (entry + exit)
-        total_commission_pct = 2 * self.commission_rate
-        min_profit_pct = total_commission_pct + self.min_profit_margin_pct
-
-        if is_long:
-            # Stop-loss: use maximum of ATR-based and percentage-based
-            atr_stop_loss = entry_price - (atr * self.stop_loss_atr_multiplier)
-            pct_stop_loss = entry_price * (1 - self.stop_loss_pct)
-            stop_loss = min(atr_stop_loss, pct_stop_loss)  # More protective (lower)
-
-            atr_adjusted = atr * self.take_profit_atr_multiplier
-            take_profit = entry_price + max(atr_adjusted, entry_price * min_profit_pct)
-        else:
-            # Stop-loss: use maximum of ATR-based and percentage-based
-            atr_stop_loss = entry_price + (atr * self.stop_loss_atr_multiplier)
-            pct_stop_loss = entry_price * (1 + self.stop_loss_pct)
-            stop_loss = max(atr_stop_loss, pct_stop_loss)  # More protective (higher)
-
-            atr_adjusted = atr * self.take_profit_atr_multiplier
-            take_profit = entry_price - max(atr_adjusted, entry_price * min_profit_pct)
-
-        return stop_loss, take_profit
-
-    def _calculate_risk(
-        self, prices: np.ndarray, current_price: float, trend_direction: int
-    ) -> RiskAnalysis:
-        """Calculate risk metrics for position sizing.
-
-        Args:
-            prices: Price array
-            current_price: Current price
-            trend_direction: 1 for long, -1 for short
-
-        Returns:
-            RiskAnalysis with stop-loss and take-profit levels
-        """
-        atr = self._calculate_atr()
-        volatility_pct = atr / current_price if current_price > 0 else 0
-
-        # Total commission cost for round-trip (entry + exit)
-        total_commission_pct = 2 * self.commission_rate
-        min_profit_pct = total_commission_pct + self.min_profit_margin_pct
-
-        # Calculate stop-loss and take-profit based on trend direction
-        if trend_direction == 1:  # Long position
-            # Stop-loss: use maximum of ATR-based and percentage-based
-            atr_stop_loss = current_price - (atr * self.stop_loss_atr_multiplier)
-            pct_stop_loss = current_price * (1 - self.stop_loss_pct)
-            stop_loss_price = min(
-                atr_stop_loss, pct_stop_loss
-            )  # More protective (lower)
-
-            # Adjust take-profit to account for commission and profit margin
-            atr_adjusted = atr * self.take_profit_atr_multiplier
-            take_profit_price = current_price + max(
-                atr_adjusted, current_price * min_profit_pct
-            )
-        elif trend_direction == -1:  # Short position
-            # Stop-loss: use maximum of ATR-based and percentage-based
-            atr_stop_loss = current_price + (atr * self.stop_loss_atr_multiplier)
-            pct_stop_loss = current_price * (1 + self.stop_loss_pct)
-            stop_loss_price = max(
-                atr_stop_loss, pct_stop_loss
-            )  # More protective (higher)
-
-            # Adjust take-profit to account for commission and profit margin
-            atr_adjusted = atr * self.take_profit_atr_multiplier
-            take_profit_price = current_price - max(
-                atr_adjusted, current_price * min_profit_pct
-            )
-        else:  # Neutral
-            stop_loss_price = current_price
-            take_profit_price = current_price
-
-        # Position size factor based on volatility (lower for higher volatility)
-        position_size_factor = max(0.1, min(1.0, 0.02 / (volatility_pct + 0.001)))
-
-        return RiskAnalysis(
-            atr=atr,
-            volatility_pct=volatility_pct,
-            stop_loss_price=stop_loss_price,
-            take_profit_price=take_profit_price,
-            position_size_factor=position_size_factor,
-        )
-
-    # ========================================================================
     # Entry Logic
     # ========================================================================
 
     async def _manage_entries(
         self,
         analysis: TrendAnalysis,
-        risk: RiskAnalysis,
         current_price: float,
         n_active_positions: int,
     ) -> None:
@@ -638,16 +492,12 @@ class TrendStrategy(BaseStrategy):
             await self.open_position(
                 entry_signal,
                 current_price,
-                risk,
                 confidence,
                 metadata={
                     "fast_ema": analysis.fast_ema,
                     "slow_ema": analysis.slow_ema,
                     "rsi": analysis.rsi,
                     "adx": analysis.adx,
-                    "atr": risk.atr,
-                    "stop_loss": risk.stop_loss_price,
-                    "take_profit": risk.take_profit_price,
                 },
             )
             await asyncio.sleep(5)  # Rate limiting
@@ -742,29 +592,10 @@ class TrendStrategy(BaseStrategy):
     # Exit Logic
     # ========================================================================
 
-    def _update_trailing_stops(
-        self, current_price: float, active_positions: List[Position]
-    ) -> None:
-        """Update trailing stop tracking for active positions."""
-        for position in active_positions:
-            pos_id = position.id
-
-            if pos_id not in self.highest_since_entry:
-                self.highest_since_entry[pos_id] = current_price
-                self.lowest_since_entry[pos_id] = current_price
-            else:
-                self.highest_since_entry[pos_id] = max(
-                    self.highest_since_entry[pos_id], current_price
-                )
-                self.lowest_since_entry[pos_id] = min(
-                    self.lowest_since_entry[pos_id], current_price
-                )
-
     async def _manage_exits(
         self,
         current_price: float,
         analysis: TrendAnalysis,
-        risk: RiskAnalysis,
         active_positions: List[Position],
     ) -> None:
         """Evaluate and potentially close existing positions."""
@@ -773,9 +604,6 @@ class TrendStrategy(BaseStrategy):
             exit_reason = self._should_exit_position(current_price, analysis, position)
             if exit_reason is not None:
                 await self.close_position(position, current_price, reason=exit_reason)
-                # Clean up tracking
-                self.highest_since_entry.pop(position.id, None)
-                self.lowest_since_entry.pop(position.id, None)
                 await asyncio.sleep(5)  # Rate limiting
 
     def _should_exit_position(
@@ -786,12 +614,10 @@ class TrendStrategy(BaseStrategy):
     ) -> Optional[str]:
         """Determine if position should be exited.
 
-        Exit criteria (any one triggers exit):
-        1. Stop-loss hit
-        2. Take-profit hit
-        3. Trailing stop triggered
-        4. Trend reversal (EMA crossover in opposite direction)
-        5. Holding period exceeded
+        Exit criteria:
+        1. Trend reversal (EMA crossover in opposite direction)
+
+        Note: Stop-loss, take-profit, and other risk management is handled by RiskManager.
 
         Returns:
             Exit reason string or None if should hold
@@ -799,17 +625,6 @@ class TrendStrategy(BaseStrategy):
         # Get position info
         entry_price = position.legs[0].entry_price
         is_long = position.legs[0].side == "LONG"
-
-        # Recalculate stop_loss and take_profit based on actual entry price
-        # since execution price may differ from signal price
-        stop_loss, take_profit = self._calculate_position_exit_levels(
-            entry_price, is_long
-        )
-
-        # Holding time
-        holding_period = (
-            datetime.now(timezone.utc) - position.entry_time
-        ).total_seconds()
 
         # Current P&L
         if is_long:
@@ -822,42 +637,14 @@ class TrendStrategy(BaseStrategy):
             "exit_eval",
             f"Exit eval for {position.id}: is_long={is_long}, "
             f"entry={entry_price:.2f}, current={current_price:.2f}, "
-            f"pnl={pnl_pct*100:.2f}%, holding={holding_period:.0f}s",
+            f"pnl={pnl_pct*100:.2f}%",
         )
 
-        # Check stop-loss
-        if is_long and current_price <= stop_loss:
-            return "STOP_LOSS"
-        if not is_long and current_price >= stop_loss:
-            return "STOP_LOSS"
-
-        # Check take-profit
-        if is_long and current_price >= take_profit:
-            return "TAKE_PROFIT"
-        if not is_long and current_price <= take_profit:
-            return "TAKE_PROFIT"
-
-        # Check trailing stop
-        if is_long:
-            highest = self.highest_since_entry.get(position.id, entry_price)
-            trailing_stop = highest * (1 - self.trailing_stop_pct)
-            if current_price < trailing_stop and current_price > entry_price:
-                return "TRAILING_STOP"
-        else:
-            lowest = self.lowest_since_entry.get(position.id, entry_price)
-            trailing_stop = lowest * (1 + self.trailing_stop_pct)
-            if current_price > trailing_stop and current_price < entry_price:
-                return "TRAILING_STOP"
-
-        # Check trend reversal
+        # Check trend reversal (only risk-related check for strategy)
         if is_long and analysis.trend_direction == -1:
             return "TREND_REVERSAL"
         if not is_long and analysis.trend_direction == 1:
             return "TREND_REVERSAL"
-
-        # Check holding period
-        if holding_period > self.max_holding_period:
-            return "TIMEOUT"
 
         return None
 
@@ -869,7 +656,6 @@ class TrendStrategy(BaseStrategy):
         self,
         signal_type: str,
         current_price: float,
-        risk: RiskAnalysis,
         confidence: float,
         metadata: Optional[Dict] = None,
     ) -> None:

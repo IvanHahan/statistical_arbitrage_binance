@@ -226,7 +226,7 @@ class BaseExecutionEngine(ABC):
                 position = await self.position_manager.create_position(
                     signal, execution_result
                 )
-            elif signal.signal_type == "CLOSE":
+            elif signal.signal_type in ("CLOSE", "FORCE_CLOSE"):
                 position = await self.position_manager.close_position(
                     signal.id,
                     {o.client_order_id: o.avg_price for o in execution_result.orders},
@@ -292,13 +292,13 @@ class BaseExecutionEngine(ABC):
                 )
                 return
 
-            if signal.signal_type == "CLOSE":
+            if signal.signal_type in ("CLOSE", "FORCE_CLOSE"):
                 position = next(
                     (pos for pos in active_positions if pos.id == signal.id), None
                 )
                 if not position:
                     logger.warning(
-                        f"Position {signal.id} not found for CLOSE signal. Skipping."
+                        f"Position {signal.id} not found for {signal.signal_type} signal. Skipping."
                     )
                     return
 

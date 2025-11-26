@@ -33,6 +33,7 @@ from src.infra.redis_client import RedisClient
 from src.market_collector import MarketDataCollector
 from src.monitoring import metrics
 from src.position_manager import BasePositionManager, create_position_manager
+from src.risk_manager import RiskManager
 from src.strategies import get_strategy_class
 from src.strategies.base_strategy import BaseStrategy
 from src.strategies.multivariant_strategy import MultivariantStrategy
@@ -60,6 +61,7 @@ class SimulationRunner:
         self.market_collector: Optional[MarketDataCollector] = None
         self.position_manager: Optional[BasePositionManager] = None
         self.execution_engine: Optional[BaseExecutionEngine] = None
+        self.risk_manager: Optional[RiskManager] = None
         self.strategies: List[BaseStrategy] = []
         self.start_time: datetime = datetime.now(timezone.utc)
 
@@ -99,6 +101,14 @@ class SimulationRunner:
         )
         logger.info(
             f"Position manager initialized: {self.config.position_manager.mode}"
+        )
+
+        # Initialize risk manager
+        self.risk_manager = RiskManager(
+            config=self.config.risk_manager,
+            position_manager=self.position_manager,
+            consumer=RedisStreamConsumer(self.redis, process_latest_only=True),
+            publisher=RedisPublisher(self.redis),
         )
 
         # Initialize market data collector
@@ -150,6 +160,8 @@ class SimulationRunner:
         for strategy in self.strategies:
             strategy.start_listening()
         logger.info(f"Started {len(self.strategies)} strategies")
+        self.risk_manager.start_listening()
+        logger.info("Risk manager started")
 
         self.execution_engine.start_listening()
         logger.info("Execution engine started")
@@ -168,6 +180,8 @@ class SimulationRunner:
 
         for strategy in self.strategies:
             strategy.stop_listening()
+
+        self.risk_manager.stop_listening()
 
         if self.execution_engine:
             self.execution_engine.stop_listening()

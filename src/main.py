@@ -14,6 +14,7 @@ from src.infra.redis_client import RedisClient
 from src.market_collector import MarketDataCollector
 from src.monitoring import metrics
 from src.position_manager import create_position_manager
+from src.risk_manager import RiskManager
 from src.strategies import get_strategy_class
 from src.strategies.base_strategy import BaseStrategy
 from src.streams.consumer import RedisStreamConsumer
@@ -69,6 +70,14 @@ class Runner:
             [strategy.strategy_name for strategy in self.strategies]
         )
 
+        # Risk Manager: monitors positions and emits FORCE_CLOSE on stop-loss
+        self.risk_manager = RiskManager(
+            config=config.risk_manager,
+            position_manager=self.position_manager,
+            consumer=RedisStreamConsumer(self.redis),
+            publisher=RedisPublisher(self.redis),
+        )
+
     async def start(self):
         await self.db.initialize()
         await self.redis.connect()
@@ -76,8 +85,10 @@ class Runner:
         for strategy in self.strategies:
             strategy.start_listening()
         self.engine.start_listening()
+        self.risk_manager.start_listening()
 
     async def stop(self):
+        self.risk_manager.stop_listening()
         self.market_collector.stop()
         for strategy in self.strategies:
             strategy.stop_listening()

@@ -19,6 +19,7 @@ from src.infra.exchange.binance_client import (
 )
 from src.infra.redis_client import RedisConfig
 from src.market_collector import MarketCollectorConfig
+from src.risk_manager import RiskManagerConfig
 from src.strategies.multivariant_strategy import MultivariantStrategyConfig
 from src.strategies.pair_strategy import PairsStrategyConfig
 from src.strategies.trend_strategy import TrendStrategyConfig
@@ -74,6 +75,7 @@ class Settings(PydanticBaseSettings):
     }
     execution: ExecutionConfig = ExecutionConfig()
     position_manager: PositionManagerConfig = PositionManagerConfig()
+    risk_manager: RiskManagerConfig = RiskManagerConfig()
 
     @classmethod
     def from_yaml(cls, path: Path | str):
