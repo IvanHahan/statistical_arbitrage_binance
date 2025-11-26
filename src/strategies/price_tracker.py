@@ -145,6 +145,23 @@ class PriceTracker:
 
         return None
 
+    def add_candlestick(self, candle: Candlestick) -> None:
+        """Add a historical candlestick directly.
+
+        Args:
+            candle: Candlestick to add
+        """
+        # Append candlestick to history
+        self.candles.append(candle)
+
+        # Use close price for EMA calculation
+        stored_price = candle.close
+        self.prices.append(stored_price)
+
+        # Update historical EMA
+        historical_ema = self._calculate_historical_ema(stored_price)
+        self.ema_values.append(historical_ema)
+
     def _calculate_historical_ema(self, price: float) -> float:
         """Calculate and update historical EMA.
 

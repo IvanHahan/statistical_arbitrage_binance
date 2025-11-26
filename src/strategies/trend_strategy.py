@@ -164,11 +164,6 @@ class TrendStrategy(BaseStrategy):
             tick_accumulation_period=config.tick_accumulation_period,
         )
 
-        # High/Low tracking for ATR
-        self.high_prices: List[float] = []
-        self.low_prices: List[float] = []
-        self.close_prices: List[float] = []
-
         # Logging timers
         self.log_interval = config.log_interval
         self.last_log_time: Dict[str, float] = {
@@ -220,7 +215,7 @@ class TrendStrategy(BaseStrategy):
 
         historical_data = ticks_histories[self.symbol]
         for candle in historical_data:
-            self.price_tracker.add_tick(candle)
+            self.price_tracker.add_candlestick(candle)
 
         logger.info(
             f"Loaded {len(historical_data)} historical data points for {self.symbol}"
@@ -230,11 +225,7 @@ class TrendStrategy(BaseStrategy):
         """Handle incoming tick data and react immediately."""
         try:
             # Add tick to tracker
-            price_stored = self.price_tracker.add_tick(tick.price)
-
-            # Update high/low tracking when price is stored
-            if price_stored:
-                self._update_high_low(tick.price)
+            price_stored = self.price_tracker.add_tick(tick)
 
             # React if we have sufficient historical data
             if self._has_sufficient_data():
@@ -294,21 +285,8 @@ class TrendStrategy(BaseStrategy):
         """Check if we have enough data for analysis."""
         return (
             self.price_tracker.has_sufficient_data()
-            and len(self.close_prices) >= self.slow_ema_period
+            and len(self.price_tracker.candles) >= self.slow_ema_period
         )
-
-    def _update_high_low(self, price: float) -> None:
-        """Update high/low price buffers for ATR calculation."""
-        self.high_prices.append(price)
-        self.low_prices.append(price)
-        self.close_prices.append(price)
-
-        # Keep buffer size manageable
-        max_len = self.lookback_period * 2
-        if len(self.high_prices) > max_len:
-            self.high_prices = self.high_prices[-max_len:]
-            self.low_prices = self.low_prices[-max_len:]
-            self.close_prices = self.close_prices[-max_len:]
 
     # ========================================================================
     # Trend Analysis
@@ -432,12 +410,13 @@ class TrendStrategy(BaseStrategy):
         Returns:
             Current ADX value (0-100)
         """
-        if len(self.high_prices) < self.adx_period + 1:
+        if len(self.price_tracker.candles) < self.adx_period + 1:
             return 0.0
 
-        high = np.array(self.high_prices[-self.adx_period - 1 :])
-        low = np.array(self.low_prices[-self.adx_period - 1 :])
-        close = np.array(self.close_prices[-self.adx_period - 1 :])
+        candles = list(self.price_tracker.candles)[-self.adx_period - 1 :]
+        high = np.array([c.high for c in candles])
+        low = np.array([c.low for c in candles])
+        close = np.array([c.close for c in candles])
 
         # Calculate True Range
         tr = np.maximum(
@@ -472,12 +451,13 @@ class TrendStrategy(BaseStrategy):
         Returns:
             Current ATR value
         """
-        if len(self.high_prices) < period + 1:
+        if len(self.price_tracker.candles) < period + 1:
             return 0.0
 
-        high = np.array(self.high_prices[-period - 1 :])
-        low = np.array(self.low_prices[-period - 1 :])
-        close = np.array(self.close_prices[-period - 1 :])
+        candles = list(self.price_tracker.candles)[-period - 1 :]
+        high = np.array([c.high for c in candles])
+        low = np.array([c.low for c in candles])
+        close = np.array([c.close for c in candles])
 
         # True Range
         tr = np.maximum(
