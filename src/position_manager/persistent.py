@@ -247,3 +247,25 @@ class PersistentPositionManager(BasePositionManager):
         """
         positions = await self.get_active_positions(strategy_id)
         return len(positions) > 0
+
+    async def _persist_position_update(self, position: Position) -> None:
+        """Persist position updates to database and cache.
+
+        Args:
+            position: Position with updated PnL values
+        """
+        leg_updates = [
+            (leg.id, leg.unrealized_pnl, leg.realized_pnl, leg.expected_pnl)
+            for leg in position.legs
+        ]
+        await self.position_crud.update_pnl(
+            position_id=position.id,
+            leg_updates=leg_updates,
+        )
+
+        # Update cache with new position data
+        if position.strategy_type in self._active_positions_cache:
+            self._active_positions_cache[position.strategy_type][position.id] = position
+            logger.debug(
+                f"Updated position {position.id} in database and cache with new PnL values"
+            )

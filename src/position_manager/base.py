@@ -225,3 +225,49 @@ class BasePositionManager(ABC):
             True if strategy has at least one open position
         """
         pass
+
+    async def update_active_positions_by_symbol(
+        self,
+        symbol: str,
+        current_price: float,
+    ) -> int:
+        """Update PnL for all active positions containing a given symbol.
+
+        Args:
+            symbol: Trading symbol to match against position legs
+            current_price: Current market price for the symbol
+
+        Returns:
+            Number of position legs updated
+        """
+        positions = await self.get_all_active_positions()
+        updated_count = 0
+
+        for position in positions:
+            if position.status == "OPEN":
+                for leg in position.legs:
+                    if leg.symbol == symbol and leg.status == "OPEN":
+                        self._calculate_leg_pnl(leg, current_price=current_price)
+                        updated_count += 1
+
+                # Update position-level P&L aggregates
+                position.total_unrealized_pnl = sum(
+                    leg.unrealized_pnl for leg in position.legs
+                )
+                position.total_expected_pnl = sum(
+                    leg.expected_pnl for leg in position.legs
+                )
+
+                # Persist the updated position
+                await self._persist_position_update(position)
+
+        return updated_count
+
+    @abstractmethod
+    async def _persist_position_update(self, position: Position) -> None:
+        """Persist position updates to storage.
+
+        Args:
+            position: Position with updated PnL values
+        """
+        pass

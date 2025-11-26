@@ -214,3 +214,13 @@ class InMemoryPositionManager(BasePositionManager):
         """
         positions = await self.get_active_positions(strategy_id)
         return len(positions) > 0
+
+    async def _persist_position_update(self, position: Position) -> None:
+        """Persist position updates to in-memory cache.
+
+        Args:
+            position: Position with updated PnL values
+        """
+        if position.strategy_type in self._active_positions_cache:
+            self._active_positions_cache[position.strategy_type][position.id] = position
+            logger.debug(f"Updated position {position.id} in cache with new PnL values")
