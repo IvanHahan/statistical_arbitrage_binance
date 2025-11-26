@@ -104,10 +104,6 @@ class TrendStrategyConfig(BaseModel):
     ema_period: int = 1  # Period for price smoothing
     tick_accumulation_period: float = 0.5  # Seconds to accumulate ticks
 
-    # Commission and profitability
-    commission_rate: float = 0.0005  # 0.05% per trade
-    min_profit_margin_pct: float = 0.005  # 0.5% safety margin
-
     # Logging
     log_interval: float = 5.0  # Seconds between periodic logs
 
@@ -144,8 +140,6 @@ class TrendStrategy(BaseStrategy):
         self.min_ema_diff_pct = config.min_ema_diff_pct
         self.lookback_period = config.lookback_period
         self.max_positions = config.max_positions
-        self.commission_rate = config.commission_rate
-        self.min_profit_margin_pct = config.min_profit_margin_pct
 
         # Components
         self.position_manager = position_manager
@@ -189,7 +183,6 @@ class TrendStrategy(BaseStrategy):
             f"fast_ema={self.fast_ema_period}, slow_ema={self.slow_ema_period}, "
             f"rsi_period={self.rsi_period}, adx_period={self.adx_period}, "
             f"min_adx={self.min_adx}, "
-            f"commission={self.commission_rate*100:.2f}%"
         )
 
     # ========================================================================
