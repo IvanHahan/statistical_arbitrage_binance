@@ -624,7 +624,7 @@ class TrendStrategy(BaseStrategy):
             "exit_eval",
             f"Exit eval for {position.id}: is_long={is_long}, "
             f"entry={entry_price:.2f}, current={current_price:.2f}, "
-            f"pnl={position.total_unrealized_pnl}%",
+            f"pnl={position.total_unrealized_pnl:.2f}",
         )
 
         # Check trend reversal (only risk-related check for strategy)
