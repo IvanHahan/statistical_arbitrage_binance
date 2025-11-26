@@ -134,6 +134,29 @@ class PersistentPositionManager(BasePositionManager):
         logger.debug(f"Retrieved {len(positions)} total active positions")
         return positions
 
+    async def get_active_positions_with_symbol(self, symbol: str) -> List[Position]:
+        """Get all active positions containing a specific symbol.
+
+        Uses database query to find positions with the symbol.
+
+        Args:
+            symbol: Trading symbol to filter by
+
+        Returns:
+            List of open positions containing the symbol
+        """
+        # Query database for positions containing this symbol
+        all_positions = await self.get_all_active_positions()
+        positions_with_symbol = [
+            pos
+            for pos in all_positions
+            if any(leg.symbol == symbol for leg in pos.legs)
+        ]
+        logger.debug(
+            f"Retrieved {len(positions_with_symbol)} active positions containing {symbol}"
+        )
+        return positions_with_symbol
+
     async def close_position(
         self,
         position_id: str,

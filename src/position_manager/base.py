@@ -165,6 +165,18 @@ class BasePositionManager(ABC):
         pass
 
     @abstractmethod
+    async def get_active_positions_with_symbol(self, symbol: str) -> List[Position]:
+        """Get all active positions containing a specific symbol.
+
+        Args:
+            symbol: Trading symbol to filter by
+
+        Returns:
+            List of open positions containing the symbol
+        """
+        pass
+
+    @abstractmethod
     async def close_position(
         self,
         position_id: str,
@@ -240,7 +252,7 @@ class BasePositionManager(ABC):
         Returns:
             Number of position legs updated
         """
-        positions = await self.get_all_active_positions()
+        positions = await self.get_active_positions_with_symbol(symbol)
         updated_count = 0
 
         for position in positions:
