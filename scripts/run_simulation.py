@@ -104,6 +104,7 @@ class SimulationRunner:
         )
 
         # Initialize risk manager
+        self.config.risk_manager.symbols = self.config.market_collector.symbols
         self.risk_manager = RiskManager(
             config=self.config.risk_manager,
             position_manager=self.position_manager,

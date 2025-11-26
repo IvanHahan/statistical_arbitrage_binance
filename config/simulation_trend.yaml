@@ -71,9 +71,5 @@ strategies:
     ema_period: 1                # Period for price smoothing
     tick_accumulation_period: 0.1  # Seconds to accumulate ticks
 
-    # Commission and profitability
-    commission_rate: 0.0005      # 0.05% per trade
-    min_profit_margin_pct: 0.005 # 0.5% safety margin
-
     # Logging
     log_interval: 5.0            # Seconds between periodic logs

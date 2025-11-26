@@ -23,19 +23,6 @@ from src.utils.logging import logger
 
 
 class RiskManagerConfig(BaseModel):
-    """Configuration for RiskManager.
-
-    Attributes:
-        stop_loss_pct: Fixed stop-loss percentage (e.g., 5.0 = 5% loss triggers close)
-        trailing_stop_pct: Trailing stop percentage from highest/lowest since entry
-        take_profit_pct: Take-profit percentage (e.g., 10.0 = 10% gain triggers close)
-        max_position_loss_usd: Maximum loss in USD per position before force close
-        sync_interval_ms: Interval between position sync checks in milliseconds
-        enabled: Whether risk management is active
-        stop_loss_mode: 'fixed' uses entry price, 'trailing' tracks best price
-        stream_prefix: Redis stream prefix for market data
-        commission_rate: Trading commission rate (applied to both entry and exit)
-    """
 
     stop_loss_pct: float = 5.0  # 5% default stop loss
     trailing_stop_pct: Optional[float] = None  # Optional trailing stop
@@ -45,7 +32,6 @@ class RiskManagerConfig(BaseModel):
     enabled: bool = True
     stop_loss_mode: Literal["fixed", "trailing"] = "trailing"
     stream_prefix: str = "market_data"
-    commission_rate: float = 0.0005  # 0.05% default commission (Binance futures)
     symbols: List[str] = [
         "BTCUSDT",
     ]
@@ -266,34 +252,6 @@ class RiskManager:
             total_pnl_usd += leg_pnl
 
         return total_pnl_usd
-
-    def _calculate_stop_loss_price(
-        self,
-        entry_price: float,
-        side: str,
-        stop_loss_pct: float,
-        best_price: Optional[float] = None,
-    ) -> float:
-        reference_price = best_price if best_price else entry_price
-        commission_pct = self.config.commission_rate * 100 * 2  # Entry + Exit
-        effective_stop_loss_pct = stop_loss_pct - commission_pct
-        if side == "LONG":
-            return reference_price * (1 - effective_stop_loss_pct / 100)
-        else:
-            return reference_price * (1 + effective_stop_loss_pct / 100)
-
-    def _calculate_take_profit_price(
-        self,
-        entry_price: float,
-        side: str,
-        take_profit_pct: float,
-    ) -> float:
-        commission_pct = self.config.commission_rate * 100 * 2  # Entry + Exit
-        effective_take_profit_pct = take_profit_pct - commission_pct
-        if side == "LONG":
-            return entry_price * (1 + effective_take_profit_pct / 100)
-        else:
-            return entry_price * (1 - effective_take_profit_pct / 100)
 
     async def _check_positions_for_symbol(
         self, symbol: str, current_price: float
