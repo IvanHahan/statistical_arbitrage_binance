@@ -77,7 +77,7 @@ _position_manager: BasePositionManager = None
 
 
 def init_position_manager(
-    config: "PositionManagerConfig",
+    config: PositionManagerConfig = PositionManagerConfig(),
     db_pool: Optional["DatabasePool"] = None,
 ) -> None:
     """Initialize the global position manager instance.
@@ -91,6 +91,15 @@ def init_position_manager(
         db_pool is not None
     ), "Database pool must be initialized before creating a persistent position manager"
     _position_manager = create_position_manager(config, db_pool=db_pool)
+
+
+def get_position_manager() -> BasePositionManager:
+    """Get the global position manager instance.
+
+    Returns:
+        BasePositionManager: The initialized position manager
+    """
+    return _position_manager
 
 
 __all__ = [

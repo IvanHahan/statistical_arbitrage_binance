@@ -3,6 +3,8 @@ from typing import TYPE_CHECKING, Optional
 from src.execution.base import BaseExecutionEngine, ConfigurationError, ExecutionConfig
 from src.execution.exchange import ExchangeExecutionEngine
 from src.execution.paper import PaperExecutionEngine
+from src.infra.exchange import get_binance_rest_client
+from src.position_manager import get_position_manager
 
 if TYPE_CHECKING:
     from src.infra.exchange import BinanceClient
@@ -47,16 +49,42 @@ def create_execution_engine(
 # Backwards compatibility alias
 ExecutionEngine = ExchangeExecutionEngine
 
-execution_engine_: BaseExecutionEngine = None
+_execution_engine: BaseExecutionEngine = None
 
 
 def init_execution_engine(
-    config: ExecutionConfig,
+    config: ExecutionConfig = ExecutionConfig(),
+    client: Optional["BinanceClient"] = None,
+    position_manager: Optional["BasePositionManager"] = None,
+    consumer: Optional["BaseConsumer"] = None,
+    publisher: Optional["BasePublisher"] = None,
 ) -> None:
-    global execution_engine_
-    execution_engine_ = create_execution_engine(
+    global _execution_engine
+    position_manager = position_manager or get_position_manager()
+    assert position_manager is not None, "Position manager must be initialized"
+    assert (
+        client is not None or config.execution_mode == "paper"
+    ), "BinanceClient must be provided for 'exchange' execution mode"
+    client = client or get_binance_rest_client()
+    assert (
+        client is not None or config.execution_mode == "paper"
+    ), "Global BinanceClient is not initialized for 'exchange' execution mode"
+    _execution_engine = create_execution_engine(
         config,
+        client=client,
+        position_manager=position_manager,
+        consumer=consumer,
+        publisher=publisher,
     )
+
+
+def get_execution_engine() -> BaseExecutionEngine:
+    """Get the global execution engine instance.
+
+    Returns:
+        BaseExecutionEngine: The initialized execution engine
+    """
+    return _execution_engine
 
 
 __all__ = [

@@ -24,7 +24,12 @@ Example usage:
     risk_manager.start_listening()
 """
 
+from typing import Optional
+
+from src.position_manager import BasePositionManager, get_position_manager
 from src.risk_manager.manager import RiskManager, RiskManagerConfig
+from src.streams.consumer import BaseConsumer
+from src.streams.publisher import BasePublisher
 
 __all__ = [
     "RiskManager",
@@ -34,9 +39,21 @@ __all__ = [
 _risk_manager: RiskManager = None
 
 
-def init_risk_manager(config: RiskManagerConfig) -> None:
+def init_risk_manager(
+    config: RiskManagerConfig = RiskManagerConfig(),
+    position_manager: Optional["BasePositionManager"] = None,
+    consumer: Optional["BaseConsumer"] = None,
+    publisher: Optional["BasePublisher"] = None,
+) -> None:
     global _risk_manager
-    _risk_manager = RiskManager(config=config)
+    position_manager = position_manager or get_position_manager()
+    assert position_manager is not None, "Position manager must be initialized"
+    _risk_manager = RiskManager(
+        config=config,
+        position_manager=position_manager,
+        consumer=consumer,
+        publisher=publisher,
+    )
 
 
 def get_risk_manager() -> RiskManager:
