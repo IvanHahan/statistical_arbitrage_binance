@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, List, Literal, Optional
 from pydantic import BaseModel
 
 from src.domain import ExecutionResult, Order, Signal, TradeLeg
-from src.position_manager import PositionManager
+from src.position_manager import BasePositionManager
 from src.streams.consumer import BaseConsumer
 from src.streams.publisher import BasePublisher
 from src.utils.logging import logger
@@ -72,7 +72,7 @@ class BaseExecutionEngine(ABC):
     def __init__(
         self,
         config: ExecutionConfig,
-        position_manager: Optional[PositionManager] = None,
+        position_manager: Optional[BasePositionManager] = None,
         consumer: Optional[BaseConsumer] = None,
         publisher: Optional[BasePublisher] = None,
     ):

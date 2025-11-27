@@ -30,3 +30,10 @@ __all__ = [
     "RiskManager",
     "RiskManagerConfig",
 ]
+
+risk_manager_: RiskManager = None
+
+
+def init_risk_manager(config: RiskManagerConfig) -> None:
+    global risk_manager_
+    risk_manager_ = RiskManager(config=config)

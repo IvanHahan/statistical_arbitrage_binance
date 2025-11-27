@@ -72,8 +72,22 @@ def create_position_manager(
         )
 
 
-# Backward compatibility alias
-PositionManager = PersistentPositionManager
+position_manager_: BasePositionManager = None
+
+
+def init_position_manager(
+    config: "PositionManagerConfig",
+    db_pool: Optional["DatabasePool"] = None,
+) -> None:
+    """Initialize the global position manager instance.
+
+    Args:
+        config: PositionManagerConfig with mode field
+        db_pool: DatabasePool instance (required for 'persistent' mode, ignored for 'in_memory')
+    """
+    global position_manager_
+    position_manager_ = create_position_manager(config, db_pool=db_pool)
+
 
 __all__ = [
     "BasePositionManager",
