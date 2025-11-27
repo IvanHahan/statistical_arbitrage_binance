@@ -209,7 +209,7 @@ class TradeManager:
                 confidence=1.0,
                 metadata={"reason": "Shutdown close_all_positions"},
             )
-            self.publisher.publish(TRADE_MANAGER_STREAM, signal.model_dump_json())
+            await self.publisher.publish(TRADE_MANAGER_STREAM, signal.model_dump_json())
             logger.info(f"Published FORCE_CLOSE signal for position {position.id}.")
 
 
