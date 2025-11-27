@@ -26,7 +26,7 @@ from src.utils.logging import configure_logging, logger
 
 __all__ = ["metrics"]
 
-settings = Settings.from_yaml("config/config.yaml")
+settings = Settings.from_yaml("config/simulation_trend.yaml")
 configure_logging(**settings.logging.model_dump())
 
 # Initialize FastAPI app
