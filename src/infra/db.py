@@ -210,7 +210,7 @@ class DatabasePool:
 _db_pool: Optional[DatabasePool] = None
 
 
-async def init_db(config: DatabaseConfig) -> DatabasePool:
+def init_db(config: DatabaseConfig) -> DatabasePool:
     """Initialize the global database pool.
 
     Args:
@@ -221,7 +221,6 @@ async def init_db(config: DatabaseConfig) -> DatabasePool:
     """
     global _db_pool
     _db_pool = DatabasePool(config)
-    await _db_pool.initialize()
     return _db_pool
 
 

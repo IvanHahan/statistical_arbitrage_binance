@@ -4,9 +4,9 @@ import asyncio
 from typing import List, Optional
 
 from src.execution import create_execution_engine
-from src.infra.db import DatabasePool
+from src.infra.db import init_db
 from src.infra.exchange import BinanceClient, BinanceWebSocketClientUnoff
-from src.infra.redis_client import RedisClient
+from src.infra.redis_client import init_redis
 from src.market_collector import MarketDataCollector
 from src.position_manager import init_position_manager
 from src.risk_manager import RiskManager
@@ -25,8 +25,8 @@ class Runner:
     def __init__(self, config: Settings):
         self.config = config
 
-        self.db = DatabasePool(config.database)
-        self.redis = RedisClient(config.redis)
+        self.db = init_db(config.database)
+        self.redis = init_redis(config.redis)
         self.exchange_client = BinanceClient(config.binance_rest)
         self.exchange_ws_client = BinanceWebSocketClientUnoff(config.binance)
         position_manager = init_position_manager(
@@ -68,6 +68,10 @@ class Runner:
             publisher=RedisPublisher(self.redis),
         )
 
+    async def initialize(self):
+        await self.db.initialize()
+        await self.redis.connect()
+
     async def start(self):
 
         ticks_histories = dict()
@@ -78,8 +82,6 @@ class Runner:
             ticks_histories[symbol] = tick_history
             await asyncio.sleep(0.1)  # Avoid rate limits
 
-        await self.db.initialize()
-        await self.redis.connect()
         self.market_collector.start()
         for strategy in self.strategies:
             strategy.load_historical_data(ticks_histories)
