@@ -21,6 +21,7 @@ from src.strategies.base_strategy import BaseStrategy
 from src.strategies.multivariant_strategy import MultivariantStrategy
 from src.streams.consumer import RedisStreamConsumer
 from src.streams.publisher import RedisPublisher
+from src.telegram_bot import bot
 from src.utils.config import Settings
 from src.utils.logging import configure_logging, logger
 
@@ -113,7 +114,7 @@ class Runner:
         await self.redis.disconnect()
 
 
-_runner: Optional[Runner] = None
+runner = Runner(settings)
 
 
 def get_runner() -> Optional[Runner]:
@@ -129,19 +130,18 @@ def set_runner(r: Runner) -> None:
 async def startup_event():
     """Initialize database pool and portfolio manager on startup."""
     try:
-        runner = Runner(settings)
-        set_runner(runner)
+        await bot.start()
         await runner.start()
 
     except Exception as e:
-        logger.error(f"Failed to initialize market data collector: {e}")
+        logger.error(f"Failed to initialize runner: {e}")
         # Don't fail startup, collector is optional but critical for trading
 
 
 @app.on_event("shutdown")
 async def shutdown_event():
     """Close database pool, Redis, collector, and signal consumer on shutdown."""
-    runner = get_runner()
+    bot.stop()
     await runner.stop()
 
 

@@ -25,6 +25,16 @@ from src.strategies.pair_strategy import PairsStrategyConfig
 from src.strategies.trend_strategy import TrendStrategyConfig
 
 
+class TelegramConfig(PydanticBaseSettings):
+
+    bot_token: str = ""
+    api_id: str = ""
+    api_hash: str = ""
+
+    class Config:
+        env_prefix = "TELEGRAM_"
+
+
 class LoggingConfig(BaseModel):
     """Configuration for logging.
 
