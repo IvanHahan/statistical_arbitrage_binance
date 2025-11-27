@@ -89,6 +89,7 @@ def init_position_manager(
         db_pool is not None
     ), "Database pool must be initialized before creating a persistent position manager"
     _position_manager = create_position_manager(config, db_pool=db_pool)
+    return _position_manager
 
 
 def get_position_manager() -> BasePositionManager:

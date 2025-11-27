@@ -8,7 +8,7 @@ from src.infra.db import DatabasePool
 from src.infra.exchange import BinanceClient, BinanceWebSocketClientUnoff
 from src.infra.redis_client import RedisClient
 from src.market_collector import MarketDataCollector
-from src.position_manager import create_position_manager
+from src.position_manager import init_position_manager
 from src.risk_manager import RiskManager
 from src.strategies import get_strategy_class
 from src.strategies.base_strategy import BaseStrategy
@@ -29,7 +29,7 @@ class Runner:
         self.redis = RedisClient(config.redis)
         self.exchange_client = BinanceClient(config.binance_rest)
         self.exchange_ws_client = BinanceWebSocketClientUnoff(config.binance)
-        self.position_manager = create_position_manager(
+        position_manager = init_position_manager(
             config.position_manager, db_pool=self.db
         )
         self.market_collector = MarketDataCollector(
@@ -40,14 +40,14 @@ class Runner:
                 config=strategy_config,
                 consumer=RedisStreamConsumer(self.redis),
                 publisher=RedisPublisher(self.redis),
-                position_manager=self.position_manager,
+                position_manager=position_manager,
             )
             for strategy_name, strategy_config in config.strategies.items()
         ]
         engine = create_execution_engine(
             config=config.execution,
             client=self.exchange_client,
-            position_manager=self.position_manager,
+            position_manager=position_manager,
             consumer=RedisStreamConsumer(self.redis),
             publisher=RedisPublisher(self.redis),
         )
@@ -55,7 +55,7 @@ class Runner:
             config=config.trade_manager,
             consumer=RedisStreamConsumer(self.redis),
             publisher=RedisPublisher(self.redis),
-            position_manager=self.position_manager,
+            position_manager=position_manager,
             execution_engine=engine,
         )
         self.trade_manager.register_strategies(
@@ -66,7 +66,7 @@ class Runner:
         self.config.risk_manager.symbols = self.config.market_collector.symbols
         self.risk_manager = RiskManager(
             config=config.risk_manager,
-            position_manager=self.position_manager,
+            position_manager=position_manager,
             consumer=RedisStreamConsumer(self.redis),
             publisher=RedisPublisher(self.redis),
         )

@@ -3,6 +3,7 @@
 from pyrogram import Client, filters
 from pyrogram.types import Message
 
+from src.position_manager import get_position_manager
 from src.runner import get_runner
 from src.trade_manager import get_trade_manager
 from src.utils.config import TelegramConfig
@@ -26,10 +27,14 @@ async def handle_message(client: Client, message: Message):
 async def handle_close_all(client: Client, message: Message):
     """Handle the close_all command."""
     # Implement the logic to close all positions using TradeManager
-    await message.reply_text("Closing all positions...")
-    trade_manager = get_trade_manager()
-    await trade_manager.close_all_positions()
-    await message.reply_text("All positions have been closed.")
+    active_positions = await get_position_manager().get_all_active_positions()
+    if not active_positions:
+        await message.reply_text("No active positions to close.")
+    else:
+        await message.reply_text("Closing all positions...")
+        trade_manager = get_trade_manager()
+        await trade_manager.close_all_positions()
+        await message.reply_text("All positions have been closed.")
 
 
 @bot.on_message(filters.command("pause"))
