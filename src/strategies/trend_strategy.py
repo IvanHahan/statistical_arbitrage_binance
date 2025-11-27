@@ -105,7 +105,7 @@ class TrendStrategyConfig(BaseModel):
     tick_accumulation_period: float = 0.5  # Seconds to accumulate ticks
 
     # Logging
-    log_interval: float = 5.0  # Seconds between periodic logs
+    log_interval: float = 30.0  # Seconds between periodic logs
 
 
 # ============================================================================
