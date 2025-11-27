@@ -206,6 +206,7 @@ class TradeManager:
                     )
                     for leg in position.legs
                 ],
+                confidence=1.0,
                 metadata={"reason": "Shutdown close_all_positions"},
             )
             self.publisher.publish(TRADE_MANAGER_STREAM, signal.model_dump_json())
