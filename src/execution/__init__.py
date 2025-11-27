@@ -12,16 +12,10 @@ from src.streams.publisher import BasePublisher
 def create_execution_engine(
     config: ExecutionConfig,
     client: Optional["BinanceClient"] = None,
-    position_manager: Optional["BasePositionManager"] = None,
-    consumer: Optional["BaseConsumer"] = None,
-    publisher: Optional["BasePublisher"] = None,
 ) -> BaseExecutionEngine:
     if config.execution_mode == "paper":
         return PaperExecutionEngine(
             config=config,
-            position_manager=position_manager,
-            consumer=consumer,
-            publisher=publisher,
         )
     elif config.execution_mode == "exchange":
         if client is None:
@@ -31,9 +25,6 @@ def create_execution_engine(
         return ExchangeExecutionEngine(
             client=client,
             config=config,
-            position_manager=position_manager,
-            consumer=consumer,
-            publisher=publisher,
         )
     else:
         raise ConfigurationError(
