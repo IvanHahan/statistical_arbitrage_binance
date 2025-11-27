@@ -628,10 +628,10 @@ class TrendStrategy(BaseStrategy):
         )
 
         # Check trend reversal (only risk-related check for strategy)
-        if is_long and analysis.trend_direction == -1:
-            return "TREND_REVERSAL"
-        if not is_long and analysis.trend_direction == 1:
-            return "TREND_REVERSAL"
+        # if is_long and analysis.trend_direction == -1:
+        #     return "TREND_REVERSAL"
+        # if not is_long and analysis.trend_direction == 1:
+        #     return "TREND_REVERSAL"
 
         return None
 
