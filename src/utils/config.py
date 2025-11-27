@@ -23,6 +23,7 @@ from src.risk_manager import RiskManagerConfig
 from src.strategies.multivariant_strategy import MultivariantStrategyConfig
 from src.strategies.pair_strategy import PairsStrategyConfig
 from src.strategies.trend_strategy import TrendStrategyConfig
+from src.trade_manager import TradeManagerConfig
 
 
 class TelegramConfig(PydanticBaseSettings):
@@ -69,6 +70,7 @@ class Settings(PydanticBaseSettings):
     }
     execution: ExecutionConfig = ExecutionConfig()
     position_manager: PositionManagerConfig = PositionManagerConfig()
+    trade_manager: TradeManagerConfig = TradeManagerConfig()
     risk_manager: RiskManagerConfig = RiskManagerConfig()
 
     @classmethod

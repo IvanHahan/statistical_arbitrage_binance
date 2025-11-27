@@ -8,6 +8,7 @@ from src.domain import ExecutionResult, Signal, TradeLeg
 from src.execution import BaseExecutionEngine
 from src.position_manager import BasePositionManager
 from src.streams.consumer import BaseConsumer
+from src.streams.publisher import BasePublisher
 
 
 class TradeManagerConfig(BaseModel):
@@ -24,6 +25,9 @@ class TradeManagerConfig(BaseModel):
     # Paper trading settings
 
 
+TRADE_MANAGER_STREAM = "signals:trade_manager"
+
+
 class TradeManager:
     """Trade manager that integrates with execution engine and position manager."""
 
@@ -31,6 +35,7 @@ class TradeManager:
         self,
         config: TradeManagerConfig,
         consumer: BaseConsumer,
+        publisher: BasePublisher,
         position_manager: BasePositionManager,
         execution_engine: BaseExecutionEngine,
     ):
@@ -45,8 +50,10 @@ class TradeManager:
         self.execution_engine = execution_engine
         self.position_manager = position_manager
         self.consumer = consumer
+        self.publisher = publisher
         if self.consumer:
             self.consumer.parser = lambda data: Signal(**json.loads(data["data"]))
+        self.consumer.register_callback(TRADE_MANAGER_STREAM, self._on_signal)
 
     def register_strategies(self, strategies: List[str]) -> None:
         """Register strategy streams to listen for signals.
@@ -201,8 +208,8 @@ class TradeManager:
                 ],
                 metadata={"reason": "Shutdown close_all_positions"},
             )
-            result = await self.execute(signal)
-            await self.sync_position(signal, result)
+            self.publisher.publish(TRADE_MANAGER_STREAM, signal.model_dump_json())
+            logger.info(f"Published FORCE_CLOSE signal for position {position.id}.")
 
 
 _trade_manager: TradeManager = None
@@ -216,6 +223,7 @@ def get_trade_manager() -> TradeManager:
 def init_trade_manager(
     config: TradeManagerConfig,
     consumer: BaseConsumer,
+    publisher: BasePublisher,
     position_manager: BasePositionManager,
     execution_engine: BaseExecutionEngine,
 ) -> TradeManager:
@@ -236,6 +244,7 @@ def init_trade_manager(
             config=config,
             consumer=consumer,
             position_manager=position_manager,
+            publisher=publisher,
             execution_engine=execution_engine,
         )
     return _trade_manager

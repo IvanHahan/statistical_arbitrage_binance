@@ -80,18 +80,19 @@ class DatabasePool:
             logger.info(
                 f"Initializing connection pool to {self.config.host}:{self.config.port}/{self.config.name}"
             )
-            self._pool = await asyncpg.create_pool(
-                host=self.config.host,
-                port=self.config.port,
-                database=self.config.name,
-                user=self.config.user,
-                password=self.config.password,
-                min_size=self.min_size,
-                max_size=self.max_size,
-                timeout=self.timeout,
-                command_timeout=self.timeout,
-            )
-            logger.info("Connection pool initialized successfully")
+            if not self._pool:
+                self._pool = await asyncpg.create_pool(
+                    host=self.config.host,
+                    port=self.config.port,
+                    database=self.config.name,
+                    user=self.config.user,
+                    password=self.config.password,
+                    min_size=self.min_size,
+                    max_size=self.max_size,
+                    timeout=self.timeout,
+                    command_timeout=self.timeout,
+                )
+                logger.info("Connection pool initialized successfully")
         except asyncpg.PostgresError as e:
             logger.error(f"Failed to initialize connection pool: {e}")
             raise

@@ -67,16 +67,17 @@ class RedisClient:
             True if successful, False otherwise
         """
         try:
-            self.client = await redis.from_url(
-                (
-                    f"redis://:{self.config.password}@{self.config.host}:{self.config.port}/{self.config.db}"
-                    if self.config.password
-                    else f"redis://{self.config.host}:{self.config.port}/{self.config.db}"
-                ),
-                decode_responses=self.config.decode_responses,
-                socket_connect_timeout=5,
-                socket_keepalive=True,
-            )
+            if not self.client:
+                self.client = await redis.from_url(
+                    (
+                        f"redis://:{self.config.password}@{self.config.host}:{self.config.port}/{self.config.db}"
+                        if self.config.password
+                        else f"redis://{self.config.host}:{self.config.port}/{self.config.db}"
+                    ),
+                    decode_responses=self.config.decode_responses,
+                    socket_connect_timeout=5,
+                    socket_keepalive=True,
+                )
 
             # Test connection
             await self.client.ping()
