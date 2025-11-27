@@ -225,7 +225,7 @@ class TrendStrategy(BaseStrategy):
         """Handle incoming tick data and react immediately."""
         try:
             # Add tick to tracker
-            price_stored = self.price_tracker.add_tick(tick)
+            new_candle = self.price_tracker.add_tick(tick)
 
             # React if we have sufficient historical data
             if self._has_sufficient_data():
