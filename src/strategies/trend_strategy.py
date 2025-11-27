@@ -487,6 +487,7 @@ class TrendStrategy(BaseStrategy):
                 current_price,
                 confidence,
                 metadata={
+                    "reason": f"TREND_FOLLOWING_ENTRY {entry_signal}",
                     "fast_ema": analysis.fast_ema,
                     "slow_ema": analysis.slow_ema,
                     "rsi": analysis.rsi,
