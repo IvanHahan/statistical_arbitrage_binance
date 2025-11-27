@@ -10,6 +10,8 @@ from typing import Optional
 
 import numpy as np
 
+from src.domain import Candlestick, TickData
+
 
 class PriceTracker:
     """Tracks prices with EMA smoothing and period-based accumulation.
@@ -50,7 +52,18 @@ class PriceTracker:
         self.tick_count: int = 0
         self.last_tick_time: float = time.time()
 
-    def add_tick(self, price: float) -> bool:
+        # Current accumulation's OHLCV values
+        self.current_open: Optional[float] = None
+        self.current_high: Optional[float] = None
+        self.current_low: Optional[float] = None
+        self.current_close: Optional[float] = None
+        self.current_volume: float = 0.0
+        self.current_start_ts_ms: Optional[int] = None
+
+        # Stored candlestick history (OHLCV)
+        self.candles: deque = deque(maxlen=lookback_period)
+
+    def add_tick(self, tick: TickData) -> Optional[Candlestick]:
         """Add a tick price and update running EMA.
 
         Args:
@@ -60,6 +73,25 @@ class PriceTracker:
             True if accumulation period elapsed and price was stored, False otherwise
         """
         current_time = time.time()
+
+        # Normalize input to price/volume/timestamp
+        price = float(tick.price)
+        volume = float(tick.volume) if tick.volume is not None else 0.0
+        timestamp_ms = int(tick.timestamp)
+        # Initialize current OHLCV if first tick in this accumulation
+        if self.current_open is None:
+            self.current_open = price
+            self.current_high = price
+            self.current_low = price
+            self.current_close = price
+            self.current_volume = volume
+            self.current_start_ts_ms = timestamp_ms
+        else:
+            # Update OHLCV
+            self.current_high = max(self.current_high, price)
+            self.current_low = min(self.current_low, price)
+            self.current_close = price
+            self.current_volume += volume
 
         # Update running EMA for current period
         if self.current_ema is None:
@@ -82,14 +114,53 @@ class PriceTracker:
             historical_ema = self._calculate_historical_ema(stored_price)
             self.ema_values.append(historical_ema)
 
+            # Build candlestick for the elapsed period
+            candle_ts = self.current_start_ts_ms or int(current_time * 1000)
+            candle = Candlestick(
+                timestamp=candle_ts,
+                open=self.current_open or price,
+                high=self.current_high or price,
+                low=self.current_low or price,
+                close=self.current_close or price,
+                volume=self.current_volume or 0.0,
+            )
+
+            # Append to candlestick history
+            self.candles.append(candle)
+
             # Reset for next period - start with current price
             self.current_ema = price
             self.tick_count = 0
             self.last_tick_time = current_time
 
-            return True
+            # Reset OHLCV state - prepare for next accumulation window
+            self.current_open = None
+            self.current_high = None
+            self.current_low = None
+            self.current_close = None
+            self.current_volume = 0.0
+            self.current_start_ts_ms = None
 
-        return False
+            return candle
+
+        return None
+
+    def add_candlestick(self, candle: Candlestick) -> None:
+        """Add a historical candlestick directly.
+
+        Args:
+            candle: Candlestick to add
+        """
+        # Append candlestick to history
+        self.candles.append(candle)
+
+        # Use close price for EMA calculation
+        stored_price = candle.close
+        self.prices.append(stored_price)
+
+        # Update historical EMA
+        historical_ema = self._calculate_historical_ema(stored_price)
+        self.ema_values.append(historical_ema)
 
     def _calculate_historical_ema(self, price: float) -> float:
         """Calculate and update historical EMA.
@@ -148,6 +219,20 @@ class PriceTracker:
         """
         return np.array(self.ema_values)
 
+    def get_historical_candles(self) -> list[Candlestick]:
+        """Return historical candlesticks (OHLCV) stored so far.
+
+        Returns:
+            List of Candlestick objects containing recent OHLCV periods
+        """
+        return list(self.candles)
+
+    def get_latest_candle(self) -> Optional[Candlestick]:
+        """Return the latest completed candlestick, if available."""
+        if not self.candles:
+            return None
+        return self.candles[-1]
+
     def get_current_price(self) -> Optional[float]:
         """Get current period's running EMA.
 
@@ -162,6 +247,8 @@ class PriceTracker:
         Returns:
             Length of historical price buffer
         """
+        # Historically this returned the number of raw prices stored; keep backward compat
+        # but prefer the number of completed candlesticks for OHLCV tracking
         return len(self.prices)
 
     def __repr__(self) -> str:

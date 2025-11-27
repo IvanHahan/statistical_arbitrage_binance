@@ -26,8 +26,8 @@ execution:
   execution_mode: exchange
   client_type: futures
   slippage_bps: 5.0
-  position_budget_usd: 1000.0
-  max_positions: 10
+  position_budget_usd: 2000.0
+  max_positions: 2
   max_trades: 100
 
 position_manager:
@@ -54,7 +54,7 @@ strategies:
     min_adx: 25.0                # Minimum ADX for trend confirmation
 
     # Entry parameters
-    min_ema_diff_pct: 0.00001      # Minimum EMA difference (0.1%)
+    min_ema_diff_pct: 0.0001      # Minimum EMA difference (0.1%)
     lookback_period: 100         # Number of price points for analysis
 
     # Risk management
@@ -64,16 +64,12 @@ strategies:
     trailing_stop_pct: 0.02           # Trailing stop percentage (2%)
 
     # Position management
-    max_positions: 1             # Maximum concurrent positions
+    max_positions: 2          # Maximum concurrent positions
 
     # Data processing
     stream_prefix: market_data
     ema_period: 1                # Period for price smoothing
-    tick_accumulation_period: 0.5  # Seconds to accumulate ticks
-
-    # Commission and profitability
-    commission_rate: 0.0005      # 0.05% per trade
-    min_profit_margin_pct: 0.005 # 0.5% safety margin
+    tick_accumulation_period: 60  # Seconds to accumulate ticks
 
     # Logging
     log_interval: 5.0            # Seconds between periodic logs

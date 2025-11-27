@@ -1,13 +1,10 @@
 """Paper execution engine for backtesting and simulation."""
 
 import random
-from typing import List, Optional
+from typing import List
 
 from src.domain import Order, TradeLeg
 from src.execution.base import BaseExecutionEngine, ExecutionConfig
-from src.position_manager import PositionManager
-from src.streams.consumer import BaseConsumer
-from src.streams.publisher import BasePublisher
 from src.utils.logging import logger
 
 
@@ -25,29 +22,15 @@ class PaperExecutionEngine(BaseExecutionEngine):
     def __init__(
         self,
         config: ExecutionConfig,
-        position_manager: Optional[PositionManager] = None,
-        consumer: Optional[BaseConsumer] = None,
-        publisher: Optional[BasePublisher] = None,
     ):
-        """Initialize PaperExecutionEngine.
 
-        Args:
-            config: ExecutionConfig with validation parameters
-            position_manager: Optional PositionManager for syncing positions
-            consumer: Optional BaseConsumer for listening to signal streams
-            publisher: Optional BasePublisher for publishing execution results
-
-        Note:
-            Does NOT require a BinanceClient - no exchange API calls.
-        """
-        super().__init__(config, position_manager, consumer, publisher)
+        super().__init__(config)
         self.slippage_bps = config.slippage_bps
         logger.info(
-            f"PaperExecutionEngine initialized "
-            f"(slippage={self.slippage_bps}bps, budget=${config.position_budget_usd})"
+            f"PaperExecutionEngine initialized " f"(slippage={self.slippage_bps}bps)"
         )
 
-    async def _execute_leg(self, leg: TradeLeg, idx: int, leg_budget: float) -> Order:
+    async def _execute_leg(self, leg: TradeLeg, idx: int) -> Order:
         """Simulate execution of a single trade leg.
 
         Calculates fill price with slippage applied in the direction
@@ -61,9 +44,6 @@ class PaperExecutionEngine(BaseExecutionEngine):
         Returns:
             Simulated filled Order object
         """
-        # Calculate quantity from USD target and expected price
-        quantity = leg.quantity or leg_budget / leg.price
-
         # Apply slippage (unfavorable direction for trader)
         # Random slippage between 0 and max slippage_bps
         actual_slippage_bps = random.uniform(0, self.slippage_bps)
@@ -80,7 +60,7 @@ class PaperExecutionEngine(BaseExecutionEngine):
         simulated_latency_ms = random.randint(1, 50)
 
         logger.debug(
-            f"Simulating leg {idx}: {leg.side} {quantity} {leg.symbol} "
+            f"Simulating leg {idx}: {leg.side} {leg.quantity} {leg.symbol} "
             f"@ {fill_price:.6f} (expected: {leg.price:.6f}, slippage: {actual_slippage_bps:.2f}bps)"
         )
 
@@ -88,15 +68,15 @@ class PaperExecutionEngine(BaseExecutionEngine):
         order = Order(
             symbol=leg.symbol,
             side=leg.side,
-            qty=quantity,
+            qty=leg.quantity,
             order_type="market",
             market="futures" if self.config.client_type == "futures" else "spot",
             client_order_id=leg.id,
             order_id=f"SIM-{leg.id}",
             status="FILLED",
-            filled_qty=quantity,
+            filled_qty=leg.quantity,
             avg_price=fill_price,
-            commission=quantity * fill_price * 0.0004,  # Simulate 0.04% commission
+            commission=leg.quantity * fill_price * 0.0004,  # Simulate 0.04% commission
             latency_ms=simulated_latency_ms,
         )
 

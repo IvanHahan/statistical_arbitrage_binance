@@ -1,7 +1,7 @@
 import pytest
 
 from src.domain import ExecutionResult, Order, Signal, TradeLeg
-from src.position_manager import PositionManager
+from src.position_manager import BasePositionManager
 
 
 class TestPositionManagerIntegration:
@@ -9,7 +9,7 @@ class TestPositionManagerIntegration:
     @pytest.mark.asyncio
     async def test_position_manager_create_close_position(
         self,
-        position_manager: PositionManager,
+        position_manager: BasePositionManager,
     ):
 
         strategy_id = "strategy-123"

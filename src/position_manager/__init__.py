@@ -20,15 +20,14 @@ Example usage:
     pm = create_position_manager(config, db_pool=pool)
 """
 
-from typing import TYPE_CHECKING, Optional
+from typing import Optional
 
+from src.infra.db import DatabasePool, get_db_pool
 from src.position_manager.base import BasePositionManager
 from src.position_manager.in_memory import InMemoryPositionManager
 from src.position_manager.persistent import PersistentPositionManager
 
-if TYPE_CHECKING:
-    from src.infra.db import DatabasePool
-    from src.utils.config import PositionManagerConfig
+from .base import PositionManagerConfig
 
 
 def create_position_manager(
@@ -72,8 +71,35 @@ def create_position_manager(
         )
 
 
-# Backward compatibility alias
-PositionManager = PersistentPositionManager
+_position_manager: BasePositionManager = None
+
+
+def init_position_manager(
+    config: PositionManagerConfig = PositionManagerConfig(),
+    db_pool: Optional["DatabasePool"] = None,
+) -> None:
+    """Initialize the global position manager instance.
+
+    Args:
+        config: PositionManagerConfig with mode field
+    """
+    global _position_manager
+    db_pool = db_pool or get_db_pool()
+    assert (
+        db_pool is not None
+    ), "Database pool must be initialized before creating a persistent position manager"
+    _position_manager = create_position_manager(config, db_pool=db_pool)
+    return _position_manager
+
+
+def get_position_manager() -> BasePositionManager:
+    """Get the global position manager instance.
+
+    Returns:
+        BasePositionManager: The initialized position manager
+    """
+    return _position_manager
+
 
 __all__ = [
     "BasePositionManager",

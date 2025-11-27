@@ -13,16 +13,15 @@ import json
 import time
 import warnings
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from typing import Dict, List, Optional
 from uuid import uuid4
 
 import numpy as np
 from pydantic import BaseModel
 
-from src.domain import Position, Signal, TickData, TradeLeg
+from src.domain import Candlestick, Position, Signal, TickData, TradeLeg
 from src.monitoring.metrics import trading_signal_count
-from src.position_manager import PositionManager
+from src.position_manager import BasePositionManager
 from src.strategies.base_strategy import BaseStrategy
 from src.strategies.price_tracker import PriceTracker
 from src.streams.consumer import BaseConsumer
@@ -73,25 +72,6 @@ class TrendAnalysis:
             )
 
 
-@dataclass(frozen=True)
-class RiskAnalysis:
-    """Risk analysis for position sizing and stop-loss.
-
-    Attributes:
-        atr: Average True Range
-        volatility_pct: Volatility as percentage of price
-        stop_loss_price: Calculated stop-loss price
-        take_profit_price: Calculated take-profit price
-        position_size_factor: Suggested position size adjustment (0-1)
-    """
-
-    atr: float
-    volatility_pct: float
-    stop_loss_price: float
-    take_profit_price: float
-    position_size_factor: float
-
-
 class TrendStrategyConfig(BaseModel):
     """Configuration for TrendStrategy."""
 
@@ -116,12 +96,6 @@ class TrendStrategyConfig(BaseModel):
     min_ema_diff_pct: float = 0.001  # Minimum EMA difference (0.1%)
     lookback_period: int = 100  # Number of price points for analysis
 
-    # Risk management
-    stop_loss_atr_multiplier: float = 2.0  # ATR multiplier for stop-loss
-    take_profit_atr_multiplier: float = 3.0  # ATR multiplier for take-profit
-    max_holding_period: int = 86400  # Maximum hold time in seconds (24h)
-    trailing_stop_pct: float = 0.02  # Trailing stop percentage (2%)
-
     # Position management
     max_positions: int = 1  # Maximum concurrent positions
 
@@ -129,10 +103,6 @@ class TrendStrategyConfig(BaseModel):
     stream_prefix: str = "market_data"
     ema_period: int = 1  # Period for price smoothing
     tick_accumulation_period: float = 0.5  # Seconds to accumulate ticks
-
-    # Commission and profitability
-    commission_rate: float = 0.0005  # 0.05% per trade
-    min_profit_margin_pct: float = 0.005  # 0.5% safety margin
 
     # Logging
     log_interval: float = 5.0  # Seconds between periodic logs
@@ -151,7 +121,7 @@ class TrendStrategy(BaseStrategy):
     def __init__(
         self,
         config: TrendStrategyConfig,
-        position_manager: PositionManager,
+        position_manager: BasePositionManager,
         publisher: Optional[BasePublisher] = None,
         consumer: Optional[BaseConsumer] = None,
     ):
@@ -169,13 +139,7 @@ class TrendStrategy(BaseStrategy):
         self.min_adx = config.min_adx
         self.min_ema_diff_pct = config.min_ema_diff_pct
         self.lookback_period = config.lookback_period
-        self.stop_loss_atr_multiplier = config.stop_loss_atr_multiplier
-        self.take_profit_atr_multiplier = config.take_profit_atr_multiplier
-        self.max_holding_period = config.max_holding_period
-        self.trailing_stop_pct = config.trailing_stop_pct
         self.max_positions = config.max_positions
-        self.commission_rate = config.commission_rate
-        self.min_profit_margin_pct = config.min_profit_margin_pct
 
         # Components
         self.position_manager = position_manager
@@ -200,15 +164,6 @@ class TrendStrategy(BaseStrategy):
             tick_accumulation_period=config.tick_accumulation_period,
         )
 
-        # High/Low tracking for ATR
-        self.high_prices: List[float] = []
-        self.low_prices: List[float] = []
-        self.close_prices: List[float] = []
-
-        # Trailing stop tracking
-        self.highest_since_entry: Dict[str, float] = {}  # position_id -> highest price
-        self.lowest_since_entry: Dict[str, float] = {}  # position_id -> lowest price
-
         # Logging timers
         self.log_interval = config.log_interval
         self.last_log_time: Dict[str, float] = {
@@ -223,7 +178,6 @@ class TrendStrategy(BaseStrategy):
             f"fast_ema={self.fast_ema_period}, slow_ema={self.slow_ema_period}, "
             f"rsi_period={self.rsi_period}, adx_period={self.adx_period}, "
             f"min_adx={self.min_adx}, "
-            f"commission={self.commission_rate*100:.2f}%"
         )
 
     # ========================================================================
@@ -247,15 +201,31 @@ class TrendStrategy(BaseStrategy):
             self.consumer.stop()
             logger.info("TrendStrategy stopped listening for tick data")
 
+    def load_historical_data(self, ticks_histories: Dict[str, Candlestick]) -> None:
+        """Load historical tick data into the price tracker.
+
+        Args:
+            ticks_histories: Mapping of symbol to list of Candlestick data
+        """
+        if self.symbol not in ticks_histories:
+            logger.warning(
+                f"No historical data for {self.symbol} to load into TrendStrategy"
+            )
+            return
+
+        historical_data = ticks_histories[self.symbol]
+        for candle in historical_data:
+            self.price_tracker.add_candlestick(candle)
+
+        logger.info(
+            f"Loaded {len(historical_data)} historical data points for {self.symbol}"
+        )
+
     async def on_tick(self, tick: TickData) -> None:
         """Handle incoming tick data and react immediately."""
         try:
             # Add tick to tracker
-            price_stored = self.price_tracker.add_tick(tick.price)
-
-            # Update high/low tracking when price is stored
-            if price_stored:
-                self._update_high_low(tick.price)
+            price_stored = self.price_tracker.add_tick(tick)
 
             # React if we have sufficient historical data
             if self._has_sufficient_data():
@@ -279,23 +249,19 @@ class TrendStrategy(BaseStrategy):
             # Step 2: Analyze trend
             analysis = self._analyze_trend(prices)
 
-            # Step 3: Calculate risk metrics
-            risk = self._calculate_risk(prices, current_price, analysis.trend_direction)
-
-            # Step 4: Get active positions
+            # Step 3: Get active positions
             active_positions = await self.position_manager.get_active_positions(
                 self.strategy_name
             )
 
-            # Step 5: Update trailing stops
-            self._update_trailing_stops(current_price, active_positions)
+            # Step 4: Manage exits (close existing positions if needed)
+            await self._manage_exits(current_price, analysis, active_positions)
 
-            # Step 6: Manage exits (close existing positions if needed)
-            await self._manage_exits(current_price, analysis, risk, active_positions)
-
-            # Step 7: Manage entries (open new positions if criteria met)
+            # Step 5: Manage entries (open new positions if criteria met)
             await self._manage_entries(
-                analysis, risk, current_price, len(active_positions)
+                analysis,
+                current_price,
+                len(active_positions),
             )
 
         except Exception as e:
@@ -319,21 +285,8 @@ class TrendStrategy(BaseStrategy):
         """Check if we have enough data for analysis."""
         return (
             self.price_tracker.has_sufficient_data()
-            and len(self.close_prices) >= self.slow_ema_period
+            and len(self.price_tracker.candles) >= self.slow_ema_period
         )
-
-    def _update_high_low(self, price: float) -> None:
-        """Update high/low price buffers for ATR calculation."""
-        self.high_prices.append(price)
-        self.low_prices.append(price)
-        self.close_prices.append(price)
-
-        # Keep buffer size manageable
-        max_len = self.lookback_period * 2
-        if len(self.high_prices) > max_len:
-            self.high_prices = self.high_prices[-max_len:]
-            self.low_prices = self.low_prices[-max_len:]
-            self.close_prices = self.close_prices[-max_len:]
 
     # ========================================================================
     # Trend Analysis
@@ -457,12 +410,13 @@ class TrendStrategy(BaseStrategy):
         Returns:
             Current ADX value (0-100)
         """
-        if len(self.high_prices) < self.adx_period + 1:
+        if len(self.price_tracker.candles) < self.adx_period + 1:
             return 0.0
 
-        high = np.array(self.high_prices[-self.adx_period - 1 :])
-        low = np.array(self.low_prices[-self.adx_period - 1 :])
-        close = np.array(self.close_prices[-self.adx_period - 1 :])
+        candles = list(self.price_tracker.candles)[-self.adx_period - 1 :]
+        high = np.array([c.high for c in candles])
+        low = np.array([c.low for c in candles])
+        close = np.array([c.close for c in candles])
 
         # Calculate True Range
         tr = np.maximum(
@@ -497,12 +451,13 @@ class TrendStrategy(BaseStrategy):
         Returns:
             Current ATR value
         """
-        if len(self.high_prices) < period + 1:
+        if len(self.price_tracker.candles) < period + 1:
             return 0.0
 
-        high = np.array(self.high_prices[-period - 1 :])
-        low = np.array(self.low_prices[-period - 1 :])
-        close = np.array(self.close_prices[-period - 1 :])
+        candles = list(self.price_tracker.candles)[-period - 1 :]
+        high = np.array([c.high for c in candles])
+        low = np.array([c.low for c in candles])
+        close = np.array([c.close for c in candles])
 
         # True Range
         tr = np.maximum(
@@ -513,67 +468,12 @@ class TrendStrategy(BaseStrategy):
         return float(np.mean(tr))
 
     # ========================================================================
-    # Risk Analysis
-    # ========================================================================
-
-    def _calculate_risk(
-        self, prices: np.ndarray, current_price: float, trend_direction: int
-    ) -> RiskAnalysis:
-        """Calculate risk metrics for position sizing.
-
-        Args:
-            prices: Price array
-            current_price: Current price
-            trend_direction: 1 for long, -1 for short
-
-        Returns:
-            RiskAnalysis with stop-loss and take-profit levels
-        """
-        atr = self._calculate_atr()
-        volatility_pct = atr / current_price if current_price > 0 else 0
-
-        # Total commission cost for round-trip (entry + exit)
-        total_commission_pct = 2 * self.commission_rate
-        min_profit_pct = total_commission_pct + self.min_profit_margin_pct
-
-        # Calculate stop-loss and take-profit based on trend direction
-        if trend_direction == 1:  # Long position
-            stop_loss_price = current_price - (atr * self.stop_loss_atr_multiplier)
-            # Adjust take-profit to account for commission and profit margin
-            atr_adjusted = atr * self.take_profit_atr_multiplier
-            take_profit_price = current_price + max(
-                atr_adjusted, current_price * min_profit_pct
-            )
-        elif trend_direction == -1:  # Short position
-            stop_loss_price = current_price + (atr * self.stop_loss_atr_multiplier)
-            # Adjust take-profit to account for commission and profit margin
-            atr_adjusted = atr * self.take_profit_atr_multiplier
-            take_profit_price = current_price - max(
-                atr_adjusted, current_price * min_profit_pct
-            )
-        else:  # Neutral
-            stop_loss_price = current_price
-            take_profit_price = current_price
-
-        # Position size factor based on volatility (lower for higher volatility)
-        position_size_factor = max(0.1, min(1.0, 0.02 / (volatility_pct + 0.001)))
-
-        return RiskAnalysis(
-            atr=atr,
-            volatility_pct=volatility_pct,
-            stop_loss_price=stop_loss_price,
-            take_profit_price=take_profit_price,
-            position_size_factor=position_size_factor,
-        )
-
-    # ========================================================================
     # Entry Logic
     # ========================================================================
 
     async def _manage_entries(
         self,
         analysis: TrendAnalysis,
-        risk: RiskAnalysis,
         current_price: float,
         n_active_positions: int,
     ) -> None:
@@ -585,16 +485,12 @@ class TrendStrategy(BaseStrategy):
             await self.open_position(
                 entry_signal,
                 current_price,
-                risk,
                 confidence,
                 metadata={
                     "fast_ema": analysis.fast_ema,
                     "slow_ema": analysis.slow_ema,
                     "rsi": analysis.rsi,
                     "adx": analysis.adx,
-                    "atr": risk.atr,
-                    "stop_loss": risk.stop_loss_price,
-                    "take_profit": risk.take_profit_price,
                 },
             )
             await asyncio.sleep(5)  # Rate limiting
@@ -689,39 +585,18 @@ class TrendStrategy(BaseStrategy):
     # Exit Logic
     # ========================================================================
 
-    def _update_trailing_stops(
-        self, current_price: float, active_positions: List[Position]
-    ) -> None:
-        """Update trailing stop tracking for active positions."""
-        for position in active_positions:
-            pos_id = position.id
-
-            if pos_id not in self.highest_since_entry:
-                self.highest_since_entry[pos_id] = current_price
-                self.lowest_since_entry[pos_id] = current_price
-            else:
-                self.highest_since_entry[pos_id] = max(
-                    self.highest_since_entry[pos_id], current_price
-                )
-                self.lowest_since_entry[pos_id] = min(
-                    self.lowest_since_entry[pos_id], current_price
-                )
-
     async def _manage_exits(
         self,
         current_price: float,
         analysis: TrendAnalysis,
-        risk: RiskAnalysis,
         active_positions: List[Position],
     ) -> None:
         """Evaluate and potentially close existing positions."""
         for position in active_positions:
+
             exit_reason = self._should_exit_position(current_price, analysis, position)
             if exit_reason is not None:
                 await self.close_position(position, current_price, reason=exit_reason)
-                # Clean up tracking
-                self.highest_since_entry.pop(position.id, None)
-                self.lowest_since_entry.pop(position.id, None)
                 await asyncio.sleep(5)  # Rate limiting
 
     def _should_exit_position(
@@ -732,12 +607,10 @@ class TrendStrategy(BaseStrategy):
     ) -> Optional[str]:
         """Determine if position should be exited.
 
-        Exit criteria (any one triggers exit):
-        1. Stop-loss hit
-        2. Take-profit hit
-        3. Trailing stop triggered
-        4. Trend reversal (EMA crossover in opposite direction)
-        5. Holding period exceeded
+        Exit criteria:
+        1. Trend reversal (EMA crossover in opposite direction)
+
+        Note: Stop-loss, take-profit, and other risk management is handled by RiskManager.
 
         Returns:
             Exit reason string or None if should hold
@@ -745,61 +618,20 @@ class TrendStrategy(BaseStrategy):
         # Get position info
         entry_price = position.legs[0].entry_price
         is_long = position.legs[0].side == "LONG"
-        stop_loss = position.metadata.get("stop_loss", 0)
-        take_profit = position.metadata.get("take_profit", 0)
-
-        # Holding time
-        holding_period = (
-            datetime.now(timezone.utc) - position.entry_time
-        ).total_seconds()
-
-        # Current P&L
-        if is_long:
-            pnl_pct = (current_price - entry_price) / entry_price
-        else:
-            pnl_pct = (entry_price - current_price) / entry_price
 
         # Log evaluation
         self._log_throttled(
             "exit_eval",
             f"Exit eval for {position.id}: is_long={is_long}, "
             f"entry={entry_price:.2f}, current={current_price:.2f}, "
-            f"pnl={pnl_pct*100:.2f}%, holding={holding_period:.0f}s",
+            f"pnl={position.total_unrealized_pnl:.2f}",
         )
 
-        # Check stop-loss
-        if is_long and current_price <= stop_loss:
-            return "STOP_LOSS"
-        if not is_long and current_price >= stop_loss:
-            return "STOP_LOSS"
-
-        # Check take-profit
-        if is_long and current_price >= take_profit:
-            return "TAKE_PROFIT"
-        if not is_long and current_price <= take_profit:
-            return "TAKE_PROFIT"
-
-        # Check trailing stop
-        if is_long:
-            highest = self.highest_since_entry.get(position.id, entry_price)
-            trailing_stop = highest * (1 - self.trailing_stop_pct)
-            if current_price < trailing_stop and current_price > entry_price:
-                return "TRAILING_STOP"
-        else:
-            lowest = self.lowest_since_entry.get(position.id, entry_price)
-            trailing_stop = lowest * (1 + self.trailing_stop_pct)
-            if current_price > trailing_stop and current_price < entry_price:
-                return "TRAILING_STOP"
-
-        # Check trend reversal
+        # Check trend reversal (only risk-related check for strategy)
         if is_long and analysis.trend_direction == -1:
             return "TREND_REVERSAL"
         if not is_long and analysis.trend_direction == 1:
             return "TREND_REVERSAL"
-
-        # Check holding period
-        if holding_period > self.max_holding_period:
-            return "TIMEOUT"
 
         return None
 
@@ -811,7 +643,6 @@ class TrendStrategy(BaseStrategy):
         self,
         signal_type: str,
         current_price: float,
-        risk: RiskAnalysis,
         confidence: float,
         metadata: Optional[Dict] = None,
     ) -> None:

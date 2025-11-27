@@ -1,29 +1,21 @@
 """FastAPI application entry point with health check endpoint."""
 
 from datetime import datetime
-from typing import List, Optional
+from typing import Optional
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse, Response
 from prometheus_client import CONTENT_TYPE_LATEST, REGISTRY, generate_latest
 
-from src.execution import create_execution_engine
-from src.infra.db import DatabasePool
-from src.infra.exchange import BinanceClient, BinanceWebSocketClientUnoff
-from src.infra.redis_client import RedisClient
-from src.market_collector import MarketDataCollector
 from src.monitoring import metrics
-from src.position_manager import create_position_manager
-from src.strategies import get_strategy_class
-from src.strategies.base_strategy import BaseStrategy
-from src.streams.consumer import RedisStreamConsumer
-from src.streams.publisher import RedisPublisher
+from src.runner import Runner, get_runner, init_runner
+from src.telegram_bot import bot
 from src.utils.config import Settings
 from src.utils.logging import configure_logging, logger
 
 __all__ = ["metrics"]
 
-settings = Settings.from_yaml("config/config.yaml")
+settings = Settings.from_yaml("config/simulation_trend.yaml")
 configure_logging(**settings.logging.model_dump())
 
 # Initialize FastAPI app
@@ -32,61 +24,8 @@ app = FastAPI(
     description="Automated trading system for Binance statistical arbitrage",
     version="0.1.0",
 )
-
-
-class Runner:
-
-    def __init__(self, config: Settings):
-        self.config = config
-
-        self.db = DatabasePool(config.database)
-        self.redis = RedisClient(config.redis)
-        self.exchange_client = BinanceClient(config.binance_rest)
-        self.exchange_ws_client = BinanceWebSocketClientUnoff(config.binance)
-        self.position_manager = create_position_manager(
-            config.position_manager, db_pool=self.db
-        )
-        self.market_collector = MarketDataCollector(
-            config.market_collector, self.exchange_ws_client, RedisPublisher(self.redis)
-        )
-        self.strategies: List[BaseStrategy] = [
-            get_strategy_class(strategy_name)(
-                config=strategy_config,
-                consumer=RedisStreamConsumer(self.redis),
-                publisher=RedisPublisher(self.redis),
-                position_manager=self.position_manager,
-            )
-            for strategy_name, strategy_config in config.strategies.items()
-        ]
-        self.engine = create_execution_engine(
-            config=config.execution,
-            client=self.exchange_client,
-            position_manager=self.position_manager,
-            consumer=RedisStreamConsumer(self.redis),
-            publisher=RedisPublisher(self.redis),
-        )
-        self.engine.register_strategies(
-            [strategy.strategy_name for strategy in self.strategies]
-        )
-
-    async def start(self):
-        await self.db.initialize()
-        await self.redis.connect()
-        self.market_collector.start()
-        for strategy in self.strategies:
-            strategy.start_listening()
-        self.engine.start_listening()
-
-    async def stop(self):
-        self.market_collector.stop()
-        for strategy in self.strategies:
-            strategy.stop_listening()
-        self.engine.stop_listening()
-        self.db.close()
-        await self.redis.disconnect()
-
-
-_runner: Optional[Runner] = None
+init_runner(settings)
+runner = get_runner()
 
 
 def get_runner() -> Optional[Runner]:
@@ -102,19 +41,18 @@ def set_runner(r: Runner) -> None:
 async def startup_event():
     """Initialize database pool and portfolio manager on startup."""
     try:
-        runner = Runner(settings)
-        set_runner(runner)
+        await bot.start()
         await runner.start()
 
     except Exception as e:
-        logger.error(f"Failed to initialize market data collector: {e}")
+        logger.error(f"Failed to initialize runner: {e}")
         # Don't fail startup, collector is optional but critical for trading
 
 
 @app.on_event("shutdown")
 async def shutdown_event():
     """Close database pool, Redis, collector, and signal consumer on shutdown."""
-    runner = get_runner()
+    bot.stop()
     await runner.stop()
 
 

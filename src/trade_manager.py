@@ -1,0 +1,251 @@
+import json
+from typing import List
+
+from loguru import logger
+from pydantic import BaseModel
+
+from src.domain import ExecutionResult, Signal, TradeLeg
+from src.execution import BaseExecutionEngine
+from src.position_manager import BasePositionManager
+from src.streams.consumer import BaseConsumer
+from src.streams.publisher import BasePublisher
+
+
+class TradeManagerConfig(BaseModel):
+    """Configuration for TradeManager.
+
+    Attributes:
+        max_positions: Maximum number of active positions allowed
+        max_trades: Maximum number of trades to execute before stopping
+    """
+
+    position_budget_usd: float = 1000.0  # Default USD budget per position
+    max_positions: int = 1  # Max concurrent open positions
+    max_trades: int = 10
+    # Paper trading settings
+
+
+TRADE_MANAGER_STREAM = "signals:trade_manager"
+
+
+class TradeManager:
+    """Trade manager that integrates with execution engine and position manager."""
+
+    def __init__(
+        self,
+        config: TradeManagerConfig,
+        consumer: BaseConsumer,
+        publisher: BasePublisher,
+        position_manager: BasePositionManager,
+        execution_engine: BaseExecutionEngine,
+    ):
+        """Initialize trade manager.
+
+        Args:
+            execution_engine: Execution engine instance
+            position_manager: Position manager instance
+        """
+        self.config = config
+        self.total_trades = 0
+        self.execution_engine = execution_engine
+        self.position_manager = position_manager
+        self.consumer = consumer
+        self.publisher = publisher
+        if self.consumer:
+            self.consumer.parser = lambda data: Signal(**json.loads(data["data"]))
+        self.consumer.register_callback(TRADE_MANAGER_STREAM, self._on_signal)
+
+    def register_strategies(self, strategies: List[str]) -> None:
+        """Register strategy streams to listen for signals.
+
+        Args:
+            strategies: List of strategy stream names
+        """
+        if not self.consumer:
+            logger.error("Consumer not configured; cannot register strategies.")
+            return
+
+        for strategy in strategies:
+            self.consumer.register_callback(f"signals:{strategy}", self._on_signal)
+            logger.info(f"Registered strategy stream: {strategy}")
+
+    async def _on_signal(self, signal: Signal) -> None:
+        """Process incoming signal from stream.
+
+        Args:
+            signal: Signal object from Redis stream
+        """
+        try:
+            # Convert stream data to Signal object
+
+            logger.info(
+                f"Received signal {signal.id} from stream: "
+                f"type={signal.signal_type}, legs={len(signal.legs)}"
+            )
+            active_positions = await self.position_manager.get_all_active_positions()
+            if (
+                signal.signal_type == "OPEN"
+                and len(active_positions) >= self.config.max_positions
+            ):
+                logger.warning(
+                    f"Max active positions reached ({self.config.max_positions}). "
+                    f"Skipping signal {signal.id}."
+                )
+                return
+
+            if signal.signal_type in ("CLOSE", "FORCE_CLOSE"):
+                position = next(
+                    (pos for pos in active_positions if pos.id == signal.id), None
+                )
+                if not position:
+                    logger.warning(
+                        f"Position {signal.id} not found for {signal.signal_type} signal. Skipping."
+                    )
+                    return
+
+            # Execute the signal
+            result = await self.execute(signal)
+
+            # Sync position if position_manager is available
+            await self.sync_position(signal, result)
+
+            if self.total_trades >= self.config.max_trades:
+                logger.info(
+                    f"Reached max trades limit ({self.config.max_trades}). "
+                    f"Stopping execution engine."
+                )
+                self.stop_listening()
+
+        except Exception as e:
+            logger.error(f"Error processing signal from stream: {e}")
+
+    def start_listening(self) -> None:
+        """Start listening for signals from Redis stream.
+
+        Args:
+            stream: Redis stream name to consume from (default: signals:pairsstrategy)
+        """
+        if not self.consumer:
+            logger.error("Consumer not configured; cannot start listening.")
+            return
+
+        logger.info(f"TradeManager starting to listen for signals")
+        self.is_listening = True
+        self.consumer.start()
+
+    def stop_listening(self) -> None:
+        """Stop listening for signals."""
+        if not self.consumer:
+            logger.error("Consumer not configured; cannot stop listening.")
+            return
+
+        logger.info("ExecutionEngine stopping signal listening")
+        self.is_listening = False
+        self.consumer.stop()
+
+    async def sync_position(self, signal: Signal, execution_result: ExecutionResult):
+        """Sync position to database after successful execution.
+
+        Args:
+            signal: Signal that was executed
+            execution_result: Result of the execution
+        """
+        if not self.position_manager:
+            logger.warning("PositionManager not provided; skipping position sync.")
+            return
+
+        if execution_result.success:
+            if signal.signal_type == "OPEN":
+                position = await self.position_manager.create_position(
+                    signal, execution_result
+                )
+            elif signal.signal_type in ("CLOSE", "FORCE_CLOSE"):
+                position = await self.position_manager.close_position(
+                    signal.id,
+                    {o.client_order_id: o.avg_price for o in execution_result.orders},
+                    {
+                        o.client_order_id: l.price
+                        for o, l in zip(execution_result.orders, signal.legs)
+                    },
+                    reason=signal.metadata.get("reason", None),
+                )
+                self.total_trades += 1
+            logger.info(f"Synchronized position {position.id} to database.")
+        else:
+            logger.info("Execution failed; no position to sync.")
+
+    async def execute(self, signal: Signal) -> ExecutionResult:
+        try:
+            for leg in signal.legs:
+                leg_budget = self.config.position_budget_usd / len(signal.legs)
+                quantity = leg.quantity or leg_budget / leg.price
+                leg.quantity = quantity
+
+            return await self.execution_engine.execute(signal)
+
+        except Exception as e:
+            logger.error(f"Error executing signal {signal.id}: {e}")
+            raise
+
+    async def close_all_positions(self) -> None:
+        active_positions = await self.position_manager.get_all_active_positions()
+        logger.info(f"Closing {len(active_positions)} active positions.")
+
+        for position in active_positions:
+            signal = Signal(
+                id=position.id,
+                strategy=position.strategy_type,
+                signal_type="FORCE_CLOSE",
+                legs=[
+                    TradeLeg(
+                        id=leg.id,
+                        symbol=leg.symbol,
+                        side="SELL" if leg.side == "LONG" else "BUY",
+                        price=leg.entry_price,
+                        quantity=leg.quantity,
+                    )
+                    for leg in position.legs
+                ],
+                confidence=1.0,
+                metadata={"reason": "Shutdown close_all_positions"},
+            )
+            await self.publisher.publish(TRADE_MANAGER_STREAM, signal.model_dump_json())
+            logger.info(f"Published FORCE_CLOSE signal for position {position.id}.")
+
+
+_trade_manager: TradeManager = None
+
+
+def get_trade_manager() -> TradeManager:
+    """Get singleton TradeManager instance."""
+    return _trade_manager
+
+
+def init_trade_manager(
+    config: TradeManagerConfig,
+    consumer: BaseConsumer,
+    publisher: BasePublisher,
+    position_manager: BasePositionManager,
+    execution_engine: BaseExecutionEngine,
+) -> TradeManager:
+    """Initialize singleton TradeManager instance.
+
+    Args:
+        config: TradeManager configuration
+        consumer: Stream consumer instance
+        position_manager: Position manager instance
+        execution_engine: Execution engine instance
+
+    Returns:
+        Initialized TradeManager instance
+    """
+    global _trade_manager
+    if _trade_manager is None:
+        _trade_manager = TradeManager(
+            config=config,
+            consumer=consumer,
+            position_manager=position_manager,
+            publisher=publisher,
+            execution_engine=execution_engine,
+        )
+    return _trade_manager

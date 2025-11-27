@@ -3,7 +3,7 @@
 from abc import ABC, abstractmethod
 from typing import Dict, Optional
 
-from src.domain import Signal
+from src.domain import Candlestick, Signal
 
 
 class BaseStrategy(ABC):
@@ -25,4 +25,7 @@ class BaseStrategy(ABC):
         pass
 
     def stop_listening(self) -> None:
+        pass
+
+    def load_historical_data(self, ticks_histories: Dict[str, Candlestick]) -> None:
         pass

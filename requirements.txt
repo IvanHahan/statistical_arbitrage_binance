@@ -35,6 +35,10 @@ PyYAML==6.0.3
 httpx==0.28.1
 aiohttp==3.13.1
 
+# Telegram Bot
+pyrogram==2.0.106
+TgCrypto==1.2.5
+
 # Testing (dev dependencies)
 pytest==7.4.3
 pytest-asyncio==0.21.1

@@ -22,7 +22,7 @@ from pydantic import BaseModel
 
 from src.domain import Position, Signal, TickData, TradeLeg
 from src.monitoring.metrics import trading_signal_count
-from src.position_manager import PositionManager
+from src.position_manager import BasePositionManager
 from src.strategies.base_strategy import BaseStrategy
 from src.strategies.price_tracker import PriceTracker
 from src.streams.consumer import BaseConsumer
@@ -128,7 +128,7 @@ class PairsStrategy(BaseStrategy):
     def __init__(
         self,
         config: PairsStrategyConfig,
-        position_manager: PositionManager,
+        position_manager: BasePositionManager,
         publisher: Optional[BasePublisher] = None,
         consumer: Optional[BaseConsumer] = None,
     ):
