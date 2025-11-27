@@ -41,7 +41,7 @@ async def handle_close_all(client: Client, message: Message):
 async def handle_pause(client: Client, message: Message):
     """Handle the pause command."""
     # Implement the logic to pause trading strategies
-    await message.reply_text("Pausing bot")
+    await message.reply_text("Pausing bot...")
     await get_runner().pause()
     await message.reply_text("Bot paused.")
 
@@ -50,6 +50,6 @@ async def handle_pause(client: Client, message: Message):
 async def handle_pause(client: Client, message: Message):
     """Handle the pause command."""
     # Implement the logic to pause trading strategies
-    await message.reply_text("Pausing bot")
+    await message.reply_text("Starting bot...")
     await get_runner().start()
-    await message.reply_text("Bot paused.")
+    await message.reply_text("Bot Started.")
