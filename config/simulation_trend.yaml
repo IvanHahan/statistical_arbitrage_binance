@@ -35,8 +35,8 @@ strategies:
     symbol: BTCUSDT
 
     # EMA parameters
-    fast_ema_period: 12          # Fast EMA period
-    slow_ema_period: 26          # Slow EMA period
+    fast_ema_period: 6          # Fast EMA period
+    slow_ema_period: 12          # Slow EMA period
     signal_ema_period: 9         # Signal line period
 
     # RSI parameters
@@ -50,7 +50,7 @@ strategies:
 
     # Entry parameters
     min_ema_diff_pct: 0.0001      # Minimum EMA difference (0.1%)
-    lookback_period: 200         # Number of price points for analysis
+    lookback_period: 50         # Number of price points for analysis
 
     # Risk management
     stop_loss_atr_multiplier: 2.0     # ATR multiplier for stop-loss
