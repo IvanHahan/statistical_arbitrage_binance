@@ -274,12 +274,12 @@ class RedisClient:
 _redis_client: Optional[RedisClient] = None
 
 
-async def get_redis_client() -> Optional[RedisClient]:
+def get_redis_client() -> Optional[RedisClient]:
     """Get the global Redis client instance."""
     return _redis_client
 
 
-async def init_redis(
+def init_redis(
     config: RedisConfig,
 ) -> RedisClient:
     """Initialize Redis client.
@@ -295,10 +295,7 @@ async def init_redis(
     """
     global _redis_client
 
-    _redis_client = RedisClient(
-        host=config.host, port=config.port, db=config.db, password=config.password
-    )
-    await _redis_client.connect()
+    _redis_client = RedisClient(config)
     return _redis_client
 
 

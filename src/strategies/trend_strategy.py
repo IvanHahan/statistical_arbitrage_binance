@@ -105,7 +105,7 @@ class TrendStrategyConfig(BaseModel):
     tick_accumulation_period: float = 0.5  # Seconds to accumulate ticks
 
     # Logging
-    log_interval: float = 5.0  # Seconds between periodic logs
+    log_interval: float = 30.0  # Seconds between periodic logs
 
 
 # ============================================================================
@@ -225,7 +225,7 @@ class TrendStrategy(BaseStrategy):
         """Handle incoming tick data and react immediately."""
         try:
             # Add tick to tracker
-            price_stored = self.price_tracker.add_tick(tick)
+            new_candle = self.price_tracker.add_tick(tick)
 
             # React if we have sufficient historical data
             if self._has_sufficient_data():
@@ -487,6 +487,7 @@ class TrendStrategy(BaseStrategy):
                 current_price,
                 confidence,
                 metadata={
+                    "reason": f"TREND_FOLLOWING_ENTRY {entry_signal}",
                     "fast_ema": analysis.fast_ema,
                     "slow_ema": analysis.slow_ema,
                     "rsi": analysis.rsi,
@@ -628,10 +629,12 @@ class TrendStrategy(BaseStrategy):
         )
 
         # Check trend reversal (only risk-related check for strategy)
-        if is_long and analysis.trend_direction == -1:
-            return "TREND_REVERSAL"
-        if not is_long and analysis.trend_direction == 1:
-            return "TREND_REVERSAL"
+        # Only exit on trend reversal if PnL is positive
+        if position.total_unrealized_pnl > 0:
+            if is_long and analysis.trend_direction == -1:
+                return "TREND_REVERSAL"
+            if not is_long and analysis.trend_direction == 1:
+                return "TREND_REVERSAL"
 
         return None
 

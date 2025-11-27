@@ -31,6 +31,7 @@ class TelegramConfig(PydanticBaseSettings):
     bot_token: str = ""
     api_id: str = ""
     api_hash: str = ""
+    chat_id: str = ""
 
     class Config:
         env_prefix = "TELEGRAM_"

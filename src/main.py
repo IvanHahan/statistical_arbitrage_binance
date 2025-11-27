@@ -9,7 +9,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, REGISTRY, generate_latest
 
 from src.monitoring import metrics
 from src.runner import Runner, get_runner, init_runner
-from src.telegram_bot import bot
+from src.telegram_bot import bot, startup
 from src.utils.config import Settings
 from src.utils.logging import configure_logging, logger
 
@@ -41,8 +41,11 @@ def set_runner(r: Runner) -> None:
 async def startup_event():
     """Initialize database pool and portfolio manager on startup."""
     try:
-        await bot.start()
-        await runner.start()
+        await runner.initialize()
+        if not bot.is_connected:
+            await bot.start()
+        await startup()
+        # await runner.start()
 
     except Exception as e:
         logger.error(f"Failed to initialize runner: {e}")

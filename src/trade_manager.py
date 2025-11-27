@@ -25,7 +25,8 @@ class TradeManagerConfig(BaseModel):
     # Paper trading settings
 
 
-TRADE_MANAGER_STREAM = "signals:trade_manager"
+TRADE_MANAGER_STREAM = "trade_on_demand"
+TRADES_STREAM = "executed_trades"
 
 
 class TradeManager:
@@ -107,7 +108,10 @@ class TradeManager:
             result = await self.execute(signal)
 
             # Sync position if position_manager is available
-            await self.sync_position(signal, result)
+            position = await self.sync_position(signal, result)
+            position.metadata = signal.metadata
+            if position:
+                await self.publisher.publish(TRADES_STREAM, position.model_dump_json())
 
             if self.total_trades >= self.config.max_trades:
                 logger.info(
@@ -171,6 +175,7 @@ class TradeManager:
                 )
                 self.total_trades += 1
             logger.info(f"Synchronized position {position.id} to database.")
+            return position
         else:
             logger.info("Execution failed; no position to sync.")
 
