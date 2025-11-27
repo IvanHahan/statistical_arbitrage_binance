@@ -50,7 +50,7 @@ strategies:
 
     # Entry parameters
     min_ema_diff_pct: 0.0001      # Minimum EMA difference (0.1%)
-    lookback_period: 10         # Number of price points for analysis
+    lookback_period: 200         # Number of price points for analysis
 
     # Risk management
     stop_loss_atr_multiplier: 2.0     # ATR multiplier for stop-loss

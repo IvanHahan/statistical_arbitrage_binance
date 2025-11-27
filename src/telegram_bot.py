@@ -34,7 +34,12 @@ async def on_position(position: Position) -> None:
         f"Status: {position.status}\n"
         f"P&L: Realized {position.total_realized_pnl:.2f}, Unrealized {position.total_unrealized_pnl:.2f}\n"
         f"Entry Time: {position.entry_time}\n"
-        f"Close Time: {position.close_time or 'N/A'}"
+        f"Close Time: {position.close_time or 'N/A'}\n"
+        f"Reason: {position.metadata['reason'] or 'N/A'}\n"
+        f"Legs:\n"
+        + "\n".join(
+            [f"  {leg.symbol}: {leg.side} ({leg.status})" for leg in position.legs]
+        )
     )
     await bot.send_message(chat_id=config.chat_id, text=message)
 
