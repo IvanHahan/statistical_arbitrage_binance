@@ -109,6 +109,7 @@ class TradeManager:
 
             # Sync position if position_manager is available
             position = await self.sync_position(signal, result)
+            position.metadata = signal.metadata
             if position:
                 await self.publisher.publish(TRADES_STREAM, position.model_dump_json())
 
