@@ -18,6 +18,7 @@ from src.infra.exchange.binance_client import (
 )
 from src.infra.redis_client import RedisConfig
 from src.market_collector import MarketCollectorConfig
+from src.position_manager import PositionManagerConfig
 from src.risk_manager import RiskManagerConfig
 from src.strategies.multivariant_strategy import MultivariantStrategyConfig
 from src.strategies.pair_strategy import PairsStrategyConfig
