@@ -77,7 +77,7 @@ class Runner:
         ticks_histories = dict()
         for symbol in self.config.market_collector.symbols:
             tick_history = await self.exchange_client.fetch_ohlcv(
-                symbol, timeframe="1m", limit=100
+                symbol, timeframe="1m", limit=10
             )
             ticks_histories[symbol] = tick_history
             await asyncio.sleep(0.1)  # Avoid rate limits
