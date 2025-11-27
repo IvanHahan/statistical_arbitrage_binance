@@ -5,7 +5,7 @@ from typing import List, Optional
 
 from src.domain import Order, TradeLeg
 from src.execution.base import BaseExecutionEngine, ExecutionConfig
-from src.position_manager import PositionManager
+from src.position_manager import BasePositionManager
 from src.streams.consumer import BaseConsumer
 from src.streams.publisher import BasePublisher
 from src.utils.logging import logger
@@ -25,7 +25,7 @@ class PaperExecutionEngine(BaseExecutionEngine):
     def __init__(
         self,
         config: ExecutionConfig,
-        position_manager: Optional[PositionManager] = None,
+        position_manager: Optional[BasePositionManager] = None,
         consumer: Optional[BaseConsumer] = None,
         publisher: Optional[BasePublisher] = None,
     ):
