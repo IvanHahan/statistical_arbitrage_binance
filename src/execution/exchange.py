@@ -2,13 +2,10 @@
 
 import asyncio
 import time
-from typing import TYPE_CHECKING, List, Optional
+from typing import TYPE_CHECKING, List
 
 from src.domain import Order, TradeLeg
 from src.execution.base import BaseExecutionEngine, ConfigurationError, ExecutionConfig
-from src.position_manager import BasePositionManager
-from src.streams.consumer import BaseConsumer
-from src.streams.publisher import BasePublisher
 from src.utils.logging import logger
 
 if TYPE_CHECKING:
@@ -31,23 +28,8 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
         self,
         client: "BinanceClient",
         config: ExecutionConfig,
-        position_manager: Optional[BasePositionManager] = None,
-        consumer: Optional[BaseConsumer] = None,
-        publisher: Optional[BasePublisher] = None,
     ):
-        """Initialize ExchangeExecutionEngine.
-
-        Args:
-            client: BinanceClient instance (supports both futures and spot)
-            config: ExecutionConfig with validation parameters
-            position_manager: Optional PositionManager for syncing positions
-            consumer: Optional BaseConsumer for listening to signal streams
-            publisher: Optional BasePublisher for publishing execution results
-
-        Raises:
-            ConfigurationError: If config doesn't match client type
-        """
-        super().__init__(config, position_manager, consumer, publisher)
+        super().__init__(config)
         self.client = client
         self._symbol_info_cache = {}
         self._validate_config()
@@ -79,7 +61,7 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
             if self.config.margin_mode is not None:
                 raise ConfigurationError("Spot client does not support margin_mode")
 
-    async def _execute_leg(self, leg: TradeLeg, idx: int, leg_budget: float) -> Order:
+    async def _execute_leg(self, leg: TradeLeg, idx: int) -> Order:
         """Execute a single trade leg via the exchange client.
 
         Args:
@@ -91,18 +73,12 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
             Filled Order object
         """
         # Calculate quantity from USD target and expected price
-        quantity = leg.quantity or leg_budget / leg.price
-
-        logger.debug(
-            f"Executing leg {idx}: {leg.side} {quantity} {leg.symbol} "
-            f"@ target USD {leg_budget} and expected price {leg.price}"
-        )
 
         # Create Order object
         order = Order(
             symbol=leg.symbol,
             side=leg.side,
-            qty=quantity,
+            qty=leg.quantity,
             order_type="market",
             # price=leg.price,
             market="futures" if self.config.client_type == "futures" else "spot",

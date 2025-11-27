@@ -47,9 +47,6 @@ class Runner:
         engine = create_execution_engine(
             config=config.execution,
             client=self.exchange_client,
-            position_manager=position_manager,
-            consumer=RedisStreamConsumer(self.redis),
-            publisher=RedisPublisher(self.redis),
         )
         self.trade_manager = init_trade_manager(
             config=config.trade_manager,
