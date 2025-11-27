@@ -73,3 +73,6 @@ strategies:
 
     # Logging
     log_interval: 5.0            # Seconds between periodic logs
+
+trade_manager:
+  max_positions: 5
