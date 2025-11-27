@@ -4,7 +4,7 @@ import asyncio
 import json
 import uuid
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, List, Literal, Optional
+from typing import List, Literal, Optional
 
 from pydantic import BaseModel
 
@@ -13,9 +13,6 @@ from src.position_manager import BasePositionManager
 from src.streams.consumer import BaseConsumer
 from src.streams.publisher import BasePublisher
 from src.utils.logging import logger
-
-if TYPE_CHECKING:
-    from src.domain import SymbolInfo
 
 
 class ExecutionConfig(BaseModel):

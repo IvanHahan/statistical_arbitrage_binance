@@ -1,9 +1,27 @@
 """Base position manager with common P&L calculation logic."""
 
 from abc import ABC, abstractmethod
-from typing import Dict, List, Optional
+from typing import Dict, List, Literal, Optional
+
+from pydantic import BaseModel
 
 from src.domain import ExecutionResult, Position, PositionLeg, Signal
+
+
+class PositionManagerConfig(BaseModel):
+    """Configuration for the PositionManager.
+
+    Controls position tracking behavior:
+    - in_memory: For backtesting and simulations, stores positions in RAM
+    - persistent: For production, persists positions to PostgreSQL database
+
+    Attributes:
+        mode: Position manager mode ('in_memory' or 'persistent')
+        commission_rate: Trading commission rate (default: 0.02%)
+    """
+
+    mode: Literal["in_memory", "persistent"] = "persistent"
+    commission_rate: float = 0.0002
 
 
 class BasePositionManager(ABC):

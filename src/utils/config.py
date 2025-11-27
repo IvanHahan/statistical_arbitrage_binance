@@ -5,7 +5,6 @@ YAML files, and default values.
 """
 
 from pathlib import Path
-from typing import Literal
 
 import yaml
 from pydantic import BaseModel, Field
@@ -47,22 +46,6 @@ class LoggingConfig(BaseModel):
     verbosity: str = "INFO"
     debug: bool = False
     log_dir: str = "./logs/"
-
-
-class PositionManagerConfig(BaseModel):
-    """Configuration for the PositionManager.
-
-    Controls position tracking behavior:
-    - in_memory: For backtesting and simulations, stores positions in RAM
-    - persistent: For production, persists positions to PostgreSQL database
-
-    Attributes:
-        mode: Position manager mode ('in_memory' or 'persistent')
-        commission_rate: Trading commission rate (default: 0.02%)
-    """
-
-    mode: Literal["in_memory", "persistent"] = "persistent"
-    commission_rate: float = 0.0002
 
 
 class Settings(PydanticBaseSettings):

@@ -1,16 +1,12 @@
-from typing import TYPE_CHECKING, Optional
+from typing import Optional
 
 from src.execution.base import BaseExecutionEngine, ConfigurationError, ExecutionConfig
 from src.execution.exchange import ExchangeExecutionEngine
 from src.execution.paper import PaperExecutionEngine
-from src.infra.exchange import get_binance_rest_client
-from src.position_manager import get_position_manager
-
-if TYPE_CHECKING:
-    from src.infra.exchange import BinanceClient
-    from src.position_manager import BasePositionManager
-    from src.streams.consumer import BaseConsumer
-    from src.streams.publisher import BasePublisher
+from src.infra.exchange import BinanceClient, get_binance_rest_client
+from src.position_manager import BasePositionManager, get_position_manager
+from src.streams.consumer import BaseConsumer
+from src.streams.publisher import BasePublisher
 
 
 def create_execution_engine(

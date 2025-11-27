@@ -20,16 +20,14 @@ Example usage:
     pm = create_position_manager(config, db_pool=pool)
 """
 
-from typing import TYPE_CHECKING, Optional
+from typing import Optional
 
-from src.infra.db import get_db_pool
+from src.infra.db import DatabasePool, get_db_pool
 from src.position_manager.base import BasePositionManager
 from src.position_manager.in_memory import InMemoryPositionManager
 from src.position_manager.persistent import PersistentPositionManager
 
-if TYPE_CHECKING:
-    from src.infra.db import DatabasePool
-    from src.utils.config import PositionManagerConfig
+from .base import PositionManagerConfig
 
 
 def create_position_manager(
