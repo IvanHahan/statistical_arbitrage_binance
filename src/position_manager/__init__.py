@@ -22,6 +22,7 @@ Example usage:
 
 from typing import TYPE_CHECKING, Optional
 
+from src.infra.db import get_db_pool
 from src.position_manager.base import BasePositionManager
 from src.position_manager.in_memory import InMemoryPositionManager
 from src.position_manager.persistent import PersistentPositionManager
@@ -72,7 +73,7 @@ def create_position_manager(
         )
 
 
-position_manager_: BasePositionManager = None
+_position_manager: BasePositionManager = None
 
 
 def init_position_manager(
@@ -83,10 +84,13 @@ def init_position_manager(
 
     Args:
         config: PositionManagerConfig with mode field
-        db_pool: DatabasePool instance (required for 'persistent' mode, ignored for 'in_memory')
     """
-    global position_manager_
-    position_manager_ = create_position_manager(config, db_pool=db_pool)
+    global _position_manager
+    db_pool = db_pool or get_db_pool()
+    assert (
+        db_pool is not None
+    ), "Database pool must be initialized before creating a persistent position manager"
+    _position_manager = create_position_manager(config, db_pool=db_pool)
 
 
 __all__ = [

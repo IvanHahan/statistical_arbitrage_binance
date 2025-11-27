@@ -224,7 +224,7 @@ async def init_db(config: DatabaseConfig) -> DatabasePool:
     return _db_pool
 
 
-async def get_db_pool() -> DatabasePool:
+def get_db_pool() -> DatabasePool:
     """Get the global database pool.
 
     Returns:
