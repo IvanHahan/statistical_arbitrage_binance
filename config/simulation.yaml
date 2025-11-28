@@ -5,13 +5,13 @@
 environment: simulation
 
 global_config:
-  commission_rate: 0.0005
+  commission_rate: 0.005
   lookback_period: 100
   tick_accumulation_sec: 60
 
 risk_manager:
-  stop_loss_pct: 2.0     
-  take_profit_pct: 3.0   
+  stop_loss_pct: 0.02          # 2% stop loss     
+  take_profit_pct: 0.03        # 3% take profit   
   max_holding_period: 86400         # Maximum hold time in seconds (24h)
 
 logging:

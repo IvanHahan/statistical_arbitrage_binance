@@ -156,7 +156,7 @@ class RiskManager:
         )
         net_pnl_usd = position.total_unrealized_pnl
 
-        combined_pnl_pct = (net_pnl_usd / total_entry_value) * 100
+        combined_pnl_pct = net_pnl_usd / total_entry_value
         return combined_pnl_pct, net_pnl_usd
 
     async def _check_positions_for_symbol(
