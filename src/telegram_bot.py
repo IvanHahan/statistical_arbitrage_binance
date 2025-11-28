@@ -58,6 +58,7 @@ class TelegramBot:
         self.bot.on_message(filters.command("strategies"))(self.handle_list_strategies)
         self.bot.on_message(filters.command("get_chat_id"))(self.get_chat_id)
         self.bot.on_callback_query()(self.handle_callback)
+        self.bot.on_message(filters.command("get_positions"))(self.handle_get_positions)
 
     async def on_position_update(self, position: Position) -> None:
         """Handle position updates from the trades stream."""
@@ -177,7 +178,8 @@ class TelegramBot:
             "/stop - Stop the trading bot\n"
             "/help - Show this help message\n"
             "/menu - Show a keyboard to start/pause strategies\n"
-            "/strategies - List available strategies and status"
+            "/strategies - List available strategies and status\n"
+            "/get_positions - Show all active positions"
         )
         await message.reply_text(help_text)
 
@@ -187,13 +189,19 @@ class TelegramBot:
         runner = get_runner()
 
         if not runner or not getattr(runner, "strategies", None):
+            # Add a button for get_positions even if no strategies
             return InlineKeyboardMarkup(
                 [
                     [
                         InlineKeyboardButton(
                             "No strategies available", callback_data="noop"
                         )
-                    ]
+                    ],
+                    [
+                        InlineKeyboardButton(
+                            "Show Active Positions", callback_data="get_positions_menu"
+                        )
+                    ],
                 ]
             )
 
@@ -225,7 +233,14 @@ class TelegramBot:
 
         if control_buttons:
             rows.append(control_buttons)
-
+        # Add a button for get_positions
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    "Show Active Positions", callback_data="get_positions_menu"
+                )
+            ]
+        )
         return InlineKeyboardMarkup(rows)
 
     async def handle_menu(self, client: Client, message: Message) -> None:
@@ -289,8 +304,36 @@ class TelegramBot:
             await self._handle_pause_all_callback(callback_query, runner)
         elif data == "noop":
             await callback_query.answer("No strategies available.")
+        elif data == "get_positions_menu":
+            await self._handle_get_positions_callback(callback_query)
         else:
             await callback_query.answer("Unknown action")
+
+    async def _handle_get_positions_callback(
+        self, callback_query: CallbackQuery
+    ) -> None:
+        """Handle callback to show all active positions."""
+        positions = await get_position_manager().get_all_active_positions()
+        if not positions:
+            await callback_query.edit_message_text(
+                "No active positions.", reply_markup=self._get_strategies_keyboard()
+            )
+            return
+        msg = "\n\n".join([self._format_position_message(pos) for pos in positions])
+        await callback_query.edit_message_text(
+            msg, reply_markup=self._get_strategies_keyboard()
+        )
+
+    @staticmethod
+    async def handle_get_positions(client: Client, message: Message) -> None:
+        """Show all active trading positions."""
+        positions = await get_position_manager().get_all_active_positions()
+        if not positions:
+            await message.reply_text("No active positions.")
+            return
+        for pos in positions:
+            msg = TelegramBot._format_position_message(pos)
+            await message.reply_text(msg)
 
     async def _handle_start_strategy_callback(
         self, callback_query: CallbackQuery, data: str, runner
