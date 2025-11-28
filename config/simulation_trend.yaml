@@ -4,6 +4,16 @@
 
 environment: simulation
 
+global_config:
+  commission_rate: 0.0005
+  lookback_period: 100
+  tick_accumulation_sec: 60
+
+risk_manager:
+  stop_loss_pct: 2.0     
+  take_profit_pct: 3.0   
+  max_holding_period: 86400         # Maximum hold time in seconds (24h)
+
 logging:
   verbosity: INFO
   debug: false
@@ -50,24 +60,9 @@ strategies:
 
     # Entry parameters
     min_ema_diff_pct: 0.0001      # Minimum EMA difference (0.1%)
-    lookback_period: 50         # Number of price points for analysis
-
-    # Risk management
-    stop_loss_atr_multiplier: 2.0     # ATR multiplier for stop-loss
-    take_profit_atr_multiplier: 3.0   # ATR multiplier for take-profit
-    max_holding_period: 86400         # Maximum hold time in seconds (24h)
-    trailing_stop_pct: 0.02           # Trailing stop percentage (2%)
 
     # Position management
     max_positions: 2          # Maximum concurrent positions
-
-    # Data processing
-    stream_prefix: market_data
-    ema_period: 1                # Period for price smoothing
-    tick_accumulation_period: 60  # Seconds to accumulate ticks
-
-    # Logging
-    log_interval: 5.0            # Seconds between periodic logs
 
 trade_manager:
   max_positions: 5
