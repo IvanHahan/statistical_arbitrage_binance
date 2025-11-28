@@ -114,6 +114,11 @@ class PairsStrategyConfig(BaseModel):
     # Logging
     log_interval: float = 5.0  # Seconds between periodic logs
 
+    # Exit logic
+    symmetric_exit: bool = (
+        False  # If True, exit only when z-score crosses to opposite extreme
+    )
+
 
 # ============================================================================
 # Main Strategy Class
@@ -144,6 +149,9 @@ class PairsStrategy(BaseStrategy):
         self.max_positions = config.max_positions
         self.commission_rate = config.commission_rate
         self.min_profit_margin_pct = config.min_profit_margin_pct
+
+        # Symmetric exit config
+        self.symmetric_exit = config.symmetric_exit
 
         # Components
         self.position_manager = position_manager
@@ -391,10 +399,12 @@ class PairsStrategy(BaseStrategy):
                 price2,
                 confidence,
                 metadata={
+                    "reason": f"ENTRY_SIGNAL {entry_signal}",
                     "ratio": analysis.ratio,
                     "mean_spread": analysis.mean_spread,
                     "std_spread": analysis.std_spread,
                     "z_score": analysis.z_score,
+                    "entry_z_score": analysis.z_score,
                 },
             )
             await asyncio.sleep(1)  # Rate limiting
@@ -534,44 +544,49 @@ class PairsStrategy(BaseStrategy):
     ) -> Optional[str]:
         """Determine if position should be exited.
 
-        Exit criteria (any one triggers exit):
-        1. Spread has mean-reverted: |z_score| < zscore_exit
-        2. Holding period exceeded: holding_time > max_holding_period
+        If symmetric_exit is True, exit only when z-score crosses to the opposite extreme.
+        Otherwise, exit on mean reversion (|z_score| < zscore_exit).
+        Always exit on timeout.
 
         Returns:
+            "FULL_REVERSION" if z-score crossed to opposite extreme
             "MEAN_REVERSION" if spread reverted
             "TIMEOUT" if held too long
             None if should hold
         """
-        # Extract position metadata
         pos_ratio = position.metadata["ratio"]
         pos_mean = position.metadata["mean_spread"]
         pos_std = position.metadata["std_spread"]
+        entry_z_score = position.metadata["entry_z_score"]
 
-        # Calculate current spread using position's ratio
         current_spread = price1 - pos_ratio * price2
-
-        # Z-score relative to entry spread distribution
         z_score = (current_spread - pos_mean) / (pos_std + 1e-10)
-
-        # Holding time
         holding_period = (
             datetime.now(timezone.utc) - position.entry_time
         ).total_seconds()
 
-        # Log evaluation
         self._log_throttled(
             "exit_eval",
-            f"Exit eval for {position.id}: z={z_score:.4f}, "
-            f"holding={holding_period:.0f}s",
+            f"Exit eval for {position.id}: z={z_score:.4f}, holding={holding_period:.0f}s",
         )
 
-        # Check exit criteria
-        if abs(z_score) < self.zscore_exit:
-            return "MEAN_REVERSION"
-
+        # Always check timeout
         if holding_period > self.max_holding_period:
             return "TIMEOUT"
+
+        # Symmetric exit logic
+        if self.symmetric_exit:
+            # If entered on positive z, exit when z < -abs(entry_z_score)
+            # If entered on negative z, exit when z > +abs(entry_z_score)
+            if entry_z_score > 0 and z_score < -abs(entry_z_score):
+                return "FULL_REVERSION"
+            if entry_z_score < 0 and z_score > abs(entry_z_score):
+                return "FULL_REVERSION"
+            return None
+
+        # Default: mean reversion exit
+        if abs(z_score) < self.zscore_exit:
+            return "MEAN_REVERSION"
 
         return None
 
