@@ -102,7 +102,7 @@ class TrendStrategyConfig(BaseModel):
     # Data processing
     stream_prefix: str = "market_data"
     ema_period: int = 1  # Period for price smoothing
-    tick_accumulation_period: float = 0.5  # Seconds to accumulate ticks
+    tick_accumulation_sec: float = 0.5  # Seconds to accumulate ticks
 
     # Logging
     log_interval: float = 30.0  # Seconds between periodic logs
@@ -161,7 +161,7 @@ class TrendStrategy(BaseStrategy):
                 self.lookback_period, self.slow_ema_period * 3
             ),  # Need extra for indicators
             ema_period=config.ema_period,
-            tick_accumulation_period=config.tick_accumulation_period,
+            tick_accumulation_period=config.tick_accumulation_sec,
         )
 
         # Logging timers

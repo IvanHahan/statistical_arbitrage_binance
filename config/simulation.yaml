@@ -1,0 +1,64 @@
+# Simulation Configuration - Trend Strategy
+#
+# Usage: python scripts/run_simulation.py --config config/simulation_trend.yaml
+
+environment: simulation
+
+global_config:
+  commission_rate: 0.0005
+  lookback_period: 100
+  tick_accumulation_sec: 60
+
+risk_manager:
+  stop_loss_pct: 0.02
+  take_profit_pct: 0.003        # 3% take profit   
+  max_holding_period: 86400         # Maximum hold time in seconds (24h)
+
+logging:
+  verbosity: INFO
+  debug: false
+  log_dir: ./logs/
+
+binance:
+  testnet: true
+
+market_collector:
+  symbols:
+    - BTCUSDT
+    - ETHUSDT
+
+execution:
+  execution_mode: exchange
+  client_type: futures
+
+position_manager:
+  mode: persistent
+
+strategies:
+
+  trend_strategy:
+    symbol: BTCUSDT
+    fast_ema_period: 6           # Fast EMA period
+    slow_ema_period: 12          # Slow EMA period
+    signal_ema_period: 9         # Signal line period
+    rsi_period: 14               # RSI calculation period
+    rsi_overbought: 70.0         # RSI overbought threshold
+    rsi_oversold: 30.0           # RSI oversold threshold
+    adx_period: 14               # ADX calculation period
+    min_adx: 25.0                # Minimum ADX for trend confirmation
+    min_ema_diff_pct: 0.0001     # Minimum EMA difference (0.1%)
+    max_positions: 1             # Maximum concurrent positions
+
+  pairs_strategy:
+    pair:
+      - BTCUSDT
+      - ETHUSDT
+    zscore_entry: 2.0
+    zscore_exit: 0.5
+    min_profit_margin_pct: 0.001
+    symmetric_exit: true
+    max_positions: 2
+
+trade_manager:
+  max_positions: 5
+  position_budget_usd: 1000.0

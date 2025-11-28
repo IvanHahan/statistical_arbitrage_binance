@@ -21,7 +21,7 @@ class PositionManagerConfig(BaseModel):
     """
 
     mode: Literal["in_memory", "persistent"] = "persistent"
-    commission_rate: float = 0.0002
+    commission_rate: float = 0.0005
 
 
 class BasePositionManager(ABC):
@@ -291,7 +291,7 @@ class BasePositionManager(ABC):
                 # Persist the updated position
                 await self._persist_position_update(position)
 
-        return updated_count
+        return positions
 
     @abstractmethod
     async def _persist_position_update(self, position: Position) -> None:

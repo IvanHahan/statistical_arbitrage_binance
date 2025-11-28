@@ -20,7 +20,7 @@ from uuid import uuid4
 import numpy as np
 from pydantic import BaseModel
 
-from src.domain import Position, Signal, TickData, TradeLeg
+from src.domain import Candlestick, Position, Signal, TickData, TradeLeg
 from src.monitoring.metrics import trading_signal_count
 from src.position_manager import BasePositionManager
 from src.strategies.base_strategy import BaseStrategy
@@ -97,22 +97,24 @@ class PairsStrategyConfig(BaseModel):
     min_correlation: float = 0.7  # Minimum required correlation
 
     # Position management
-    max_holding_period: int = 86400  # Maximum hold time in seconds (24h)
     max_positions: int = 1  # Maximum concurrent positions
 
     # Data processing
     stream_prefix: str = "market_data"
     ema_period: int = 1  # Period for exponential moving average
-    tick_accumulation_period: float = (
-        0.5  # Seconds to accumulate ticks for price history
-    )
+    tick_accumulation_sec: float = 0.5  # Seconds to accumulate ticks for price history
 
     # Commission and profitability
     commission_rate: float = 0.0005  # 0.05% per trade
-    min_profit_margin_pct: float = 0.003  # 0.1% safety margin above commission
+    min_profit_margin_pct: float = 0.03  # 0.1% safety margin above commission
 
     # Logging
-    log_interval: float = 5.0  # Seconds between periodic logs
+    log_interval: float = 30.0  # Seconds between periodic logs
+
+    # Exit logic
+    symmetric_exit: bool = (
+        False  # If True, exit only when z-score crosses to opposite extreme
+    )
 
 
 # ============================================================================
@@ -140,10 +142,12 @@ class PairsStrategy(BaseStrategy):
         self.zscore_entry = config.zscore_entry
         self.zscore_exit = config.zscore_exit
         self.min_correlation = config.min_correlation
-        self.max_holding_period = config.max_holding_period
         self.max_positions = config.max_positions
         self.commission_rate = config.commission_rate
         self.min_profit_margin_pct = config.min_profit_margin_pct
+
+        # Symmetric exit config
+        self.symmetric_exit = config.symmetric_exit
 
         # Components
         self.position_manager = position_manager
@@ -167,7 +171,7 @@ class PairsStrategy(BaseStrategy):
                 symbol=symbol,
                 lookback_period=self.lookback_period,
                 ema_period=config.ema_period,
-                tick_accumulation_period=config.tick_accumulation_period,
+                tick_accumulation_period=config.tick_accumulation_sec,
             )
             for symbol in self.pair
         }
@@ -187,7 +191,7 @@ class PairsStrategy(BaseStrategy):
             f"z_exit={self.zscore_exit}, min_corr={self.min_correlation}, "
             f"commission={self.commission_rate*100:.2f}%, "
             f"min_profit_margin={self.min_profit_margin_pct*100:.2f}%, "
-            f"tick_accum={config.tick_accumulation_period}s"
+            f"tick_accum={config.tick_accumulation_sec}s"
         )
 
     # ========================================================================
@@ -216,7 +220,7 @@ class PairsStrategy(BaseStrategy):
         try:
             # Add tick to tracker
             tracker = self.price_trackers[tick.symbol]
-            tracker.add_tick(tick.price)
+            tracker.add_tick(tick)
 
             # React to every tick if we have sufficient historical data
             if self._has_sufficient_data():
@@ -273,6 +277,28 @@ class PairsStrategy(BaseStrategy):
                 for symbol, tracker in self.price_trackers.items()
             },
         }
+
+    def load_historical_data(self, ticks_histories: Dict[str, Candlestick]) -> None:
+        """Load historical tick data into the price tracker.
+
+        Args:
+            ticks_histories: Mapping of symbol to list of Candlestick data
+        """
+
+        for symbol, tracker in self.price_trackers.items():
+            if symbol not in ticks_histories:
+                logger.warning(
+                    f"No historical data for {symbol} to load into PairsStrategy"
+                )
+                continue
+
+            historical_data = ticks_histories[symbol]
+            for candle in historical_data:
+                tracker.add_candlestick(candle)
+
+            logger.info(
+                f"Loaded {len(historical_data)} historical data points for {symbol}"
+            )
 
     # ========================================================================
     # Price Data Access
@@ -391,10 +417,12 @@ class PairsStrategy(BaseStrategy):
                 price2,
                 confidence,
                 metadata={
+                    "reason": f"ENTRY_SIGNAL {entry_signal}",
                     "ratio": analysis.ratio,
                     "mean_spread": analysis.mean_spread,
                     "std_spread": analysis.std_spread,
                     "z_score": analysis.z_score,
+                    "entry_z_score": analysis.z_score,
                 },
             )
             await asyncio.sleep(1)  # Rate limiting
@@ -474,7 +502,10 @@ class PairsStrategy(BaseStrategy):
         - Total commission: 4 × commission_rate
         """
         # Expected z-score change from entry to exit
-        z_change = abs(z_score) - self.zscore_exit
+        if self.symmetric_exit:
+            z_change = abs(z_score) * 2
+        else:
+            z_change = abs(z_score) - self.zscore_exit
 
         # Expected profit in spread units
         spread_profit = z_change * std_spread
@@ -486,7 +517,7 @@ class PairsStrategy(BaseStrategy):
         expected_profit_pct = spread_profit / position_value
 
         # Total commission cost
-        total_commission_pct = 4 * self.commission_rate
+        total_commission_pct = 2 * self.commission_rate
 
         # Minimum required profit
         min_required_pct = total_commission_pct + self.min_profit_margin_pct
@@ -534,44 +565,44 @@ class PairsStrategy(BaseStrategy):
     ) -> Optional[str]:
         """Determine if position should be exited.
 
-        Exit criteria (any one triggers exit):
-        1. Spread has mean-reverted: |z_score| < zscore_exit
-        2. Holding period exceeded: holding_time > max_holding_period
+        If symmetric_exit is True, exit only when z-score crosses to the opposite extreme.
+        Otherwise, exit on mean reversion (|z_score| < zscore_exit).
+        Note: timeouts are enforced by the RiskManager and not returned by the strategy.
 
         Returns:
+            "FULL_REVERSION" if z-score crossed to opposite extreme
             "MEAN_REVERSION" if spread reverted
-            "TIMEOUT" if held too long
-            None if should hold
+            None if should hold (timeouts moved to RiskManager)
         """
-        # Extract position metadata
         pos_ratio = position.metadata["ratio"]
         pos_mean = position.metadata["mean_spread"]
         pos_std = position.metadata["std_spread"]
+        entry_z_score = position.metadata["entry_z_score"]
 
-        # Calculate current spread using position's ratio
         current_spread = price1 - pos_ratio * price2
-
-        # Z-score relative to entry spread distribution
         z_score = (current_spread - pos_mean) / (pos_std + 1e-10)
-
-        # Holding time
         holding_period = (
             datetime.now(timezone.utc) - position.entry_time
         ).total_seconds()
 
-        # Log evaluation
         self._log_throttled(
             "exit_eval",
-            f"Exit eval for {position.id}: z={z_score:.4f}, "
-            f"holding={holding_period:.0f}s",
+            f"Exit eval for {position.id}: z={z_score:.4f}, holding={holding_period:.0f}s",
         )
 
-        # Check exit criteria
+        # Symmetric exit logic
+        if self.symmetric_exit:
+            # If entered on positive z, exit when z < -abs(entry_z_score)
+            # If entered on negative z, exit when z > +abs(entry_z_score)
+            if entry_z_score > 0 and z_score < -abs(entry_z_score):
+                return "FULL_REVERSION"
+            if entry_z_score < 0 and z_score > abs(entry_z_score):
+                return "FULL_REVERSION"
+            return None
+
+        # Default: mean reversion exit
         if abs(z_score) < self.zscore_exit:
             return "MEAN_REVERSION"
-
-        if holding_period > self.max_holding_period:
-            return "TIMEOUT"
 
         return None
 

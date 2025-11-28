@@ -527,6 +527,22 @@ class TestSignalGeneration:
         # Should only have one signal (duplicate prevented)
         assert len(mock_publisher.published_messages) == 1
 
+    @pytest.mark.asyncio
+    async def test_timeout_triggers_force_close_direct(
+        self, risk_manager, mock_publisher
+    ):
+        """Test that invoking timeout trigger creates a FORCE_CLOSE with reason 'timeout'."""
+        position = create_test_position(position_id="timeout-direct", entry_price=100.0)
+        # Directly call the timeout handler
+        await risk_manager._trigger_timeout_combined(
+            position, trigger_price=100.0, combined_pnl_pct=0.0, combined_pnl_usd=0.0
+        )
+
+        assert len(mock_publisher.published_messages) == 1
+        msg = mock_publisher.published_messages[0]
+        assert msg["stream"] == f"signals:{position.strategy_type}"
+        assert msg["data"]["metadata"]["reason"] == "timeout"
+
 
 # =============================================================================
 # Tick Processing Tests

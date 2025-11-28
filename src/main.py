@@ -1,5 +1,6 @@
 """FastAPI application entry point with health check endpoint."""
 
+import os
 from datetime import datetime
 from typing import Optional
 
@@ -9,13 +10,13 @@ from prometheus_client import CONTENT_TYPE_LATEST, REGISTRY, generate_latest
 
 from src.monitoring import metrics
 from src.runner import Runner, get_runner, init_runner
-from src.telegram_bot import bot, startup
+from src.telegram_bot import trading_bot
 from src.utils.config import Settings
 from src.utils.logging import configure_logging, logger
 
 __all__ = ["metrics"]
 
-settings = Settings.from_yaml("config/simulation_trend.yaml")
+settings = Settings.from_yaml(os.getenv("CONFIG_PATH", "config/simulation.yaml"))
 configure_logging(**settings.logging.model_dump())
 
 # Initialize FastAPI app
@@ -41,10 +42,8 @@ def set_runner(r: Runner) -> None:
 async def startup_event():
     """Initialize database pool and portfolio manager on startup."""
     try:
-        await runner.initialize()
-        if not bot.is_connected:
-            await bot.start()
-        await startup()
+        await runner.start()
+        await trading_bot.startup()
         # await runner.start()
 
     except Exception as e:
@@ -55,7 +54,7 @@ async def startup_event():
 @app.on_event("shutdown")
 async def shutdown_event():
     """Close database pool, Redis, collector, and signal consumer on shutdown."""
-    bot.stop()
+    await trading_bot.stop()
     await runner.stop()
 
 

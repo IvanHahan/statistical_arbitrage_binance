@@ -75,7 +75,6 @@ class MultivariantStrategyConfig(BaseModel):
     # Position management
     basket_capital_usd: float = 1000.0  # Total capital to allocate to this basket
     max_positions: int = 1  # Max concurrent active baskets
-    max_holding_period: int = 86400  # Seconds, default 24 hours
 
     # Risk filters (validation against pre-computed statistics)
     min_correlation: float = 0.6  # Min correlation from pre-computed stats
@@ -130,7 +129,6 @@ class MultivariantStrategy(BaseStrategy):
         self.zscore_exit = config.zscore_exit
         self.basket_capital_usd = config.basket_capital_usd
         self.max_positions = config.max_positions
-        self.max_holding_period = config.max_holding_period
         self.commission_rate = config.commission_rate
         self.min_profit_margin_pct = config.min_profit_margin_pct
         self.max_stats_age_days = config.max_stats_age_days
@@ -733,12 +731,12 @@ class MultivariantStrategy(BaseStrategy):
 
         Exit criteria (any one triggers exit):
         1. All |PC z-scores| < zscore_exit (mean reversion)
-        2. Holding period exceeded
+        Note: Holding period timeouts are enforced by the RiskManager; the
+        strategy should not return a "TIMEOUT" exit reason.
 
         Returns:
             "MEAN_REVERSION" if all z-scores converged
-            "TIMEOUT" if held too long
-            None if should hold
+            None if should hold (timeouts handled by RiskManager)
         """
         # Holding time
         holding_period = (
@@ -755,9 +753,6 @@ class MultivariantStrategy(BaseStrategy):
         # Check exit criteria
         if projection.max_z_score < self.zscore_exit:
             return "MEAN_REVERSION"
-
-        if holding_period > self.max_holding_period:
-            return "TIMEOUT"
 
         return None
 
@@ -836,6 +831,7 @@ class MultivariantStrategy(BaseStrategy):
                 1.0, abs(z_dominant) / (2.0 * self.zscore_entry)
             ),  # Normalized by entry threshold
             metadata={
+                "reason": "PCA_MEAN_REVERSION",
                 "pca_stats_id": self.pca_stats_id,
                 "dominant_component": dominant_idx,
                 "z_scores": z_scores.tolist(),

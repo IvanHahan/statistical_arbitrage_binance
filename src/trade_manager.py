@@ -192,30 +192,46 @@ class TradeManager:
             logger.error(f"Error executing signal {signal.id}: {e}")
             raise
 
+    async def close_position(self, position_id: str) -> None:
+        """Close an active position by publishing a FORCE_CLOSE signal.
+
+        Args:
+            position_id: ID of the position to close
+        """
+        active_positions = await self.position_manager.get_all_active_positions()
+        position = next(
+            (pos for pos in active_positions if pos.id == position_id), None
+        )
+        if not position:
+            logger.warning(f"Position {position_id} not found among active positions.")
+            return
+
+        signal = Signal(
+            id=position.id,
+            strategy=position.strategy_type,
+            signal_type="FORCE_CLOSE",
+            legs=[
+                TradeLeg(
+                    id=leg.id,
+                    symbol=leg.symbol,
+                    side="SELL" if leg.side == "LONG" else "BUY",
+                    price=leg.entry_price,
+                    quantity=leg.quantity,
+                )
+                for leg in position.legs
+            ],
+            confidence=1.0,
+            metadata={"reason": "Manual close_position"},
+        )
+        await self.publisher.publish(TRADE_MANAGER_STREAM, signal.model_dump_json())
+        logger.info(f"Published FORCE_CLOSE signal for position {position.id}.")
+
     async def close_all_positions(self) -> None:
         active_positions = await self.position_manager.get_all_active_positions()
         logger.info(f"Closing {len(active_positions)} active positions.")
 
         for position in active_positions:
-            signal = Signal(
-                id=position.id,
-                strategy=position.strategy_type,
-                signal_type="FORCE_CLOSE",
-                legs=[
-                    TradeLeg(
-                        id=leg.id,
-                        symbol=leg.symbol,
-                        side="SELL" if leg.side == "LONG" else "BUY",
-                        price=leg.entry_price,
-                        quantity=leg.quantity,
-                    )
-                    for leg in position.legs
-                ],
-                confidence=1.0,
-                metadata={"reason": "Shutdown close_all_positions"},
-            )
-            await self.publisher.publish(TRADE_MANAGER_STREAM, signal.model_dump_json())
-            logger.info(f"Published FORCE_CLOSE signal for position {position.id}.")
+            await self.close_position(position.id)
 
 
 _trade_manager: TradeManager = None
