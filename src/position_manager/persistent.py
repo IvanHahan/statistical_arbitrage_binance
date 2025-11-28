@@ -109,9 +109,9 @@ class PersistentPositionManager(BasePositionManager):
         status: str = "CLOSED",
         reason: Optional[str] = None,
     ) -> Optional[Position]:
+        await self.update_position_pnl(position_id, exit_prices or {})
         position = await self.position_crud.close_position(
             position_id=position_id,
-            exit_prices=exit_prices,
             expected_exit_prices=expected_exit_prices,
             status=status,
             metadata={"reason": reason or "N/A"},

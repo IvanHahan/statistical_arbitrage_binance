@@ -106,7 +106,7 @@ class PairsStrategyConfig(BaseModel):
 
     # Commission and profitability
     commission_rate: float = 0.0005  # 0.05% per trade
-    min_profit_margin_pct: float = 0.003  # 0.1% safety margin above commission
+    min_profit_margin_pct: float = 0.03  # 0.1% safety margin above commission
 
     # Logging
     log_interval: float = 30.0  # Seconds between periodic logs
