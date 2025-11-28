@@ -312,16 +312,22 @@ class TelegramBot:
     async def _handle_get_positions_callback(
         self, callback_query: CallbackQuery
     ) -> None:
-        """Handle callback to show all active positions."""
+        """Handle callback to show all active positions, avoiding MESSAGE_NOT_MODIFIED error."""
         positions = await get_position_manager().get_all_active_positions()
         if not positions:
-            await callback_query.edit_message_text(
-                "No active positions.", reply_markup=self._get_strategies_keyboard()
+            new_msg = "No active positions."
+        else:
+            new_msg = "\n\n".join(
+                [self._format_position_message(pos) for pos in positions]
             )
+
+        # Only edit if content is different
+        current_msg = callback_query.message.text if callback_query.message else None
+        if current_msg == new_msg:
+            await callback_query.answer("No change in positions.")
             return
-        msg = "\n\n".join([self._format_position_message(pos) for pos in positions])
         await callback_query.edit_message_text(
-            msg, reply_markup=self._get_strategies_keyboard()
+            new_msg, reply_markup=self._get_strategies_keyboard()
         )
 
     @staticmethod
