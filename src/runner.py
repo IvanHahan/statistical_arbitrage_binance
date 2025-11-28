@@ -1,7 +1,7 @@
 """FastAPI application entry point with health check endpoint."""
 
 import asyncio
-from typing import List, Optional
+from typing import Dict, Optional
 
 from src.execution import create_execution_engine
 from src.infra.db import init_db
@@ -35,15 +35,15 @@ class Runner:
         self.market_collector = MarketDataCollector(
             config.market_collector, self.exchange_ws_client, RedisPublisher(self.redis)
         )
-        self.strategies: List[BaseStrategy] = [
-            get_strategy_class(strategy_name)(
+        self.strategies: Dict[str, BaseStrategy] = {
+            strategy_name: get_strategy_class(strategy_name)(
                 config=strategy_config,
                 consumer=RedisStreamConsumer(self.redis),
                 publisher=RedisPublisher(self.redis),
                 position_manager=position_manager,
             )
             for strategy_name, strategy_config in config.strategies.items()
-        ]
+        }
         engine = create_execution_engine(
             config=config.execution,
             client=self.exchange_client,
@@ -92,10 +92,39 @@ class Runner:
         self.trade_manager.start_listening()
         self.risk_manager.start_listening()
 
+    async def start_strategy_only(self, strategy_name: str):
+        strategy = self.strategies.get(strategy_name)
+        if not strategy:
+            logger.error(f"Strategy {strategy_name} not found.")
+            return
+
+        ticks_histories = dict()
+        for symbol in self.config.market_collector.symbols:
+            tick_history = await self.exchange_client.fetch_ohlcv(
+                symbol, timeframe="1m", limit=50
+            )
+            ticks_histories[symbol] = tick_history
+            await asyncio.sleep(0.1)  # Avoid rate limits
+
+        self.market_collector.start()
+        strategy.load_historical_data(ticks_histories)
+        strategy.start_listening()
+        if isinstance(strategy, MultivariantStrategy):
+            await strategy.load_pca_statistics()
+            logger.info("PCA statistics loaded for multivariate strategy")
+
+    async def pause_strategy_only(self, strategy_name: str):
+        strategy = self.strategies.get(strategy_name)
+        if not strategy:
+            logger.error(f"Strategy {strategy_name} not found.")
+            return
+
+        strategy.stop_listening()
+
     async def stop(self):
         self.risk_manager.stop_listening()
         self.market_collector.stop()
-        for strategy in self.strategies:
+        for strategy in self.strategies.values():
             strategy.stop_listening()
         self.trade_manager.stop_listening()
         self.db.close()
@@ -104,7 +133,7 @@ class Runner:
     async def pause(self):
         self.market_collector.stop()
         self.risk_manager.stop_listening()
-        for strategy in self.strategies:
+        for strategy in self.strategies.values():
             strategy.stop_listening()
         self.trade_manager.stop_listening()
 
