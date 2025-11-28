@@ -122,11 +122,19 @@ class Runner:
     # Strategy lifecycle
     # ------------------------------------------------------------------
 
-    async def _preload_ohlcv(self):
+    async def _preload_ohlcv(
+        self, tick_accumulation_sec: float = 60, lookback: int = 50
+    ) -> Dict[str, list]:
+        timeframe = "1s"
+        if tick_accumulation_sec >= 60 * 60:
+            timeframe = "1h"
+        elif tick_accumulation_sec >= 60:
+            timeframe = "1m"
+
         ticks = {}
         for symbol in self.config.market_collector.symbols:
             ticks[symbol] = await self.exchange_client.fetch_ohlcv(
-                symbol, timeframe="1m", limit=50
+                symbol, timeframe=timeframe, limit=lookback
             )
             await asyncio.sleep(0.1)
         return ticks
@@ -137,7 +145,10 @@ class Runner:
             logger.error(f"Strategy '{name}' not found.")
             return
 
-        ticks = await self._preload_ohlcv()
+        ticks = await self._preload_ohlcv(
+            self.config.global_config.tick_accumulation_sec,
+            self.config.global_config.lookback_period,
+        )
         strategy.load_historical_data(ticks)
         strategy.start_listening()
 

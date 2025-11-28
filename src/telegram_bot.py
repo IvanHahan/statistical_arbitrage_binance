@@ -383,17 +383,6 @@ class TelegramBot:
         if not self.bot.is_connected:
             await self.bot.start()
 
-        # Send startup notification if chat is configured
-        if self.config.chat_id:
-            try:
-                await self.bot.send_message(
-                    chat_id=self.config.chat_id,
-                    text="Trading bot started — strategy manager:",
-                    reply_markup=self._get_strategies_keyboard(),
-                )
-            except Exception as e:
-                logger.warning(f"Failed to send startup message: {e}")
-
     async def stop(self) -> None:
         """Stop the bot and its components."""
         if self.bot.is_connected:

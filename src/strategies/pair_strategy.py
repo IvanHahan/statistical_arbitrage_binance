@@ -20,7 +20,7 @@ from uuid import uuid4
 import numpy as np
 from pydantic import BaseModel
 
-from src.domain import Position, Signal, TickData, TradeLeg
+from src.domain import Candlestick, Position, Signal, TickData, TradeLeg
 from src.monitoring.metrics import trading_signal_count
 from src.position_manager import BasePositionManager
 from src.strategies.base_strategy import BaseStrategy
@@ -220,7 +220,7 @@ class PairsStrategy(BaseStrategy):
         try:
             # Add tick to tracker
             tracker = self.price_trackers[tick.symbol]
-            tracker.add_tick(tick.price)
+            tracker.add_tick(tick)
 
             # React to every tick if we have sufficient historical data
             if self._has_sufficient_data():
@@ -277,6 +277,28 @@ class PairsStrategy(BaseStrategy):
                 for symbol, tracker in self.price_trackers.items()
             },
         }
+
+    def load_historical_data(self, ticks_histories: Dict[str, Candlestick]) -> None:
+        """Load historical tick data into the price tracker.
+
+        Args:
+            ticks_histories: Mapping of symbol to list of Candlestick data
+        """
+
+        for symbol, tracker in self.price_trackers.items():
+            if symbol not in ticks_histories:
+                logger.warning(
+                    f"No historical data for {symbol} to load into PairsStrategy"
+                )
+                continue
+
+            historical_data = ticks_histories[symbol]
+            for candle in historical_data:
+                tracker.add_candlestick(candle)
+
+            logger.info(
+                f"Loaded {len(historical_data)} historical data points for {symbol}"
+            )
 
     # ========================================================================
     # Price Data Access
@@ -480,7 +502,10 @@ class PairsStrategy(BaseStrategy):
         - Total commission: 4 × commission_rate
         """
         # Expected z-score change from entry to exit
-        z_change = abs(z_score) - self.zscore_exit
+        if self.symmetric_exit:
+            z_change = abs(z_score) * 2
+        else:
+            z_change = abs(z_score) - self.zscore_exit
 
         # Expected profit in spread units
         spread_profit = z_change * std_spread
@@ -492,7 +517,7 @@ class PairsStrategy(BaseStrategy):
         expected_profit_pct = spread_profit / position_value
 
         # Total commission cost
-        total_commission_pct = 4 * self.commission_rate
+        total_commission_pct = 2 * self.commission_rate
 
         # Minimum required profit
         min_required_pct = total_commission_pct + self.min_profit_margin_pct
