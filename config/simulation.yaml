@@ -10,7 +10,7 @@ global_config:
   tick_accumulation_sec: 60
 
 risk_manager:
-  stop_loss_pct: 0.003          # 2% stop loss     
+  stop_loss_pct: 0.02
   take_profit_pct: 0.003        # 3% take profit   
   max_holding_period: 86400         # Maximum hold time in seconds (24h)
 
