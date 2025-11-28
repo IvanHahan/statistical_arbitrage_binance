@@ -312,23 +312,44 @@ class TelegramBot:
     async def _handle_get_positions_callback(
         self, callback_query: CallbackQuery
     ) -> None:
-        """Handle callback to show all active positions, avoiding MESSAGE_NOT_MODIFIED error."""
-        positions = await get_position_manager().get_all_active_positions()
-        if not positions:
-            new_msg = "No active positions."
-        else:
-            new_msg = "\n\n".join(
-                [self._format_position_message(pos) for pos in positions]
-            )
+        """Show active positions while avoiding Telegram MESSAGE_NOT_MODIFIED errors."""
 
-        # Only edit if content is different
-        current_msg = callback_query.message.text if callback_query.message else None
-        if current_msg == new_msg:
+        positions = await get_position_manager().get_all_active_positions()
+
+        # Build new text
+        if positions:
+            new_text = "\n\n".join(
+                self._format_position_message(pos) for pos in positions
+            )
+        else:
+            new_text = "No active positions."
+
+        message = callback_query.message
+        current_text = message.text if message else None
+
+        # Determine whether the text is unchanged
+        unchanged = current_text == new_text
+
+        # Case 1: No positions + unchanged → nothing to update
+        if unchanged and not positions:
             await callback_query.answer("No change in positions.")
             return
-        await callback_query.edit_message_text(
-            new_msg, reply_markup=self._get_strategies_keyboard()
-        )
+
+        # Case 2: Positions exist + unchanged → force update with zero-width space
+        if unchanged and positions:
+            new_text += "\u200b"
+
+        # Try editing the message safely
+        try:
+            await callback_query.edit_message_text(
+                new_text,
+                reply_markup=self._get_strategies_keyboard(),
+            )
+        except Exception as e:
+            # This handles deleted messages, race conditions, and Telegram internals
+            await callback_query.answer("Unable to update message.")
+            # OPTIONAL: log error
+            print(f"[PositionsCallback] edit_message_text failed: {e}")
 
     @staticmethod
     async def handle_get_positions(client: Client, message: Message) -> None:
