@@ -51,6 +51,12 @@ class LoggingConfig(BaseModel):
     log_dir: str = "./logs/"
 
 
+class GlobalConfig(BaseModel):
+    commission_rate: float = 0.0005  # Commission rate per trade
+    lookback_period: int = 100  # Seconds of historical data to consider
+    tick_accumulation_sec: float = 60
+
+
 class Settings(PydanticBaseSettings):
     """System-wide configuration settings."""
 
@@ -58,6 +64,7 @@ class Settings(PydanticBaseSettings):
         default="development",
         description="Environment (development/staging/production)",
     )
+    global_config: GlobalConfig = GlobalConfig()
     logging: LoggingConfig = LoggingConfig()
     database: DatabaseConfig = DatabaseConfig()
     redis: RedisConfig = RedisConfig()
@@ -73,6 +80,31 @@ class Settings(PydanticBaseSettings):
     position_manager: PositionManagerConfig = PositionManagerConfig()
     trade_manager: TradeManagerConfig = TradeManagerConfig()
     risk_manager: RiskManagerConfig = RiskManagerConfig()
+
+    def propagate_global_config(self):
+        """Copy all global_config fields into any config that has the same attr."""
+
+        global_cfg = self.global_config
+
+        # collect all configs in Settings (including dicts like strategies)
+        all_configs = []
+
+        for name, value in self.__dict__.items():
+            if name == "global_config":
+                continue
+
+            if hasattr(value, "__dict__"):
+                all_configs.append(value)
+            elif isinstance(value, dict):
+                all_configs.extend(value.values())
+            elif isinstance(value, list):
+                all_configs.extend(value)
+
+        # now sync fields
+        for field_name, field_value in global_cfg.__dict__.items():
+            for cfg in all_configs:
+                if hasattr(cfg, field_name):
+                    setattr(cfg, field_name, field_value)
 
     @classmethod
     def from_yaml(cls, path: Path | str):
@@ -95,4 +127,6 @@ class Settings(PydanticBaseSettings):
                     strategies[name] = config  # Keep as dict for unknown strategies
             data["strategies"] = strategies
 
-        return cls(**data)
+        obj = cls(**data)
+        obj.propagate_global_config()
+        return obj

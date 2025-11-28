@@ -56,7 +56,7 @@ def default_config() -> TrendStrategyConfig:
         min_profit_margin_pct=0.005,
         stream_prefix="market_data",
         ema_period=1,
-        tick_accumulation_period=0.5,
+        tick_accumulation_sec=0.5,
         log_interval=5.0,
     )
 

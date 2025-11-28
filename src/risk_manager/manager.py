@@ -10,6 +10,7 @@ when risk thresholds are breached. It:
 
 import asyncio
 import json
+from datetime import datetime, timezone
 from typing import Dict, List, Literal, Optional, Set
 
 from pydantic import BaseModel
@@ -29,6 +30,7 @@ class RiskManagerConfig(BaseModel):
     take_profit_pct: Optional[float] = None  # Optional take profit percentage
     max_position_loss_usd: Optional[float] = None  # Max USD loss per position
     sync_interval_ms: int = 1000  # Sync positions every 1s
+    max_holding_period: Optional[int] = 86400  # Max seconds to hold position (24h)
     enabled: bool = True
     stop_loss_mode: Literal["fixed", "trailing"] = "trailing"
     stream_prefix: str = "market_data"
@@ -102,6 +104,7 @@ class RiskManager:
             f"RiskManager initialized: stop_loss={config.stop_loss_pct}%, "
             f"mode={config.stop_loss_mode}, enabled={config.enabled}"
         )
+        logger.debug(f"RiskManager holding timeout: {config.max_holding_period}s")
 
     def start_listening(self) -> None:
         """Start listening for market data and monitoring positions."""
@@ -294,6 +297,16 @@ class RiskManager:
             if self.config.stop_loss_mode == "trailing":
                 self._update_trailing_stop_for_position(position, combined_pnl_pct)
 
+            # Check hold-time timeout (global setting)
+            holding_period = (
+                datetime.now(timezone.utc) - position.entry_time
+            ).total_seconds()
+            if holding_period > self.config.max_holding_period:
+                await self._trigger_timeout_combined(
+                    position, current_price, combined_pnl_pct, combined_pnl_usd
+                )
+                continue
+
             # Check stop-loss condition (combined PnL exceeds loss threshold)
             stop_loss_hit = self._is_combined_stop_loss_hit(
                 combined_pnl_pct=combined_pnl_pct,
@@ -481,6 +494,61 @@ class RiskManager:
             confidence=1.0,
             metadata={
                 "reason": "combined_take_profit",
+                "combined_pnl_pct": combined_pnl_pct,
+                "combined_pnl_usd": combined_pnl_usd,
+                "triggered_by": "risk_manager",
+            },
+        )
+
+        # Publish to execution engine
+        await self._publish_signal(signal)
+
+    async def _trigger_timeout_combined(
+        self,
+        position: Position,
+        trigger_price: float,
+        combined_pnl_pct: float,
+        combined_pnl_usd: float,
+    ) -> None:
+        """Emit FORCE_CLOSE when a position exceeded configured max_holding_period.
+
+        Args:
+            position: Position to close
+            trigger_price: Current price at trigger
+            combined_pnl_pct: Combined PnL percent
+            combined_pnl_usd: Combined PnL USD value
+        """
+        # Mark position as closing
+        self._position_risk_state[position.id]["is_closing"] = True
+
+        logger.info(
+            f"POSITION TIMEOUT: closing position {position.id} after exceeding max holding period: "
+            f"combined_pnl={combined_pnl_pct:.2f}% (${combined_pnl_usd:.2f}), legs={len(position.legs)}"
+        )
+
+        # Build closing legs for all symbols in position
+        legs = []
+        for leg in position.legs:
+            current_price = self._current_prices.get(leg.symbol, leg.entry_price)
+            close_side = "SELL" if leg.side == "LONG" else "BUY"
+
+            close_leg = TradeLeg(
+                symbol=leg.symbol,
+                side=close_side,
+                quantity=leg.quantity,
+                price=current_price,
+            )
+            legs.append(close_leg)
+
+        # Create FORCE_CLOSE signal with timeout reason
+        signal = Signal(
+            id=position.id,
+            strategy=position.strategy_type,
+            signal_type="FORCE_CLOSE",
+            legs=legs,
+            confidence=1.0,
+            metadata={
+                "reason": "timeout",
                 "combined_pnl_pct": combined_pnl_pct,
                 "combined_pnl_usd": combined_pnl_usd,
                 "triggered_by": "risk_manager",

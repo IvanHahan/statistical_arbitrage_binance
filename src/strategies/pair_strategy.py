@@ -97,15 +97,12 @@ class PairsStrategyConfig(BaseModel):
     min_correlation: float = 0.7  # Minimum required correlation
 
     # Position management
-    max_holding_period: int = 86400  # Maximum hold time in seconds (24h)
     max_positions: int = 1  # Maximum concurrent positions
 
     # Data processing
     stream_prefix: str = "market_data"
     ema_period: int = 1  # Period for exponential moving average
-    tick_accumulation_period: float = (
-        0.5  # Seconds to accumulate ticks for price history
-    )
+    tick_accumulation_sec: float = 0.5  # Seconds to accumulate ticks for price history
 
     # Commission and profitability
     commission_rate: float = 0.0005  # 0.05% per trade
@@ -145,7 +142,6 @@ class PairsStrategy(BaseStrategy):
         self.zscore_entry = config.zscore_entry
         self.zscore_exit = config.zscore_exit
         self.min_correlation = config.min_correlation
-        self.max_holding_period = config.max_holding_period
         self.max_positions = config.max_positions
         self.commission_rate = config.commission_rate
         self.min_profit_margin_pct = config.min_profit_margin_pct
@@ -175,7 +171,7 @@ class PairsStrategy(BaseStrategy):
                 symbol=symbol,
                 lookback_period=self.lookback_period,
                 ema_period=config.ema_period,
-                tick_accumulation_period=config.tick_accumulation_period,
+                tick_accumulation_period=config.tick_accumulation_sec,
             )
             for symbol in self.pair
         }
@@ -195,7 +191,7 @@ class PairsStrategy(BaseStrategy):
             f"z_exit={self.zscore_exit}, min_corr={self.min_correlation}, "
             f"commission={self.commission_rate*100:.2f}%, "
             f"min_profit_margin={self.min_profit_margin_pct*100:.2f}%, "
-            f"tick_accum={config.tick_accumulation_period}s"
+            f"tick_accum={config.tick_accumulation_sec}s"
         )
 
     # ========================================================================
@@ -546,13 +542,12 @@ class PairsStrategy(BaseStrategy):
 
         If symmetric_exit is True, exit only when z-score crosses to the opposite extreme.
         Otherwise, exit on mean reversion (|z_score| < zscore_exit).
-        Always exit on timeout.
+        Note: timeouts are enforced by the RiskManager and not returned by the strategy.
 
         Returns:
             "FULL_REVERSION" if z-score crossed to opposite extreme
             "MEAN_REVERSION" if spread reverted
-            "TIMEOUT" if held too long
-            None if should hold
+            None if should hold (timeouts moved to RiskManager)
         """
         pos_ratio = position.metadata["ratio"]
         pos_mean = position.metadata["mean_spread"]
@@ -569,10 +564,6 @@ class PairsStrategy(BaseStrategy):
             "exit_eval",
             f"Exit eval for {position.id}: z={z_score:.4f}, holding={holding_period:.0f}s",
         )
-
-        # Always check timeout
-        if holding_period > self.max_holding_period:
-            return "TIMEOUT"
 
         # Symmetric exit logic
         if self.symmetric_exit:

@@ -441,11 +441,16 @@ async def test_exit_criterion_mean_reversion(loaded_strategy):
 
 @pytest.mark.asyncio
 async def test_exit_criterion_timeout(loaded_strategy):
-    """Test Exit Criterion: holding_time > max_holding_period."""
-    loaded_strategy.max_holding_period = 1  # 1 second
+    """Test Exit Criterion: holding_time > max_holding_period is no longer handled by strategy.
+
+    The RiskManager now enforces max_holding_period. Strategies should not
+    return a "TIMEOUT" reason any more — they should rely on the RiskManager
+    to force close aged positions.
+    """
+    loaded_strategy.max_holding_period = 1  # 1 second (still settable but unused)
 
     projection = MagicMock()
-    projection.max_z_score = 3.0  # > zscore_exit
+    projection.max_z_score = 3.0  # > zscore_exit so no mean reversion
 
     position = MagicMock(spec=Position)
     position.id = "test_pos_id"
@@ -453,7 +458,8 @@ async def test_exit_criterion_timeout(loaded_strategy):
     position.entry_time = datetime.now(timezone.utc) - timedelta(seconds=2)
 
     reason = loaded_strategy._should_exit_position(projection, position)
-    assert reason == "TIMEOUT"
+    # Strategy should not return TIMEOUT; RiskManager handles timeouts centrally
+    assert reason is None
 
 
 @pytest.mark.asyncio
