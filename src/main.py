@@ -41,7 +41,7 @@ def set_runner(r: Runner) -> None:
 async def startup_event():
     """Initialize database pool and portfolio manager on startup."""
     try:
-        await runner.initialize()
+        await runner.start_services()
         if not bot.is_connected:
             await bot.start()
         await startup()

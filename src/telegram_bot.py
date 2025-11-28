@@ -64,23 +64,68 @@ async def handle_close_all(client: Client, message: Message):
         await message.reply_text("All positions have been closed.")
 
 
-@bot.on_message(filters.command("pause_trading"))
+@bot.on_message(filters.command("pause_all_strategies"))
 async def handle_pause(client: Client, message: Message):
     """Handle the pause command."""
     # Implement the logic to pause trading strategies
     await message.reply_text("Pausing trading...")
-    await get_runner().pause()
+    await get_runner().pause_all_strategies()
     await message.reply_text("Trading paused.")
 
 
-@bot.on_message(filters.command("start_trading"))
-async def handle_resume(client: Client, message: Message):
-    """Handle the resume command."""
-    # Implement the logic to resume trading strategies
+@bot.on_message(filters.command("start_strategy"))
+async def handle_start_strategy(client: Client, message: Message):
+    """Handle the start_strategy command."""
+    if len(message.command) < 2:
+        await message.reply_text("Usage: /start_strategy <strategy_name>")
+        return
+
+    strategy_name = message.command[1]
+    await message.reply_text(f"Starting strategy '{strategy_name}'...")
+    await get_runner().start_strategy(strategy_name)
+    await message.reply_text(f"Strategy '{strategy_name}' started.")
+
+
+@bot.on_message(filters.command("pause_strategy"))
+async def handle_pause_strategy(client: Client, message: Message):
+    """Handle the pause_strategy command."""
+    if len(message.command) < 2:
+        await message.reply_text("Usage: /pause_strategy <strategy_name>")
+        return
+
+    strategy_name = message.command[1]
+    await message.reply_text(f"Pausing strategy '{strategy_name}'...")
+    await get_runner().pause_strategy(strategy_name)
+    await message.reply_text(f"Strategy '{strategy_name}' paused.")
+
+
+@bot.on_message(filters.command("start_all_strategies"))
+async def handle_start_all_strategies(client: Client, message: Message):
+    """Handle the start_all_strategies command."""
+    # Implement the logic to start all trading strategies
     await message.reply_text("Starting trading...")
+    await get_runner().start_all_strategies()
+    await message.reply_text("Trading started.")
+
+
+@bot.on_message(filters.command("start"))
+async def handle_start(client: Client, message: Message):
+    """Handle the start command."""
+    # Implement the logic to start trading strategies
+    await message.reply_text("Starting bot...")
     await get_runner().start()
     consumer.start()
-    await message.reply_text("Trading started.")
+    await message.reply_text("Bot started.")
+
+
+@bot.on_message(filters.command("stop"))
+async def handle_stop(client: Client, message: Message):
+    """Handle the stop command."""
+    # Implement the logic to stop trading strategies
+    await message.reply_text("Stopping bot...")
+    consumer.stop()
+    await get_runner().stop()
+    await message.reply_text("Bot stopped.")
 
 
 async def startup():
