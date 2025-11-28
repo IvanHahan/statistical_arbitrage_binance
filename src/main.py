@@ -1,5 +1,6 @@
 """FastAPI application entry point with health check endpoint."""
 
+import os
 from datetime import datetime
 from typing import Optional
 
@@ -15,7 +16,7 @@ from src.utils.logging import configure_logging, logger
 
 __all__ = ["metrics"]
 
-settings = Settings.from_yaml("config/simulation_trend.yaml")
+settings = Settings.from_yaml(os.getenv("CONFIG_PATH", "config/simulation.yaml"))
 configure_logging(**settings.logging.model_dump())
 
 # Initialize FastAPI app
