@@ -56,7 +56,7 @@ strategies:
       - ETHUSDT
     zscore_entry: 2.0
     zscore_exit: 0.5
-    min_profit_margin_pct: 0.02
+    min_profit_margin_pct: 0.001
     symmetric_exit: true
 
 trade_manager:
