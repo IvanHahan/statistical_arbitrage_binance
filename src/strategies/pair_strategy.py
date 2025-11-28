@@ -109,7 +109,7 @@ class PairsStrategyConfig(BaseModel):
     min_profit_margin_pct: float = 0.003  # 0.1% safety margin above commission
 
     # Logging
-    log_interval: float = 5.0  # Seconds between periodic logs
+    log_interval: float = 30.0  # Seconds between periodic logs
 
     # Exit logic
     symmetric_exit: bool = (
