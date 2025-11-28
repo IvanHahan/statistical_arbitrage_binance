@@ -56,7 +56,7 @@ class Runner:
             execution_engine=engine,
         )
         self.trade_manager.register_strategies(
-            [strategy.strategy_name for strategy in self.strategies]
+            [strategy_name for strategy_name in self.strategies.keys()]
         )
 
         # Risk Manager: monitors positions and emits FORCE_CLOSE on stop-loss
@@ -83,7 +83,7 @@ class Runner:
             await asyncio.sleep(0.1)  # Avoid rate limits
 
         self.market_collector.start()
-        for strategy in self.strategies:
+        for strategy in self.strategies.values():
             strategy.load_historical_data(ticks_histories)
             strategy.start_listening()
             if isinstance(strategy, MultivariantStrategy):
