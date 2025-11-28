@@ -21,7 +21,7 @@ from src.trade_manager import TRADES_STREAM, get_trade_manager
 from src.utils.config import TelegramConfig
 
 
-class TradingBot:
+class TelegramBot:
     """Telegram trading bot with strategy management capabilities."""
 
     def __init__(self, config: TelegramConfig):
@@ -56,6 +56,7 @@ class TradingBot:
         self.bot.on_message(filters.command("help"))(self.handle_help)
         self.bot.on_message(filters.command("menu"))(self.handle_menu)
         self.bot.on_message(filters.command("strategies"))(self.handle_list_strategies)
+        self.bot.on_message(filters.command("get_chat_id"))(self.get_chat_id)
         self.bot.on_callback_query()(self.handle_callback)
 
     async def on_position_update(self, position: Position) -> None:
@@ -88,6 +89,11 @@ class TradingBot:
     async def handle_ping(client: Client, message: Message) -> None:
         """Handle ping command to check bot responsiveness."""
         await message.reply_text("Pong")
+
+    @staticmethod
+    async def get_chat_id(client: Client, message: Message) -> None:
+        """Reply with the current chat ID."""
+        await message.reply_text(f"Chat ID: {message.chat.id}")
 
     @staticmethod
     async def handle_close_all(client: Client, message: Message) -> None:
@@ -374,6 +380,9 @@ class TradingBot:
         """Initialize bot components and send startup notification."""
         self._setup_consumer()
 
+        if not self.bot.is_connected:
+            await self.bot.start()
+
         # Send startup notification if chat is configured
         if self.config.chat_id:
             try:
@@ -385,13 +394,12 @@ class TradingBot:
             except Exception as e:
                 logger.warning(f"Failed to send startup message: {e}")
 
+    async def stop(self) -> None:
+        """Stop the bot and its components."""
+        if self.bot.is_connected:
+            await self.bot.stop()
+
 
 # Module-level instance and startup function for backward compatibility
 config = TelegramConfig()
-trading_bot = TradingBot(config)
-bot = trading_bot.bot
-
-
-async def startup():
-    """Module-level startup function."""
-    await trading_bot.startup()
+trading_bot = TelegramBot(config)
