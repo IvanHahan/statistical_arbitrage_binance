@@ -159,8 +159,8 @@ class TelegramBot:
     async def handle_stop(self, client: Client, message: Message) -> None:
         """Stop the trading bot and all its components."""
         await message.reply_text("Stopping bot...")
-        self.consumer.stop()
         await get_runner().stop()
+        self.consumer.stop()
         await message.reply_text("Bot stopped.")
 
     @staticmethod
@@ -243,6 +243,36 @@ class TelegramBot:
         )
         return InlineKeyboardMarkup(rows)
 
+    @staticmethod
+    def _get_positions_keyboard(positions: list[Position]) -> InlineKeyboardMarkup:
+        """Build inline keyboard with close buttons for each position."""
+        rows = []
+
+        for pos in positions:
+            # Create a button for each position with close action
+            button_text = f"❌ Close {pos.strategy_type} (ID: {pos.id[:8]}...)"
+            callback_data = f"close_pos:{pos.id}"
+            rows.append(
+                [InlineKeyboardButton(button_text, callback_data=callback_data)]
+            )
+
+        # Add a "Close All" button at the end
+        if positions:
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        "❌ Close All Positions", callback_data="close_all_positions"
+                    )
+                ]
+            )
+
+        # Add a refresh button
+        rows.append(
+            [InlineKeyboardButton("🔄 Refresh", callback_data="get_positions_menu")]
+        )
+
+        return InlineKeyboardMarkup(rows)
+
     async def handle_menu(self, client: Client, message: Message) -> None:
         """Show inline keyboard for strategy controls."""
         await message.reply_text(
@@ -306,13 +336,71 @@ class TelegramBot:
             await callback_query.answer("No strategies available.")
         elif data == "get_positions_menu":
             await self._handle_get_positions_callback(callback_query)
+        elif data.startswith("close_pos:"):
+            await self._handle_close_position_callback(callback_query, data)
+        elif data == "close_all_positions":
+            await self._handle_close_all_positions_callback(callback_query)
         else:
             await callback_query.answer("Unknown action")
+
+    async def _handle_close_position_callback(
+        self, callback_query: CallbackQuery, data: str
+    ) -> None:
+        """Handle callback to close a single position."""
+        position_id = data.split(":", 1)[1]
+        await callback_query.answer(f"Closing position {position_id[:8]}...")
+
+        try:
+            # Close the specific position
+            await get_trade_manager().close_position(position_id)
+
+            # Refresh the positions display
+            positions = await get_position_manager().get_all_active_positions()
+
+            if positions:
+                new_text = "\n\n".join(
+                    self._format_position_message(pos) for pos in positions
+                )
+            else:
+                new_text = "✅ Position closed. No active positions remaining."
+
+            await callback_query.edit_message_text(
+                new_text,
+                reply_markup=(
+                    self._get_positions_keyboard(positions)
+                    if positions
+                    else self._get_strategies_keyboard()
+                ),
+            )
+        except Exception as e:
+            logger.error(f"Failed to close position '{position_id}': {e}")
+            await callback_query.answer(
+                f"⚠️ Failed to close position: {e}", show_alert=True
+            )
+
+    async def _handle_close_all_positions_callback(
+        self, callback_query: CallbackQuery
+    ) -> None:
+        """Handle callback to close all positions."""
+        await callback_query.answer("Closing all positions...")
+
+        try:
+            await get_trade_manager().close_all_positions()
+
+            await callback_query.edit_message_text(
+                "✅ All positions have been closed.",
+                reply_markup=self._get_strategies_keyboard(),
+            )
+        except Exception as e:
+            logger.error(f"Failed to close all positions: {e}")
+            await callback_query.answer(
+                f"⚠️ Failed to close all positions: {e}", show_alert=True
+            )
 
     async def _handle_get_positions_callback(
         self, callback_query: CallbackQuery
     ) -> None:
-        """Show active positions while avoiding Telegram MESSAGE_NOT_MODIFIED errors."""
+        """Show active positions with close buttons for each position."""
 
         positions = await get_position_manager().get_all_active_positions()
 
@@ -321,8 +409,10 @@ class TelegramBot:
             new_text = "\n\n".join(
                 self._format_position_message(pos) for pos in positions
             )
+            keyboard = self._get_positions_keyboard(positions)
         else:
             new_text = "No active positions."
+            keyboard = self._get_strategies_keyboard()
 
         message = callback_query.message
         current_text = message.text if message else None
@@ -343,13 +433,12 @@ class TelegramBot:
         try:
             await callback_query.edit_message_text(
                 new_text,
-                reply_markup=self._get_strategies_keyboard(),
+                reply_markup=keyboard,
             )
         except Exception as e:
             # This handles deleted messages, race conditions, and Telegram internals
             await callback_query.answer("Unable to update message.")
-            # OPTIONAL: log error
-            print(f"[PositionsCallback] edit_message_text failed: {e}")
+            logger.error(f"[PositionsCallback] edit_message_text failed: {e}")
 
     @staticmethod
     async def handle_get_positions(client: Client, message: Message) -> None:
@@ -452,6 +541,7 @@ class TelegramBot:
 
         if not self.bot.is_connected:
             await self.bot.start()
+        self.consumer.start()
 
     async def stop(self) -> None:
         """Stop the bot and its components."""
