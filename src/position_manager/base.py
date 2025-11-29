@@ -48,16 +48,6 @@ class BasePositionManager(ABC):
         exit_price: Optional[float] = None,
         expected_exit_price: Optional[float] = None,
     ) -> None:
-        """Calculate and update P&L for a position leg.
-
-        Accounts for Binance trading commission.
-
-        Args:
-            leg: Position leg to update
-            current_price: Current market price for unrealized P&L
-            exit_price: Exit price for realized P&L
-            expected_exit_price: Expected exit price for expected P&L
-        """
         multiplier = 1 if leg.side == "LONG" else -1
 
         if current_price is not None:
@@ -79,6 +69,9 @@ class BasePositionManager(ABC):
                 - exit_price * leg.quantity * self.commission_rate
             )
             leg.exit_price = exit_price
+        else:
+            leg.realized_pnl = 0.0
+            leg.exit_price = None
 
         if expected_exit_price is not None:
             leg.expected_pnl = (
@@ -89,21 +82,15 @@ class BasePositionManager(ABC):
                 - expected_exit_price * leg.quantity * self.commission_rate
             )
             leg.expected_exit_price = expected_exit_price
+        else:
+            leg.expected_pnl = 0.0
+            leg.expected_exit_price = None
 
     def _create_position_from_signal(
         self,
         signal: Signal,
         execution_result: ExecutionResult,
     ) -> Position:
-        """Create a Position object from signal and execution result.
-
-        Args:
-            signal: Trading signal
-            execution_result: Execution result from exchange
-
-        Returns:
-            Position object (not persisted)
-        """
         if not execution_result.success:
             raise ValueError(
                 f"Cannot create position from failed execution: {execution_result.error}"
@@ -150,48 +137,21 @@ class BasePositionManager(ABC):
         signal: Signal,
         execution_result: ExecutionResult,
     ) -> Position:
-        """Create a new position from signal and execution result.
-
-        Args:
-            signal: Trading signal
-            execution_result: Execution result from exchange
-
-        Returns:
-            Created Position object
-        """
         pass
 
     @abstractmethod
     async def get_active_positions(self, strategy_type: str) -> List[Position]:
-        """Get all active positions for a strategy.
 
-        Args:
-            strategy_type: Strategy type identifier
-
-        Returns:
-            List of open positions for the strategy
-        """
         pass
 
     @abstractmethod
     async def get_all_active_positions(self) -> List[Position]:
-        """Get all active positions across all strategies.
 
-        Returns:
-            List of all open positions
-        """
         pass
 
     @abstractmethod
     async def get_active_positions_with_symbol(self, symbol: str) -> List[Position]:
-        """Get all active positions containing a specific symbol.
 
-        Args:
-            symbol: Trading symbol to filter by
-
-        Returns:
-            List of open positions containing the symbol
-        """
         pass
 
     @abstractmethod
@@ -202,41 +162,14 @@ class BasePositionManager(ABC):
         expected_exit_prices: Optional[Dict[str, float]] = None,
         status: str = "CLOSED",
     ) -> Optional[Position]:
-        """Close a position and calculate final P&L.
-
-        Args:
-            position_id: Position identifier
-            exit_prices: Optional dict mapping leg_id to exit_price
-            expected_exit_prices: Optional dict mapping leg_id to expected exit price
-            status: Final status ('CLOSED' or 'FAILED')
-
-        Returns:
-            Updated Position object if found, None otherwise
-        """
         pass
 
     @abstractmethod
     async def get_position_summary(self, position_id: Optional[str] = None) -> Dict:
-        """Get summary statistics for positions.
-
-        Args:
-            position_id: Optional filter by position ID
-
-        Returns:
-            Dictionary with position statistics
-        """
         pass
 
     @abstractmethod
     async def has_active_position(self, strategy_id: str) -> bool:
-        """Check if a strategy has any active positions.
-
-        Args:
-            strategy_id: Strategy identifier
-
-        Returns:
-            True if strategy has at least one open position
-        """
         pass
 
     async def update_active_positions_by_symbol(
@@ -279,8 +212,8 @@ class BasePositionManager(ABC):
             self._calculate_leg_pnl(
                 leg,
                 current_price=price,
-                exit_price=exit_prices.get(leg.id, price),
-                expected_exit_price=expected_exit_prices.get(leg.id, price),
+                exit_price=exit_prices.get(leg.id),
+                expected_exit_price=expected_exit_prices.get(leg.id),
             )
         # Update position-level P&L aggregates
         position.total_unrealized_pnl = sum(leg.unrealized_pnl for leg in position.legs)
