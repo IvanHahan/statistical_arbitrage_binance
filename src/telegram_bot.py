@@ -70,7 +70,8 @@ class TelegramBot:
         """Format a position update as a readable message."""
         status_emoji = "🟢" if position.status.lower() == "open" else "🔴"
         legs_info = "\n".join(
-            f"  {leg.symbol}: {leg.side} ({leg.status})" for leg in position.legs
+            f"  {leg.symbol}: {leg.side} ({leg.status}), qty={leg.quantity}, entry={leg.entry_price}"
+            for leg in position.legs
         )
 
         return (
