@@ -716,6 +716,53 @@ class BinanceClient:
             latency_ms=latency_ms,
         )
 
+    async def set_margin_type(self, symbol: str, margin_type: str) -> APIResponse:
+        """Set margin type (ISOLATED or CROSSED) for a futures symbol.
+
+        Args:
+            symbol: Futures pair symbol (e.g., 'BTCUSDT')
+            margin_type: Margin type - either 'ISOLATED' or 'CROSSED'
+
+        Returns:
+            APIResponse with margin type configuration result
+
+        Note:
+            - No action is taken if the symbol is already set to the specified margin type
+            - This endpoint returns error code -4046 if margin type is already set
+        """
+        if margin_type not in ["ISOLATED", "CROSSED"]:
+            return APIResponse(
+                success=False,
+                data=None,
+                error={
+                    "code": "INVALID_MARGIN_TYPE",
+                    "message": f"Invalid margin type: {margin_type}. Must be 'ISOLATED' or 'CROSSED'",
+                },
+                latency_ms=0,
+            )
+
+        start_time = time.time()
+
+        # Weight: 1 for margin type change (TODO: verify actual weight)
+        success, data, error = await self._make_request_with_retry(
+            "change_margin_type",
+            {"symbol": symbol, "margin_type": margin_type},
+            weight=1,
+        )
+
+        latency_ms = (time.time() - start_time) * 1000
+
+        logger.info(
+            f"Set margin type for {symbol} to {margin_type} (success={success})"
+        )
+
+        return APIResponse(
+            success=success,
+            data=data if success else None,
+            error={"code": "MARGIN_TYPE_ERROR", "message": error} if error else None,
+            latency_ms=latency_ms,
+        )
+
     async def get_position_info(self, symbol: Optional[str] = None) -> APIResponse:
         """Get current futures position information.
 
