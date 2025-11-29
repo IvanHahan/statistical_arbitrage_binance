@@ -461,7 +461,7 @@ class MultivariantStrategy(BaseStrategy):
         previous_prices = []
         for asset in self.assets:
             tracker = self.price_trackers[asset]
-            prices_with_current = tracker.get_prices_with_current()
+            prices_with_current = tracker.get_prices()
 
             # Need at least 2 price points to compute return
             if len(prices_with_current) < 2:

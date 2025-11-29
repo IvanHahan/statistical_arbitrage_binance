@@ -32,7 +32,7 @@ class Runner:
 
         # Managers
         self.position_manager = init_position_manager(
-            config.position_manager, db_pool=self.db
+            config.position_manager, db_pool=self.db, redis_client=self.redis
         )
         self.market_collector = self._create_market_collector()
         self.strategies = self._create_strategies()
@@ -125,10 +125,14 @@ class Runner:
     async def _preload_ohlcv(
         self, tick_accumulation_sec: float = 60, lookback: int = 50
     ) -> Dict[str, list]:
-        timeframe = "1s"
+        timeframe = "1m"
         if tick_accumulation_sec >= 60 * 60:
             timeframe = "1h"
-        elif tick_accumulation_sec >= 60:
+        elif tick_accumulation_sec >= 15 * 60:
+            timeframe = "15m"
+        elif tick_accumulation_sec >= 5 * 60:
+            timeframe = "5m"
+        else:
             timeframe = "1m"
 
         ticks = {}
@@ -158,7 +162,10 @@ class Runner:
         logger.info(f"Strategy '{name}' started.")
 
     async def start_all_strategies(self):
-        ticks = await self._preload_ohlcv()
+        ticks = await self._preload_ohlcv(
+            self.config.global_config.tick_accumulation_sec,
+            self.config.global_config.lookback_period,
+        )
         for name, strategy in self.strategies.items():
             strategy.load_historical_data(ticks)
             strategy.start_listening()

@@ -159,7 +159,8 @@ class PriceTracker:
         self.prices.append(stored_price)
 
         # Update historical EMA
-        historical_ema = self._calculate_historical_ema(stored_price)
+        mean_price = (candle.open + candle.high + candle.low + candle.close) / 4
+        historical_ema = self._calculate_historical_ema(mean_price)
         self.ema_values.append(historical_ema)
 
     def _calculate_historical_ema(self, price: float) -> float:
@@ -200,16 +201,8 @@ class PriceTracker:
         """
         return len(self.prices) >= self.lookback_period and self.current_ema is not None
 
-    def get_prices_with_current(self) -> np.ndarray:
-        """Get all EMA prices including current period's running EMA.
-
-        Returns:
-            Array of historical EMA values + current running EMA
-        """
-        historical = np.array(self.ema_values)
-        if self.current_ema is not None:
-            return np.append(historical, self.current_ema)
-        return historical
+    def get_prices(self) -> np.ndarray:
+        return np.array(self.ema_values)
 
     def get_historical_prices(self) -> np.ndarray:
         """Get historical EMA prices only (excludes current period).

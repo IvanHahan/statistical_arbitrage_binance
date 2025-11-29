@@ -105,6 +105,47 @@ Single unified engine configurable by client type (Futures/Spot).
 - Order lifecycle: polling with configurable timeout, partial fill handling
 
 ### Position Manager (Stateful)
+
+Single source of truth for positions with hybrid two-layer storage:
+
+**Architecture: Hybrid Live + Persistent Layers**
+
+The Position Manager now uses a two-layer design to solve the PnL update storm problem:
+
+| Layer | Storage | Use Case | Write Frequency |
+|-------|---------|----------|-----------------|
+| **Live (Redis)** | Redis Streams/KV | Real-time PnL, risk checks | Frequent (100s/sec) |
+| **Persistent (PostgreSQL)** | ACID tables | Position lifecycle, audit trail | Rare (creation, closing) |
+
+**Data Flow:**
+
+```
+Position Creation → PostgreSQL + Redis PnL initialization
+        ↓
+RiskManager tick (100s/sec) → update_position_pnl()
+        ├─ Fetch positions: DB + merge Redis PnL
+        ├─ Calculate new PnL values
+        └─ Write ONLY to Redis (bypass database)
+        ↓
+Position Closing → PostgreSQL (final PnL) + clean Redis
+```
+
+**Benefits:**
+- **Eliminates PnL write storms:** Each price tick previously wrote to database; now only Redis
+- **Real-time accuracy:** Latest PnL always in Redis, < 1ms latency
+- **Persistent audit trail:** Position creation/closing logged to PostgreSQL with realized PnL
+- **Fault tolerant:** Redis failure doesn't block trading (falls back to DB)
+
+**Implementation Details:**
+- `HybridPositionManager`: Two-layer manager
+- `PersistentPositionManager`: Legacy, writes all PnL to DB (for backtesting)
+- `InMemoryPositionManager`: Cache-only, for simulations
+- Selection via config: `position_manager.mode = "hybrid" | "persistent" | "in_memory"`
+
+---
+
+## Position Manager (Original - for reference)
+
 Single source of truth for positions with in-memory cache and PostgreSQL persistence.
 - **Storage:** PostgreSQL (ACID) + in-memory cache for fast lookups
 - **Operations:** Create from execution results, update P&L, close on exit

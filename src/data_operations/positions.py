@@ -417,6 +417,7 @@ class PositionCRUD:
     async def close_position(
         self,
         position_id: str,
+        exit_prices: Optional[dict[str, float]] = None,
         expected_exit_prices: Optional[dict[str, float]] = None,
         status: str = "CLOSED",
         metadata: Optional[dict] = None,
@@ -452,6 +453,19 @@ class PositionCRUD:
                         current_metadata.update(metadata)
                         metadata = current_metadata
 
+                if exit_prices:
+                    for leg_id, exit_price in exit_prices.items():
+                        await conn.execute(
+                            """
+                            UPDATE position_legs
+                            SET exit_price = $1
+                            WHERE leg_id = $2 AND position_id = $3
+                            """,
+                            exit_price,
+                            leg_id,
+                            position_id,
+                        )
+
                 if expected_exit_prices:
                     for leg_id, expected_exit_price in expected_exit_prices.items():
                         await conn.execute(
@@ -465,26 +479,6 @@ class PositionCRUD:
                             position_id,
                         )
 
-                # calculate expected PnL for each leg
-                await conn.execute(
-                    """
-                    UPDATE position_legs
-                    SET expected_pnl = (expected_exit_price - expected_entry_price) * quantity * 
-                                       CASE WHEN side = 'LONG' THEN 1 ELSE -1 END
-                    WHERE position_id = $1 AND expected_exit_price > 0
-                    """,
-                    position_id,
-                )
-
-                expected_pnl_row = await conn.fetchrow(
-                    """
-                    SELECT COALESCE(SUM(expected_pnl), 0) as total_expected
-                    FROM position_legs
-                    WHERE position_id = $1
-                    """,
-                    position_id,
-                )
-
                 # Update position status and close time
                 await conn.execute(
                     """
@@ -492,13 +486,11 @@ class PositionCRUD:
                     SET status = $1,
                         close_time = $2,
                         total_unrealized_pnl = 0,
-                        total_expected_pnl = $3,
-                        metadata = $4
-                    WHERE position_id = $5
+                        metadata = $3
+                    WHERE position_id = $4
                     """,
                     status,
                     close_time,
-                    expected_pnl_row["total_expected"],
                     json.dumps(metadata) if metadata else None,
                     position_id,
                 )

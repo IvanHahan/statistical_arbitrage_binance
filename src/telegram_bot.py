@@ -79,6 +79,8 @@ class TelegramBot:
             f"Strategy: {position.strategy_type}\n"
             f"Status: {position.status}\n"
             f"Unrealized {position.total_unrealized_pnl:.2f}\n"
+            f"Realized {position.total_realized_pnl:.2f}\n"
+            f"Expected {position.total_expected_pnl:.2f}\n"
             f"Entry Time: {position.entry_time}\n"
             f"Reason: {position.metadata.get('reason', 'N/A')}\n"
             f"Legs:\n{legs_info}"
@@ -428,6 +430,8 @@ class TelegramBot:
             new_text += "\u200b"
 
         # Try editing the message safely
+        # Answer callback first to avoid timeout, then edit
+        await callback_query.answer()
         try:
             await callback_query.edit_message_text(
                 new_text,
@@ -435,7 +439,7 @@ class TelegramBot:
             )
         except Exception as e:
             # This handles deleted messages, race conditions, and Telegram internals
-            await callback_query.answer("Unable to update message.")
+            # Note: callback already answered above, so just log the error
             logger.error(f"[PositionsCallback] edit_message_text failed: {e}")
 
     @staticmethod

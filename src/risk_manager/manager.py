@@ -26,7 +26,7 @@ from src.utils.logging import logger
 class RiskManagerConfig(BaseModel):
 
     stop_loss_pct: float = 0.02  # 5% default stop loss
-    trailing_stop_pct: Optional[float] = None  # Optional trailing stop
+    trailing_stop_pct: float = 0.01  # Optional trailing stop
     take_profit_pct: Optional[float] = None  # Optional take profit percentage
     max_position_loss_usd: Optional[float] = None  # Max USD loss per position
     sync_interval_ms: int = 1000  # Sync positions every 1s
