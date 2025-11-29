@@ -166,11 +166,6 @@ class TradeManager:
                 entry_prices = {
                     o.client_order_id: o.avg_price for o in execution_result.orders
                 }
-                await self.position_manager.update_position_pnl(
-                    signal.id,
-                    current_prices=entry_prices,
-                )
-
             elif signal.signal_type in ("CLOSE", "FORCE_CLOSE"):
                 exit_prices = {
                     o.client_order_id: o.avg_price for o in execution_result.orders
@@ -180,12 +175,7 @@ class TradeManager:
                     for o, l in zip(execution_result.orders, signal.legs)
                 }
 
-                await self.position_manager.update_position_pnl(
-                    signal.id,
-                    current_prices=exit_prices,
-                    exit_prices=exit_prices,
-                    expected_exit_prices=expected_exit_prices,
-                )
+                # close_position calculates and persists final PnL atomically
                 position = await self.position_manager.close_position(
                     signal.id,
                     exit_prices=exit_prices,

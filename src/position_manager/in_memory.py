@@ -240,6 +240,16 @@ class InMemoryPositionManager(BasePositionManager):
         Args:
             position: Position with updated PnL values
         """
+        # Defensive check: reject updates for closed positions
+        # This prevents race conditions where RiskManager tries to update a position
+        # that TradeManager just closed
+        if position.status != "OPEN":
+            logger.debug(
+                f"Skipped PnL update for non-OPEN position {position.id} "
+                f"(status={position.status})"
+            )
+            return
+
         if position.strategy_type in self._active_positions_cache:
             self._active_positions_cache[position.strategy_type][position.id] = position
             logger.debug(f"Updated position {position.id} in cache with new PnL values")

@@ -137,6 +137,17 @@ class PersistentPositionManager(BasePositionManager):
             (leg.id, leg.unrealized_pnl, leg.realized_pnl, leg.expected_pnl)
             for leg in position.legs
         ]
+
+        # Defensive check: reject updates for closed positions
+        # This prevents race conditions where RiskManager tries to update a position
+        # that TradeManager just closed
+        if position.status != "OPEN":
+            logger.warning(
+                f"Attempted to update PnL for non-OPEN position {position.id} "
+                f"(status={position.status}). Rejecting to prevent PnL corruption."
+            )
+            return
+
         await self.position_crud.update_pnl(
             position_id=position.id,
             leg_updates=leg_updates,

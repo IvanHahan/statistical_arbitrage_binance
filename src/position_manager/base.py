@@ -14,13 +14,14 @@ class PositionManagerConfig(BaseModel):
     Controls position tracking behavior:
     - in_memory: For backtesting and simulations, stores positions in RAM
     - persistent: For production, persists positions to PostgreSQL database
+    - hybrid: For production, uses Redis for live PnL and DB for persistence
 
     Attributes:
-        mode: Position manager mode ('in_memory' or 'persistent')
+        mode: Position manager mode ('in_memory', 'persistent', or 'hybrid')
         commission_rate: Trading commission rate (default: 0.02%)
     """
 
-    mode: Literal["in_memory", "persistent"] = "persistent"
+    mode: Literal["in_memory", "persistent", "hybrid"] = "hybrid"
     commission_rate: float = 0.0005
 
 

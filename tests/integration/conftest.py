@@ -63,7 +63,11 @@ async def binance_ws_client():
 
 @pytest_asyncio.fixture
 async def redis_client():
-    client = RedisClient(host="localhost", port=6379, db=0)
+    from src.infra.redis_client import RedisConfig
+
+    config = RedisConfig(host="localhost", port=6379, db=0)
+    client = RedisClient(config)
+    await client.connect()
     yield client
     await client.disconnect()
 
@@ -128,11 +132,26 @@ async def market_collector_with_asyncio_publisher(
 async def position_manager(
     db_pool,
 ):
-    """Create a PositionManager instance for testing."""
-    from src.position_manager import PositionManager
+    """Create a PersistentPositionManager instance for testing."""
+    from src.position_manager import PersistentPositionManager
 
-    manager = PositionManager(
+    manager = PersistentPositionManager(
         db_pool=db_pool,
+    )
+    yield manager
+
+
+@pytest_asyncio.fixture
+async def hybrid_position_manager(
+    db_pool,
+    redis_client,
+):
+    """Create a HybridPositionManager instance for testing."""
+    from src.position_manager import HybridPositionManager
+
+    manager = HybridPositionManager(
+        db_pool=db_pool,
+        redis_client=redis_client,
     )
     yield manager
 

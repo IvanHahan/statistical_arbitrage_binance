@@ -32,7 +32,7 @@ class Runner:
 
         # Managers
         self.position_manager = init_position_manager(
-            config.position_manager, db_pool=self.db
+            config.position_manager, db_pool=self.db, redis_client=self.redis
         )
         self.market_collector = self._create_market_collector()
         self.strategies = self._create_strategies()
