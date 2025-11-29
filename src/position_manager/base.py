@@ -78,7 +78,7 @@ class BasePositionManager(ABC):
             leg.exit_price = exit_price
         else:
             leg.realized_pnl = 0.0
-            leg.exit_price = None
+            leg.exit_price = 0
 
         if expected_exit_price is not None:
             expected_commission = (
@@ -92,7 +92,7 @@ class BasePositionManager(ABC):
             leg.expected_exit_price = expected_exit_price
         else:
             leg.expected_pnl = 0.0
-            leg.expected_exit_price = None
+            leg.expected_exit_price = 0
 
     def _create_position_from_signal(
         self,
