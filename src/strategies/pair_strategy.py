@@ -643,6 +643,7 @@ class PairsStrategy(BaseStrategy):
         trading_signal_count.labels(
             symbol=f"{self.pair[0]}/{self.pair[1]}", signal_type=signal_type
         ).inc()
+        await asyncio.sleep(30)
 
     async def close_position(
         self,
