@@ -11,7 +11,8 @@ global_config:
 
 risk_manager:
   stop_loss_pct: 0.02
-  take_profit_pct: 0.003        # 3% take profit   
+  take_profit_pct: 0.1        # 3% take profit   
+  trailing_stop_pct: 0.01
   max_holding_period: 86400         # Maximum hold time in seconds (24h)
 
 logging:
@@ -38,8 +39,8 @@ strategies:
 
   trend_strategy:
     symbol: BTCUSDT
-    fast_ema_period: 6           # Fast EMA period
-    slow_ema_period: 12          # Slow EMA period
+    fast_ema_period: 12           # Fast EMA period
+    slow_ema_period: 26          # Slow EMA period
     signal_ema_period: 9         # Signal line period
     rsi_period: 14               # RSI calculation period
     rsi_overbought: 70.0         # RSI overbought threshold
@@ -47,7 +48,7 @@ strategies:
     adx_period: 14               # ADX calculation period
     min_adx: 25.0                # Minimum ADX for trend confirmation
     min_ema_diff_pct: 0.0001     # Minimum EMA difference (0.1%)
-    max_positions: 1             # Maximum concurrent positions
+    max_positions: 2             # Maximum concurrent positions
 
   pairs_strategy:
     pair:

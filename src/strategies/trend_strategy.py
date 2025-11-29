@@ -494,7 +494,7 @@ class TrendStrategy(BaseStrategy):
                     "adx": analysis.adx,
                 },
             )
-            await asyncio.sleep(5)  # Rate limiting
+            await asyncio.sleep(30)  # Rate limiting
 
     def _should_open_position(
         self,
