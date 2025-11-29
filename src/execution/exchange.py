@@ -87,6 +87,16 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
 
         order = await self._calibrate_order(order)
 
+        await self.client.set_leverage(
+            symbol=leg.symbol,
+            leverage=self.config.leverage_ratio,
+        )
+
+        await self.client.set_margin_type(
+            symbol=leg.symbol,
+            margin_mode=self.config.margin_mode,
+        )
+
         # Place market order via client
         order = await self.client.place_order(order)
 
