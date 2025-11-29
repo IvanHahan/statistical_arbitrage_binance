@@ -430,15 +430,16 @@ class TelegramBot:
             new_text += "\u200b"
 
         # Try editing the message safely
+        # Answer callback first to avoid timeout, then edit
+        await callback_query.answer()
         try:
-            await callback_query.answer()
             await callback_query.edit_message_text(
                 new_text,
                 reply_markup=keyboard,
             )
         except Exception as e:
             # This handles deleted messages, race conditions, and Telegram internals
-            await callback_query.answer("Unable to update message.")
+            # Note: callback already answered above, so just log the error
             logger.error(f"[PositionsCallback] edit_message_text failed: {e}")
 
     @staticmethod
