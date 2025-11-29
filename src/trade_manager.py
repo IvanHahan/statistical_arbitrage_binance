@@ -168,7 +168,7 @@ class TradeManager:
                 }
                 await self.position_manager.update_position_pnl(
                     signal.id,
-                    entry_prices,
+                    current_prices=entry_prices,
                 )
 
             elif signal.signal_type in ("CLOSE", "FORCE_CLOSE"):
@@ -182,14 +182,14 @@ class TradeManager:
 
                 await self.position_manager.update_position_pnl(
                     signal.id,
-                    exit_prices,
-                    exit_prices,
-                    expected_exit_prices,
+                    current_prices=exit_prices,
+                    exit_prices=exit_prices,
+                    expected_exit_prices=expected_exit_prices,
                 )
                 position = await self.position_manager.close_position(
                     signal.id,
-                    exit_prices,
-                    expected_exit_prices,
+                    exit_prices=exit_prices,
+                    expected_exit_prices=expected_exit_prices,
                     reason=signal.metadata.get("reason", None),
                 )
                 self.total_trades += 1
