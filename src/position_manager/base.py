@@ -51,36 +51,43 @@ class BasePositionManager(ABC):
         multiplier = 1 if leg.side == "LONG" else -1
 
         if current_price is not None:
+            # Commission is paid both on entry and exit, always negative
+            commission = (
+                (leg.entry_price + current_price) * leg.quantity * self.commission_rate
+            )
             leg.unrealized_pnl = (
-                (current_price - leg.entry_price) * leg.quantity * multiplier
-                - leg.entry_price * leg.quantity * self.commission_rate
-                - current_price * leg.quantity * self.commission_rate
+                current_price - leg.entry_price
+            ) * leg.quantity * multiplier - commission
+            expected_commission = (
+                (leg.expected_entry_price + current_price)
+                * leg.quantity
+                * self.commission_rate
             )
             leg.expected_pnl = (
-                (current_price - leg.expected_entry_price) * leg.quantity * multiplier
-                - leg.expected_entry_price * leg.quantity * self.commission_rate
-                - current_price * leg.quantity * self.commission_rate
-            )
+                current_price - leg.expected_entry_price
+            ) * leg.quantity * multiplier - expected_commission
 
         if exit_price is not None:
-            leg.realized_pnl = (
-                (exit_price - leg.entry_price) * leg.quantity * multiplier
-                - leg.entry_price * leg.quantity * self.commission_rate
-                - exit_price * leg.quantity * self.commission_rate
+            commission = (
+                (leg.entry_price + exit_price) * leg.quantity * self.commission_rate
             )
+            leg.realized_pnl = (
+                exit_price - leg.entry_price
+            ) * leg.quantity * multiplier - commission
             leg.exit_price = exit_price
         else:
             leg.realized_pnl = 0.0
             leg.exit_price = None
 
         if expected_exit_price is not None:
-            leg.expected_pnl = (
-                (expected_exit_price - leg.expected_entry_price)
+            expected_commission = (
+                (leg.expected_entry_price + expected_exit_price)
                 * leg.quantity
-                * multiplier
-                - leg.expected_entry_price * leg.quantity * self.commission_rate
-                - expected_exit_price * leg.quantity * self.commission_rate
+                * self.commission_rate
             )
+            leg.expected_pnl = (
+                expected_exit_price - leg.expected_entry_price
+            ) * leg.quantity * multiplier - expected_commission
             leg.expected_exit_price = expected_exit_price
         else:
             leg.expected_pnl = 0.0
