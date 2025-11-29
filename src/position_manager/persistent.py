@@ -109,9 +109,9 @@ class PersistentPositionManager(BasePositionManager):
         status: str = "CLOSED",
         reason: Optional[str] = None,
     ) -> Optional[Position]:
-        await self.update_position_pnl(position_id, exit_prices or {})
         position = await self.position_crud.close_position(
             position_id=position_id,
+            exit_prices=exit_prices,
             expected_exit_prices=expected_exit_prices,
             status=status,
             metadata={"reason": reason or "N/A"},
@@ -122,40 +122,8 @@ class PersistentPositionManager(BasePositionManager):
 
         return position
 
-    async def update_position_pnl(
-        self,
-        position_id: str,
-        current_prices: Dict[str, float],
-    ) -> Optional[Position]:
-        position = await self.position_crud.get_by_id(position_id)
-        if not position:
-            logger.warning(f"Position {position_id} not found for P&L update")
-            return None
-
-        # Calculate P&L updates for database
-        leg_updates = []
-        for leg in position.legs:
-            if leg.symbol in current_prices:
-                multiplier = 1 if leg.side == "LONG" else -1
-                current_price = current_prices[leg.symbol]
-                unrealized_pnl = (
-                    (current_price - leg.entry_price) * leg.quantity * multiplier
-                )
-                expected_pnl = (
-                    (current_price - leg.expected_entry_price)
-                    * leg.quantity
-                    * multiplier
-                )
-                leg_updates.append(
-                    (leg.id, unrealized_pnl, leg.realized_pnl, expected_pnl)
-                )
-
-        updated_position = await self.position_crud.update_pnl(
-            position_id=position_id,
-            leg_updates=leg_updates,
-        )
-
-        return updated_position
+    async def get_position_by_id(self, position_id):
+        return await self.position_crud.get_by_id(position_id)
 
     async def get_position_summary(self, position_id: Optional[str] = None) -> Dict:
         return await self.position_crud.get_position_summary(position_id)

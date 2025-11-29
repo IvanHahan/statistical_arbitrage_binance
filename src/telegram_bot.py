@@ -79,6 +79,8 @@ class TelegramBot:
             f"Strategy: {position.strategy_type}\n"
             f"Status: {position.status}\n"
             f"Unrealized {position.total_unrealized_pnl:.2f}\n"
+            f"Realized {position.total_realized_pnl:.2f}\n"
+            f"Expected {position.total_expected_pnl:.2f}\n"
             f"Entry Time: {position.entry_time}\n"
             f"Reason: {position.metadata.get('reason', 'N/A')}\n"
             f"Legs:\n{legs_info}"

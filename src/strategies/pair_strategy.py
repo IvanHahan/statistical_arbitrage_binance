@@ -220,18 +220,19 @@ class PairsStrategy(BaseStrategy):
         try:
             # Add tick to tracker
             tracker = self.price_trackers[tick.symbol]
-            tracker.add_tick(tick)
+            new_candle = tracker.add_tick(tick)
 
             # React to every tick if we have sufficient historical data
-            if self._has_sufficient_data():
-                await self.process()
-            else:
-                self._log_throttled(
-                    "insufficient_data",
-                    f"Insufficient data: {self.price_trackers[self.pair[0]].get_buffer_size()}/{self.lookback_period} "
-                    f"for {self.pair[0]}, {self.price_trackers[self.pair[1]].get_buffer_size()}/{self.lookback_period} "
-                    f"for {self.pair[1]}",
-                )
+            if new_candle is not None:
+                if self._has_sufficient_data():
+                    await self.process()
+                else:
+                    self._log_throttled(
+                        "insufficient_data",
+                        f"Insufficient data: {self.price_trackers[self.pair[0]].get_buffer_size()}/{self.lookback_period} "
+                        f"for {self.pair[0]}, {self.price_trackers[self.pair[1]].get_buffer_size()}/{self.lookback_period} "
+                        f"for {self.pair[1]}",
+                    )
         except (ValueError, KeyError) as e:
             logger.error(f"Error processing tick for {tick.symbol}: {e}")
 
@@ -239,7 +240,7 @@ class PairsStrategy(BaseStrategy):
         """Main strategy processing: analyze spread and manage positions."""
         try:
             # Step 1: Get EMA-smoothed prices (history + current)
-            prices1, prices2 = self._get_ema_prices_with_current()
+            prices1, prices2 = self._get_ema_prices()
             current_price1 = float(prices1[-1])
             current_price2 = float(prices2[-1])
 
@@ -313,7 +314,7 @@ class PairsStrategy(BaseStrategy):
             tracker.has_sufficient_data() for tracker in self.price_trackers.values()
         )
 
-    def _get_ema_prices_with_current(self) -> tuple[np.ndarray, np.ndarray]:
+    def _get_ema_prices(self) -> tuple[np.ndarray, np.ndarray]:
         """Get EMA-smoothed prices including current period's running EMA.
 
         Returns historical EMA values concatenated with the current period's EMA.
@@ -321,8 +322,8 @@ class PairsStrategy(BaseStrategy):
         symbol1, symbol2 = self.pair
 
         # Get prices with current from each tracker
-        prices1 = self.price_trackers[symbol1].get_prices_with_current()
-        prices2 = self.price_trackers[symbol2].get_prices_with_current()
+        prices1 = self.price_trackers[symbol1].get_prices()
+        prices2 = self.price_trackers[symbol2].get_prices()
 
         # Validate: all prices must be positive
         if np.any(prices1 <= 0) or np.any(prices2 <= 0):

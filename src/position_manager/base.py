@@ -216,23 +216,6 @@ class BasePositionManager(ABC):
         pass
 
     @abstractmethod
-    async def update_position_pnl(
-        self,
-        position_id: str,
-        current_prices: Dict[str, float],
-    ) -> Optional[Position]:
-        """Update unrealized P&L for a position based on current market prices.
-
-        Args:
-            position_id: Position identifier
-            current_prices: Dict mapping symbol to current price
-
-        Returns:
-            Updated Position object if found, None otherwise
-        """
-        pass
-
-    @abstractmethod
     async def get_position_summary(self, position_id: Optional[str] = None) -> Dict:
         """Get summary statistics for positions.
 
@@ -261,37 +244,51 @@ class BasePositionManager(ABC):
         symbol: str,
         current_price: float,
     ) -> int:
-        """Update PnL for all active positions containing a given symbol.
-
-        Args:
-            symbol: Trading symbol to match against position legs
-            current_price: Current market price for the symbol
-
-        Returns:
-            Number of position legs updated
-        """
         positions = await self.get_active_positions_with_symbol(symbol)
-        updated_count = 0
-
         for position in positions:
+            current_prices = dict()
             if position.status == "OPEN":
                 for leg in position.legs:
                     if leg.symbol == symbol and leg.status == "OPEN":
-                        self._calculate_leg_pnl(leg, current_price=current_price)
-                        updated_count += 1
+                        current_prices[leg.id] = current_price
 
-                # Update position-level P&L aggregates
-                position.total_unrealized_pnl = sum(
-                    leg.unrealized_pnl for leg in position.legs
-                )
-                position.total_expected_pnl = sum(
-                    leg.expected_pnl for leg in position.legs
-                )
+            position = await self.update_position_pnl(
+                position,
+                current_prices=current_prices,
+            )
 
-                # Persist the updated position
-                await self._persist_position_update(position)
+    async def get_position_by_id(self, position_id: str) -> Position:
+        pass
 
-        return positions
+    async def update_position_pnl(
+        self,
+        position: str | Position,
+        current_prices: Dict[str, float],
+        exit_prices: Dict[str, float] = {},
+        expected_exit_prices: Dict[str, float] = {},
+    ) -> Optional[Position]:
+        position = (
+            await self.get_position_by_id(position)
+            if isinstance(position, str)
+            else position
+        )
+        for leg in position.legs:
+            price = current_prices.get(leg.id)
+            if price is None:
+                continue
+            self._calculate_leg_pnl(
+                leg,
+                current_price=price,
+                exit_price=exit_prices.get(leg.id, price),
+                expected_exit_price=expected_exit_prices.get(leg.id, price),
+            )
+        # Update position-level P&L aggregates
+        position.total_unrealized_pnl = sum(leg.unrealized_pnl for leg in position.legs)
+        position.total_expected_pnl = sum(leg.expected_pnl for leg in position.legs)
+
+        # Persist the updated position
+        await self._persist_position_update(position)
+        return position
 
     @abstractmethod
     async def _persist_position_update(self, position: Position) -> None:

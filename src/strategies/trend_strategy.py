@@ -227,15 +227,16 @@ class TrendStrategy(BaseStrategy):
             # Add tick to tracker
             new_candle = self.price_tracker.add_tick(tick)
 
-            # React if we have sufficient historical data
-            if self._has_sufficient_data():
-                await self.process()
-            else:
-                self._log_throttled(
-                    "insufficient_data",
-                    f"Insufficient data: {self.price_tracker.get_buffer_size()}/"
-                    f"{self.lookback_period} for {self.symbol}",
-                )
+            # Only process when a new candlestick is formed
+            if new_candle is not None:
+                if self._has_sufficient_data():
+                    await self.process()
+                else:
+                    self._log_throttled(
+                        "insufficient_data",
+                        f"Insufficient data: {self.price_tracker.get_buffer_size()}/"
+                        f"{self.lookback_period} for {self.symbol}",
+                    )
         except (ValueError, KeyError) as e:
             logger.error(f"Error processing tick for {tick.symbol}: {e}")
 
@@ -243,7 +244,7 @@ class TrendStrategy(BaseStrategy):
         """Main strategy processing: analyze trend and manage positions."""
         try:
             # Step 1: Get price data
-            prices = self.price_tracker.get_prices_with_current()
+            prices = self.price_tracker.get_prices()
             current_price = float(prices[-1])
 
             # Step 2: Analyze trend
