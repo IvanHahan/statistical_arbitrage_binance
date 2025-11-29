@@ -81,7 +81,6 @@ class TrendStrategyConfig(BaseModel):
     # EMA parameters
     fast_ema_period: int = 12  # Fast EMA period
     slow_ema_period: int = 26  # Slow EMA period
-    signal_ema_period: int = 9  # Signal line period (for MACD-like behavior)
 
     # RSI parameters
     rsi_period: int = 14  # RSI calculation period
@@ -131,7 +130,6 @@ class TrendStrategy(BaseStrategy):
         self.symbol = config.symbol
         self.fast_ema_period = config.fast_ema_period
         self.slow_ema_period = config.slow_ema_period
-        self.signal_ema_period = config.signal_ema_period
         self.rsi_period = config.rsi_period
         self.rsi_overbought = config.rsi_overbought
         self.rsi_oversold = config.rsi_oversold
@@ -157,9 +155,7 @@ class TrendStrategy(BaseStrategy):
         # Price tracker
         self.price_tracker = PriceTracker(
             symbol=self.symbol,
-            lookback_period=max(
-                self.lookback_period, self.slow_ema_period * 3
-            ),  # Need extra for indicators
+            lookback_period=self.lookback_period,  # Need extra for indicators
             ema_period=config.ema_period,
             tick_accumulation_period=config.tick_accumulation_sec,
         )

@@ -6,8 +6,8 @@ environment: simulation
 
 global_config:
   commission_rate: 0.0005
-  lookback_period: 100
-  tick_accumulation_sec: 1
+  lookback_period: 50
+  tick_accumulation_sec: 300
 
 risk_manager:
   stop_loss_pct: 0.02
@@ -41,7 +41,6 @@ strategies:
     symbol: BTCUSDT
     fast_ema_period: 12           # Fast EMA period
     slow_ema_period: 26          # Slow EMA period
-    signal_ema_period: 9         # Signal line period
     rsi_period: 14               # RSI calculation period
     rsi_overbought: 70.0         # RSI overbought threshold
     rsi_oversold: 30.0           # RSI oversold threshold
