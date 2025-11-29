@@ -429,6 +429,7 @@ class TelegramBot:
 
         # Try editing the message safely
         try:
+            await callback_query.answer()
             await callback_query.edit_message_text(
                 new_text,
                 reply_markup=keyboard,
