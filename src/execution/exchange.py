@@ -91,11 +91,12 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
             symbol=leg.symbol,
             leverage=self.config.leverage_ratio,
         )
-
-        await self.client.set_margin_type(
-            symbol=leg.symbol,
-            margin_mode=self.config.margin_mode,
-        )
+        response = await self.client.get_position_info(symbol=leg.symbol)
+        if not response.data:
+            await self.client.set_margin_type(
+                symbol=leg.symbol,
+                margin_type=self.config.margin_mode,
+            )
 
         # Place market order via client
         order = await self.client.place_order(order)

@@ -155,6 +155,9 @@ class PairsStrategy(BaseStrategy):
         self.consumer = consumer
         self.is_listening = False
 
+        # Entry management timing
+        self._last_entry_time = 0.0
+
         # Configure consumer if provided
         if self.consumer:
             consumer.parser = lambda data: TickData(**json.loads(data["data"]))
@@ -256,9 +259,16 @@ class PairsStrategy(BaseStrategy):
             await self._manage_exits(current_price1, current_price2, active_positions)
 
             # Step 5: Manage entries (open new positions if criteria met)
-            await self._manage_entries(
-                analysis, current_price1, current_price2, len(active_positions)
-            )
+            now = time.time()
+            if now - self._last_entry_time >= 30.0:
+                await self._manage_entries(
+                    analysis, current_price1, current_price2, len(active_positions)
+                )
+                self._last_entry_time = now
+            else:
+                logger.debug(
+                    f"Skipping entry management: only {now - self._last_entry_time:.1f}s since last entry."
+                )
 
         except Exception as e:
             logger.error(f"Error in process(): {e}", exc_info=True)
@@ -644,7 +654,7 @@ class PairsStrategy(BaseStrategy):
         trading_signal_count.labels(
             symbol=f"{self.pair[0]}/{self.pair[1]}", signal_type=signal_type
         ).inc()
-        await asyncio.sleep(30)
+        # await asyncio.sleep(30)
 
     async def close_position(
         self,

@@ -196,8 +196,11 @@ class RiskManager:
                 )
 
             # Update trailing stop if enabled (based on best combined PnL)
-            if self.config.stop_loss_mode == "trailing":
-                self._update_trailing_stop_for_position(position, combined_pnl_pct)
+            if self.config.stop_loss_mode == "trailing" and self._is_trailing_stop_hit(
+                position, combined_pnl_pct
+            ):
+                await self._trigger_close(position, reason="TRAILING_STOP_HIT")
+                continue
 
             # Check hold-time timeout (global setting)
             holding_period = (
@@ -229,11 +232,11 @@ class RiskManager:
                 if take_profit_hit:
                     await self._trigger_close(position, reason="TAKE_PROFIT_HIT")
 
-    def _update_trailing_stop_for_position(
+    def _is_trailing_stop_hit(
         self,
         position: Position,
         current_combined_pnl_pct: float,
-    ) -> None:
+    ) -> bool:
         risk_state = self._position_risk_state[position.id]
         best_combined_pnl = risk_state["best_combined_pnl_pct"]
 
@@ -246,10 +249,13 @@ class RiskManager:
             )
             if drawdown_pct >= effective_stop_loss_pct:
                 logger.debug(
-                    f"Position {position.id} trailing stop would trigger: "
+                    f"Position {position.id} trailing stop hit: "
                     f"best_pnl={best_combined_pnl:.2f}%, current={current_combined_pnl_pct:.2f}%, "
                     f"drawdown={drawdown_pct:.2f}%"
                 )
+                return True
+
+        return False
 
     def _is_combined_stop_loss_hit(
         self,
@@ -290,6 +296,7 @@ class RiskManager:
             close_side = "SELL" if leg.side == "LONG" else "BUY"
 
             close_leg = TradeLeg(
+                id=leg.id,
                 symbol=leg.symbol,
                 side=close_side,
                 quantity=leg.quantity,
