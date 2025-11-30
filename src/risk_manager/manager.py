@@ -290,6 +290,7 @@ class RiskManager:
             close_side = "SELL" if leg.side == "LONG" else "BUY"
 
             close_leg = TradeLeg(
+                id=leg.id,
                 symbol=leg.symbol,
                 side=close_side,
                 quantity=leg.quantity,

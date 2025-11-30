@@ -163,9 +163,6 @@ class TradeManager:
                 position = await self.position_manager.create_position(
                     signal, execution_result
                 )
-                entry_prices = {
-                    o.client_order_id: o.avg_price for o in execution_result.orders
-                }
             elif signal.signal_type in ("CLOSE", "FORCE_CLOSE"):
                 exit_prices = {
                     o.client_order_id: o.avg_price for o in execution_result.orders
