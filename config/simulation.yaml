@@ -38,7 +38,11 @@ position_manager:
 strategies:
 
   trend_strategy:
-    symbol: BTCUSDT
+    symbols: 
+      - BTCUSDT
+      - ETHUSDT
+      - SOLUSDT
+      - XRPUSDT
     fast_ema_period: 12           # Fast EMA period
     slow_ema_period: 26          # Slow EMA period
     rsi_period: 14               # RSI calculation period
