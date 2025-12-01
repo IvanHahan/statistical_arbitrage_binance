@@ -155,6 +155,25 @@ class Candlestick(BaseModel):
         }
 
 
+class PositionInfo(BaseModel):
+    """Position information for a trading symbol."""
+
+    symbol: str
+    break_even_price: float
+    entry_price: float
+    is_auto_add_margin: bool
+    isolated_margin: float
+    isolated_wallet: float
+    leverage: int
+    liquidation_price: float
+    margin_type: str
+    mark_price: float
+    position_amt: float
+    position_side: Literal["BOTH", "LONG", "SHORT"]
+    un_realized_profit: float
+    update_time: int
+
+
 class Position(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     strategy_type: str
