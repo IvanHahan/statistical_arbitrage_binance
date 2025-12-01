@@ -54,9 +54,10 @@ strategies:
     max_positions: 2             # Maximum concurrent positions
 
   pairs_strategy:
-    pair:
-      - BTCUSDT
-      - ETHUSDT
+    pairs:
+      - [BTCUSDT, ETHUSDT]
+      - [SOLUSDT, XRPUSDT]
+      - [SOLUSDT, ETHUSDT]
     zscore_entry: 2.0
     zscore_exit: 0.5
     min_profit_margin_pct: 0.001
