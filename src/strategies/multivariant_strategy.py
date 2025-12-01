@@ -626,8 +626,8 @@ class MultivariantStrategy(BaseStrategy):
 
         # Criterion 5: No single component dominates
         dominant_weight = abs(self.eigenvectors[:, projection.dominant_component_idx])
-        # if np.max(dominant_weight) > self.config.max_component_weight:
-        #     return None
+        if np.max(dominant_weight) > self.config.max_component_weight:
+            return None
 
         # Criterion 6: Residuals not too large (model still valid)
         # If residuals are large, PCA model is breaking down

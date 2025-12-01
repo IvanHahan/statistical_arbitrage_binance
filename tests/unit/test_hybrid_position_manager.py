@@ -180,6 +180,24 @@ class TestHybridPositionManager:
     ):
         """Test that close_position persists to DB and cleans up Redis."""
         # Arrange
+        open_position = Position(
+            id="pos-123",
+            strategy_type="test",
+            status="OPEN",
+            legs=[
+                PositionLeg(
+                    id="leg-1",
+                    symbol="BTCUSDT",
+                    side="LONG",
+                    entry_price=50000.0,
+                    expected_entry_price=50000.0,
+                    quantity=0.1,
+                    unrealized_pnl=0.0,
+                )
+            ],
+            total_unrealized_pnl=0.0,
+        )
+
         closed_position = Position(
             id="pos-123",
             strategy_type="test",
@@ -198,6 +216,9 @@ class TestHybridPositionManager:
             total_realized_pnl=200.0,
             metadata={"reason": "test"},
         )
+
+        mock_position_crud.get_by_id = AsyncMock(return_value=open_position)
+        mock_position_crud.update_pnl = AsyncMock()
         mock_position_crud.close_position = AsyncMock(return_value=closed_position)
 
         # Act
@@ -207,6 +228,9 @@ class TestHybridPositionManager:
             status="CLOSED",
             reason="test",
         )
+
+        # Assert: DB update_pnl was called before closing
+        mock_position_crud.update_pnl.assert_called_once()
 
         # Assert: DB close was called
         mock_position_crud.close_position.assert_called_once()

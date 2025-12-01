@@ -18,9 +18,8 @@ import numpy as np
 import pytest
 
 from src.domain import Position, PositionLeg
-from src.position_manager import PositionManager
+from src.position_manager import BasePositionManager
 from src.strategies.trend_strategy import (
-    RiskAnalysis,
     TrendAnalysis,
     TrendStrategy,
     TrendStrategyConfig,
@@ -64,7 +63,7 @@ def default_config() -> TrendStrategyConfig:
 @pytest.fixture
 def strategy_instance(default_config):
     """Create strategy instance with mocked dependencies."""
-    position_manager = AsyncMock(spec=PositionManager)
+    position_manager = AsyncMock(spec=BasePositionManager)
     position_manager.get_active_positions.return_value = []
 
     publisher = AsyncMock(spec=BasePublisher)
