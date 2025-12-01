@@ -87,8 +87,8 @@ class ProfitAnalysis:
 class PairsStrategyConfig(BaseModel):
     """Configuration for PairsStrategy."""
 
-    # Trading pair
-    pair: tuple[str, str] = ("BTCUSDT", "ETHUSDT")
+    # Trading pairs - can specify multiple pairs to trade
+    pairs: list[tuple[str, str]] = [("BTCUSDT", "ETHUSDT")]
 
     # Statistical parameters
     lookback_period: int = 100  # Number of price points for analysis
@@ -137,7 +137,7 @@ class PairsStrategy(BaseStrategy):
         super().__init__()
 
         # Core configuration
-        self.pair = tuple(config.pair)
+        self.pairs = [tuple(pair) for pair in config.pairs]
         self.lookback_period = config.lookback_period
         self.zscore_entry = config.zscore_entry
         self.zscore_exit = config.zscore_exit
@@ -155,20 +155,26 @@ class PairsStrategy(BaseStrategy):
         self.consumer = consumer
         self.is_listening = False
 
-        # Entry management timing
-        self._last_entry_time = 0.0
+        # Entry management timing per pair
+        self._last_entry_time: Dict[tuple[str, str], float] = {
+            pair: 0.0 for pair in self.pairs
+        }
+
+        # Get all unique symbols from all pairs
+        all_symbols = set()
+        for pair in self.pairs:
+            all_symbols.add(pair[0])
+            all_symbols.add(pair[1])
 
         # Configure consumer if provided
         if self.consumer:
             consumer.parser = lambda data: TickData(**json.loads(data["data"]))
-            self.consumer.register_callback(
-                f"{config.stream_prefix}:{self.pair[0]}", self.on_tick
-            )
-            self.consumer.register_callback(
-                f"{config.stream_prefix}:{self.pair[1]}", self.on_tick
-            )
+            for symbol in all_symbols:
+                self.consumer.register_callback(
+                    f"{config.stream_prefix}:{symbol}", self.on_tick
+                )
 
-        # Price trackers for each symbol
+        # Price trackers for each unique symbol
         self.price_trackers: Dict[str, PriceTracker] = {
             symbol: PriceTracker(
                 symbol=symbol,
@@ -176,20 +182,24 @@ class PairsStrategy(BaseStrategy):
                 ema_period=config.ema_period,
                 tick_accumulation_period=config.tick_accumulation_sec,
             )
-            for symbol in self.pair
+            for symbol in all_symbols
         }
 
-        # Logging timers
+        # Logging timers per pair
         self.log_interval = config.log_interval
-        self.last_log_time: Dict[str, float] = {
-            "market": 0,
-            "insufficient_data": 0,
-            "exit_eval": 0,
-            "entry_eval": 0,
+        self.last_log_time: Dict[tuple[str, str], Dict[str, float]] = {
+            pair: {
+                "market": 0,
+                "insufficient_data": 0,
+                "exit_eval": 0,
+                "entry_eval": 0,
+            }
+            for pair in self.pairs
         }
 
+        pairs_str = ", ".join([f"{p[0]}/{p[1]}" for p in self.pairs])
         logger.info(
-            f"PairsStrategy initialized: {self.pair[0]}/{self.pair[1]}, "
+            f"PairsStrategy initialized with {len(self.pairs)} pair(s): {pairs_str}, "
             f"lookback={self.lookback_period}, z_entry={self.zscore_entry}, "
             f"z_exit={self.zscore_exit}, min_corr={self.min_correlation}, "
             f"commission={self.commission_rate*100:.2f}%, "
@@ -227,58 +237,84 @@ class PairsStrategy(BaseStrategy):
 
             # React to every tick if we have sufficient historical data
             if new_candle is not None:
-                if self._has_sufficient_data():
-                    await self.process()
-                else:
-                    self._log_throttled(
-                        "insufficient_data",
-                        f"Insufficient data: {self.price_trackers[self.pair[0]].get_buffer_size()}/{self.lookback_period} "
-                        f"for {self.pair[0]}, {self.price_trackers[self.pair[1]].get_buffer_size()}/{self.lookback_period} "
-                        f"for {self.pair[1]}",
-                    )
+                # Process all pairs that contain this symbol
+                for pair in self.pairs:
+                    if tick.symbol in pair:
+                        if self._has_sufficient_data(pair):
+                            await self.process_pair(pair)
+                        else:
+                            self._log_throttled(
+                                pair,
+                                "insufficient_data",
+                                f"Insufficient data for {pair[0]}/{pair[1]}: "
+                                f"{self.price_trackers[pair[0]].get_buffer_size()}/{self.lookback_period} "
+                                f"for {pair[0]}, {self.price_trackers[pair[1]].get_buffer_size()}/{self.lookback_period} "
+                                f"for {pair[1]}",
+                            )
         except (ValueError, KeyError) as e:
             logger.error(f"Error processing tick for {tick.symbol}: {e}")
 
     async def process(self) -> None:
-        """Main strategy processing: analyze spread and manage positions."""
+        """Main strategy processing: analyze spread and manage positions for all pairs."""
+        for pair in self.pairs:
+            if self._has_sufficient_data(pair):
+                await self.process_pair(pair)
+
+    async def process_pair(self, pair: tuple[str, str]) -> None:
+        """Process a single trading pair: analyze spread and manage positions."""
         try:
             # Step 1: Get EMA-smoothed prices (history + current)
-            prices1, prices2 = self._get_ema_prices()
+            prices1, prices2 = self._get_ema_prices(pair)
             current_price1 = float(prices1[-1])
             current_price2 = float(prices2[-1])
 
             # Step 2: Analyze spread
-            analysis = self._analyze_spread(prices1, prices2)
+            analysis = self._analyze_spread(prices1, prices2, pair)
 
-            # Step 3: Get active positions
-            active_positions = await self.position_manager.get_active_positions(
+            # Step 3: Get active positions for this specific pair
+            all_active_positions = await self.position_manager.get_active_positions(
                 self.strategy_name
             )
+            # Filter positions for this specific pair
+            pair_positions = [
+                pos
+                for pos in all_active_positions
+                if self._position_matches_pair(pos, pair)
+            ]
 
             # Step 4: Manage exits (close existing positions if needed)
-            await self._manage_exits(current_price1, current_price2, active_positions)
+            await self._manage_exits(
+                current_price1, current_price2, pair_positions, pair
+            )
 
             # Step 5: Manage entries (open new positions if criteria met)
             now = time.time()
-            if now - self._last_entry_time >= 30.0:
+            if now - self._last_entry_time[pair] >= 30.0:
                 await self._manage_entries(
-                    analysis, current_price1, current_price2, len(active_positions)
+                    analysis, current_price1, current_price2, len(pair_positions), pair
                 )
-                self._last_entry_time = now
+                self._last_entry_time[pair] = now
             else:
                 logger.debug(
-                    f"Skipping entry management: only {now - self._last_entry_time:.1f}s since last entry."
+                    f"Skipping entry management for {pair[0]}/{pair[1]}: only {now - self._last_entry_time[pair]:.1f}s since last entry."
                 )
 
         except Exception as e:
-            logger.error(f"Error in process(): {e}", exc_info=True)
+            logger.error(
+                f"Error in process_pair({pair[0]}/{pair[1]}): {e}", exc_info=True
+            )
             raise
+
+    def _position_matches_pair(self, position: Position, pair: tuple[str, str]) -> bool:
+        """Check if a position belongs to a specific pair."""
+        position_symbols = {leg.symbol for leg in position.legs}
+        return position_symbols == set(pair)
 
     def get_metrics(self) -> Dict:
         """Get strategy state and metrics."""
         return {
             "strategy": self.strategy_name,
-            "pair": self.pair,
+            "pairs": self.pairs,
             "buffer_sizes": {
                 symbol: tracker.get_buffer_size()
                 for symbol, tracker in self.price_trackers.items()
@@ -315,21 +351,19 @@ class PairsStrategy(BaseStrategy):
     # Price Data Access
     # ========================================================================
 
-    def _has_sufficient_data(self) -> bool:
-        """Check if both symbols have enough data for analysis.
+    def _has_sufficient_data(self, pair: tuple[str, str]) -> bool:
+        """Check if both symbols in the pair have enough data for analysis.
 
         Requires historical data AND current period data.
         """
-        return all(
-            tracker.has_sufficient_data() for tracker in self.price_trackers.values()
-        )
+        return all(self.price_trackers[symbol].has_sufficient_data() for symbol in pair)
 
-    def _get_ema_prices(self) -> tuple[np.ndarray, np.ndarray]:
+    def _get_ema_prices(self, pair: tuple[str, str]) -> tuple[np.ndarray, np.ndarray]:
         """Get EMA-smoothed prices including current period's running EMA.
 
         Returns historical EMA values concatenated with the current period's EMA.
         """
-        symbol1, symbol2 = self.pair
+        symbol1, symbol2 = pair
 
         # Get prices with current from each tracker
         prices1 = self.price_trackers[symbol1].get_prices()
@@ -345,7 +379,7 @@ class PairsStrategy(BaseStrategy):
     # ========================================================================
 
     def _analyze_spread(
-        self, prices1: np.ndarray, prices2: np.ndarray
+        self, prices1: np.ndarray, prices2: np.ndarray, pair: tuple[str, str]
     ) -> SpreadAnalysis:
         """Analyze spread between two price series.
 
@@ -358,6 +392,7 @@ class PairsStrategy(BaseStrategy):
         Args:
             prices1: Price history for first symbol
             prices2: Price history for second symbol
+            pair: The trading pair being analyzed
 
         Returns:
             SpreadAnalysis with all metrics
@@ -379,8 +414,9 @@ class PairsStrategy(BaseStrategy):
 
         # Log periodically
         self._log_throttled(
+            pair,
             "market",
-            f"Market: {self.pair[0]}/{self.pair[1]}, z_score={z_score:.4f}, "
+            f"Market: {pair[0]}/{pair[1]}, z_score={z_score:.4f}, "
             f"corr={correlation:.4f}, std_spread={std_spread:.4f}",
         )
 
@@ -413,10 +449,11 @@ class PairsStrategy(BaseStrategy):
         price1: float,
         price2: float,
         n_active_positions: int,
+        pair: tuple[str, str],
     ) -> None:
         """Evaluate and potentially open new positions."""
         entry_signal = self._should_open_position(
-            analysis, n_active_positions, price1, price2
+            analysis, n_active_positions, price1, price2, pair
         )
 
         if entry_signal is not None:
@@ -427,6 +464,7 @@ class PairsStrategy(BaseStrategy):
                 price1,
                 price2,
                 confidence,
+                pair,
                 metadata={
                     "reason": f"ENTRY_SIGNAL {entry_signal}",
                     "ratio": analysis.ratio,
@@ -444,6 +482,7 @@ class PairsStrategy(BaseStrategy):
         n_active_positions: int,
         price1: float,
         price2: float,
+        pair: tuple[str, str],
     ) -> Optional[str]:
         """Determine if position should be opened.
 
@@ -481,8 +520,9 @@ class PairsStrategy(BaseStrategy):
 
         # Log entry evaluation
         self._log_throttled(
+            pair,
             "entry_eval",
-            f"Entry eval: z={analysis.z_score:.4f}, "
+            f"Entry eval for {pair[0]}/{pair[1]}: z={analysis.z_score:.4f}, "
             f"exp_profit={profit.expected_profit_pct*100:.4f}%, "
             f"min_req={profit.min_required_pct*100:.4f}%, "
             f"profitable={profit.is_profitable}",
@@ -560,12 +600,15 @@ class PairsStrategy(BaseStrategy):
         price1: float,
         price2: float,
         active_positions: List[Position],
+        pair: tuple[str, str],
     ) -> None:
         """Evaluate and potentially close existing positions."""
         for position in active_positions:
-            exit_reason = self._should_exit_position(price1, price2, position)
+            exit_reason = self._should_exit_position(price1, price2, position, pair)
             if exit_reason is not None:
-                await self.close_position(position, price1, price2, reason=exit_reason)
+                await self.close_position(
+                    position, price1, price2, pair, reason=exit_reason
+                )
                 await asyncio.sleep(1)  # Rate limiting
 
     def _should_exit_position(
@@ -573,6 +616,7 @@ class PairsStrategy(BaseStrategy):
         price1: float,
         price2: float,
         position: Position,
+        pair: tuple[str, str],
     ) -> Optional[str]:
         """Determine if position should be exited.
 
@@ -597,8 +641,9 @@ class PairsStrategy(BaseStrategy):
         ).total_seconds()
 
         self._log_throttled(
+            pair,
             "exit_eval",
-            f"Exit eval for {position.id}: z={z_score:.4f}, holding={holding_period:.0f}s",
+            f"Exit eval for {pair[0]}/{pair[1]} {position.id}: z={z_score:.4f}, holding={holding_period:.0f}s",
         )
 
         # Symmetric exit logic
@@ -628,6 +673,7 @@ class PairsStrategy(BaseStrategy):
         price1: float,
         price2: float,
         confidence: float,
+        pair: tuple[str, str],
         metadata: Optional[Dict] = None,
     ) -> None:
         """Open new pairs trading position.
@@ -638,8 +684,8 @@ class PairsStrategy(BaseStrategy):
         leg1_side = "BUY" if signal_type == "LONG_PAIR" else "SELL"
         leg2_side = "SELL" if signal_type == "LONG_PAIR" else "BUY"
 
-        leg1 = TradeLeg(symbol=self.pair[0], side=leg1_side, price=price1)
-        leg2 = TradeLeg(symbol=self.pair[1], side=leg2_side, ratio=ratio, price=price2)
+        leg1 = TradeLeg(symbol=pair[0], side=leg1_side, price=price1)
+        leg2 = TradeLeg(symbol=pair[1], side=leg2_side, ratio=ratio, price=price2)
 
         signal = Signal(
             id=str(uuid4()),
@@ -652,7 +698,7 @@ class PairsStrategy(BaseStrategy):
 
         await self._publish_signal(signal)
         trading_signal_count.labels(
-            symbol=f"{self.pair[0]}/{self.pair[1]}", signal_type=signal_type
+            symbol=f"{pair[0]}/{pair[1]}", signal_type=signal_type
         ).inc()
         # await asyncio.sleep(30)
 
@@ -661,6 +707,7 @@ class PairsStrategy(BaseStrategy):
         position: Position,
         price1: float,
         price2: float,
+        pair: tuple[str, str],
         reason: str = "",
     ) -> None:
         """Close existing pairs trading position."""
@@ -672,7 +719,7 @@ class PairsStrategy(BaseStrategy):
                 symbol=leg.symbol,
                 side=closing_side,
                 quantity=leg.quantity,
-                price=price1 if leg.symbol == self.pair[0] else price2,
+                price=price1 if leg.symbol == pair[0] else price2,
             )
             legs.append(closing_leg)
 
@@ -687,7 +734,7 @@ class PairsStrategy(BaseStrategy):
 
         await self._publish_signal(signal)
         trading_signal_count.labels(
-            symbol=f"{self.pair[0]}/{self.pair[1]}", signal_type="CLOSE"
+            symbol=f"{pair[0]}/{pair[1]}", signal_type="CLOSE"
         ).inc()
 
     async def _publish_signal(self, signal: Signal) -> None:
@@ -705,9 +752,9 @@ class PairsStrategy(BaseStrategy):
     # Utilities
     # ========================================================================
 
-    def _log_throttled(self, key: str, message: str) -> None:
-        """Log message only if log_interval has elapsed since last log."""
+    def _log_throttled(self, pair: tuple[str, str], key: str, message: str) -> None:
+        """Log message only if log_interval has elapsed since last log for this pair."""
         current_time = time.time()
-        if current_time - self.last_log_time.get(key, 0) >= self.log_interval:
+        if current_time - self.last_log_time[pair].get(key, 0) >= self.log_interval:
             logger.info(message)
-            self.last_log_time[key] = current_time
+            self.last_log_time[pair][key] = current_time
