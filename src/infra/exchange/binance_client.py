@@ -30,7 +30,14 @@ from binance_sdk_derivatives_trading_usds_futures.derivatives_trading_usds_futur
 from binance_sdk_spot.spot import Spot
 from pydantic_settings import BaseSettings
 
-from src.domain import Candlestick, LotSizeFilter, Order, PriceFilter, SymbolInfo
+from src.domain import (
+    Candlestick,
+    LotSizeFilter,
+    Order,
+    PositionInfo,
+    PriceFilter,
+    SymbolInfo,
+)
 
 # Import metrics
 from src.monitoring.metrics import (
@@ -763,7 +770,7 @@ class BinanceClient:
             latency_ms=latency_ms,
         )
 
-    async def get_position_info(self, symbol: Optional[str] = None) -> APIResponse:
+    async def get_position_info(self, symbol: Optional[str] = None) -> PositionInfo:
         """Get current futures position information.
 
         Args:
@@ -782,21 +789,30 @@ class BinanceClient:
         params = {"symbol": symbol} if symbol else {}
         # Weight: 5 for position info (TODO: verify actual weight)
         success, data, error = await self._make_request_with_retry(
-            "position_information_v3", params, weight=5
+            "position_information_v2", params, weight=5
         )
 
         latency_ms = (time.time() - start_time) * 1000
 
-        logger.debug(
-            f"Fetched position info for {symbol or 'all symbols'} (success={success})"
-        )
-
-        return APIResponse(
-            success=success,
-            data=data if success else None,
-            error={"code": "POSITION_ERROR", "message": error} if error else None,
-            latency_ms=latency_ms,
-        )
+        if success and data:
+            data = data[0]
+            positionInfo = PositionInfo(
+                symbol=data.symbol,
+                break_even_price=float(data.break_even_price),
+                entry_price=float(data.entry_price),
+                is_auto_add_margin=bool(data.is_auto_add_margin),
+                isolated_margin=float(data.isolated_margin),
+                isolated_wallet=float(data.isolated_wallet),
+                leverage=int(data.leverage),
+                liquidation_price=float(data.liquidation_price),
+                margin_type=data.margin_type.upper(),
+                mark_price=float(data.mark_price),
+                position_amt=float(data.position_amt),
+                position_side=data.position_side,
+                un_realized_profit=float(data.un_realized_profit),
+                update_time=int(data.update_time),
+            )
+            return positionInfo
 
     async def get_funding_rate(self, symbol: str, limit: int = 1) -> APIResponse:
         """Get funding rate history for a futures symbol.

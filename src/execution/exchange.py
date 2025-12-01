@@ -87,12 +87,13 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
 
         order = await self._calibrate_order(order)
 
-        await self.client.set_leverage(
-            symbol=leg.symbol,
-            leverage=self.config.leverage_ratio,
-        )
-        response = await self.client.get_position_info(symbol=leg.symbol)
-        if not response.data:
+        pos_info = await self.client.get_position_info(symbol=leg.symbol)
+        if pos_info and pos_info.leverage != self.config.leverage_ratio:
+            await self.client.set_leverage(
+                symbol=leg.symbol,
+                leverage=self.config.leverage_ratio,
+            )
+        if pos_info and pos_info.margin_type != self.config.margin_mode:
             await self.client.set_margin_type(
                 symbol=leg.symbol,
                 margin_type=self.config.margin_mode,
