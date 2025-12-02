@@ -5,7 +5,7 @@ from typing import Dict, Optional
 
 from src.execution import create_execution_engine
 from src.infra.db import init_db
-from src.infra.exchange import BinanceClient, BinanceWebSocketClientUnoff
+from src.infra.exchange import BinanceClient, BinanceWebSocketClientOff
 from src.infra.redis_client import init_redis
 from src.market_collector import MarketDataCollector
 from src.position_manager import init_position_manager
@@ -28,7 +28,7 @@ class Runner:
         self.db = init_db(config.database)
         self.redis = init_redis(config.redis)
         self.exchange_client = BinanceClient(config.binance_rest)
-        self.exchange_ws_client = BinanceWebSocketClientUnoff(config.binance)
+        self.exchange_ws_client = BinanceWebSocketClientOff(config.binance)
 
         # Managers
         self.position_manager = init_position_manager(

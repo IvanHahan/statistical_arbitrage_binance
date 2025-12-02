@@ -15,7 +15,7 @@ from typing import Callable, Dict, List, Optional
 from pydantic import BaseModel
 
 from src.domain import TickData
-from src.infra.exchange import BinanceWebSocketClientUnoff
+from src.infra.exchange import BinanceWebSocketClientOff
 from src.monitoring.metrics import market_data_ticks_received
 from src.streams.publisher import BasePublisher
 from src.utils.logging import logger
@@ -49,7 +49,7 @@ class MarketDataCollector:
     def __init__(
         self,
         config: MarketCollectorConfig,
-        exchange_client: BinanceWebSocketClientUnoff,
+        exchange_client: BinanceWebSocketClientOff,
         publisher: Optional[BasePublisher] = None,
     ):
         """Initialize market data collector.
@@ -93,7 +93,7 @@ class MarketDataCollector:
         logger.info(f"Starting data collection for {len(self.config.symbols)} symbols")
 
         asyncio.create_task(
-            self.exchange_client.watch_ticker(
+            self.exchange_client.watch_ticker_raw(
                 self.config.symbols, callback=self._on_ticker_update
             )
         )
@@ -113,7 +113,6 @@ class MarketDataCollector:
             self.metrics.total_ticks_received += 1
             self.metrics.last_update_timestamp = datetime.utcnow()
             self.metrics.connection_state = "connected"
-            logger.debug(f"Received tick for {symbol} at {tick.timestamp}")
 
             # Emit Prometheus metric for tick received
             try:

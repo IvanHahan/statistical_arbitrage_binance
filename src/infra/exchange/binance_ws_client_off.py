@@ -5,8 +5,10 @@ This client focuses on futures ticker data streaming with a simple interface.
 """
 
 import asyncio
+import json
 from typing import Any, Callable, Dict, List, Optional, Union
 
+import aiohttp
 from binance_common.configuration import ConfigurationRestAPI
 from binance_sdk_derivatives_trading_usds_futures.derivatives_trading_usds_futures import (
     DerivativesTradingUsdsFutures,
@@ -231,6 +233,163 @@ class BinanceWebSocketClient:
             logger.error(f"Error in watch_ticker: {e}", exc_info=True)
             raise
 
+    def _build_ws_url(self, symbol_list: List[str], update: str) -> str:
+        """Build WebSocket URL for combined streams.
+
+        Args:
+            symbol_list: List of symbols to subscribe to.
+            update: Stream type suffix (e.g., "bookTicker", "markPrice").
+
+        Returns:
+            WebSocket URL for combined streams.
+        """
+        base_ws = (
+            "wss://fstream.binance.com"
+            if self.config.sdk == "futures"
+            else "wss://stream.binance.com:9443"
+        )
+        streams = "/".join([f"{s.lower()}@{update}" for s in symbol_list])
+        url = f"{base_ws}/stream?streams={streams}"
+        logger.info(f"Opening raw WebSocket to: {url}")
+        return url
+
+    async def _dispatch_callback(
+        self, callback: Optional[Callable], symbol: str, data: Dict
+    ) -> None:
+        """Dispatch callback for incoming WebSocket message.
+
+        Handles both async and sync callbacks safely.
+
+        Args:
+            callback: User callback function (async or sync).
+            symbol: Symbol from the message.
+            data: Message payload data.
+        """
+        if not callback or not symbol:
+            return
+
+        if asyncio.iscoroutinefunction(callback):
+            await callback(symbol, data)
+        else:
+
+            def run_sync():
+                try:
+                    callback(symbol, data)  # type: ignore
+                except Exception:
+                    logger.exception("Error in sync callback")
+
+            await self._event_loop.run_in_executor(None, run_sync)
+
+    async def _process_ws_message(
+        self, msg: aiohttp.WSMessage, callback: Optional[Callable]
+    ) -> bool:
+        """Process a single WebSocket message.
+
+        Args:
+            msg: WebSocket message to process.
+            callback: User callback for data.
+
+        Returns:
+            True to continue loop, False to break.
+        """
+        if msg.type == aiohttp.WSMsgType.TEXT:
+            try:
+                payload = json.loads(msg.data)
+                data = payload.get("data")
+                if not data:
+                    return True
+                symbol = str(data.get("s", "")).upper()
+                if not symbol:
+                    stream_path = payload.get("stream", "")
+                    symbol = (
+                        stream_path.split("@")[0].upper() if "@" in stream_path else ""
+                    )
+                await self._dispatch_callback(callback, symbol, data)
+            except Exception:
+                logger.exception("Error processing WebSocket message")
+            return True
+        elif msg.type == aiohttp.WSMsgType.ERROR:
+            logger.error(f"WebSocket error: {msg.data}")
+            return False
+        elif msg.type == aiohttp.WSMsgType.CLOSE:
+            logger.info("WebSocket closed by server")
+            return False
+        return True
+
+    async def _run_raw_loop(
+        self,
+        url: str,
+        connection_id: str,
+        symbol_list: List[str],
+        callback: Optional[Callable],
+    ) -> None:
+        """Run WebSocket listen loop with reconnection.
+
+        Args:
+            url: WebSocket URL to connect to.
+            connection_id: Connection tracking ID.
+            symbol_list: List of symbols being watched.
+            callback: User callback for messages.
+        """
+        backoff = 1.0
+        max_backoff = 30.0
+        while True:
+            async with aiohttp.ClientSession() as session:
+                try:
+                    async with session.ws_connect(url, heartbeat=30) as ws:
+                        async with self._ws_lock:
+                            self._ws_connections[connection_id] = ws
+
+                        logger.info(
+                            f"Raw WebSocket connected for {len(symbol_list)} symbol(s)"
+                        )
+                        backoff = 1.0  # reset on successful connect
+
+                        async for msg in ws:
+                            should_continue = await self._process_ws_message(
+                                msg, callback
+                            )
+                            if not should_continue:
+                                break
+                except Exception as e:
+                    logger.error(f"Raw WebSocket connection error: {e}")
+
+                # Reconnect with exponential backoff
+                logger.info(f"Reconnecting in {backoff:.1f}s...")
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2, max_backoff)
+
+    async def watch_ticker_raw(
+        self,
+        symbols: Union[str, List[str]],
+        callback: Optional[Callable] = None,
+        update: str = "bookTicker",
+    ) -> None:
+        """Watch tickers using Binance combined streams directly via WebSocket.
+
+        Args:
+            symbols: Symbol or list of symbols (e.g., ["BTCUSDT", "ETHUSDT"]).
+            callback: Coroutine function `async def cb(symbol, payload_dict)`.
+            update: Stream type suffix (default "bookTicker"). Examples: "markPrice".
+
+        Notes:
+            - Uses a single socket with auto-reconnection.
+            - Futures endpoint used when `config.sdk == "futures"`, else spot endpoint.
+        """
+        symbol_list = [symbols] if isinstance(symbols, str) else symbols
+        if not symbol_list:
+            raise ValueError("At least one symbol must be provided")
+
+        self._event_loop = asyncio.get_event_loop()
+        url = self._build_ws_url(symbol_list, update)
+        connection_id = (
+            symbol_list[0]
+            if len(symbol_list) == 1
+            else "_raw_multi_" + "_".join(sorted(symbol_list))
+        )
+
+        await self._run_raw_loop(url, connection_id, symbol_list, callback)
+
     def get_status(self) -> Dict[str, Any]:
         """Get current WebSocket client status.
 
@@ -240,8 +399,8 @@ class BinanceWebSocketClient:
         return {
             "testnet": self.config.testnet,
             "client_initialized": self._client is not None,
-            "active_connections": len(self._active_sockets),
-            "connection_ids": list(self._active_sockets.keys()),
+            "tracked_ws_wrappers": len(self._ws_connections),
+            "connection_ids": list(self._ws_connections.keys()),
         }
 
     async def __aenter__(self):
