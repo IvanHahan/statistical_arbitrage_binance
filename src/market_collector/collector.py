@@ -113,7 +113,6 @@ class MarketDataCollector:
             self.metrics.total_ticks_received += 1
             self.metrics.last_update_timestamp = datetime.utcnow()
             self.metrics.connection_state = "connected"
-            logger.debug(f"Received tick for {symbol} at {tick.timestamp}")
 
             # Emit Prometheus metric for tick received
             try:
