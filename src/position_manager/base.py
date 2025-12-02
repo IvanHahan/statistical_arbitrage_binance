@@ -147,6 +147,37 @@ class BasePositionManager(ABC):
     ) -> Position:
         pass
 
+    async def get_active_positions(self, strategy_type: str) -> List[Position]:
+        return await self.get_positions(strategy_type=strategy_type, status="OPEN")
+
+    async def get_all_active_positions(self) -> List[Position]:
+        pass
+
+    async def get_all_closed_positions(self) -> List[Position]:
+        pass
+
+    async def get_active_positions_with_symbol(self, symbol: str) -> List[Position]:
+        pass
+
+    async def get_closed_positions_with_symbol(self, symbol: str) -> List[Position]:
+        pass
+
+    async def get_strategies(self) -> List[str]:
+        pass
+
+    async def get_traded_symbols(self) -> List[str]:
+        pass
+
+    async def get_active_positions_with_strategy(
+        self, strategy_type: str
+    ) -> List[Position]:
+        pass
+
+    async def get_closed_positions_with_strategy(
+        self, strategy_type: str
+    ) -> List[Position]:
+        pass
+
     @abstractmethod
     async def get_active_positions(self, strategy_type: str) -> List[Position]:
 

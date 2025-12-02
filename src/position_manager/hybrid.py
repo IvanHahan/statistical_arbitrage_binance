@@ -263,31 +263,84 @@ class HybridPositionManager(BasePositionManager):
         return position
 
     async def get_active_positions(self, strategy_type: str) -> List[Position]:
-        positions = await self.position_crud.get_by_strategy(
-            strategy_type=strategy_type,
-            status="OPEN",
+        return await self.get_active_positions_with_strategy(
+            strategy_type=strategy_type
         )
-
-        # Merge with live PnL from Redis
-        for i, position in enumerate(positions):
-            positions[i] = await self._load_pnl_from_redis(position)
-            self._positions_cache[position.id] = positions[i]
-
-        logger.debug(
-            f"Retrieved {len(positions)} active positions for strategy {strategy_type}"
-        )
-        return positions
 
     async def get_all_active_positions(self) -> List[Position]:
 
-        positions = await self.position_crud.get_open_positions()
+        positions = await self.position_crud.get_positions_with_status(status="OPEN")
+        positions = await self.sync_pnls(positions)
+        return positions
+
+    async def get_all_closed_positions(self) -> List[Position]:
+
+        positions = await self.position_crud.get_positions_with_status(status="CLOSED")
+        positions = await self.sync_pnls(positions)
+        return positions
+
+    async def get_active_positions_with_symbol(self, symbol: str) -> List[Position]:
+        all_positions = await self.position_crud.get_by_symbol(
+            symbol=symbol,
+            status="OPEN",
+        )
+        positions = await self.sync_pnls(all_positions)
+        return positions
+
+    async def get_closed_positions_with_symbol(self, symbol: str) -> List[Position]:
+        all_positions = await self.position_crud.get_by_symbol(
+            symbol=symbol,
+            status="CLOSED",
+        )
+        positions = await self.sync_pnls(all_positions)
+        return positions
+
+    async def get_active_positions_with_strategy(
+        self, strategy_type: str
+    ) -> List[Position]:
+        all_positions = await self.position_crud.get_by_strategy(
+            strategy_type=strategy_type,
+            status="OPEN",
+        )
+        positions = await self.sync_pnls(all_positions)
+        return positions
+
+    async def get_strategies(self) -> List[str]:
+        strategies = await self.position_crud.get_strategies()
+        return strategies
+
+    async def get_traded_symbols(self) -> List[str]:
+        symbols = await self.position_crud.get_traded_symbols()
+        return symbols
+
+    async def get_closed_positions_with_strategy(
+        self, strategy_type: str
+    ) -> List[Position]:
+        all_positions = await self.position_crud.get_by_strategy(
+            strategy_type=strategy_type,
+            status="CLOSED",
+        )
+        positions = await self.sync_pnls(all_positions)
+        return positions
+
+    async def sync_pnls(self, positions: List[Position]) -> List[Position]:
+        """Utility to sync a list of positions with Redis PnL data."""
+        synced_positions = []
+        for position in positions:
+            synced_position = await self._load_pnl_from_redis(position)
+            synced_positions.append(synced_position)
+        return synced_positions
+
+    async def get_all_closed_positions(self) -> List[Position]:
+
+        positions = await self.position_crud.get_closed_positions()
 
         # Merge with live PnL from Redis
         for i, position in enumerate(positions):
             positions[i] = await self._load_pnl_from_redis(position)
             self._positions_cache[position.id] = positions[i]
 
-        logger.debug(f"Retrieved {len(positions)} total active positions")
+        logger.debug(f"Retrieved {len(positions)} total closed positions")
         return positions
 
     async def get_active_positions_with_symbol(self, symbol: str) -> List[Position]:
@@ -301,6 +354,12 @@ class HybridPositionManager(BasePositionManager):
             f"Retrieved {len(positions_with_symbol)} active positions containing {symbol}"
         )
         return positions_with_symbol
+
+    async def get_closed_positions(self, strategy_type=None):
+        return await self.get_positions(strategy_type=strategy_type, status="CLOSED")
+
+    async def get_all_closed_positions(self):
+        return await self.get_positions(status="CLOSED")
 
     async def close_position(
         self,

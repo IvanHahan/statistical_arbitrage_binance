@@ -187,6 +187,69 @@ class PositionCRUD:
                 ),
             )
 
+    async def get_strategies(self) -> List[str]:
+        """Retrieve all unique strategy types from positions.
+
+        Returns:
+            List of unique strategy type strings
+        """
+        async with self.db_pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                SELECT DISTINCT strategy_type
+                FROM positions
+                """
+            )
+
+            return [row["strategy_type"] for row in rows]
+
+    async def get_traded_symbols(self) -> List[str]:
+        """Retrieve all unique trading symbols from position legs.
+
+        Returns:
+            List of unique trading symbol strings
+        """
+        async with self.db_pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                SELECT DISTINCT symbol
+                FROM position_legs
+                """
+            )
+
+            return [row["symbol"] for row in rows]
+
+    async def get_by_symbol(
+        self, symbol: str, status: Optional[str] = None
+    ) -> List[Position]:
+        """Retrieve all positions containing a specific symbol, optionally filtered by status.
+
+        Args:
+            symbol: Trading symbol to filter positions
+            status: Optional status filter ('OPEN', 'CLOSED', 'FAILED')
+
+        Returns:
+            List of Position objects containing the symbol
+        """
+        async with self.db_pool.acquire() as conn:
+            # Fetch position IDs containing the symbol
+            position_id_rows = await conn.fetch(
+                """
+                SELECT DISTINCT position_id
+                FROM position_legs
+                WHERE symbol = $1
+                """,
+                symbol,
+            )
+
+            positions = []
+            for row in position_id_rows:
+                position = await self.get_by_id(row["position_id"])
+                if position and (status is None or position.status == status):
+                    positions.append(position)
+
+            return positions
+
     async def get_by_strategy(
         self, strategy_type: str, status: Optional[str] = None
     ) -> List[Position]:
@@ -276,7 +339,7 @@ class PositionCRUD:
 
             return positions
 
-    async def get_open_positions(self) -> List[Position]:
+    async def get_positions_with_status(self, status: str) -> List[Position]:
         """Retrieve all open positions across all strategies.
 
         Returns:
@@ -290,9 +353,10 @@ class PositionCRUD:
                        total_expected_pnl,
                        metadata
                 FROM positions
-                WHERE status = 'OPEN'
+                WHERE status = $1
                 ORDER BY entry_time DESC
-                """
+                """,
+                status,
             )
 
             positions = []

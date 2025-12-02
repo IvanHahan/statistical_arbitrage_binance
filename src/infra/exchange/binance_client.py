@@ -338,7 +338,7 @@ class BinanceClient:
             latency_ms=latency_ms,
         )
 
-    async def account_info(self) -> APIResponse:
+    async def account_info(self) -> AccountInfo:
         """Fetch futures account information.
 
         Returns:

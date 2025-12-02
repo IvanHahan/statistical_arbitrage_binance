@@ -8,6 +8,7 @@ from src.infra.db import init_db
 from src.infra.exchange import BinanceClient, BinanceWebSocketClientOff
 from src.infra.redis_client import init_redis
 from src.market_collector import MarketDataCollector
+from src.portfolio_manager import PortfolioManager
 from src.position_manager import init_position_manager
 from src.risk_manager import RiskManager
 from src.strategies import get_strategy_class
@@ -38,6 +39,7 @@ class Runner:
         self.strategies = self._create_strategies()
         self.trade_manager = self._create_trade_manager()
         self.risk_manager = self._create_risk_manager()
+        self.portfolio_manager = self._create_portfolio_manager()
 
     # ------------------------------------------------------------------
     # Initialization
@@ -50,6 +52,12 @@ class Runner:
     # ------------------------------------------------------------------
     # Construction helpers
     # ------------------------------------------------------------------
+
+    def _create_portfolio_manager(self) -> PortfolioManager:
+        return PortfolioManager(
+            client=self.exchange_client,
+            position_manager=self.position_manager,
+        )
 
     def _create_market_collector(self):
         return MarketDataCollector(
