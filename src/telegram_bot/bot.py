@@ -1,0 +1,140 @@
+"""Telegram bot interface using Pyrogram."""
+
+import json
+from typing import Optional
+
+from pyrogram import Client, filters
+
+from src.domain import Position
+from src.infra.redis_client import get_redis_client
+from src.runner import get_runner
+from src.streams.consumer import RedisStreamConsumer
+from src.trade_manager import TRADES_STREAM
+from src.utils.config import TelegramConfig
+
+from .handlers import (
+    format_position_message,
+    get_chat_id,
+    handle_callback,
+    handle_close_all,
+    handle_close_all_button,
+    handle_get_positions,
+    handle_help,
+    handle_help_button,
+    handle_list_strategies,
+    handle_menu,
+    handle_pause_all,
+    handle_pause_all_button,
+    handle_pause_strategy,
+    handle_ping,
+    handle_positions_button,
+    handle_start_all,
+    handle_start_all_button,
+    handle_start_strategy,
+    handle_strategies_button,
+)
+from .keyboards import (
+    BTN_CLOSE_ALL,
+    BTN_HELP,
+    BTN_PAUSE_ALL,
+    BTN_POSITIONS,
+    BTN_START_ALL,
+    BTN_STRATEGIES,
+    get_main_keyboard,
+)
+
+
+class TelegramBot:
+    """Telegram trading bot with strategy management capabilities."""
+
+    def __init__(self, config: TelegramConfig):
+        self.config = config
+        self.bot = Client(
+            "trading_bot",
+            api_id=config.api_id,
+            api_hash=config.api_hash,
+            bot_token=config.bot_token,
+        )
+        self.consumer: Optional[RedisStreamConsumer] = None
+        self._register_handlers()
+
+    def _register_handlers(self) -> None:
+        """Register all bot command and callback handlers."""
+        # Command handlers
+        self.bot.on_message(filters.command("ping"))(handle_ping)
+        self.bot.on_message(filters.command("close_all"))(handle_close_all)
+        self.bot.on_message(filters.command("pause_all_strategies"))(handle_pause_all)
+        self.bot.on_message(filters.command("start_strategy"))(handle_start_strategy)
+        self.bot.on_message(filters.command("pause_strategy"))(handle_pause_strategy)
+        self.bot.on_message(filters.command("start_all_strategies"))(handle_start_all)
+        self.bot.on_message(filters.command("start"))(self._handle_start)
+        self.bot.on_message(filters.command("stop"))(self._handle_stop)
+        self.bot.on_message(filters.command("help"))(handle_help)
+        self.bot.on_message(filters.command("menu"))(handle_menu)
+        self.bot.on_message(filters.command("strategies"))(handle_list_strategies)
+        self.bot.on_message(filters.command("get_chat_id"))(get_chat_id)
+        self.bot.on_message(filters.command("get_positions"))(handle_get_positions)
+
+        # Callback query handler
+        self.bot.on_callback_query()(handle_callback)
+
+        # Persistent keyboard button handlers
+        self.bot.on_message(filters.regex(f"^{BTN_POSITIONS}$"))(
+            handle_positions_button
+        )
+        self.bot.on_message(filters.regex(f"^{BTN_STRATEGIES}$"))(
+            handle_strategies_button
+        )
+        self.bot.on_message(filters.regex(f"^{BTN_START_ALL}$"))(
+            handle_start_all_button
+        )
+        self.bot.on_message(filters.regex(f"^{BTN_PAUSE_ALL}$"))(
+            handle_pause_all_button
+        )
+        self.bot.on_message(filters.regex(f"^{BTN_CLOSE_ALL}$"))(
+            handle_close_all_button
+        )
+        self.bot.on_message(filters.regex(f"^{BTN_HELP}$"))(handle_help_button)
+
+    async def on_position_update(self, position: Position) -> None:
+        """Handle position updates from the trades stream."""
+        message = format_position_message(position)
+        await self.bot.send_message(chat_id=self.config.chat_id, text=message)
+
+    async def _handle_start(self, client: Client, message) -> None:
+        """Start the trading bot and all its components."""
+        await message.reply_text("Starting bot...")
+        await get_runner().start()
+        self.consumer.start()
+        await message.reply_text("Bot started.", reply_markup=get_main_keyboard())
+
+    async def _handle_stop(self, client: Client, message) -> None:
+        """Stop the trading bot and all its components."""
+        await message.reply_text("Stopping bot...")
+        await get_runner().stop()
+        self.consumer.stop()
+        await message.reply_text("Bot stopped.")
+
+    def _setup_consumer(self) -> None:
+        """Initialize and configure the Redis stream consumer."""
+        self.consumer = RedisStreamConsumer(redis_client=get_redis_client())
+        self.consumer.parser = lambda data: Position(**json.loads(data["data"]))
+        self.consumer.register_callback(TRADES_STREAM, self.on_position_update)
+
+    async def startup(self) -> None:
+        """Initialize bot components and send startup notification."""
+        self._setup_consumer()
+
+        if not self.bot.is_connected:
+            await self.bot.start()
+        self.consumer.start()
+
+    async def stop(self) -> None:
+        """Stop the bot and its components."""
+        if self.bot.is_connected:
+            await self.bot.stop()
+
+
+# Module-level instance and startup function for backward compatibility
+config = TelegramConfig()
+trading_bot = TelegramBot(config)
