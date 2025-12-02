@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import pytest
 
-from src.domain import Order, Signal, TradeLeg
+from src.domain import LotSizeFilter, Order, PriceFilter, Signal, SymbolInfo, TradeLeg
 from src.execution import ConfigurationError, ExecutionConfig, ExecutionEngine
 
 
@@ -13,6 +13,35 @@ from src.execution import ConfigurationError, ExecutionConfig, ExecutionEngine
 def mock_client():
     """Create mock BinanceClient."""
     client = AsyncMock()
+    # Mock symbol info for calibration
+    btc_symbol_info = SymbolInfo(
+        symbol="BTCUSDT",
+        base_asset_precision=8,
+        quantity_precision=3,
+        quote_precision=2,
+        price_precision=2,
+        lot_size_filter=LotSizeFilter(min_qty=0.001, max_qty=1000.0, step_size=0.001),
+        price_filter=PriceFilter(min_price=0.01, max_price=1000000.0, tick_size=0.01),
+    )
+    eth_symbol_info = SymbolInfo(
+        symbol="ETHUSDT",
+        base_asset_precision=8,
+        quantity_precision=2,
+        quote_precision=2,
+        price_precision=2,
+        lot_size_filter=LotSizeFilter(min_qty=0.01, max_qty=10000.0, step_size=0.01),
+        price_filter=PriceFilter(min_price=0.01, max_price=100000.0, tick_size=0.01),
+    )
+
+    async def get_symbol_info(symbol):
+        if symbol == "BTCUSDT":
+            return btc_symbol_info
+        elif symbol == "ETHUSDT":
+            return eth_symbol_info
+        return None
+
+    client.get_symbol_info.side_effect = get_symbol_info
+    client.get_position_info.return_value = None  # No existing position
     return client
 
 
@@ -35,6 +64,8 @@ def spot_config():
         client_type="spot",
         order_timeout_seconds=30,
         max_retries=3,
+        leverage_ratio=None,
+        margin_mode=None,
     )
 
 
@@ -49,14 +80,14 @@ def sample_signal():
             TradeLeg(
                 symbol="BTCUSDT",
                 side="BUY",
-                target_size_usd=10000,
-                expected_price=50000,
+                quantity=0.2,
+                price=50000,
             ),
             TradeLeg(
                 symbol="ETHUSDT",
                 side="SELL",
-                target_size_usd=10000,
-                expected_price=3000,
+                quantity=3.33,
+                price=3000,
             ),
         ],
         confidence=0.95,
@@ -164,6 +195,7 @@ class TestExecutionEngineSingleLeg:
     ):
         """Execute single leg successfully."""
         mock_client.place_order.return_value = filled_order
+        mock_client.fetch_order.return_value = filled_order
 
         engine = ExecutionEngine(client=mock_client, config=futures_config)
 
@@ -177,6 +209,7 @@ class TestExecutionEngineSingleLeg:
                     side="BUY",
                     target_size_usd=10000,
                     expected_price=50000,
+                    price=50000,
                 )
             ],
             confidence=0.95,
@@ -209,6 +242,7 @@ class TestExecutionEngineSingleLeg:
                     side="BUY",
                     target_size_usd=10000,
                     expected_price=50000,
+                    price=50000,
                 )
             ],
             confidence=0.95,
@@ -256,7 +290,10 @@ class TestExecutionEngineMultiLeg:
             market="futures",
         )
 
+        # Mock place_order to return orders with order_id
         mock_client.place_order.side_effect = [order1, order2]
+        # Mock fetch_order (called by _poll_order_status) to return filled orders
+        mock_client.fetch_order.side_effect = [order1, order2]
 
         engine = ExecutionEngine(client=mock_client, config=futures_config)
         result = await engine.execute(sample_signal)
@@ -290,6 +327,8 @@ class TestExecutionEngineMultiLeg:
             order1,
             Exception("Second leg failed"),
         ]
+        # Mock fetch_order for the first successful order
+        mock_client.fetch_order.return_value = order1
 
         engine = ExecutionEngine(client=mock_client, config=futures_config)
         result = await engine.execute(sample_signal)
@@ -323,6 +362,9 @@ class TestExecutionEngineMultiLeg:
             order1,
             Exception("Second leg failed"),
         ]
+        # Mock fetch_order for the first successful order
+        mock_client.fetch_order.return_value = order1
+        mock_client.place_order.fetch_order = order1
 
         engine = ExecutionEngine(client=mock_client, config=futures_config)
         result = await engine.execute(sample_signal)
@@ -358,6 +400,7 @@ class TestExecutionEngineSpot:
         )
 
         mock_client.place_order.return_value = order
+        mock_client.fetch_order.return_value = order
 
         engine = ExecutionEngine(client=mock_client, config=spot_config)
 
@@ -371,6 +414,7 @@ class TestExecutionEngineSpot:
                     side="BUY",
                     target_size_usd=10000,
                     expected_price=50000,
+                    price=50000,
                 )
             ],
             confidence=0.95,
@@ -387,7 +431,7 @@ class TestExecutionEngineQuantityCalculation:
 
     @pytest.mark.asyncio
     async def test_quantity_calculation_simple(self, mock_client, futures_config):
-        """Quantity should be target_size_usd / expected_price."""
+        """Quantity should be calculated from TradeLeg.quantity."""
         order = Order(
             symbol="BTCUSDT",
             side="BUY",
@@ -403,6 +447,7 @@ class TestExecutionEngineQuantityCalculation:
         )
 
         mock_client.place_order.return_value = order
+        mock_client.fetch_order.return_value = order
 
         engine = ExecutionEngine(client=mock_client, config=futures_config)
 
@@ -414,8 +459,8 @@ class TestExecutionEngineQuantityCalculation:
                 TradeLeg(
                     symbol="BTCUSDT",
                     side="BUY",
-                    target_size_usd=10000,
-                    expected_price=50000,  # 10000 / 50000 = 0.2
+                    quantity=0.2,
+                    price=50000,
                 )
             ],
             confidence=0.95,
@@ -445,6 +490,7 @@ class TestExecutionEngineQuantityCalculation:
         )
 
         mock_client.place_order.return_value = order
+        mock_client.fetch_order.return_value = order
 
         engine = ExecutionEngine(client=mock_client, config=futures_config)
 
@@ -456,8 +502,8 @@ class TestExecutionEngineQuantityCalculation:
                 TradeLeg(
                     symbol="ETHUSDT",
                     side="BUY",
-                    target_size_usd=10000,
-                    expected_price=3000,  # 10000 / 3000 ≈ 3.33
+                    quantity=3.33,
+                    price=3000,
                 )
             ],
             confidence=0.95,
@@ -466,4 +512,4 @@ class TestExecutionEngineQuantityCalculation:
         await engine.execute(signal)
 
         placed_order = mock_client.place_order.call_args[0][0]
-        assert abs(placed_order.qty - 10000 / 3000) < 0.0001
+        assert abs(placed_order.qty - 3.33) < 0.0001

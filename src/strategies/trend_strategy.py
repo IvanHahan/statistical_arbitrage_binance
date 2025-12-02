@@ -75,8 +75,8 @@ class TrendAnalysis:
 class TrendStrategyConfig(BaseModel):
     """Configuration for TrendStrategy."""
 
-    # Trading symbol
-    symbol: str = "BTCUSDT"
+    # Trading symbols
+    symbols: List[str] = ["BTCUSDT"]
 
     # EMA parameters
     fast_ema_period: int = 12  # Fast EMA period
@@ -127,7 +127,7 @@ class TrendStrategy(BaseStrategy):
         super().__init__()
 
         # Core configuration
-        self.symbol = config.symbol
+        self.symbols = config.symbols
         self.fast_ema_period = config.fast_ema_period
         self.slow_ema_period = config.slow_ema_period
         self.rsi_period = config.rsi_period
@@ -145,35 +145,45 @@ class TrendStrategy(BaseStrategy):
         self.consumer = consumer
         self.is_listening = False
 
-        # Entry management timing
-        self._last_entry_time = 0.0
+        # Per-symbol state tracking
+        self._last_entry_time: Dict[str, float] = {
+            symbol: 0.0 for symbol in self.symbols
+        }
 
         # Configure consumer if provided
         if self.consumer:
             consumer.parser = lambda data: TickData(**json.loads(data["data"]))
-            self.consumer.register_callback(
-                f"{config.stream_prefix}:{self.symbol}", self.on_tick
+            # Register callback for each symbol
+            for symbol in self.symbols:
+                self.consumer.register_callback(
+                    f"{config.stream_prefix}:{symbol}", self.on_tick
+                )
+
+        # Price trackers - one per symbol
+        self.price_trackers: Dict[str, PriceTracker] = {
+            symbol: PriceTracker(
+                symbol=symbol,
+                lookback_period=self.lookback_period,
+                ema_period=config.ema_period,
+                tick_accumulation_period=config.tick_accumulation_sec,
             )
+            for symbol in self.symbols
+        }
 
-        # Price tracker
-        self.price_tracker = PriceTracker(
-            symbol=self.symbol,
-            lookback_period=self.lookback_period,  # Need extra for indicators
-            ema_period=config.ema_period,
-            tick_accumulation_period=config.tick_accumulation_sec,
-        )
-
-        # Logging timers
+        # Logging timers - per symbol
         self.log_interval = config.log_interval
-        self.last_log_time: Dict[str, float] = {
-            "market": 0,
-            "insufficient_data": 0,
-            "exit_eval": 0,
-            "entry_eval": 0,
+        self.last_log_time: Dict[str, Dict[str, float]] = {
+            symbol: {
+                "market": 0,
+                "insufficient_data": 0,
+                "exit_eval": 0,
+                "entry_eval": 0,
+            }
+            for symbol in self.symbols
         }
 
         logger.info(
-            f"TrendStrategy initialized: {self.symbol}, "
+            f"TrendStrategy initialized: symbols={self.symbols}, "
             f"fast_ema={self.fast_ema_period}, slow_ema={self.slow_ema_period}, "
             f"rsi_period={self.rsi_period}, adx_period={self.adx_period}, "
             f"min_adx={self.min_adx}, "
@@ -201,108 +211,137 @@ class TrendStrategy(BaseStrategy):
             logger.info("TrendStrategy stopped listening for tick data")
 
     def load_historical_data(self, ticks_histories: Dict[str, Candlestick]) -> None:
-        """Load historical tick data into the price tracker.
+        """Load historical tick data into the price trackers.
 
         Args:
             ticks_histories: Mapping of symbol to list of Candlestick data
         """
-        if self.symbol not in ticks_histories:
-            logger.warning(
-                f"No historical data for {self.symbol} to load into TrendStrategy"
+        for symbol in self.symbols:
+            if symbol not in ticks_histories:
+                logger.warning(
+                    f"No historical data for {symbol} to load into TrendStrategy"
+                )
+                continue
+
+            historical_data = ticks_histories[symbol]
+            for candle in historical_data:
+                self.price_trackers[symbol].add_candlestick(candle)
+
+            logger.info(
+                f"Loaded {len(historical_data)} historical data points for {symbol}"
             )
-            return
-
-        historical_data = ticks_histories[self.symbol]
-        for candle in historical_data:
-            self.price_tracker.add_candlestick(candle)
-
-        logger.info(
-            f"Loaded {len(historical_data)} historical data points for {self.symbol}"
-        )
 
     async def on_tick(self, tick: TickData) -> None:
         """Handle incoming tick data and react immediately."""
         try:
-            # Add tick to tracker
-            new_candle = self.price_tracker.add_tick(tick)
+            symbol = tick.symbol
+            if symbol not in self.price_trackers:
+                logger.warning(f"Received tick for untracked symbol: {symbol}")
+                return
+
+            # Add tick to the appropriate tracker
+            new_candle = self.price_trackers[symbol].add_tick(tick)
 
             # Only process when a new candlestick is formed
             if new_candle is not None:
-                if self._has_sufficient_data():
-                    await self.process()
+                if self._has_sufficient_data(symbol):
+                    await self.process_symbol(symbol)
                 else:
                     self._log_throttled(
+                        symbol,
                         "insufficient_data",
-                        f"Insufficient data: {self.price_tracker.get_buffer_size()}/"
-                        f"{self.lookback_period} for {self.symbol}",
+                        f"Insufficient data: {self.price_trackers[symbol].get_buffer_size()}/"
+                        f"{self.lookback_period} for {symbol}",
                     )
         except (ValueError, KeyError) as e:
             logger.error(f"Error processing tick for {tick.symbol}: {e}")
 
     async def process(self) -> Optional[Signal]:
-        """Main strategy processing: analyze trend and manage positions."""
+        """Main strategy processing: analyze trend and manage positions for all symbols."""
+        for symbol in self.symbols:
+            if self._has_sufficient_data(symbol):
+                await self.process_symbol(symbol)
+
+    async def process_symbol(self, symbol: str) -> Optional[Signal]:
+        """Process strategy for a specific symbol.
+
+        Args:
+            symbol: The trading symbol to process
+        """
         try:
-            # Step 1: Get price data
-            prices = self.price_tracker.get_prices()
+            # Step 1: Get price data for this symbol
+            prices = self.price_trackers[symbol].get_prices()
             current_price = float(prices[-1])
 
             # Step 2: Analyze trend
-            analysis = self._analyze_trend(prices)
+            analysis = self._analyze_trend(symbol, prices)
 
-            # Step 3: Get active positions
-            active_positions = await self.position_manager.get_active_positions(
+            # Step 3: Get active positions for this symbol
+            all_positions = await self.position_manager.get_active_positions(
                 self.strategy_name
             )
+            symbol_positions = [p for p in all_positions if p.legs[0].symbol == symbol]
 
             # Step 4: Manage exits (close existing positions if needed)
-            await self._manage_exits(current_price, analysis, active_positions)
+            await self._manage_exits(symbol, current_price, analysis, symbol_positions)
 
             # Step 5: Manage entries (open new positions if criteria met)
             now = time.time()
-            if now - self._last_entry_time >= 30.0:
+            if now - self._last_entry_time[symbol] >= 30.0:
                 await self._manage_entries(
+                    symbol,
                     analysis,
                     current_price,
-                    len(active_positions),
+                    len(symbol_positions),
                 )
-                self._last_entry_time = now
+                self._last_entry_time[symbol] = now
             else:
                 logger.debug(
-                    f"Skipping entry management: only {now - self._last_entry_time:.1f}s since last entry."
+                    f"Skipping entry management for {symbol}: only {now - self._last_entry_time[symbol]:.1f}s since last entry."
                 )
 
         except Exception as e:
-            logger.error(f"Error in process(): {e}", exc_info=True)
+            logger.error(f"Error in process_symbol({symbol}): {e}", exc_info=True)
             raise
 
     def get_metrics(self) -> Dict:
         """Get strategy state and metrics."""
         return {
             "strategy": self.strategy_name,
-            "symbol": self.symbol,
-            "buffer_size": self.price_tracker.get_buffer_size(),
-            "ema_initialized": self.price_tracker.ema_initialized,
+            "symbols": {
+                symbol: {
+                    "buffer_size": self.price_trackers[symbol].get_buffer_size(),
+                    "ema_initialized": self.price_trackers[symbol].ema_initialized,
+                }
+                for symbol in self.symbols
+            },
         }
 
     # ========================================================================
     # Price Data Access
     # ========================================================================
 
-    def _has_sufficient_data(self) -> bool:
-        """Check if we have enough data for analysis."""
+    def _has_sufficient_data(self, symbol: str) -> bool:
+        """Check if we have enough data for analysis.
+
+        Args:
+            symbol: The trading symbol to check
+        """
+        tracker = self.price_trackers[symbol]
         return (
-            self.price_tracker.has_sufficient_data()
-            and len(self.price_tracker.candles) >= self.slow_ema_period
+            tracker.has_sufficient_data()
+            and len(tracker.candles) >= self.slow_ema_period
         )
 
     # ========================================================================
     # Trend Analysis
     # ========================================================================
 
-    def _analyze_trend(self, prices: np.ndarray) -> TrendAnalysis:
+    def _analyze_trend(self, symbol: str, prices: np.ndarray) -> TrendAnalysis:
         """Analyze trend using EMA crossovers, RSI, and ADX.
 
         Args:
+            symbol: Trading symbol being analyzed
             prices: Historical price array
 
         Returns:
@@ -322,7 +361,7 @@ class TrendStrategy(BaseStrategy):
         rsi = self._calculate_rsi(prices, self.rsi_period)
 
         # Calculate ADX
-        adx = self._calculate_adx()
+        adx = self._calculate_adx(symbol)
 
         # Determine trend direction
         if ema_diff_pct > self.min_ema_diff_pct:
@@ -337,8 +376,9 @@ class TrendStrategy(BaseStrategy):
 
         # Log periodically
         self._log_throttled(
+            symbol,
             "market",
-            f"Market: {self.symbol}, price={current_price:.2f}, "
+            f"Market: {symbol}, price={current_price:.2f}, "
             f"fast_ema={current_fast:.2f}, slow_ema={current_slow:.2f}, "
             f"ema_diff_pct={ema_diff_pct*100:.4f}%, rsi={rsi:.2f}, adx={adx:.2f}, "
             f"trend={'UP' if trend_direction == 1 else 'DOWN' if trend_direction == -1 else 'NEUTRAL'}",
@@ -409,18 +449,22 @@ class TrendStrategy(BaseStrategy):
 
         return float(np.clip(rsi, 0, 100))
 
-    def _calculate_adx(self) -> float:
+    def _calculate_adx(self, symbol: str) -> float:
         """Calculate Average Directional Index.
 
         ADX measures trend strength regardless of direction.
 
+        Args:
+            symbol: Trading symbol for which to calculate ADX
+
         Returns:
             Current ADX value (0-100)
         """
-        if len(self.price_tracker.candles) < self.adx_period + 1:
+        tracker = self.price_trackers[symbol]
+        if len(tracker.candles) < self.adx_period + 1:
             return 0.0
 
-        candles = list(self.price_tracker.candles)[-self.adx_period - 1 :]
+        candles = list(tracker.candles)[-self.adx_period - 1 :]
         high = np.array([c.high for c in candles])
         low = np.array([c.low for c in candles])
         close = np.array([c.close for c in candles])
@@ -449,19 +493,21 @@ class TrendStrategy(BaseStrategy):
 
         return float(np.clip(adx, 0, 100))
 
-    def _calculate_atr(self, period: int = 14) -> float:
+    def _calculate_atr(self, symbol: str, period: int = 14) -> float:
         """Calculate Average True Range.
 
         Args:
+            symbol: Trading symbol for which to calculate ATR
             period: ATR period
 
         Returns:
             Current ATR value
         """
-        if len(self.price_tracker.candles) < period + 1:
+        tracker = self.price_trackers[symbol]
+        if len(tracker.candles) < period + 1:
             return 0.0
 
-        candles = list(self.price_tracker.candles)[-period - 1 :]
+        candles = list(tracker.candles)[-period - 1 :]
         high = np.array([c.high for c in candles])
         low = np.array([c.low for c in candles])
         close = np.array([c.close for c in candles])
@@ -480,16 +526,25 @@ class TrendStrategy(BaseStrategy):
 
     async def _manage_entries(
         self,
+        symbol: str,
         analysis: TrendAnalysis,
         current_price: float,
         n_active_positions: int,
     ) -> None:
-        """Evaluate and potentially open new positions."""
-        entry_signal = self._should_open_position(analysis, n_active_positions)
+        """Evaluate and potentially open new positions.
+
+        Args:
+            symbol: Trading symbol to potentially open position for
+            analysis: Trend analysis results
+            current_price: Current price
+            n_active_positions: Number of active positions for this symbol
+        """
+        entry_signal = self._should_open_position(symbol, analysis, n_active_positions)
 
         if entry_signal is not None:
             confidence = self._calculate_confidence(analysis)
             await self.open_position(
+                symbol,
                 entry_signal,
                 current_price,
                 confidence,
@@ -505,6 +560,7 @@ class TrendStrategy(BaseStrategy):
 
     def _should_open_position(
         self,
+        symbol: str,
         analysis: TrendAnalysis,
         n_active_positions: int,
     ) -> Optional[str]:
@@ -515,6 +571,11 @@ class TrendStrategy(BaseStrategy):
         2. ADX > min_adx (strong trend)
         3. RSI not extreme (avoid overbought/oversold entries)
         4. n_active_positions < max_positions
+
+        Args:
+            symbol: Trading symbol to evaluate
+            analysis: Trend analysis results
+            n_active_positions: Number of active positions for this symbol
 
         Returns:
             "LONG" if uptrend entry
@@ -528,8 +589,9 @@ class TrendStrategy(BaseStrategy):
         # Check trend strength (ADX)
         if analysis.adx < self.min_adx:
             self._log_throttled(
+                symbol,
                 "entry_eval",
-                f"Entry rejected: ADX={analysis.adx:.2f} < min_adx={self.min_adx}",
+                f"[{symbol}] Entry rejected: ADX={analysis.adx:.2f} < min_adx={self.min_adx}",
             )
             return None
 
@@ -538,14 +600,16 @@ class TrendStrategy(BaseStrategy):
             # Avoid buying when overbought
             if analysis.rsi > self.rsi_overbought:
                 self._log_throttled(
+                    symbol,
                     "entry_eval",
-                    f"LONG rejected: RSI={analysis.rsi:.2f} > overbought={self.rsi_overbought}",
+                    f"[{symbol}] LONG rejected: RSI={analysis.rsi:.2f} > overbought={self.rsi_overbought}",
                 )
                 return None
 
             self._log_throttled(
+                symbol,
                 "entry_eval",
-                f"LONG signal: ema_diff={analysis.ema_diff_pct*100:.4f}%, "
+                f"[{symbol}] LONG signal: ema_diff={analysis.ema_diff_pct*100:.4f}%, "
                 f"rsi={analysis.rsi:.2f}, adx={analysis.adx:.2f}",
             )
             return "LONG"
@@ -555,14 +619,16 @@ class TrendStrategy(BaseStrategy):
             # Avoid selling when oversold
             if analysis.rsi < self.rsi_oversold:
                 self._log_throttled(
+                    symbol,
                     "entry_eval",
-                    f"SHORT rejected: RSI={analysis.rsi:.2f} < oversold={self.rsi_oversold}",
+                    f"[{symbol}] SHORT rejected: RSI={analysis.rsi:.2f} < oversold={self.rsi_oversold}",
                 )
                 return None
 
             self._log_throttled(
+                symbol,
                 "entry_eval",
-                f"SHORT signal: ema_diff={analysis.ema_diff_pct*100:.4f}%, "
+                f"[{symbol}] SHORT signal: ema_diff={analysis.ema_diff_pct*100:.4f}%, "
                 f"rsi={analysis.rsi:.2f}, adx={analysis.adx:.2f}",
             )
             return "SHORT"
@@ -595,20 +661,31 @@ class TrendStrategy(BaseStrategy):
 
     async def _manage_exits(
         self,
+        symbol: str,
         current_price: float,
         analysis: TrendAnalysis,
         active_positions: List[Position],
     ) -> None:
-        """Evaluate and potentially close existing positions."""
+        """Evaluate and potentially close existing positions.
+
+        Args:
+            symbol: Trading symbol being evaluated
+            current_price: Current price
+            analysis: Trend analysis results
+            active_positions: List of active positions for this symbol
+        """
         for position in active_positions:
 
-            exit_reason = self._should_exit_position(current_price, analysis, position)
+            exit_reason = self._should_exit_position(
+                symbol, current_price, analysis, position
+            )
             if exit_reason is not None:
                 await self.close_position(position, current_price, reason=exit_reason)
                 await asyncio.sleep(5)  # Rate limiting
 
     def _should_exit_position(
         self,
+        symbol: str,
         current_price: float,
         analysis: TrendAnalysis,
         position: Position,
@@ -620,6 +697,12 @@ class TrendStrategy(BaseStrategy):
 
         Note: Stop-loss, take-profit, and other risk management is handled by RiskManager.
 
+        Args:
+            symbol: Trading symbol being evaluated
+            current_price: Current price
+            analysis: Trend analysis results
+            position: Position to evaluate for exit
+
         Returns:
             Exit reason string or None if should hold
         """
@@ -629,8 +712,9 @@ class TrendStrategy(BaseStrategy):
 
         # Log evaluation
         self._log_throttled(
+            symbol,
             "exit_eval",
-            f"Exit eval for {position.id}: is_long={is_long}, "
+            f"[{symbol}] Exit eval for {position.id}: is_long={is_long}, "
             f"entry={entry_price:.2f}, current={current_price:.2f}, "
             f"pnl={position.total_unrealized_pnl:.2f}",
         )
@@ -651,6 +735,7 @@ class TrendStrategy(BaseStrategy):
 
     async def open_position(
         self,
+        symbol: str,
         signal_type: str,
         current_price: float,
         confidence: float,
@@ -660,11 +745,18 @@ class TrendStrategy(BaseStrategy):
 
         LONG: Buy the asset (expect price to increase)
         SHORT: Sell the asset (expect price to decrease)
+
+        Args:
+            symbol: Trading symbol for the position
+            signal_type: "LONG" or "SHORT"
+            current_price: Current market price
+            confidence: Confidence score (0-1)
+            metadata: Additional metadata for the signal
         """
         side = "BUY" if signal_type == "LONG" else "SELL"
 
         leg = TradeLeg(
-            symbol=self.symbol,
+            symbol=symbol,
             side=side,
             price=current_price,
         )
@@ -679,7 +771,7 @@ class TrendStrategy(BaseStrategy):
         )
 
         await self._publish_signal(signal)
-        trading_signal_count.labels(symbol=self.symbol, signal_type=signal_type).inc()
+        trading_signal_count.labels(symbol=symbol, signal_type=signal_type).inc()
 
     async def close_position(
         self,
@@ -709,7 +801,7 @@ class TrendStrategy(BaseStrategy):
         )
 
         await self._publish_signal(signal)
-        trading_signal_count.labels(symbol=self.symbol, signal_type="CLOSE").inc()
+        trading_signal_count.labels(symbol=leg.symbol, signal_type="CLOSE").inc()
 
     async def _publish_signal(self, signal: Signal) -> None:
         """Publish signal to Redis stream."""
@@ -726,9 +818,15 @@ class TrendStrategy(BaseStrategy):
     # Utilities
     # ========================================================================
 
-    def _log_throttled(self, key: str, message: str) -> None:
-        """Log message only if log_interval has elapsed since last log."""
+    def _log_throttled(self, symbol: str, key: str, message: str) -> None:
+        """Log message only if log_interval has elapsed since last log.
+
+        Args:
+            symbol: Trading symbol for throttling context
+            key: Log category key
+            message: Message to log
+        """
         current_time = time.time()
-        if current_time - self.last_log_time.get(key, 0) >= self.log_interval:
+        if current_time - self.last_log_time[symbol].get(key, 0) >= self.log_interval:
             logger.info(message)
-            self.last_log_time[key] = current_time
+            self.last_log_time[symbol][key] = current_time

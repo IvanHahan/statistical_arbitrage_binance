@@ -28,7 +28,7 @@ from src.domain import (
     Position,
     ZScoreStats,
 )
-from src.position_manager import PositionManager
+from src.position_manager import BasePositionManager
 from src.strategies.multivariant_strategy import (
     MultivariantStrategy,
     MultivariantStrategyConfig,
@@ -60,8 +60,9 @@ def sample_pca_statistics() -> PCABasketStatistics:
             variance_explained=[0.82, 0.15],
             cumulative_variance=[0.82, 0.97],
             eigenvectors=[
-                [0.60, 0.40, -0.10],  # PC1
-                [-0.45, 0.50, 0.20],  # PC2
+                [0.60, -0.45],  # BTCUSDT: PC1, PC2
+                [0.40, 0.50],  # ETHUSDT: PC1, PC2
+                [-0.10, 0.20],  # BNBUSDT: PC1, PC2
             ],
             eigenvalues=[125.3, 22.8, 4.1],
             correlation_matrix=[
@@ -71,8 +72,8 @@ def sample_pca_statistics() -> PCABasketStatistics:
             ],
         ),
         z_score_stats={
-            "pc_0": ZScoreStats(mean=0.02, std=1.05),
-            "pc_1": ZScoreStats(mean=-0.01, std=0.98),
+            "pc_1": ZScoreStats(mean=0.02, std=1.05),
+            "pc_2": ZScoreStats(mean=-0.01, std=0.98),
         },
         metadata=PCAStatisticsMetadata(
             assets=["BTCUSDT", "ETHUSDT", "BNBUSDT"],
@@ -82,7 +83,7 @@ def sample_pca_statistics() -> PCABasketStatistics:
             n_samples=4416,
             n_assets=3,
             n_components=2,
-            lookback_days=184,
+            lookback_hours=5,
             timeframe="1h",
         ),
     )
@@ -126,7 +127,7 @@ def strategy_instance(config_with_file):
     """Create strategy instance (sync) with loaded statistics."""
     config, _ = config_with_file
 
-    position_manager = AsyncMock(spec=PositionManager)
+    position_manager = AsyncMock(spec=BasePositionManager)
     position_manager.get_active_positions.return_value = []
 
     publisher = AsyncMock(spec=BasePublisher)
@@ -187,7 +188,7 @@ async def test_load_statistics_not_found():
     config = MultivariantStrategyConfig(pca_stats_path="/nonexistent/path.json")
     strategy = MultivariantStrategy(
         config=config,
-        position_manager=AsyncMock(spec=PositionManager),
+        position_manager=AsyncMock(spec=BasePositionManager),
     )
 
     with pytest.raises(FileNotFoundError):
@@ -210,7 +211,7 @@ async def test_validate_statistics_variance_too_low(sample_pca_statistics):
 
     strategy = MultivariantStrategy(
         config=config,
-        position_manager=AsyncMock(spec=PositionManager),
+        position_manager=AsyncMock(spec=BasePositionManager),
     )
 
     try:
@@ -241,7 +242,7 @@ async def test_validate_statistics_stale_warning(
 
     strategy = MultivariantStrategy(
         config=config,
-        position_manager=AsyncMock(spec=PositionManager),
+        position_manager=AsyncMock(spec=BasePositionManager),
     )
 
     # Should load but warn
@@ -328,6 +329,7 @@ async def test_entry_criterion_2_position_capacity(loaded_strategy):
     projection.z_scores = np.array([3.0, 0.5])
     projection.principal_components = np.array([150.0, 20.0])
     projection.dominant_component_idx = 0
+    projection.max_residual_z_score = 0.0  # Ensure float for comparison
 
     prices = np.array([40000.0, 2500.0, 300.0])
 
@@ -353,6 +355,7 @@ async def test_entry_criterion_3_profitability(loaded_strategy):
     projection.z_scores = np.array([3.0, 0.0])
     projection.principal_components = np.array([150.0, 20.0])
     projection.dominant_component_idx = 0
+    projection.max_residual_z_score = 0.0  # Ensure float for comparison
 
     prices = np.array([40000.0, 2500.0, 300.0])
 
@@ -399,6 +402,7 @@ async def test_entry_criterion_5_component_dominance(loaded_strategy):
     projection.z_scores = np.array([3.0, 0.0])
     projection.principal_components = np.array([150.0, 20.0])
     projection.dominant_component_idx = 0
+    projection.max_residual_z_score = 0.0  # Ensure float for comparison
 
     prices = np.array([40000.0, 2500.0, 300.0])
 

@@ -18,6 +18,7 @@ from pydantic import BaseModel
 from src.domain import Position, PositionLeg, Signal, TickData, TradeLeg
 from src.monitoring.metrics import risk_force_close_signals
 from src.position_manager.base import BasePositionManager
+from src.strategies.price_tracker import PriceTracker
 from src.streams.consumer import BaseConsumer
 from src.streams.publisher import BasePublisher
 from src.utils.logging import logger
@@ -37,6 +38,10 @@ class RiskManagerConfig(BaseModel):
     symbols: List[str] = [
         "BTCUSDT",
     ]
+    # Price tracking configuration
+    lookback_period: int = 100  # Historical price points for trackers
+    ema_period: int = 1  # EMA period for price smoothing
+    tick_accumulation_sec: float = 1.0  # Seconds to accumulate ticks before risk check
 
 
 class RiskManager:
@@ -60,6 +65,17 @@ class RiskManager:
                 f"{config.stream_prefix}:{symbol}", self.on_tick
             )
 
+        # Initialize price trackers for each symbol
+        self.price_trackers: Dict[str, PriceTracker] = {
+            symbol: PriceTracker(
+                symbol=symbol,
+                lookback_period=config.lookback_period,
+                ema_period=config.ema_period,
+                tick_accumulation_period=config.tick_accumulation_sec,
+            )
+            for symbol in config.symbols
+        }
+
         # Track latest prices per symbol
         self._current_prices: Dict[str, float] = {}
 
@@ -78,9 +94,13 @@ class RiskManager:
 
         logger.info(
             f"RiskManager initialized: stop_loss={config.stop_loss_pct}%, "
-            f"mode={config.stop_loss_mode}, enabled={config.enabled}"
+            f"mode={config.stop_loss_mode}, enabled={config.enabled}, "
+            f"tick_accumulation={config.tick_accumulation_sec}s"
         )
-        logger.debug(f"RiskManager holding timeout: {config.max_holding_period}s")
+        logger.debug(
+            f"RiskManager holding timeout: {config.max_holding_period}s, "
+            f"lookback={config.lookback_period}, ema_period={config.ema_period}"
+        )
 
     def start_listening(self) -> None:
         """Start listening for market data and monitoring positions."""
@@ -109,6 +129,10 @@ class RiskManager:
         logger.info("RiskManager stopped")
 
     async def on_tick(self, tick: TickData) -> None:
+        """Handle incoming tick data and accumulate into candlesticks.
+
+        Risk checks are only performed when a candlestick is accumulated.
+        """
         if not self.config.enabled or not self.is_listening:
             return
 
@@ -121,8 +145,22 @@ class RiskManager:
             current_price=tick.price,
         )
 
-        # Check all positions that contain this symbol for risk conditions
-        await self._check_positions_for_symbol(tick.symbol, tick.price)
+        # Add tick to price tracker and get accumulated candlestick if ready
+        tracker = self.price_trackers.get(tick.symbol)
+        if not tracker:
+            logger.warning(f"No price tracker for {tick.symbol}, skipping")
+            return
+
+        new_candle = tracker.add_tick(tick)
+
+        # Only run risk checks when a candlestick is accumulated
+        if new_candle is not None:
+            logger.debug(
+                f"Candlestick accumulated for {tick.symbol}: "
+                f"O={new_candle.open:.2f}, H={new_candle.high:.2f}, "
+                f"L={new_candle.low:.2f}, C={new_candle.close:.2f}"
+            )
+            await self._check_positions_for_symbol(tick.symbol, tick.price)
 
     def _initialize_position_risk_state(self, position: Position) -> None:
         if position.id not in self._position_risk_state:
@@ -335,10 +373,6 @@ class RiskManager:
         entry_id = await self.publisher.publish(stream_name, signal_data)
 
         if entry_id:
-            logger.info(
-                f"Published FORCE_CLOSE signal {signal.id} to {stream_name}: "
-                f"legs={len(signal.legs)}, reason={signal.metadata.get('reason')}"
-            )
             # Record metric
             try:
                 risk_force_close_signals.labels(

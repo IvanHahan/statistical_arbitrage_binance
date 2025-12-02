@@ -324,24 +324,17 @@ class TestPositionCRUD:
         mock_connection.transaction = MagicMock(return_value=AsyncContextMock(None))
         mock_connection.execute = AsyncMock()
         mock_connection.fetchrow = AsyncMock(
-            side_effect=[
-                # PnL calculation result
-                {"total_realized": 250.0},
-                # Expected PnL calculation result
-                {"total_expected": 240.0},
-                # get_by_id position result
-                {
-                    "position_id": "pos-123",
-                    "strategy_type": "PAIR_ARBITRAGE",
-                    "entry_time": datetime.utcnow(),
-                    "close_time": datetime.utcnow(),
-                    "status": "CLOSED",
-                    "total_realized_pnl": 250.0,
-                    "total_unrealized_pnl": 0.0,
-                    "total_expected_pnl": 240.0,
-                    "metadata": {},
-                },
-            ]
+            return_value={
+                "position_id": "pos-123",
+                "strategy_type": "PAIR_ARBITRAGE",
+                "entry_time": datetime.utcnow(),
+                "close_time": datetime.utcnow(),
+                "status": "CLOSED",
+                "total_realized_pnl": 250.0,
+                "total_unrealized_pnl": 0.0,
+                "total_expected_pnl": 240.0,
+                "metadata": {},
+            }
         )
         mock_connection.fetch = AsyncMock(return_value=[])
 

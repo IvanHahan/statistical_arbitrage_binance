@@ -32,8 +32,8 @@ class ExecutionConfig(BaseModel):
     client_type: Literal["futures", "spot"] = "futures"
     order_timeout_seconds: int = 30
     max_retries: int = 3
-    leverage_ratio: float | None = 1
-    margin_mode: Literal["ISOLATED", "CROSS"] = "ISOLATED"
+    leverage_ratio: int | None = None
+    margin_mode: Literal["ISOLATED", "CROSS"] | None = None
     poll_interval_ms: int = 500  # Interval between order status polls
     max_positions: int = 1  # Max concurrent open positions
     max_trades: int = 10
@@ -121,24 +121,46 @@ class BaseExecutionEngine(ABC):
         execution_id = str(uuid.uuid4())
         filled_orders: List[Order] = []
 
-        try:
-            logger.info(
-                f"Execution {execution_id}: Starting with {len(signal.legs)} legs "
-                f"from signal {signal.id}"
-            )
-            # Execute each leg sequentially
-            # Execute all legs concurrently
-            leg_tasks = [
-                self._execute_leg(leg, idx) for idx, leg in enumerate(signal.legs)
-            ]
-            filled_orders = await asyncio.gather(*leg_tasks)
+        logger.info(
+            f"Execution {execution_id}: Starting with {len(signal.legs)} legs "
+            f"from signal {signal.id}"
+        )
+        # Execute all legs concurrently
+        leg_tasks = [self._execute_leg(leg, idx) for idx, leg in enumerate(signal.legs)]
+        results = await asyncio.gather(*leg_tasks, return_exceptions=True)
 
-            for idx, order in enumerate(filled_orders):
+        # Separate successful orders from exceptions
+        error = None
+        for idx, result_item in enumerate(results):
+            if isinstance(result_item, Exception):
+                error = result_item
+                logger.error(
+                    f"Execution {execution_id}: Leg {idx} FAILED - {str(result_item)}"
+                )
+            else:
+                filled_orders.append(result_item)
                 logger.info(
                     f"Execution {execution_id}: Leg {idx} filled - "
-                    f"{order.side} {order.filled_qty} {order.symbol} @ {order.avg_price}"
+                    f"{result_item.side} {result_item.filled_qty} {result_item.symbol} @ {result_item.avg_price}"
                 )
 
+        # If any leg failed, rollback all successful ones
+        if error:
+            logger.error(
+                f"Execution {execution_id}: FAILED - {str(error)}. "
+                f"Rolling back {len(filled_orders)} filled orders."
+            )
+            await self._rollback(filled_orders, execution_id)
+
+            result = ExecutionResult(
+                id=execution_id,
+                signal_id=signal.id,
+                success=False,
+                orders=filled_orders,
+                total_latency_ms=sum(order.latency_ms for order in filled_orders),
+                error=str(error),
+            )
+        else:
             # All legs successful
             total_latency_ms = sum(order.latency_ms for order in filled_orders)
             result = ExecutionResult(
@@ -153,20 +175,4 @@ class BaseExecutionEngine(ABC):
                 f"{len(filled_orders)} legs filled in {total_latency_ms}ms"
             )
 
-        except Exception as e:
-            # Rollback all filled orders on any failure
-            logger.error(
-                f"Execution {execution_id}: FAILED - {str(e)}. "
-                f"Rolling back {len(filled_orders)} filled orders."
-            )
-            await self._rollback(filled_orders, execution_id)
-
-            result = ExecutionResult(
-                id=execution_id,
-                signal_id=signal.id,
-                success=False,
-                orders=filled_orders,
-                total_latency_ms=sum(order.latency_ms for order in filled_orders),
-                error=str(e),
-            )
         return result
