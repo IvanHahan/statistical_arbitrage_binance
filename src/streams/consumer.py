@@ -107,16 +107,33 @@ class RedisStreamConsumer(BaseConsumer):
         super().register_callback(stream_key, callback)
 
     def start(self) -> None:
-        """Start consuming from streams."""
+        """Start consuming from streams with auto-restart on failure."""
         if self.is_running:
             logger.warning("Stream consumer already running")
             return
 
         self.is_running = True
+        self._consume_task = asyncio.create_task(self._run_with_restart())
+        logger.info("Started stream consumer with auto-restart")
 
-        # Start consuming task
-        self._consume_task = asyncio.create_task(self._consume_loop())
-        logger.info("Started stream consumer")
+    async def _run_with_restart(self):
+        """Run the consume loop, restarting on failure with backoff."""
+        backoff = 1
+        max_backoff = 30
+        while self.is_running:
+            try:
+                await self._consume_loop()
+            except asyncio.CancelledError:
+                logger.info("Consume loop cancelled, stopping restart loop.")
+                break
+            except Exception as e:
+                logger.error(f"RedisStreamConsumer crashed: {e}", exc_info=True)
+                logger.info(f"Restarting consumer in {backoff} seconds...")
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2, max_backoff)
+            else:
+                # If _consume_loop exits cleanly, reset backoff
+                backoff = 1
 
     async def _create_consumer_groups(self) -> None:
         """Create consumer groups for all streams.
