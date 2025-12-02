@@ -17,7 +17,7 @@ scrape_configs:
     static_configs:
       - targets: ['app:8000']  # FastAPI metrics endpoint (using service name)
     metrics_path: '/metrics'
-    scrape_interval: 5s  # More frequent for trading metrics
+    scrape_interval: 30s  # Scrape every 30 seconds
 
   # Redis metrics (if redis_exporter is added later)
   # - job_name: 'redis'

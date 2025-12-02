@@ -7,11 +7,11 @@ environment: simulation
 global_config:
   commission_rate: 0.0005
   lookback_period: 50
-  tick_accumulation_sec: 300
+  tick_accumulation_sec: 1
 
 risk_manager:
   stop_loss_pct: 0.02
-  take_profit_pct: 0.005        # 0.5% take profit   
+  take_profit_pct: 0.002        # 0.2% take profit   
   trailing_stop_pct: 0.01
   max_holding_period: 86400         # Maximum hold time in seconds (24h)
 
@@ -27,10 +27,14 @@ market_collector:
   symbols:
     - BTCUSDT
     - ETHUSDT
+    - XRPUSDT
+    - SOLUSDT
 
 execution:
   execution_mode: exchange
   client_type: futures
+  leverage_ratio: 3
+  margin_mode: ISOLATED
 
 position_manager:
   mode: hybrid
@@ -51,7 +55,7 @@ strategies:
     adx_period: 14               # ADX calculation period
     min_adx: 25.0                # Minimum ADX for trend confirmation
     min_ema_diff_pct: 0.0001     # Minimum EMA difference (0.1%)
-    max_positions: 2             # Maximum concurrent positions
+    max_positions: 4             # Maximum concurrent positions
 
   pairs_strategy:
     pairs:
@@ -62,7 +66,7 @@ strategies:
     zscore_exit: 0.5
     min_profit_margin_pct: 0.001
     symmetric_exit: true
-    max_positions: 2
+    max_positions: 4
 
 trade_manager:
   max_positions: 5

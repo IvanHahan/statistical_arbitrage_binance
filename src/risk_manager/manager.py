@@ -40,7 +40,7 @@ class RiskManagerConfig(BaseModel):
     ]
     # Price tracking configuration
     lookback_period: int = 100  # Historical price points for trackers
-    ema_period: int = 20  # EMA period for price smoothing
+    ema_period: int = 1  # EMA period for price smoothing
     tick_accumulation_sec: float = 1.0  # Seconds to accumulate ticks before risk check
 
 
