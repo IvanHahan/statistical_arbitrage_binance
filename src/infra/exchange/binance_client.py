@@ -31,6 +31,7 @@ from binance_sdk_spot.spot import Spot
 from pydantic_settings import BaseSettings
 
 from src.domain import (
+    AccountInfo,
     Candlestick,
     LotSizeFilter,
     Order,
@@ -313,6 +314,56 @@ class BinanceClient:
             "usage_percentage": 100 - current_rate,
             "remaining_percentage": current_rate,
         }
+
+    async def account_balance(self) -> APIResponse:
+        """Fetch futures account balance.
+
+        Returns:
+            APIResponse with futures account balance or error details
+        """
+        start_time = time.time()
+
+        # Futures API uses 'account_information_v3' to get balance info
+        # Weight: 5 for account information (TODO: verify actual weight)
+        success, data, error = await self._make_request_with_retry(
+            "futures_account_balance_v3", {}, weight=5
+        )
+
+        latency_ms = (time.time() - start_time) * 1000
+
+        return APIResponse(
+            success=success,
+            data=data if success else None,
+            error={"code": "BALANCE_ERROR", "message": error} if error else None,
+            latency_ms=latency_ms,
+        )
+
+    async def account_info(self) -> APIResponse:
+        """Fetch futures account information.
+
+        Returns:
+            APIResponse with futures account information or error details
+        """
+        start_time = time.time()
+
+        # Futures API uses 'account_information_v3' to get account info
+        # Weight: 5 for account information (TODO: verify actual weight)
+        success, data, error = await self._make_request_with_retry(
+            "account_information_v3", {}, weight=5
+        )
+
+        latency_ms = (time.time() - start_time) * 1000
+
+        if success and data:
+            account_info = AccountInfo(**data)
+            return account_info
+
+        return APIResponse(
+            success=success,
+            data=data if success else None,
+            error={"code": "ACCOUNT_INFO_ERROR", "message": error} if error else None,
+            latency_ms=latency_ms,
+        )
 
     async def fetch_ticker(self, symbol: str) -> APIResponse:
         """Fetch ticker information for a perpetual futures symbol.

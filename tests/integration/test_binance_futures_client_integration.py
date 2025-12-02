@@ -18,7 +18,7 @@ Skip integration tests with:
 
 import pytest
 
-from src.domain import Order
+from src.domain import AccountInfo, Order
 from src.infra.exchange import BinanceClientError
 
 # Mark all tests in this file as integration tests
@@ -214,6 +214,22 @@ class TestAuthenticatedEndpoints:
         assert int(response.data["leverage"]) == leverage
 
         print(f"\n✓ Leverage set for {symbol}: {leverage}x")
+
+    @pytest.mark.asyncio
+    async def test_account_info(self, testnet_binance_futures_client):
+        """Test fetching account information."""
+        account_info = await testnet_binance_futures_client.account_info()
+
+        assert isinstance(account_info, AccountInfo)
+
+    @pytest.mark.asyncio
+    async def test_account_balance(self, testnet_binance_futures_client):
+        """Test fetching account balance."""
+        response = await testnet_binance_futures_client.account_balance()
+
+        assert response.success is True
+        assert response.data is not None
+        assert isinstance(response.data, list)
 
 
 class TestOrderManagement:

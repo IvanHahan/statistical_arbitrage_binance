@@ -10,7 +10,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, REGISTRY, generate_latest
 
 from src.monitoring import metrics
 from src.runner import Runner, get_runner, init_runner
-from src.telegram_bot import trading_bot
+from src.telegram_bot.bot import trading_bot
 from src.utils.config import Settings
 from src.utils.logging import configure_logging, logger
 
