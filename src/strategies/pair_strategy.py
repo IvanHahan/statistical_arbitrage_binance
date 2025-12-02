@@ -347,6 +347,10 @@ class PairsStrategy(BaseStrategy):
                 f"Loaded {len(historical_data)} historical data points for {symbol}"
             )
 
+            # Set current_ema to last historical EMA value if available
+            if tracker.ema_values:
+                tracker.current_ema = tracker.ema_values[-1]
+
     # ========================================================================
     # Price Data Access
     # ========================================================================
@@ -506,8 +510,8 @@ class PairsStrategy(BaseStrategy):
             return None  # Z-score not extreme enough
 
         # Criterion 2: Check correlation
-        # if analysis.correlation < self.min_correlation:
-        #     return None
+        if analysis.correlation < self.min_correlation:
+            return None
 
         # Criterion 3: Check position capacity
         if n_active_positions >= self.max_positions:
