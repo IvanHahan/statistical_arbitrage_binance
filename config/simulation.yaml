@@ -7,7 +7,7 @@ environment: simulation
 global_config:
   commission_rate: 0.0005
   lookback_period: 50
-  tick_accumulation_sec: 1
+  tick_accumulation_sec: 300
 
 risk_manager:
   stop_loss_pct: 0.02
