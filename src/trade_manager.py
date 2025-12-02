@@ -16,12 +16,10 @@ class TradeManagerConfig(BaseModel):
 
     Attributes:
         max_positions: Maximum number of active positions allowed
-        max_trades: Maximum number of trades to execute before stopping
     """
 
     position_budget_usd: float = 1000.0  # Default USD budget per position
     max_positions: int = 1  # Max concurrent open positions
-    max_trades: int = 10
     # Paper trading settings
 
 
@@ -112,13 +110,6 @@ class TradeManager:
             position.metadata = signal.metadata
             if position:
                 await self.publisher.publish(TRADES_STREAM, position.model_dump_json())
-
-            if self.total_trades >= self.config.max_trades:
-                logger.info(
-                    f"Reached max trades limit ({self.config.max_trades}). "
-                    f"Stopping execution engine."
-                )
-                self.stop_listening()
 
         except Exception as e:
             logger.error(f"Error processing signal from stream: {e}")

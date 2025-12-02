@@ -36,7 +36,6 @@ class ExecutionConfig(BaseModel):
     margin_mode: Literal["ISOLATED", "CROSS"] | None = None
     poll_interval_ms: int = 500  # Interval between order status polls
     max_positions: int = 1  # Max concurrent open positions
-    max_trades: int = 10
     # Paper trading settings
     slippage_bps: float = 5.0  # Simulated slippage in basis points
 

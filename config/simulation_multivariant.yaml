@@ -35,7 +35,6 @@ execution:
   slippage_bps: 5.0
   position_budget_usd: 1000.0
   max_positions: 10
-  max_trades: 100
 
 position_manager:
   mode: in_memory
