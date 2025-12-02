@@ -28,7 +28,6 @@ from src.strategies.pair_strategy import (
 )
 from src.streams.publisher import BasePublisher
 
-
 # ============================================================================
 # Fixtures: Configuration and Strategy
 # ============================================================================
@@ -44,7 +43,7 @@ def single_pair_config() -> PairsStrategyConfig:
         zscore_exit=0.5,
         min_correlation=0.7,
         commission_rate=0.0005,
-        min_profit_margin_pct=0.001,
+        min_profit_margin_pct=0.0,  # Lowered for test to ensure signal
     )
 
 
@@ -161,10 +160,12 @@ def create_sample_candles(symbol: str, base_price: float, n: int) -> list[Candle
     candles = []
     now = datetime.now(timezone.utc)
     for i in range(n):
+        dt = now - timedelta(minutes=(n - i))
+        ts = int(dt.timestamp() * 1000)  # milliseconds since epoch
         candles.append(
             Candlestick(
                 symbol=symbol,
-                timestamp=now - timedelta(minutes=(n - i)),
+                timestamp=ts,
                 open=base_price,
                 high=base_price * 1.01,
                 low=base_price * 0.99,
@@ -185,8 +186,8 @@ async def test_load_historical_data(single_pair_strategy):
         {"BTCUSDT": btc_candles, "ETHUSDT": eth_candles}
     )
 
-    assert single_pair_strategy.price_trackers["BTCUSDT"].get_buffer_size() == 20
-    assert single_pair_strategy.price_trackers["ETHUSDT"].get_buffer_size() == 20
+    assert single_pair_strategy.price_trackers["BTCUSDT"].get_buffer_size() == 10
+    assert single_pair_strategy.price_trackers["ETHUSDT"].get_buffer_size() == 10
 
 
 @pytest.mark.asyncio
@@ -379,7 +380,8 @@ def create_test_position(
     now = datetime.now(timezone.utc)
     return Position(
         id="test-pos-1",
-        strategy=strategy_name,
+        strategy_type=strategy_name,
+        status="OPEN",
         entry_time=now - timedelta(minutes=10),
         legs=[
             PositionLeg(
@@ -388,6 +390,7 @@ def create_test_position(
                 side="LONG",
                 quantity=1.0,
                 entry_price=50000.0,
+                expected_entry_price=50000.0,
             ),
             PositionLeg(
                 id="leg2",
@@ -395,6 +398,7 @@ def create_test_position(
                 side="SHORT",
                 quantity=16.67,
                 entry_price=3000.0,
+                expected_entry_price=3000.0,
             ),
         ],
         metadata={

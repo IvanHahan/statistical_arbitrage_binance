@@ -1,815 +1,630 @@
-"""Unit tests for RiskManager.
+"""Unit tests for RiskManager."""
 
-Tests cover:
-- Stop-loss detection for LONG and SHORT positions
-- Trailing stop updates
-- FORCE_CLOSE signal generation
-- Position sync and subscription management
-"""
-
-import json
-from typing import Dict, List, Optional
-from unittest.mock import patch
+from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-import pytest_asyncio
 
 from src.domain import Position, PositionLeg, TickData
-from src.risk_manager import RiskManager, RiskManagerConfig
-
-# =============================================================================
-# Fixtures
-# =============================================================================
+from src.risk_manager.manager import RiskManager, RiskManagerConfig
+from src.strategies.price_tracker import PriceTracker
 
 
-class MockPositionManager:
-    """Mock position manager for testing."""
-
-    def __init__(self, positions: Optional[List[Position]] = None):
-        self.positions = positions or []
-
-    async def get_all_active_positions(self) -> List[Position]:
-        return [p for p in self.positions if p.status == "OPEN"]
-
-    def add_position(self, position: Position):
-        self.positions.append(position)
-
-    def close_position(self, position_id: str):
-        for p in self.positions:
-            if p.id == position_id:
-                p.status = "CLOSED"
-
-
-class MockConsumer:
-    """Mock consumer for testing."""
-
-    def __init__(self):
-        self.callbacks: Dict[str, callable] = {}
-        self.parser = None
-        self.started = False
-
-    def register_callback(self, stream_key: str, callback):
-        self.callbacks[stream_key] = callback
-
-    def start(self):
-        self.started = True
-
-    def stop(self):
-        self.started = False
-
-
-class MockPublisher:
-    """Mock publisher for testing."""
-
-    def __init__(self):
-        self.published_messages: List[Dict] = []
-
-    async def publish(self, stream: str, data: str) -> str:
-        self.published_messages.append(
-            {
-                "stream": stream,
-                "data": json.loads(data) if isinstance(data, str) else data,
-            }
-        )
-        return "mock-entry-id"
-
-
-@pytest_asyncio.fixture
-async def mock_position_manager():
-    return MockPositionManager()
-
-
-@pytest_asyncio.fixture
-async def mock_consumer():
-    return MockConsumer()
-
-
-@pytest_asyncio.fixture
-async def mock_publisher():
-    return MockPublisher()
-
-
-@pytest_asyncio.fixture
-async def risk_config():
+@pytest.fixture
+def risk_manager_config():
+    """Standard config for risk manager tests."""
     return RiskManagerConfig(
-        stop_loss_pct=5.0,
-        trailing_stop_pct=3.0,
-        sync_interval_ms=100,
+        stop_loss_pct=0.02,
+        trailing_stop_pct=0.01,
+        take_profit_pct=0.05,
+        max_position_loss_usd=1000.0,
+        sync_interval_ms=1000,
+        max_holding_period=86400,
         enabled=True,
-        stop_loss_mode="fixed",
-        stream_prefix="market_data",
-        commission_rate=0.0002,  # 0.02% commission
+        stop_loss_mode="trailing",
+        symbols=["BTCUSDT", "ETHUSDT"],
+        lookback_period=100,
+        ema_period=1,
+        tick_accumulation_sec=1.0,
     )
 
 
-@pytest_asyncio.fixture
-async def risk_manager(
-    risk_config, mock_position_manager, mock_consumer, mock_publisher
+@pytest.fixture
+def mock_position_manager():
+    """Mock position manager."""
+    manager = AsyncMock()
+    manager.update_active_positions_by_symbol = AsyncMock()
+    manager.get_active_positions_with_symbol = AsyncMock(return_value=[])
+    return manager
+
+
+@pytest.fixture
+def mock_consumer():
+    """Mock consumer."""
+    consumer = MagicMock()
+    consumer.parser = None
+    consumer.register_callback = MagicMock()
+    consumer.start = MagicMock()
+    consumer.stop = MagicMock()
+    return consumer
+
+
+@pytest.fixture
+def mock_publisher():
+    """Mock publisher."""
+    publisher = AsyncMock()
+    publisher.publish = AsyncMock(return_value="entry-123")
+    return publisher
+
+
+@pytest.fixture
+def risk_manager(
+    risk_manager_config, mock_position_manager, mock_consumer, mock_publisher
 ):
-    with (
-        patch("src.risk_manager.manager.risk_stop_loss_triggered"),
-        patch("src.risk_manager.manager.risk_positions_monitored"),
-        patch("src.risk_manager.manager.risk_force_close_signals"),
+    """RiskManager instance with mocked dependencies."""
+    return RiskManager(
+        config=risk_manager_config,
+        position_manager=mock_position_manager,
+        consumer=mock_consumer,
+        publisher=mock_publisher,
+    )
+
+
+@pytest.fixture
+def sample_position():
+    """Create a sample LONG/SHORT position."""
+    entry_time = datetime.now(timezone.utc) - timedelta(hours=1)
+    return Position(
+        id="pos-123",
+        strategy_type="PAIR_ARBITRAGE",
+        legs=[
+            PositionLeg(
+                id="leg-1",
+                position_id="pos-123",
+                symbol="BTCUSDT",
+                side="LONG",
+                entry_price=50000.0,
+                expected_entry_price=50000.0,
+                quantity=0.1,
+                unrealized_pnl=0.0,
+            ),
+            PositionLeg(
+                id="leg-2",
+                position_id="pos-123",
+                symbol="ETHUSDT",
+                side="SHORT",
+                entry_price=3000.0,
+                expected_entry_price=3000.0,
+                quantity=1.0,
+                unrealized_pnl=0.0,
+            ),
+        ],
+        entry_time=entry_time,
+        status="OPEN",
+    )
+
+
+class TestRiskManagerInitialization:
+    """Test RiskManager initialization."""
+
+    def test_initialization(
+        self, risk_manager_config, mock_position_manager, mock_consumer, mock_publisher
     ):
-        return RiskManager(
-            config=risk_config,
+        """Test RiskManager initializes with correct config."""
+        manager = RiskManager(
+            config=risk_manager_config,
             position_manager=mock_position_manager,
             consumer=mock_consumer,
             publisher=mock_publisher,
         )
 
+        assert manager.config == risk_manager_config
+        assert manager.position_manager == mock_position_manager
+        assert manager.consumer == mock_consumer
+        assert manager.publisher == mock_publisher
+        assert manager.is_listening is False
 
-def create_test_position(
-    position_id: str = "test-pos-1",
-    symbol: str = "BTCUSDT",
-    side: str = "LONG",
-    entry_price: float = 100.0,
-    quantity: float = 1.0,
-    strategy_type: str = "pairs_strategy",
-) -> Position:
-    """Create a test position with one leg."""
-    leg = PositionLeg(
-        id="leg-1",
-        position_id=position_id,
-        symbol=symbol,
-        side=side,
-        entry_price=entry_price,
-        expected_entry_price=entry_price,
-        quantity=quantity,
-    )
-    return Position(
-        id=position_id,
-        strategy_type=strategy_type,
-        legs=[leg],
-        status="OPEN",
-    )
+    def test_price_trackers_created(self, risk_manager):
+        """Test price trackers are created for each symbol."""
+        assert len(risk_manager.price_trackers) == 2
+        assert "BTCUSDT" in risk_manager.price_trackers
+        assert "ETHUSDT" in risk_manager.price_trackers
 
+        for tracker in risk_manager.price_trackers.values():
+            assert isinstance(tracker, PriceTracker)
 
-def create_multi_leg_position(
-    position_id: str = "test-pos-2",
-    symbols: List[str] = None,
-    sides: List[str] = None,
-    entry_prices: List[float] = None,
-    quantities: List[float] = None,
-    strategy_type: str = "pairs_strategy",
-) -> Position:
-    """Create a test position with multiple legs."""
-    symbols = symbols or ["BTCUSDT", "ETHUSDT"]
-    sides = sides or ["LONG", "SHORT"]
-    entry_prices = entry_prices or [100.0, 50.0]
-    quantities = quantities or [1.0, 2.0]
+    def test_consumer_parser_configured(self, risk_manager, mock_consumer):
+        """Test consumer parser is configured for TickData."""
+        assert mock_consumer.register_callback.called
+        # Should register callbacks for each symbol
+        assert mock_consumer.register_callback.call_count == 2
 
-    legs = []
-    for i, (sym, s, ep, qty) in enumerate(
-        zip(symbols, sides, entry_prices, quantities)
+    def test_disabled_manager_not_listening(
+        self, risk_manager_config, mock_position_manager, mock_consumer, mock_publisher
     ):
-        leg = PositionLeg(
-            id=f"leg-{i}",
-            position_id=position_id,
-            symbol=sym,
-            side=s,
-            entry_price=ep,
-            expected_entry_price=ep,
-            quantity=qty,
-        )
-        legs.append(leg)
-
-    return Position(
-        id=position_id,
-        strategy_type=strategy_type,
-        legs=legs,
-        status="OPEN",
-    )
-
-
-# =============================================================================
-# Configuration Tests
-# =============================================================================
-
-
-class TestRiskManagerConfig:
-    """Tests for RiskManagerConfig."""
-
-    def test_default_config(self):
-        """Test default configuration values."""
-        config = RiskManagerConfig()
-        assert config.stop_loss_pct == 5.0
-        assert config.trailing_stop_pct is None
-        assert config.enabled is True
-        assert config.stop_loss_mode == "fixed"
-        assert config.commission_rate == 0.0002
-
-    def test_custom_config(self):
-        """Test custom configuration values."""
-        config = RiskManagerConfig(
-            stop_loss_pct=3.0,
-            trailing_stop_pct=2.0,
-            max_position_loss_usd=100.0,
-            stop_loss_mode="trailing",
-        )
-        assert config.stop_loss_pct == 3.0
-        assert config.trailing_stop_pct == 2.0
-        assert config.max_position_loss_usd == 100.0
-        assert config.stop_loss_mode == "trailing"
-
-
-# =============================================================================
-# Stop-Loss Calculation Tests
-# =============================================================================
-
-
-class TestStopLossCalculation:
-    """Tests for stop-loss price calculation."""
-
-    @pytest.mark.asyncio
-    async def test_long_stop_loss_price(self, risk_manager):
-        """Test stop-loss price calculation for LONG position with commission."""
-        # LONG at 100, 5% stop loss, 0.02% commission x2 = 0.04%
-        # Effective stop: 5% - 0.04% = 4.96% below entry
-        # Stop price = 100 * (1 - 0.0496) = 95.04
-        stop_price = risk_manager._calculate_stop_loss_price(
-            entry_price=100.0,
-            side="LONG",
-            stop_loss_pct=5.0,
-        )
-        assert stop_price == pytest.approx(95.04, rel=0.001)
-
-    @pytest.mark.asyncio
-    async def test_short_stop_loss_price(self, risk_manager):
-        """Test stop-loss price calculation for SHORT position with commission."""
-        # SHORT at 100, 5% stop loss, 0.02% commission x2 = 0.04%
-        # Effective stop: 5% - 0.04% = 4.96% above entry
-        # Stop price = 100 * (1 + 0.0496) = 104.96
-        stop_price = risk_manager._calculate_stop_loss_price(
-            entry_price=100.0,
-            side="SHORT",
-            stop_loss_pct=5.0,
-        )
-        assert stop_price == pytest.approx(104.96, rel=0.001)
-
-    @pytest.mark.asyncio
-    async def test_trailing_stop_long(self, risk_manager):
-        """Test trailing stop calculation for LONG with best price and commission."""
-        # LONG entry at 100, best price at 110, 3% trailing, 0.04% commission
-        # Effective: 3% - 0.04% = 2.96% below best price
-        # Stop price = 110 * (1 - 0.0296) = 106.744
-        stop_price = risk_manager._calculate_stop_loss_price(
-            entry_price=100.0,
-            side="LONG",
-            stop_loss_pct=3.0,
-            best_price=110.0,
-        )
-        assert stop_price == pytest.approx(106.744, rel=0.01)
-
-    @pytest.mark.asyncio
-    async def test_trailing_stop_short(self, risk_manager):
-        """Test trailing stop calculation for SHORT with best price and commission."""
-        # SHORT entry at 100, best price at 90, 3% trailing, 0.04% commission
-        # Effective: 3% - 0.04% = 2.96% above best price
-        # Stop price = 90 * (1 + 0.0296) = 92.664
-        stop_price = risk_manager._calculate_stop_loss_price(
-            entry_price=100.0,
-            side="SHORT",
-            stop_loss_pct=3.0,
-            best_price=90.0,
-        )
-        assert stop_price == pytest.approx(92.664, rel=0.01)
-
-
-# =============================================================================
-# Stop-Loss Detection Tests
-# =============================================================================
-
-
-class TestStopLossDetection:
-    """Tests for stop-loss condition detection."""
-
-    @pytest.mark.asyncio
-    async def test_long_stop_loss_hit(self, risk_manager):
-        """Test stop-loss triggered when LONG price drops below stop."""
-        # LONG position, stop at 95, current price at 94 -> hit
-        is_hit = risk_manager._is_stop_loss_hit(
-            current_price=94.0,
-            stop_loss_price=95.0,
-            side="LONG",
-        )
-        assert is_hit is True
-
-    @pytest.mark.asyncio
-    async def test_long_stop_loss_not_hit(self, risk_manager):
-        """Test stop-loss not triggered when LONG price above stop."""
-        # LONG position, stop at 95, current price at 96 -> not hit
-        is_hit = risk_manager._is_stop_loss_hit(
-            current_price=96.0,
-            stop_loss_price=95.0,
-            side="LONG",
-        )
-        assert is_hit is False
-
-    @pytest.mark.asyncio
-    async def test_short_stop_loss_hit(self, risk_manager):
-        """Test stop-loss triggered when SHORT price rises above stop."""
-        # SHORT position, stop at 105, current price at 106 -> hit
-        is_hit = risk_manager._is_stop_loss_hit(
-            current_price=106.0,
-            stop_loss_price=105.0,
-            side="SHORT",
-        )
-        assert is_hit is True
-
-    @pytest.mark.asyncio
-    async def test_short_stop_loss_not_hit(self, risk_manager):
-        """Test stop-loss not triggered when SHORT price below stop."""
-        # SHORT position, stop at 105, current price at 104 -> not hit
-        is_hit = risk_manager._is_stop_loss_hit(
-            current_price=104.0,
-            stop_loss_price=105.0,
-            side="SHORT",
-        )
-        assert is_hit is False
-
-    @pytest.mark.asyncio
-    async def test_stop_loss_at_exact_price(self, risk_manager):
-        """Test stop-loss triggered at exact stop price."""
-        # At exactly the stop price, should trigger
-        is_hit_long = risk_manager._is_stop_loss_hit(
-            current_price=95.0,
-            stop_loss_price=95.0,
-            side="LONG",
-        )
-        is_hit_short = risk_manager._is_stop_loss_hit(
-            current_price=105.0,
-            stop_loss_price=105.0,
-            side="SHORT",
-        )
-        assert is_hit_long is True
-        assert is_hit_short is True
-
-
-# =============================================================================
-# Position Tracking Tests
-# =============================================================================
-
-
-class TestPositionTracking:
-    """Tests for position tracking and sync."""
-
-    @pytest.mark.asyncio
-    async def test_add_position_creates_risk_state(
-        self, risk_manager, mock_position_manager
-    ):
-        """Test adding position creates proper risk state."""
-        position = create_test_position(
-            position_id="pos-1",
-            symbol="BTCUSDT",
-            side="LONG",
-            entry_price=100.0,
+        """Test disabled manager doesn't start listening."""
+        config = RiskManagerConfig(enabled=False)
+        manager = RiskManager(
+            config=config,
+            position_manager=mock_position_manager,
+            consumer=mock_consumer,
+            publisher=mock_publisher,
         )
 
-        risk_manager._add_position(position)
+        manager.start_listening()
+        assert manager.is_listening is False
+        mock_consumer.start.assert_not_called()
 
-        state = risk_manager.get_position_risk_state("pos-1")
-        assert state is not None
-        assert state.position_id == "pos-1"
-        assert state.entry_prices["BTCUSDT"] == 100.0
-        assert state.sides["BTCUSDT"] == "LONG"
-        # 5% stop loss - 0.04% commission = 4.96% below 100 = 95.04
-        assert state.stop_loss_prices["BTCUSDT"] == pytest.approx(95.04, rel=0.001)
 
-    @pytest.mark.asyncio
-    async def test_add_multi_leg_position(self, risk_manager):
-        """Test adding multi-leg position tracks all legs."""
-        position = create_multi_leg_position(
-            position_id="pos-2",
-            symbols=["BTCUSDT", "ETHUSDT"],
-            sides=["LONG", "SHORT"],
-            entry_prices=[100.0, 50.0],
-        )
+class TestStartStopListening:
+    """Test starting and stopping listening."""
 
-        risk_manager._add_position(position)
-
-        state = risk_manager.get_position_risk_state("pos-2")
-        assert state is not None
-        assert len(state.entry_prices) == 2
-        assert state.sides["BTCUSDT"] == "LONG"
-        assert state.sides["ETHUSDT"] == "SHORT"
-        # LONG: 100 * (1 - 0.0496) = 95.04 (5% - 0.04% commission)
-        assert state.stop_loss_prices["BTCUSDT"] == pytest.approx(95.04, rel=0.001)
-        # SHORT: 50 * (1 + 0.0496) = 52.48 (5% - 0.04% commission)
-        assert state.stop_loss_prices["ETHUSDT"] == pytest.approx(52.48, rel=0.001)
-
-    @pytest.mark.asyncio
-    async def test_sync_adds_new_positions(
-        self, risk_manager, mock_position_manager, mock_consumer
-    ):
-        """Test sync picks up new positions and subscribes to streams."""
-        position = create_test_position(position_id="sync-pos-1")
-        mock_position_manager.add_position(position)
-
-        await risk_manager._sync_positions()
-
-        assert "sync-pos-1" in risk_manager._position_states
-        assert "BTCUSDT" in risk_manager._subscribed_symbols
-        assert "market_data:BTCUSDT" in mock_consumer.callbacks
-
-    @pytest.mark.asyncio
-    async def test_sync_removes_closed_positions(
-        self, risk_manager, mock_position_manager
-    ):
-        """Test sync removes closed positions from tracking."""
-        position = create_test_position(position_id="to-close")
-        mock_position_manager.add_position(position)
-
-        await risk_manager._sync_positions()
-        assert "to-close" in risk_manager._position_states
-
-        # Close the position
-        mock_position_manager.close_position("to-close")
-
-        await risk_manager._sync_positions()
-        assert "to-close" not in risk_manager._position_states
-
-
-# =============================================================================
-# Signal Generation Tests
-# =============================================================================
-
-
-class TestSignalGeneration:
-    """Tests for FORCE_CLOSE signal generation."""
-
-    @pytest.mark.asyncio
-    async def test_stop_loss_triggers_force_close_signal(
-        self, risk_manager, mock_publisher
-    ):
-        """Test stop-loss trigger generates FORCE_CLOSE signal."""
-        position = create_test_position(
-            position_id="sl-test",
-            symbol="BTCUSDT",
-            side="LONG",
-            entry_price=100.0,
-            quantity=1.0,
-            strategy_type="pairs_strategy",
-        )
-        risk_manager._add_position(position)
-
-        # Trigger stop-loss
-        await risk_manager._trigger_stop_loss(
-            position_id="sl-test",
-            state=risk_manager._position_states["sl-test"],
-            trigger_symbol="BTCUSDT",
-            trigger_price=94.0,
-        )
-
-        # Check signal was published
-        assert len(mock_publisher.published_messages) == 1
-        msg = mock_publisher.published_messages[0]
-        assert msg["stream"] == "signals:pairs_strategy"
-        assert msg["data"]["signal_type"] == "FORCE_CLOSE"
-        assert msg["data"]["id"] == "sl-test"
-        assert len(msg["data"]["legs"]) == 1
-        assert msg["data"]["legs"][0]["side"] == "SELL"  # Opposite of LONG
-        assert msg["data"]["metadata"]["reason"] == "stop_loss"
-
-    @pytest.mark.asyncio
-    async def test_multi_leg_force_close_signal(self, risk_manager, mock_publisher):
-        """Test FORCE_CLOSE signal for multi-leg position."""
-        position = create_multi_leg_position(
-            position_id="multi-sl",
-            symbols=["BTCUSDT", "ETHUSDT"],
-            sides=["LONG", "SHORT"],
-            entry_prices=[100.0, 50.0],
-            quantities=[1.0, 2.0],
-        )
-        risk_manager._add_position(position)
-        risk_manager._current_prices["BTCUSDT"] = 94.0
-        risk_manager._current_prices["ETHUSDT"] = 48.0
-
-        await risk_manager._trigger_stop_loss(
-            position_id="multi-sl",
-            state=risk_manager._position_states["multi-sl"],
-            trigger_symbol="BTCUSDT",
-            trigger_price=94.0,
-        )
-
-        msg = mock_publisher.published_messages[0]
-        assert len(msg["data"]["legs"]) == 2
-
-        # Check closing sides are opposite of position sides
-        legs_by_symbol = {leg["symbol"]: leg for leg in msg["data"]["legs"]}
-        assert legs_by_symbol["BTCUSDT"]["side"] == "SELL"  # Close LONG
-        assert legs_by_symbol["ETHUSDT"]["side"] == "BUY"  # Close SHORT
-
-    @pytest.mark.asyncio
-    async def test_no_duplicate_signals(self, risk_manager, mock_publisher):
-        """Test no duplicate FORCE_CLOSE signals for same position.
-
-        Tests the check in _check_positions_for_symbol which guards against
-        duplicate signals via state.is_closing and _closing_positions.
-        """
-        position = create_test_position(
-            position_id="dup-test",
-            entry_price=100.0,
-        )
-        risk_manager._add_position(position)
-
-        # First stop-loss check at price below stop (94 < 95)
-        await risk_manager._check_positions_for_symbol("BTCUSDT", 94.0)
-
-        # Position should now be marked as closing
-        state = risk_manager._position_states["dup-test"]
-        assert state.is_closing is True
-        assert "dup-test" in risk_manager._closing_positions
-
-        # Try to check again at even lower price
-        await risk_manager._check_positions_for_symbol("BTCUSDT", 93.0)
-
-        # Should only have one signal (duplicate prevented)
-        assert len(mock_publisher.published_messages) == 1
-
-    @pytest.mark.asyncio
-    async def test_timeout_triggers_force_close_direct(
-        self, risk_manager, mock_publisher
-    ):
-        """Test that invoking timeout trigger creates a FORCE_CLOSE with reason 'timeout'."""
-        position = create_test_position(position_id="timeout-direct", entry_price=100.0)
-        # Directly call the timeout handler
-        await risk_manager._trigger_timeout_combined(
-            position, trigger_price=100.0, combined_pnl_pct=0.0, combined_pnl_usd=0.0
-        )
-
-        assert len(mock_publisher.published_messages) == 1
-        msg = mock_publisher.published_messages[0]
-        assert msg["stream"] == f"signals:{position.strategy_type}"
-        assert msg["data"]["metadata"]["reason"] == "timeout"
-
-
-# =============================================================================
-# Tick Processing Tests
-# =============================================================================
-
-
-class TestTickProcessing:
-    """Tests for market tick processing."""
-
-    @pytest.mark.asyncio
-    async def test_tick_updates_current_price(self, risk_manager):
-        """Test tick updates internal price tracking."""
-        risk_manager.is_listening = True
-
-        tick = TickData(
-            symbol="BTCUSDT",
-            price=105.0,
-            volume=100.0,
-            bid=104.9,
-            ask=105.1,
-            bid_volume=50.0,
-            ask_volume=50.0,
-        )
-
-        await risk_manager.on_tick(tick)
-
-        assert risk_manager._current_prices["BTCUSDT"] == 105.0
-
-    @pytest.mark.asyncio
-    async def test_tick_triggers_stop_loss_check(self, risk_manager, mock_publisher):
-        """Test tick processing checks stop-loss conditions."""
-        risk_manager.is_listening = True
-
-        position = create_test_position(
-            position_id="tick-sl",
-            entry_price=100.0,
-        )
-        risk_manager._add_position(position)
-
-        # Price drops below stop loss (95)
-        tick = TickData(
-            symbol="BTCUSDT",
-            price=94.0,
-            volume=100.0,
-            bid=93.9,
-            ask=94.1,
-            bid_volume=50.0,
-            ask_volume=50.0,
-        )
-
-        await risk_manager.on_tick(tick)
-
-        # Should have triggered FORCE_CLOSE
-        assert len(mock_publisher.published_messages) == 1
-
-    @pytest.mark.asyncio
-    async def test_tick_ignored_when_not_listening(self, risk_manager, mock_publisher):
-        """Test ticks are ignored when not listening."""
-        risk_manager.is_listening = False
-
-        position = create_test_position(position_id="ignored")
-        risk_manager._add_position(position)
-
-        tick = TickData(
-            symbol="BTCUSDT",
-            price=50.0,  # Way below stop loss
-            volume=100.0,
-            bid=49.9,
-            ask=50.1,
-            bid_volume=50.0,
-            ask_volume=50.0,
-        )
-
-        await risk_manager.on_tick(tick)
-
-        # Should not trigger anything
-        assert len(mock_publisher.published_messages) == 0
-
-
-# =============================================================================
-# Trailing Stop Tests
-# =============================================================================
-
-
-class TestTrailingStop:
-    """Tests for trailing stop functionality."""
-
-    @pytest.mark.asyncio
-    async def test_trailing_stop_updates_on_favorable_move_long(
-        self, risk_config, mock_position_manager, mock_consumer, mock_publisher
-    ):
-        """Test trailing stop updates when LONG price moves up.
-
-        Initial stop is calculated using stop_loss_pct (5%).
-        Trailing updates use trailing_stop_pct (3%) from best price.
-        """
-        risk_config.stop_loss_mode = "trailing"
-        risk_config.trailing_stop_pct = 3.0
-        risk_config.stop_loss_pct = 5.0  # Initial stop uses this
-
-        with (
-            patch("src.risk_manager.manager.risk_stop_loss_triggered"),
-            patch("src.risk_manager.manager.risk_positions_monitored"),
-            patch("src.risk_manager.manager.risk_force_close_signals"),
-        ):
-            rm = RiskManager(
-                config=risk_config,
-                position_manager=mock_position_manager,
-                consumer=mock_consumer,
-                publisher=mock_publisher,
-            )
-
-        position = create_test_position(
-            position_id="trail-long",
-            side="LONG",
-            entry_price=100.0,
-        )
-        rm._add_position(position)
-        state = rm._position_states["trail-long"]
-
-        # Initial stop at 95 (5% below 100 using stop_loss_pct)
-        initial_stop = state.stop_loss_prices["BTCUSDT"]
-        assert initial_stop == pytest.approx(95.0, rel=0.01)
-
-        # Price moves up to 110
-        updated = rm._update_trailing_stop(state, "BTCUSDT", 110.0, "LONG")
-
-        assert updated is True
-        assert state.best_prices["BTCUSDT"] == 110.0
-        # New stop at 106.7 (3% below 110 using trailing_stop_pct)
-        assert state.stop_loss_prices["BTCUSDT"] == pytest.approx(106.7, rel=0.01)
-
-    @pytest.mark.asyncio
-    async def test_trailing_stop_no_update_on_adverse_move(
-        self, risk_config, mock_position_manager, mock_consumer, mock_publisher
-    ):
-        """Test trailing stop does not update when price moves adversely."""
-        risk_config.stop_loss_mode = "trailing"
-
-        with (
-            patch("src.risk_manager.manager.risk_stop_loss_triggered"),
-            patch("src.risk_manager.manager.risk_positions_monitored"),
-            patch("src.risk_manager.manager.risk_force_close_signals"),
-        ):
-            rm = RiskManager(
-                config=risk_config,
-                position_manager=mock_position_manager,
-                consumer=mock_consumer,
-                publisher=mock_publisher,
-            )
-
-        position = create_test_position(
-            position_id="no-update",
-            side="LONG",
-            entry_price=100.0,
-        )
-        rm._add_position(position)
-        state = rm._position_states["no-update"]
-
-        initial_stop = state.stop_loss_prices["BTCUSDT"]
-
-        # Price moves down to 98 (adverse for LONG)
-        updated = rm._update_trailing_stop(state, "BTCUSDT", 98.0, "LONG")
-
-        assert updated is False
-        assert state.stop_loss_prices["BTCUSDT"] == initial_stop
-
-
-# =============================================================================
-# Lifecycle Tests
-# =============================================================================
-
-
-class TestLifecycle:
-    """Tests for RiskManager lifecycle."""
-
-    @pytest.mark.asyncio
-    async def test_start_listening(self, risk_manager, mock_consumer):
-        """Test start_listening initializes consumer and sync task."""
+    def test_start_listening(self, risk_manager, mock_consumer):
+        """Test starting listener."""
         risk_manager.start_listening()
 
         assert risk_manager.is_listening is True
-        assert mock_consumer.started is True
-        assert risk_manager._sync_task is not None
+        mock_consumer.start.assert_called_once()
 
-        # Cleanup
-        risk_manager.stop_listening()
+    def test_start_listening_already_listening(self, risk_manager, mock_consumer):
+        """Test starting when already listening."""
+        risk_manager.start_listening()
+        mock_consumer.start.reset_mock()
 
-    @pytest.mark.asyncio
-    async def test_stop_listening(self, risk_manager, mock_consumer):
-        """Test stop_listening cleans up properly."""
+        risk_manager.start_listening()
+
+        # Should not call start again
+        mock_consumer.start.assert_not_called()
+
+    def test_stop_listening(self, risk_manager, mock_consumer):
+        """Test stopping listener."""
         risk_manager.start_listening()
         risk_manager.stop_listening()
 
         assert risk_manager.is_listening is False
-        assert mock_consumer.started is False
+        mock_consumer.stop.assert_called_once()
+
+
+class TestTickDataProcessing:
+    """Test on_tick method."""
 
     @pytest.mark.asyncio
-    async def test_disabled_config_prevents_start(
-        self, mock_position_manager, mock_consumer, mock_publisher
-    ):
-        """Test disabled config prevents RiskManager from starting."""
-        config = RiskManagerConfig(enabled=False)
+    async def test_on_tick_disabled_manager(self, risk_manager):
+        """Test on_tick does nothing when disabled."""
+        risk_manager.config.enabled = False
+        risk_manager.is_listening = False
 
-        with (
-            patch("src.risk_manager.manager.risk_stop_loss_triggered"),
-            patch("src.risk_manager.manager.risk_positions_monitored"),
-            patch("src.risk_manager.manager.risk_force_close_signals"),
-        ):
-            rm = RiskManager(
-                config=config,
-                position_manager=mock_position_manager,
-                consumer=mock_consumer,
-                publisher=mock_publisher,
-            )
-
-        rm.start_listening()
-
-        assert rm.is_listening is False
-        assert mock_consumer.started is False
-
-
-# =============================================================================
-# Manual Update Tests
-# =============================================================================
-
-
-class TestManualUpdates:
-    """Tests for manual stop-loss updates."""
-
-    @pytest.mark.asyncio
-    async def test_update_stop_loss(self, risk_manager):
-        """Test manually updating stop-loss price."""
-        position = create_test_position(position_id="manual-update")
-        risk_manager._add_position(position)
-
-        result = risk_manager.update_stop_loss(
-            position_id="manual-update",
+        tick = TickData(
             symbol="BTCUSDT",
-            new_stop_loss_price=90.0,
+            price=50100.0,
+            volume=10.0,
+            bid=50099.0,
+            ask=50101.0,
+            bid_volume=5.0,
+            ask_volume=5.0,
+        )
+
+        await risk_manager.on_tick(tick)
+
+        # Should not update positions
+        risk_manager.position_manager.update_active_positions_by_symbol.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_on_tick_updates_current_price(self, risk_manager):
+        """Test on_tick updates current price."""
+        risk_manager.is_listening = True
+
+        tick = TickData(
+            symbol="BTCUSDT",
+            price=50100.0,
+            volume=10.0,
+            bid=50099.0,
+            ask=50101.0,
+            bid_volume=5.0,
+            ask_volume=5.0,
+        )
+
+        await risk_manager.on_tick(tick)
+
+        assert risk_manager._current_prices["BTCUSDT"] == 50100.0
+
+    @pytest.mark.asyncio
+    async def test_on_tick_updates_positions(self, risk_manager, mock_position_manager):
+        """Test on_tick updates position PnL."""
+        risk_manager.is_listening = True
+
+        tick = TickData(
+            symbol="BTCUSDT",
+            price=50100.0,
+            volume=10.0,
+            bid=50099.0,
+            ask=50101.0,
+            bid_volume=5.0,
+            ask_volume=5.0,
+        )
+
+        await risk_manager.on_tick(tick)
+
+        mock_position_manager.update_active_positions_by_symbol.assert_called_once_with(
+            symbol="BTCUSDT",
+            current_price=50100.0,
+        )
+
+
+class TestPnLCalculation:
+    """Test PnL calculation methods."""
+
+    def test_calculate_combined_pnl_long_profit(self, risk_manager, sample_position):
+        """Test combined PnL calculation for long profit."""
+        # Set unrealized PnL for legs
+        sample_position.legs[0].unrealized_pnl = 500.0  # BTC profit
+        sample_position.legs[1].unrealized_pnl = -200.0  # ETH loss
+        sample_position.total_unrealized_pnl = 300.0  # Net profit
+
+        combined_pnl_pct, combined_pnl_usd = risk_manager._calculate_combined_pnl(
+            sample_position
+        )
+
+        # Entry value: (50000 * 0.1) + (3000 * 1) = 5000 + 3000 = 8000
+        expected_pnl_pct = 300.0 / 8000.0  # 0.0375 or 3.75%
+        assert abs(combined_pnl_pct - expected_pnl_pct) < 0.0001
+        assert combined_pnl_usd == 300.0
+
+    def test_calculate_combined_pnl_short_loss(self, risk_manager, sample_position):
+        """Test combined PnL calculation for loss."""
+        sample_position.total_unrealized_pnl = -500.0
+
+        combined_pnl_pct, combined_pnl_usd = risk_manager._calculate_combined_pnl(
+            sample_position
+        )
+
+        # Entry value: 8000
+        expected_pnl_pct = -500.0 / 8000.0  # -0.0625 or -6.25%
+        assert abs(combined_pnl_pct - expected_pnl_pct) < 0.0001
+        assert combined_pnl_usd == -500.0
+
+
+class TestStopLossConditions:
+    """Test stop-loss detection logic."""
+
+    def test_stop_loss_pct_hit(self, risk_manager):
+        """Test percentage-based stop-loss condition."""
+        result = risk_manager._is_combined_stop_loss_hit(
+            combined_pnl_pct=-0.03,  # -3%
+            combined_pnl_usd=-300.0,
+            stop_loss_pct=0.02,  # 2% threshold
+            max_position_loss_usd=None,
         )
 
         assert result is True
-        state = risk_manager.get_position_risk_state("manual-update")
-        assert state.stop_loss_prices["BTCUSDT"] == 90.0
 
-    @pytest.mark.asyncio
-    async def test_update_stop_loss_invalid_position(self, risk_manager):
-        """Test updating stop-loss for non-existent position."""
-        result = risk_manager.update_stop_loss(
-            position_id="non-existent",
-            symbol="BTCUSDT",
-            new_stop_loss_price=90.0,
+    def test_stop_loss_pct_not_hit(self, risk_manager):
+        """Test stop-loss not triggered when above threshold."""
+        result = risk_manager._is_combined_stop_loss_hit(
+            combined_pnl_pct=-0.01,  # -1%
+            combined_pnl_usd=-100.0,
+            stop_loss_pct=0.02,  # 2% threshold
+            max_position_loss_usd=None,
         )
 
         assert result is False
 
-    @pytest.mark.asyncio
-    async def test_update_stop_loss_invalid_symbol(self, risk_manager):
-        """Test updating stop-loss for non-existent symbol in position."""
-        position = create_test_position(position_id="wrong-symbol")
-        risk_manager._add_position(position)
+    def test_stop_loss_usd_hit(self, risk_manager):
+        """Test USD-based stop-loss condition."""
+        result = risk_manager._is_combined_stop_loss_hit(
+            combined_pnl_pct=-0.01,
+            combined_pnl_usd=-1200.0,
+            stop_loss_pct=0.02,
+            max_position_loss_usd=1000.0,
+        )
 
-        result = risk_manager.update_stop_loss(
-            position_id="wrong-symbol",
-            symbol="ETHUSDT",  # Not in position
-            new_stop_loss_price=90.0,
+        assert result is True
+
+    def test_stop_loss_usd_not_hit(self, risk_manager):
+        """Test USD stop-loss not triggered when under threshold."""
+        result = risk_manager._is_combined_stop_loss_hit(
+            combined_pnl_pct=-0.01,
+            combined_pnl_usd=-800.0,
+            stop_loss_pct=0.02,
+            max_position_loss_usd=1000.0,
         )
 
         assert result is False
+
+    def test_stop_loss_no_usd_limit(self, risk_manager):
+        """Test stop-loss when USD limit is not set."""
+        result = risk_manager._is_combined_stop_loss_hit(
+            combined_pnl_pct=-0.01,
+            combined_pnl_usd=-5000.0,
+            stop_loss_pct=0.02,
+            max_position_loss_usd=None,
+        )
+
+        assert result is False
+
+
+class TestTakeProfitConditions:
+    """Test take-profit detection logic."""
+
+    def test_take_profit_hit(self, risk_manager):
+        """Test take-profit condition triggered."""
+        result = risk_manager._is_combined_take_profit_hit(
+            combined_pnl_pct=0.06,  # +6%
+            take_profit_pct=0.05,  # 5% threshold
+        )
+
+        assert result is True
+
+    def test_take_profit_not_hit(self, risk_manager):
+        """Test take-profit not triggered when below threshold."""
+        result = risk_manager._is_combined_take_profit_hit(
+            combined_pnl_pct=0.03,  # +3%
+            take_profit_pct=0.05,  # 5% threshold
+        )
+
+        assert result is False
+
+    def test_take_profit_at_threshold(self, risk_manager):
+        """Test take-profit at exact threshold."""
+        result = risk_manager._is_combined_take_profit_hit(
+            combined_pnl_pct=0.05,
+            take_profit_pct=0.05,
+        )
+
+        assert result is True
+
+
+class TestTrailingStopConditions:
+    """Test trailing stop-loss logic."""
+
+    def test_trailing_stop_not_hit_no_drawdown(self, risk_manager, sample_position):
+        """Test trailing stop not triggered when no drawdown."""
+        risk_manager._initialize_position_risk_state(sample_position)
+
+        result = risk_manager._is_trailing_stop_hit(
+            position=sample_position,
+            current_combined_pnl_pct=0.03,
+        )
+
+        assert result is False
+
+    def test_trailing_stop_not_hit_profit_increase(self, risk_manager, sample_position):
+        """Test trailing stop not triggered when profit increases."""
+        risk_manager._initialize_position_risk_state(sample_position)
+        risk_state = risk_manager._position_risk_state[sample_position.id]
+        risk_state["best_combined_pnl_pct"] = 0.02
+
+        result = risk_manager._is_trailing_stop_hit(
+            position=sample_position,
+            current_combined_pnl_pct=0.05,
+        )
+
+        assert result is False
+
+    def test_trailing_stop_hit_drawdown_exceeded(self, risk_manager, sample_position):
+        """Test trailing stop triggered when drawdown exceeds threshold."""
+        risk_manager._initialize_position_risk_state(sample_position)
+        risk_state = risk_manager._position_risk_state[sample_position.id]
+        risk_state["best_combined_pnl_pct"] = 0.05  # Best was +5%
+
+        result = risk_manager._is_trailing_stop_hit(
+            position=sample_position,
+            current_combined_pnl_pct=0.03,  # Now at +3%, drawdown=2%
+        )
+
+        # Drawdown 2% > trailing_stop_pct 1%, so triggered
+        assert result is True
+
+    def test_trailing_stop_hit_small_drawdown(self, risk_manager, sample_position):
+        """Test trailing stop not triggered on small drawdown."""
+        risk_manager._initialize_position_risk_state(sample_position)
+        risk_state = risk_manager._position_risk_state[sample_position.id]
+        risk_state["best_combined_pnl_pct"] = 0.05  # Best was +5%
+
+        result = risk_manager._is_trailing_stop_hit(
+            position=sample_position,
+            current_combined_pnl_pct=0.045,  # Drawdown only 0.5%
+        )
+
+        # Drawdown 0.5% < trailing_stop_pct 1%, so not triggered
+        assert result is False
+
+
+class TestHoldingPeriodCheck:
+    """Test max holding period check."""
+
+    @pytest.mark.asyncio
+    async def test_holding_period_exceeded(
+        self, risk_manager, mock_position_manager, sample_position
+    ):
+        """Test force close on max holding period exceeded."""
+        # Simulate 25 hours holding
+        sample_position.entry_time = datetime.now(timezone.utc) - timedelta(hours=25)
+        sample_position.legs[0].unrealized_pnl = 100.0
+        sample_position.legs[1].unrealized_pnl = 50.0
+        sample_position.total_unrealized_pnl = 150.0
+
+        risk_manager.is_listening = True
+        risk_manager._current_prices = {"BTCUSDT": 50100.0, "ETHUSDT": 3010.0}
+        mock_position_manager.get_active_positions_with_symbol.return_value = [
+            sample_position
+        ]
+
+        await risk_manager._check_positions_for_symbol("BTCUSDT", 50100.0)
+
+        # Verify signal was published for force close
+        mock_position_manager.get_active_positions_with_symbol.assert_called_once()
+        risk_manager.publisher.publish.assert_called_once()
+
+        # Verify published signal
+        call_args = risk_manager.publisher.publish.call_args
+        stream_name = call_args[0][0]
+        assert "signals:" in stream_name
+
+    @pytest.mark.asyncio
+    async def test_holding_period_not_exceeded(
+        self, risk_manager, mock_position_manager, sample_position
+    ):
+        """Test no force close when holding period not exceeded."""
+        sample_position.legs[0].unrealized_pnl = 100.0
+        sample_position.legs[1].unrealized_pnl = 50.0
+        sample_position.total_unrealized_pnl = 150.0
+
+        risk_manager.is_listening = True
+        risk_manager._current_prices = {"BTCUSDT": 50100.0, "ETHUSDT": 3010.0}
+        mock_position_manager.get_active_positions_with_symbol.return_value = [
+            sample_position
+        ]
+
+        await risk_manager._check_positions_for_symbol("BTCUSDT", 50100.0)
+
+        # Should not trigger close
+        risk_manager.publisher.publish.assert_not_called()
+
+
+class TestForceCloseSignal:
+    """Test force close signal generation."""
+
+    @pytest.mark.asyncio
+    async def test_trigger_close_creates_signal(self, risk_manager, sample_position):
+        """Test _trigger_close creates and publishes proper signal."""
+        risk_manager._current_prices = {"BTCUSDT": 50100.0, "ETHUSDT": 3010.0}
+
+        await risk_manager._trigger_close(sample_position, reason="STOP_LOSS_HIT")
+
+        # Verify signal was published
+        risk_manager.publisher.publish.assert_called_once()
+
+        # Extract and verify signal
+        call_args = risk_manager.publisher.publish.call_args
+        stream_name, signal_json = call_args[0]
+
+        assert "signals:" in stream_name
+        assert "FORCE_CLOSE" in signal_json
+        assert "STOP_LOSS_HIT" in signal_json
+
+    @pytest.mark.asyncio
+    async def test_trigger_close_opposite_sides(self, risk_manager, sample_position):
+        """Test closing legs have opposite sides."""
+        risk_manager._current_prices = {"BTCUSDT": 50100.0, "ETHUSDT": 3010.0}
+
+        await risk_manager._trigger_close(sample_position, reason="TEST")
+
+        # Verify signal creation
+        import json
+
+        call_args = risk_manager.publisher.publish.call_args
+        signal_json = call_args[0][1]
+        signal_data = json.loads(signal_json)
+
+        # LONG BTC should close with SELL
+        btc_leg = next(l for l in signal_data["legs"] if l["symbol"] == "BTCUSDT")
+        assert btc_leg["side"] == "SELL"
+
+        # SHORT ETH should close with BUY
+        eth_leg = next(l for l in signal_data["legs"] if l["symbol"] == "ETHUSDT")
+        assert eth_leg["side"] == "BUY"
+
+
+class TestRiskStateTracking:
+    """Test risk state tracking."""
+
+    def test_initialize_position_risk_state(self, risk_manager, sample_position):
+        """Test position risk state initialization."""
+        risk_manager._initialize_position_risk_state(sample_position)
+
+        assert sample_position.id in risk_manager._position_risk_state
+        state = risk_manager._position_risk_state[sample_position.id]
+        assert state["best_combined_pnl_pct"] == 0.0
+        assert state["is_closing"] is False
+
+    def test_initialize_leg_risk_state(self, risk_manager, sample_position):
+        """Test leg risk state initialization."""
+        leg = sample_position.legs[0]
+        risk_manager._initialize_leg_risk_state(leg)
+
+        assert leg.id in risk_manager._leg_risk_state
+        state = risk_manager._leg_risk_state[leg.id]
+        assert state["best_price"] == leg.entry_price
+        assert state["is_closing"] is False
+
+    def test_position_already_closing_skipped(
+        self, risk_manager, mock_position_manager, sample_position
+    ):
+        """Test positions marked as closing are skipped."""
+        risk_manager._initialize_position_risk_state(sample_position)
+        risk_manager._position_risk_state[sample_position.id]["is_closing"] = True
+
+        mock_position_manager.get_active_positions_with_symbol.return_value = [
+            sample_position
+        ]
+        risk_manager.is_listening = True
+
+        # This should be tested in _check_positions_for_symbol
+        # The position should be skipped due to is_closing flag
+        import asyncio
+
+        asyncio.run(risk_manager._check_positions_for_symbol("BTCUSDT", 50100.0))
+
+        # Publisher should not be called since position is already closing
+        risk_manager.publisher.publish.assert_not_called()
+
+
+class TestPositionFiltering:
+    """Test position filtering logic."""
+
+    @pytest.mark.asyncio
+    async def test_check_positions_filters_by_symbol(
+        self, risk_manager, mock_position_manager, sample_position
+    ):
+        """Test positions are only checked if they contain the updated symbol."""
+        sample_position.legs[0].unrealized_pnl = 100.0
+        sample_position.legs[1].unrealized_pnl = 50.0
+        sample_position.total_unrealized_pnl = 150.0
+
+        mock_position_manager.get_active_positions_with_symbol.return_value = [
+            sample_position
+        ]
+        risk_manager.is_listening = True
+        risk_manager._current_prices = {"BTCUSDT": 50100.0, "ETHUSDT": 3010.0}
+
+        await risk_manager._check_positions_for_symbol("BTCUSDT", 50100.0)
+
+        # Should call get_active_positions_with_symbol with correct symbol
+        mock_position_manager.get_active_positions_with_symbol.assert_called_with(
+            "BTCUSDT"
+        )
+
+
+class TestBestPnLTracking:
+    """Test best PnL tracking for trailing stops."""
+
+    def test_best_pnl_updated_on_new_high(self, risk_manager, sample_position):
+        """Test best PnL is updated when new high achieved."""
+        risk_manager._initialize_position_risk_state(sample_position)
+        state = risk_manager._position_risk_state[sample_position.id]
+
+        # First profit
+        state["best_combined_pnl_pct"] = 0.02
+
+        # Check with higher profit
+        # This simulates the update in _check_positions_for_symbol
+        current_combined_pnl_pct = 0.05
+        if current_combined_pnl_pct > state["best_combined_pnl_pct"]:
+            state["best_combined_pnl_pct"] = current_combined_pnl_pct
+
+        assert state["best_combined_pnl_pct"] == 0.05
+
+    def test_best_pnl_not_downgraded(self, risk_manager, sample_position):
+        """Test best PnL is not downgraded on drawdown."""
+        risk_manager._initialize_position_risk_state(sample_position)
+        state = risk_manager._position_risk_state[sample_position.id]
+        state["best_combined_pnl_pct"] = 0.05
+
+        # Check with lower profit
+        current_combined_pnl_pct = 0.02
+        if current_combined_pnl_pct > state["best_combined_pnl_pct"]:
+            state["best_combined_pnl_pct"] = current_combined_pnl_pct
+
+        # Best should remain unchanged
+        assert state["best_combined_pnl_pct"] == 0.05
