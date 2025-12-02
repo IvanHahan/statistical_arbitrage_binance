@@ -18,7 +18,7 @@ import numpy as np
 import pytest
 import pytest_asyncio
 
-from src.domain import Candlestick, Position, PositionLeg
+from src.domain import Candlestick, Position, PositionLeg, TickData
 from src.position_manager import BasePositionManager
 from src.strategies.pair_strategy import (
     PairsStrategy,
@@ -198,14 +198,43 @@ async def test_has_sufficient_data(single_pair_strategy):
     # Initially insufficient
     assert not single_pair_strategy._has_sufficient_data(pair)
 
-    # Load data
+    # Load historical data (fills up to lookback_period)
     btc_candles = create_sample_candles("BTCUSDT", 50000.0, 15)
     eth_candles = create_sample_candles("ETHUSDT", 3000.0, 15)
     single_pair_strategy.load_historical_data(
         {"BTCUSDT": btc_candles, "ETHUSDT": eth_candles}
     )
 
-    # Should have sufficient data now (lookback_period=10)
+    # Still insufficient because we need current_ema (current period data)
+    assert not single_pair_strategy._has_sufficient_data(pair)
+
+    # Simulate adding a tick to create current period data
+    now = datetime.now(timezone.utc)
+    tick_btc = TickData(
+        symbol="BTCUSDT",
+        price=50100.0,
+        volume=1.0,
+        bid=50099.0,
+        ask=50101.0,
+        bid_volume=10.0,
+        ask_volume=10.0,
+        timestamp=int(now.timestamp() * 1000),
+    )
+    tick_eth = TickData(
+        symbol="ETHUSDT",
+        price=3005.0,
+        volume=1.0,
+        bid=3004.0,
+        ask=3006.0,
+        bid_volume=10.0,
+        ask_volume=10.0,
+        timestamp=int(now.timestamp() * 1000),
+    )
+
+    single_pair_strategy.price_trackers["BTCUSDT"].add_tick(tick_btc)
+    single_pair_strategy.price_trackers["ETHUSDT"].add_tick(tick_eth)
+
+    # Now should have sufficient data (historical + current)
     assert single_pair_strategy._has_sufficient_data(pair)
 
 
@@ -229,9 +258,10 @@ async def test_calculate_hedge_ratio(single_pair_strategy):
 @pytest.mark.asyncio
 async def test_analyze_spread(single_pair_strategy):
     """Test spread analysis computation."""
-    # Create correlated price series
-    prices1 = np.array([50000, 50100, 50200, 50050, 50150])
-    prices2 = np.array([3000, 3006, 3012, 3003, 3009])
+    # Create correlated price series with some spread variation
+    # Add noise to prevent perfect linear relationship (which would cause std_spread = 0)
+    prices1 = np.array([50000, 50100, 50200, 50050, 50180])
+    prices2 = np.array([3000, 3006, 3012, 3003, 3010])
 
     pair = single_pair_strategy.pairs[0]
     analysis = single_pair_strategy._analyze_spread(prices1, prices2, pair)
@@ -536,9 +566,16 @@ async def test_close_position_signal(single_pair_strategy, mock_publisher):
 @pytest.mark.asyncio
 async def test_invalid_prices_raise_error(single_pair_strategy):
     """Test that invalid prices raise ValueError."""
-    # Negative prices
+    # Add invalid (negative) prices to the price trackers
+    pair = single_pair_strategy.pairs[0]
+    symbol1, symbol2 = pair
+
+    # Add a negative price to symbol1's tracker
+    single_pair_strategy.price_trackers[symbol1].ema_values.append(-100.0)
+
+    # Negative prices should raise ValueError
     with pytest.raises(ValueError, match="Invalid prices"):
-        single_pair_strategy._get_ema_prices(single_pair_strategy.pairs[0])
+        single_pair_strategy._get_ema_prices(pair)
 
 
 @pytest.mark.asyncio
