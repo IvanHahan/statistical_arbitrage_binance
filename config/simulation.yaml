@@ -10,7 +10,7 @@ global_config:
   tick_accumulation_sec: 300
 
 risk_manager:
-  stop_loss_pct: 0.02
+  stop_loss_pct: 0.03
   take_profit_pct: 0.002        # 0.2% take profit   
   trailing_stop_pct: 0.01
   max_holding_period: 86400         # Maximum hold time in seconds (24h)
@@ -63,10 +63,10 @@ strategies:
       - [SOLUSDT, XRPUSDT]
       - [SOLUSDT, ETHUSDT]
     zscore_entry: 2.0
-    zscore_exit: 0.5
+    zscore_exit: 0
     min_profit_margin_pct: 0.001
-    symmetric_exit: true
-    max_positions: 4
+    symmetric_exit: false
+    max_positions: 2
 
 trade_manager:
   max_positions: 5
