@@ -35,6 +35,7 @@ from .handlers import (
     handle_start_strategy,
     handle_statistics_button,
     handle_strategies_button,
+    handler_per_strategy_stats_button,
 )
 from .keyboards import (
     BTN_BACK,
@@ -42,6 +43,7 @@ from .keyboards import (
     BTN_HELP,
     BTN_MAIN_STATS,
     BTN_PAUSE_ALL,
+    BTN_PER_STRATEGY_PNL,
     BTN_POSITIONS,
     BTN_START_ALL,
     BTN_STATISTICS,
@@ -107,6 +109,9 @@ class TelegramBot:
         self.bot.on_message(filters.regex(f"^{BTN_BACK}$"))(handle_back_button)
         self.bot.on_message(filters.regex(f"^{BTN_MAIN_STATS}$"))(
             handle_main_stats_button
+        )
+        self.bot.on_message(filters.regex(f"^{BTN_PER_STRATEGY_PNL}$"))(
+            handler_per_strategy_stats_button
         )
 
     async def on_position_update(self, position: Position) -> None:

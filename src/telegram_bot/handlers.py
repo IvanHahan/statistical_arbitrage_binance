@@ -308,6 +308,50 @@ async def handle_main_stats_button(client: Client, message: Message) -> None:
     )
 
 
+async def handler_per_strategy_stats_button(client: Client, message: Message) -> None:
+    """Handle Per Strategy Statistics button."""
+    from .keyboards import get_statistics_keyboard
+
+    portfolio_manager = get_runner().portfolio_manager
+
+    stats = await portfolio_manager.get_statistics()
+
+    # Format and display per-strategy statistics
+    lines = ["📊 Per Strategy Statistics\n"]
+    for strategy, strat_stats in stats["per_strategy"].items():
+        lines.append(
+            f"• {strategy}:\n"
+            f"    - Unrealized PnL: {strat_stats['unrealized_pnl']:.2f}\n"
+            f"    - Realized PnL: {strat_stats['realized_pnl']:.2f}\n"
+            f"    - Realized Profit: {strat_stats['realized_profit']:.2f}\n"
+            f"    - Realized Loss: {strat_stats['realized_loss']:.2f}"
+        )
+
+    # Prepare data for per-strategy PnL bar chart
+    strategy_names = []
+    total_pnls = []
+    for strategy, strat_stats in stats["per_strategy"].items():
+        strategy_names.append(strategy)
+        # Total PnL = Realized + Unrealized
+        total_pnl = strat_stats["realized_pnl"] + strat_stats["unrealized_pnl"]
+        total_pnls.append(total_pnl)
+
+    # Draw horizontal bar chart for total PnL per strategy
+    chart_image = draw_bar_chart(
+        {strategy: pnl for strategy, pnl in zip(strategy_names, total_pnls)},
+        title="Total PnL per Strategy",
+        xlabel="PnL",
+        ylabel="Strategy",
+    )
+
+    await message.reply_photo(photo=chart_image, caption="📊 Per Strategy PnL")
+
+    await message.reply_text(
+        "\n".join(lines),
+        reply_markup=get_statistics_keyboard(),
+    )
+
+
 # =============================================================================
 # Callback Query Handlers
 # =============================================================================

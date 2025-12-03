@@ -20,9 +20,8 @@ BTN_CLOSE_ALL = "❌ Close All"
 BTN_HELP = "❓ Help"
 BTN_BACK = "🔙 Back"
 BTN_MAIN_STATS = "🏠 Main Statistics"
-BTN_PER_POSITION_PNL = "📉 Pos/Neg PnL Charts"
-BTN_PER_STRATEGY_PNL = "📊 Per Strategy PnL Charts"
-BTN_PER_SYMBOL_PNL = "📈 Per Symbol PnL Charts"
+BTN_PER_STRATEGY_PNL = "📊 Per Strategy Stats"
+BTN_PER_SYMBOL_PNL = "📈 Per Symbol Stats"
 
 
 def get_main_keyboard() -> ReplyKeyboardMarkup:
@@ -85,7 +84,7 @@ def get_statistics_keyboard() -> ReplyKeyboardMarkup:
         [
             # Add your statistics buttons here
             [KeyboardButton(BTN_BACK)],
-            [KeyboardButton(BTN_MAIN_STATS), KeyboardButton(BTN_PER_POSITION_PNL)],
+            [KeyboardButton(BTN_MAIN_STATS)],
             [KeyboardButton(BTN_PER_STRATEGY_PNL), KeyboardButton(BTN_PER_SYMBOL_PNL)],
         ],
         resize_keyboard=True,

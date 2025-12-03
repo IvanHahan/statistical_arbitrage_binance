@@ -270,7 +270,9 @@ class PositionCRUD:
             param_counter += 1
 
         if lookback_days:
-            conditions.append(f"p.entry_time > NOW() - INTERVAL '{param_counter}' DAY")
+            conditions.append(
+                f"p.entry_time > NOW() - INTERVAL '1 DAY' * ${param_counter}"
+            )
             params.append(lookback_days)
             param_counter += 1
 
