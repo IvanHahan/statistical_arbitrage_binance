@@ -86,7 +86,7 @@ class Runner:
 
         tm = init_trade_manager(
             config=self.config.trade_manager,
-            consumer=RedisStreamConsumer(self.redis),
+            consumer=RedisStreamConsumer(self.redis, process_latest_only=False),
             publisher=RedisPublisher(self.redis),
             position_manager=self.position_manager,
             execution_engine=engine,
