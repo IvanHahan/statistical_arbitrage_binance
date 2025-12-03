@@ -158,6 +158,68 @@ class PortfolioManager:
 
         return pnl_data
 
+    def get_positive_vs_negative_realized_pnl(
+        self, strategy_type: str | None = None
+    ) -> dict:
+        """Generate data for a pie chart showing positive vs negative realized PnL."""
+        closed_positions = self.position_manager.get_all_closed_positions()
+        positive_pnl = 0.0
+        negative_pnl = 0.0
+
+        for position in closed_positions:
+            if strategy_type and position.strategy_type != strategy_type:
+                continue
+            if position.total_realized_pnl >= 0:
+                positive_pnl += position.total_realized_pnl
+            else:
+                negative_pnl += abs(position.total_realized_pnl)
+
+        return {
+            "Positive PnL": positive_pnl,
+            "Negative PnL": negative_pnl,
+        }
+
+    def get_positive_vs_negative_unrealized_pnl(
+        self, strategy_type: str | None = None
+    ) -> dict:
+        """Generate data for a pie chart showing positive vs negative unrealized PnL."""
+        open_positions = self.position_manager.get_all_active_positions()
+        positive_pnl = 0.0
+        negative_pnl = 0.0
+
+        for position in open_positions:
+            if strategy_type and position.strategy_type != strategy_type:
+                continue
+            if position.total_unrealized_pnl >= 0:
+                positive_pnl += position.total_unrealized_pnl
+            else:
+                negative_pnl += abs(position.total_unrealized_pnl)
+
+        return {
+            "Positive PnL": positive_pnl,
+            "Negative PnL": negative_pnl,
+        }
+
+    def draw_positive_vs_negative_realized_pnl_chart(
+        self, strategy_type: str | None = None
+    ) -> None:
+        """Draw a pie chart for positive vs negative realized PnL."""
+        data = self.get_positive_vs_negative_realized_pnl(strategy_type)
+        return self.draw_pie_chart(
+            data,
+            title="Positive vs Negative Realized PnL",
+        )
+
+    def draw_positive_vs_negative_unrealized_pnl_chart(
+        self, strategy_type: str | None = None
+    ) -> None:
+        """Draw a pie chart for positive vs negative unrealized PnL."""
+        data = self.get_positive_vs_negative_unrealized_pnl(strategy_type)
+        return self.draw_pie_chart(
+            data,
+            title="Positive vs Negative Unrealized PnL",
+        )
+
     def draw_per_strategy_realized_pnl_chart(self) -> None:
         """Draw a bar chart for realized PnL per strategy."""
         data = self.get_per_strategy_realized_pnl()
@@ -210,6 +272,24 @@ class PortfolioManager:
         plt.xlabel(ylabel)
         plt.ylabel(xlabel)
         plt.tight_layout()
+
+        buf = io.BytesIO()
+        plt.savefig(buf, format="png")
+        plt.close()
+        buf.seek(0)
+        image = Image.open(buf)
+        return image
+
+    def draw_pie_chart(self, data: dict, title: str) -> None:
+        """Draw a pie chart using the provided data."""
+
+        labels = list(data.keys())
+        sizes = list(data.values())
+
+        plt.figure(figsize=(8, 8))
+        plt.pie(sizes, labels=labels, autopct="%1.1f%%", startangle=140)
+        plt.title(title)
+        plt.axis("equal")  # Equal aspect ratio ensures that pie is drawn as a circle.
 
         buf = io.BytesIO()
         plt.savefig(buf, format="png")
