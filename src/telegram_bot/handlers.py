@@ -352,6 +352,50 @@ async def handler_per_strategy_stats_button(client: Client, message: Message) ->
     )
 
 
+async def handler_per_symbol_stats_button(client: Client, message: Message) -> None:
+    """Handle Per Symbol Statistics button."""
+    from .keyboards import get_statistics_keyboard
+
+    portfolio_manager = get_runner().portfolio_manager
+
+    stats = await portfolio_manager.get_statistics()
+
+    # Format and display per-symbol statistics
+    lines = ["📈 Per Symbol Statistics\n"]
+    for symbol, sym_stats in stats["per_symbol"].items():
+        lines.append(
+            f"• {symbol}:\n"
+            f"    - Unrealized PnL: {sym_stats['unrealized_pnl']:.2f}\n"
+            f"    - Realized PnL: {sym_stats['realized_pnl']:.2f}\n"
+            f"    - Realized Profit: {sym_stats['realized_profit']:.2f}\n"
+            f"    - Realized Loss: {sym_stats['realized_loss']:.2f}"
+        )
+
+    # Prepare data for per-symbol PnL bar chart
+    symbol_names = []
+    total_pnls = []
+    for symbol, sym_stats in stats["per_symbol"].items():
+        symbol_names.append(symbol)
+        # Total PnL = Realized + Unrealized
+        total_pnl = sym_stats["realized_pnl"] + sym_stats["unrealized_pnl"]
+        total_pnls.append(total_pnl)
+
+    # Draw horizontal bar chart for total PnL per symbol
+    chart_image = draw_bar_chart(
+        {symbol: pnl for symbol, pnl in zip(symbol_names, total_pnls)},
+        title="Total PnL per Symbol",
+        xlabel="PnL",
+        ylabel="Symbol",
+    )
+
+    await message.reply_photo(photo=chart_image, caption="📈 Per Symbol PnL")
+
+    await message.reply_text(
+        "\n".join(lines),
+        reply_markup=get_statistics_keyboard(),
+    )
+
+
 # =============================================================================
 # Callback Query Handlers
 # =============================================================================
