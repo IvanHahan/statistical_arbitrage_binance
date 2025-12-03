@@ -15,6 +15,7 @@ from src.utils.config import TelegramConfig
 from .handlers import (
     format_position_message,
     get_chat_id,
+    handle_back_button,
     handle_callback,
     handle_close_all,
     handle_close_all_button,
@@ -22,6 +23,7 @@ from .handlers import (
     handle_help,
     handle_help_button,
     handle_list_strategies,
+    handle_main_stats_button,
     handle_menu,
     handle_pause_all,
     handle_pause_all_button,
@@ -31,14 +33,18 @@ from .handlers import (
     handle_start_all,
     handle_start_all_button,
     handle_start_strategy,
+    handle_statistics_button,
     handle_strategies_button,
 )
 from .keyboards import (
+    BTN_BACK,
     BTN_CLOSE_ALL,
     BTN_HELP,
+    BTN_MAIN_STATS,
     BTN_PAUSE_ALL,
     BTN_POSITIONS,
     BTN_START_ALL,
+    BTN_STATISTICS,
     BTN_STRATEGIES,
     get_main_keyboard,
 )
@@ -95,6 +101,13 @@ class TelegramBot:
             handle_close_all_button
         )
         self.bot.on_message(filters.regex(f"^{BTN_HELP}$"))(handle_help_button)
+        self.bot.on_message(filters.regex(f"^{BTN_STATISTICS}$"))(
+            handle_statistics_button
+        )
+        self.bot.on_message(filters.regex(f"^{BTN_BACK}$"))(handle_back_button)
+        self.bot.on_message(filters.regex(f"^{BTN_MAIN_STATS}$"))(
+            handle_main_stats_button
+        )
 
     async def on_position_update(self, position: Position) -> None:
         """Handle position updates from the trades stream."""

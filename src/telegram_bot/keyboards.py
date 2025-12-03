@@ -13,10 +13,16 @@ from src.runner import get_runner
 # Persistent keyboard button texts
 BTN_POSITIONS = "📊 Positions"
 BTN_STRATEGIES = "📋 Strategies"
+BTN_STATISTICS = "📈 Statistics"
 BTN_START_ALL = "▶️ Start All"
 BTN_PAUSE_ALL = "⏸️ Pause All"
 BTN_CLOSE_ALL = "❌ Close All"
 BTN_HELP = "❓ Help"
+BTN_BACK = "🔙 Back"
+BTN_MAIN_STATS = "🏠 Main Statistics"
+BTN_PER_POSITION_PNL = "📉 Pos/Neg PnL Charts"
+BTN_PER_STRATEGY_PNL = "📊 Per Strategy PnL Charts"
+BTN_PER_SYMBOL_PNL = "📈 Per Symbol PnL Charts"
 
 
 def get_main_keyboard() -> ReplyKeyboardMarkup:
@@ -24,6 +30,7 @@ def get_main_keyboard() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         [
             [KeyboardButton(BTN_POSITIONS), KeyboardButton(BTN_STRATEGIES)],
+            [KeyboardButton(BTN_STATISTICS)],
             [KeyboardButton(BTN_START_ALL), KeyboardButton(BTN_PAUSE_ALL)],
             [KeyboardButton(BTN_CLOSE_ALL), KeyboardButton(BTN_HELP)],
         ],
@@ -70,6 +77,20 @@ def get_strategies_keyboard() -> InlineKeyboardMarkup:
     if control_buttons:
         rows.append(control_buttons)
     return InlineKeyboardMarkup(rows)
+
+
+def get_statistics_keyboard() -> ReplyKeyboardMarkup:
+    """Build reply keyboard for statistics submenu."""
+    return ReplyKeyboardMarkup(
+        [
+            # Add your statistics buttons here
+            [KeyboardButton(BTN_BACK)],
+            [KeyboardButton(BTN_MAIN_STATS), KeyboardButton(BTN_PER_POSITION_PNL)],
+            [KeyboardButton(BTN_PER_STRATEGY_PNL), KeyboardButton(BTN_PER_SYMBOL_PNL)],
+        ],
+        resize_keyboard=True,
+        is_persistent=True,
+    )
 
 
 def get_positions_keyboard(positions: list[Position]) -> InlineKeyboardMarkup:
