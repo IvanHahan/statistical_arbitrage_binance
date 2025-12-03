@@ -147,19 +147,38 @@ class BasePositionManager(ABC):
     ) -> Position:
         pass
 
-    @abstractmethod
-    async def get_active_positions(self, strategy_type: str) -> List[Position]:
-
+    async def get_positions(
+        self,
+        strategy_type: Optional[str] = None,
+        status: Optional[str] = None,
+        symbol: Optional[str] = None,
+        lookback_days: Optional[int] = None,
+    ) -> List[Position]:
         pass
 
-    @abstractmethod
     async def get_all_active_positions(self) -> List[Position]:
+        return await self.get_positions(status="OPEN")
 
+    async def get_all_closed_positions(self, lookback_days=3) -> List[Position]:
+        return await self.get_positions(status="CLOSED", lookback_days=lookback_days)
+
+    async def get_active_positions(
+        self,
+        strategy_type: Optional[str] = None,
+        symbol: Optional[str] = None,
+        lookback_days: Optional[int] = None,
+    ) -> List[Position]:
+        return await self.get_positions(
+            strategy_type=strategy_type,
+            status="OPEN",
+            symbol=symbol,
+            lookback_days=lookback_days,
+        )
+
+    async def get_strategies(self) -> List[str]:
         pass
 
-    @abstractmethod
-    async def get_active_positions_with_symbol(self, symbol: str) -> List[Position]:
-
+    async def get_traded_symbols(self) -> List[str]:
         pass
 
     @abstractmethod
@@ -185,7 +204,7 @@ class BasePositionManager(ABC):
         symbol: str,
         current_price: float,
     ) -> int:
-        positions = await self.get_active_positions_with_symbol(symbol)
+        positions = await self.get_positions(symbol=symbol, status="OPEN")
         for position in positions:
             current_prices = dict()
             if position.status == "OPEN":

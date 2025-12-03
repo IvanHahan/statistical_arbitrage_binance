@@ -221,7 +221,7 @@ class TestPositionCRUD:
         )
 
         # Execute
-        positions = await position_crud.get_by_strategy(strategy_type)
+        positions = await position_crud.get_positions(strategy_type=strategy_type)
 
         # Verify
         assert len(positions) == 1
@@ -268,7 +268,7 @@ class TestPositionCRUD:
         )
 
         # Execute
-        positions = await position_crud.get_open_positions()
+        positions = await position_crud.get_positions(status="OPEN")
 
         # Verify
         assert len(positions) == 2

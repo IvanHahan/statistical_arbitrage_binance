@@ -388,7 +388,7 @@ class MultivariantStrategy(BaseStrategy):
 
             # Step 4: Get active positions
             active_positions = await self.position_manager.get_active_positions(
-                self.strategy_name
+                strategy_type=self.strategy_name
             )
 
             # Step 5: Manage exits (close existing positions if needed)

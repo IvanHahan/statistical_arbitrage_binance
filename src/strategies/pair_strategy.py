@@ -145,6 +145,7 @@ class PairsStrategy(BaseStrategy):
         self.max_positions = config.max_positions
         self.commission_rate = config.commission_rate
         self.min_profit_margin_pct = config.min_profit_margin_pct
+        self.config = config
 
         # Symmetric exit config
         self.symmetric_exit = config.symmetric_exit
@@ -273,7 +274,7 @@ class PairsStrategy(BaseStrategy):
 
             # Step 3: Get active positions for this specific pair
             all_active_positions = await self.position_manager.get_active_positions(
-                self.strategy_name
+                strategy_type=self.strategy_name
             )
             # Filter positions for this specific pair
             pair_positions = [
@@ -289,7 +290,10 @@ class PairsStrategy(BaseStrategy):
 
             # Step 5: Manage entries (open new positions if criteria met)
             now = time.time()
-            if now - self._last_entry_time[pair] >= 30.0:
+            if (
+                now - self._last_entry_time[pair]
+                >= self.config.tick_accumulation_sec * 3
+            ):
                 await self._manage_entries(
                     analysis, current_price1, current_price2, len(pair_positions), pair
                 )

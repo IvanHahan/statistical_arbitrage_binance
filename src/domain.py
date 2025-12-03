@@ -174,6 +174,22 @@ class PositionInfo(BaseModel):
     update_time: int
 
 
+class AccountInfo(BaseModel):
+    """Account information for a trading account."""
+
+    total_initial_margin: float
+    total_maint_margin: float
+    total_wallet_balance: float
+    total_unrealized_profit: float
+    total_margin_balance: float
+    total_position_initial_margin: float
+    total_open_order_initial_margin: float
+    total_cross_wallet_balance: float
+    total_cross_un_pnl: float
+    available_balance: float
+    max_withdraw_amount: float
+
+
 class Position(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     strategy_type: str

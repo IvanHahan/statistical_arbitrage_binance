@@ -446,14 +446,12 @@ class TestHoldingPeriodCheck:
 
         risk_manager.is_listening = True
         risk_manager._current_prices = {"BTCUSDT": 50100.0, "ETHUSDT": 3010.0}
-        mock_position_manager.get_active_positions_with_symbol.return_value = [
-            sample_position
-        ]
+        mock_position_manager.get_active_positions.return_value = [sample_position]
 
         await risk_manager._check_positions_for_symbol("BTCUSDT", 50100.0)
 
         # Verify signal was published for force close
-        mock_position_manager.get_active_positions_with_symbol.assert_called_once()
+        mock_position_manager.get_active_positions.assert_called_once()
         risk_manager.publisher.publish.assert_called_once()
 
         # Verify published signal
@@ -582,18 +580,14 @@ class TestPositionFiltering:
         sample_position.legs[1].unrealized_pnl = 50.0
         sample_position.total_unrealized_pnl = 150.0
 
-        mock_position_manager.get_active_positions_with_symbol.return_value = [
-            sample_position
-        ]
+        mock_position_manager.get_active_positions.return_value = [sample_position]
         risk_manager.is_listening = True
         risk_manager._current_prices = {"BTCUSDT": 50100.0, "ETHUSDT": 3010.0}
 
         await risk_manager._check_positions_for_symbol("BTCUSDT", 50100.0)
 
         # Should call get_active_positions_with_symbol with correct symbol
-        mock_position_manager.get_active_positions_with_symbol.assert_called_with(
-            "BTCUSDT"
-        )
+        mock_position_manager.get_active_positions.assert_called_with(symbol="BTCUSDT")
 
 
 class TestBestPnLTracking:

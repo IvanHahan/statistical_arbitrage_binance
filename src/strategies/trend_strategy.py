@@ -138,7 +138,7 @@ class TrendStrategy(BaseStrategy):
         self.min_ema_diff_pct = config.min_ema_diff_pct
         self.lookback_period = config.lookback_period
         self.max_positions = config.max_positions
-
+        self.config = config
         # Components
         self.position_manager = position_manager
         self.publisher = publisher
@@ -278,7 +278,7 @@ class TrendStrategy(BaseStrategy):
 
             # Step 3: Get active positions for this symbol
             all_positions = await self.position_manager.get_active_positions(
-                self.strategy_name
+                strategy_type=self.strategy_name
             )
             symbol_positions = [p for p in all_positions if p.legs[0].symbol == symbol]
 
@@ -287,7 +287,10 @@ class TrendStrategy(BaseStrategy):
 
             # Step 5: Manage entries (open new positions if criteria met)
             now = time.time()
-            if now - self._last_entry_time[symbol] >= 30.0:
+            if (
+                now - self._last_entry_time[symbol]
+                >= self.config.tick_accumulation_sec * 3
+            ):
                 await self._manage_entries(
                     symbol,
                     analysis,

@@ -195,10 +195,7 @@ class TradeManager:
         Args:
             position_id: ID of the position to close
         """
-        active_positions = await self.position_manager.get_all_active_positions()
-        position = next(
-            (pos for pos in active_positions if pos.id == position_id), None
-        )
+        position = await self.position_manager.get_position_by_id(position_id)
         if not position:
             logger.warning(f"Position {position_id} not found among active positions.")
             return
