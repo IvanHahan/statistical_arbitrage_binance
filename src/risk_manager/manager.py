@@ -281,7 +281,8 @@ class RiskManager:
         # Only update if we're currently in drawdown from the best
         drawdown_pct = best_combined_pnl - current_combined_pnl_pct
 
-        if drawdown_pct > 0:
+        # Use trailing stop only if there's been a profit to trail from
+        if drawdown_pct > 0 and current_combined_pnl_pct > 0:
             effective_stop_loss_pct = (
                 self.config.trailing_stop_pct or self.config.stop_loss_pct
             )
