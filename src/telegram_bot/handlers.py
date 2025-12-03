@@ -8,7 +8,7 @@ from src.domain import Position
 from src.position_manager import get_position_manager
 from src.runner import get_runner
 from src.trade_manager import get_trade_manager
-from src.utils.visualization import draw_bar_chart
+from src.utils.visualization import draw_bar_chart, draw_pie_chart
 
 from .keyboards import (
     get_main_keyboard,
@@ -290,14 +290,12 @@ async def handle_main_stats_button(client: Client, message: Message) -> None:
         f"• Total Realized Loss: {stats['total_realized_loss']:.2f}"
     )
 
-    chart_image = draw_bar_chart(
+    chart_image = draw_pie_chart(
         {
-            "profit": stats["total_realized_profit"],
-            "loss": abs(stats["total_realized_loss"]),
+            "Profit": stats["total_realized_profit"],
+            "Loss": abs(stats["total_realized_loss"]),
         },
-        title="Realized Profit/Loss Chart",
-        xlabel="Position ID",
-        ylabel="Realized PnL",
+        title="Realized Profit/Loss Distribution",
     )
 
     await message.reply_photo(photo=chart_image, caption="📉 Realized Profit/Loss")
