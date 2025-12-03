@@ -1,72 +1,3 @@
-"""Hybrid position manager with Redis for live PnL and database for persistence.
-
-Architecture Overview
-=====================
-
-The HybridPositionManager implements a two-layer architecture for position management:
-
-1. **Live Layer (Redis)**:
-   - Stores frequently-updated unrealized PnL values
-   - Fast reads/writes without database I/O
-   - Automatic TTL expiration (24h by default)
-   - Used for: real-time position monitoring, risk checks
-
-2. **Persistent Layer (PostgreSQL)**:
-   - Stores position lifecycle events (creation, closure)
-   - Stores finalized PnL when positions close
-   - Source of truth for historical data and audit trail
-   - Used for: position creation, closing, historical queries
-
-Data Flow
-=========
-
-**Position Creation:**
-  Signal → ExecutionResult → create_position()
-  ├─ Create position record in PostgreSQL
-  └─ Initialize PnL in Redis
-
-**PnL Updates (from RiskManager):**
-  TickData → RiskManager.on_tick()
-  ├─ Call: position_manager.update_active_positions_by_symbol()
-  ├─ Get positions: fetch from DB + merge Redis PnL (latest values)
-  ├─ Calculate new PnL: update_position_pnl()
-  └─ Persist: store ONLY in Redis (_persist_position_update)
-     ✗ NOT written to database (avoids write storms)
-
-**Position Closure:**
-  FORCE_CLOSE Signal → TradeManager.execute()
-  ├─ Execute exit orders
-  ├─ Update final PnL: update_position_pnl() → Redis
-  ├─ Close in DB: position_manager.close_position()
-  │  ├─ Write final realized_pnl to PostgreSQL
-  │  ├─ Update position.status = "CLOSED"
-  │  └─ Clean up Redis PnL data
-  └─ Audit trail complete in PostgreSQL
-
-**Position Retrieval (for monitoring):**
-  Risk checks / Validators
-  ├─ get_active_positions() or get_position_by_id()
-  ├─ Fetch from PostgreSQL (master copy)
-  ├─ Merge with Redis (live PnL values)
-  └─ Return combined view to caller
-
-Benefits
-========
-
-✓ No database write storms: PnL updates bypass DB, only Redis writes
-✓ Real-time accuracy: Latest PnL always available from Redis
-✓ Persistent audit trail: All critical events logged in PostgreSQL
-✓ High availability: Redis failure doesn't block position tracking (DB fallback)
-✓ Cost efficient: Massive reduction in database I/O operations
-
-Trade-offs
-==========
-
-- Redis downtime: PnL updates won't persist, but DB remains accurate
-- Memory overhead: PnL stored in both layers during position lifecycle
-- Data consistency: Brief lag if querying after Redis restart (uses DB values)
-"""
-
 import json
 from typing import Dict, List, Optional
 
@@ -262,47 +193,20 @@ class HybridPositionManager(BasePositionManager):
 
         return position
 
-    async def get_active_positions(self, strategy_type: str) -> List[Position]:
-        return await self.get_active_positions_with_strategy(
-            strategy_type=strategy_type
-        )
-
-    async def get_all_active_positions(self) -> List[Position]:
-
-        positions = await self.position_crud.get_positions_with_status(status="OPEN")
-        positions = await self.sync_pnls(positions)
-        return positions
-
-    async def get_all_closed_positions(self) -> List[Position]:
-
-        positions = await self.position_crud.get_positions_with_status(status="CLOSED")
-        positions = await self.sync_pnls(positions)
-        return positions
-
-    async def get_active_positions_with_symbol(self, symbol: str) -> List[Position]:
-        all_positions = await self.position_crud.get_by_symbol(
-            symbol=symbol,
-            status="OPEN",
-        )
-        positions = await self.sync_pnls(all_positions)
-        return positions
-
-    async def get_closed_positions_with_symbol(self, symbol: str) -> List[Position]:
-        all_positions = await self.position_crud.get_by_symbol(
-            symbol=symbol,
-            status="CLOSED",
-        )
-        positions = await self.sync_pnls(all_positions)
-        return positions
-
-    async def get_active_positions_with_strategy(
-        self, strategy_type: str
+    async def get_positions(
+        self,
+        strategy_type: Optional[str] = None,
+        status: Optional[str] = None,
+        symbol: Optional[str] = None,
+        lookback_days: Optional[int] = None,
     ) -> List[Position]:
-        all_positions = await self.position_crud.get_by_strategy(
+        positions = await self.position_crud.get_positions(
             strategy_type=strategy_type,
-            status="OPEN",
+            status=status,
+            symbol=symbol,
+            lookback_days=lookback_days,
         )
-        positions = await self.sync_pnls(all_positions)
+        positions = await self.sync_pnls(positions)
         return positions
 
     async def get_strategies(self) -> List[str]:
@@ -313,16 +217,6 @@ class HybridPositionManager(BasePositionManager):
         symbols = await self.position_crud.get_traded_symbols()
         return symbols
 
-    async def get_closed_positions_with_strategy(
-        self, strategy_type: str
-    ) -> List[Position]:
-        all_positions = await self.position_crud.get_by_strategy(
-            strategy_type=strategy_type,
-            status="CLOSED",
-        )
-        positions = await self.sync_pnls(all_positions)
-        return positions
-
     async def sync_pnls(self, positions: List[Position]) -> List[Position]:
         """Utility to sync a list of positions with Redis PnL data."""
         synced_positions = []
@@ -330,36 +224,6 @@ class HybridPositionManager(BasePositionManager):
             synced_position = await self._load_pnl_from_redis(position)
             synced_positions.append(synced_position)
         return synced_positions
-
-    async def get_all_closed_positions(self) -> List[Position]:
-
-        positions = await self.position_crud.get_closed_positions()
-
-        # Merge with live PnL from Redis
-        for i, position in enumerate(positions):
-            positions[i] = await self._load_pnl_from_redis(position)
-            self._positions_cache[position.id] = positions[i]
-
-        logger.debug(f"Retrieved {len(positions)} total closed positions")
-        return positions
-
-    async def get_active_positions_with_symbol(self, symbol: str) -> List[Position]:
-        all_positions = await self.get_all_active_positions()
-        positions_with_symbol = [
-            pos
-            for pos in all_positions
-            if any(leg.symbol == symbol for leg in pos.legs)
-        ]
-        logger.debug(
-            f"Retrieved {len(positions_with_symbol)} active positions containing {symbol}"
-        )
-        return positions_with_symbol
-
-    async def get_closed_positions(self, strategy_type=None):
-        return await self.get_positions(strategy_type=strategy_type, status="CLOSED")
-
-    async def get_all_closed_positions(self):
-        return await self.get_positions(status="CLOSED")
 
     async def close_position(
         self,
@@ -445,7 +309,7 @@ class HybridPositionManager(BasePositionManager):
         return await self.position_crud.get_position_summary(position_id)
 
     async def has_active_position(self, strategy_id: str) -> bool:
-        positions = await self.get_active_positions(strategy_id)
+        positions = await self.get_positions(strategy_type=strategy_id, status="OPEN")
         return len(positions) > 0
 
     async def _persist_position_update(self, position: Position) -> None:

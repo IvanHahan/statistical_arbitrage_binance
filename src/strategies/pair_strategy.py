@@ -274,7 +274,7 @@ class PairsStrategy(BaseStrategy):
 
             # Step 3: Get active positions for this specific pair
             all_active_positions = await self.position_manager.get_active_positions(
-                self.strategy_name
+                strategy_type=self.strategy_name
             )
             # Filter positions for this specific pair
             pair_positions = [

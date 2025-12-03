@@ -278,7 +278,7 @@ class TrendStrategy(BaseStrategy):
 
             # Step 3: Get active positions for this symbol
             all_positions = await self.position_manager.get_active_positions(
-                self.strategy_name
+                strategy_type=self.strategy_name
             )
             symbol_positions = [p for p in all_positions if p.legs[0].symbol == symbol]
 

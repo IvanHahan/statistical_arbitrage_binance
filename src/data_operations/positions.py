@@ -219,70 +219,72 @@ class PositionCRUD:
 
             return [row["symbol"] for row in rows]
 
-    async def get_by_symbol(
-        self, symbol: str, status: Optional[str] = None
+    async def get_positions(
+        self,
+        status: Optional[str] = None,
+        symbol: Optional[str] = None,
+        strategy_type: Optional[str] = None,
+        lookback_days: Optional[int] = None,
     ) -> List[Position]:
-        """Retrieve all positions containing a specific symbol, optionally filtered by status.
-
-        Args:
-            symbol: Trading symbol to filter positions
-            status: Optional status filter ('OPEN', 'CLOSED', 'FAILED')
-
-        Returns:
-            List of Position objects containing the symbol
-        """
-        async with self.db_pool.acquire() as conn:
-            # Fetch position IDs containing the symbol
-            position_id_rows = await conn.fetch(
-                """
-                SELECT DISTINCT position_id
-                FROM position_legs
-                WHERE symbol = $1
-                """,
-                symbol,
-            )
-
-            positions = []
-            for row in position_id_rows:
-                position = await self.get_by_id(row["position_id"])
-                if position and (status is None or position.status == status):
-                    positions.append(position)
-
-            return positions
-
-    async def get_by_strategy(
-        self, strategy_type: str, status: Optional[str] = None
-    ) -> List[Position]:
-        """Retrieve all positions for a strategy.
+        """Retrieve positions with optional filters.
 
         Args:
             status: Optional status filter ('OPEN', 'CLOSED', 'FAILED')
+            symbol: Optional trading symbol to filter positions
+            strategy_type: Optional strategy type to filter positions
+            lookback_days: Optional number of days to look back from now
 
         Returns:
-            List of Position objects
+            List of Position objects matching all provided filters
         """
+        # Build query dynamically based on filters
         query = """
-            SELECT position_id, strategy_type, entry_time,
-                   close_time, status, total_realized_pnl, total_unrealized_pnl, total_expected_pnl,
-                   metadata
-            FROM positions
-            WHERE strategy_type = $1
+            SELECT DISTINCT p.position_id, p.strategy_type, p.entry_time,
+                   p.close_time, p.status, p.total_realized_pnl, p.total_unrealized_pnl,
+                   p.total_expected_pnl, p.metadata
+            FROM positions p
         """
-        params = [strategy_type]
 
+        conditions = []
+        params = []
+        param_counter = 1
+
+        # Add symbol filter (requires JOIN with position_legs)
+        if symbol:
+            query += """
+            INNER JOIN position_legs pl ON p.position_id = pl.position_id
+            """
+            conditions.append(f"pl.symbol = ${param_counter}")
+            params.append(symbol)
+            param_counter += 1
+
+        # Add other filters
         if status:
-            query += " AND status = $2"
+            conditions.append(f"p.status = ${param_counter}")
             params.append(status)
+            param_counter += 1
 
-        query += " ORDER BY entry_time DESC"
+        if strategy_type:
+            conditions.append(f"p.strategy_type = ${param_counter}")
+            params.append(strategy_type)
+            param_counter += 1
+
+        if lookback_days:
+            conditions.append(f"p.entry_time > NOW() - INTERVAL '{param_counter}' DAY")
+            params.append(lookback_days)
+            param_counter += 1
+
+        # Add WHERE clause if there are conditions
+        if conditions:
+            query += " WHERE " + " AND ".join(conditions)
+
+        query += " ORDER BY p.entry_time DESC"
 
         async with self.db_pool.acquire() as conn:
             try:
                 rows = await conn.fetch(query, *params)
             except Exception as e:
-                logger.error(
-                    f"Error fetching positions for strategy {strategy_type}: {e}"
-                )
+                logger.error(f"Error fetching positions with filters: {e}")
                 raise
 
             positions = []
@@ -291,82 +293,8 @@ class PositionCRUD:
                 leg_rows = await conn.fetch(
                     """
                     SELECT leg_id, position_id, symbol, side, entry_price,
-                           quantity, exit_price, realized_pnl, unrealized_pnl, 
-                           expected_pnl, expected_exit_price, expected_entry_price
-                    FROM position_legs
-                    WHERE position_id = $1
-                    ORDER BY leg_id
-                    """,
-                    row["position_id"],
-                )
-
-                legs = [
-                    PositionLeg(
-                        id=leg_row["leg_id"],
-                        position_id=leg_row["position_id"],
-                        symbol=leg_row["symbol"],
-                        side=leg_row["side"],
-                        entry_price=leg_row["entry_price"],
-                        quantity=leg_row["quantity"],
-                        exit_price=leg_row["exit_price"],
-                        realized_pnl=leg_row["realized_pnl"],
-                        unrealized_pnl=leg_row["unrealized_pnl"],
-                        expected_pnl=leg_row["expected_pnl"],
-                        expected_exit_price=leg_row["expected_exit_price"],
-                        expected_entry_price=leg_row["expected_entry_price"],
-                    )
-                    for leg_row in leg_rows
-                ]
-
-                positions.append(
-                    Position(
-                        id=row["position_id"],
-                        strategy_type=row["strategy_type"],
-                        legs=legs,
-                        entry_time=row["entry_time"],
-                        close_time=row["close_time"],
-                        status=row["status"],
-                        total_realized_pnl=row["total_realized_pnl"],
-                        total_unrealized_pnl=row["total_unrealized_pnl"],
-                        total_expected_pnl=row["total_expected_pnl"],
-                        metadata=(
-                            json.loads(row["metadata"])
-                            if isinstance(row["metadata"], str)
-                            else row["metadata"]
-                        ),
-                    )
-                )
-
-            return positions
-
-    async def get_positions_with_status(self, status: str) -> List[Position]:
-        """Retrieve all open positions across all strategies.
-
-        Returns:
-            List of open Position objects
-        """
-        async with self.db_pool.acquire() as conn:
-            rows = await conn.fetch(
-                """
-                SELECT position_id, strategy_type, entry_time,
-                       close_time, status, total_realized_pnl, total_unrealized_pnl,
-                       total_expected_pnl,
-                       metadata
-                FROM positions
-                WHERE status = $1
-                ORDER BY entry_time DESC
-                """,
-                status,
-            )
-
-            positions = []
-            for row in rows:
-                # Fetch legs for each position
-                leg_rows = await conn.fetch(
-                    """
-                    SELECT leg_id, position_id, symbol, side, entry_price,
                            quantity, exit_price, realized_pnl, unrealized_pnl,
-                            expected_pnl, expected_exit_price, expected_entry_price
+                           expected_pnl, expected_exit_price, expected_entry_price
                     FROM position_legs
                     WHERE position_id = $1
                     ORDER BY leg_id

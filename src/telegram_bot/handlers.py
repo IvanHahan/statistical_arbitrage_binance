@@ -8,6 +8,7 @@ from src.domain import Position
 from src.position_manager import get_position_manager
 from src.runner import get_runner
 from src.trade_manager import get_trade_manager
+from src.utils.visualization import draw_bar_chart
 
 from .keyboards import (
     get_main_keyboard,
@@ -277,48 +278,34 @@ async def handle_main_stats_button(client: Client, message: Message) -> None:
 
     portfolio_manager = get_runner().portfolio_manager
 
-    exchange_unrealized_pnl = portfolio_manager.get_exchange_unrealized_pnl()
-    computed_unrealized_pnl = portfolio_manager.get_computed_unrealized_pnl()
-    total_realized_pnl = portfolio_manager.get_total_realized_pnl()
+    stats = await portfolio_manager.get_statistics()
 
     # Format and display main statistics
     stats_text = (
         "🏠 Main Statistics\n\n"
-        f"• Exchange Unrealized PnL: {exchange_unrealized_pnl:.2f}\n"
-        f"• Computed Unrealized PnL: {computed_unrealized_pnl:.2f}\n"
-        f"• Total Realized PnL: {total_realized_pnl:.2f}"
-    )
-    await message.reply_text(
-        stats_text,
-        reply_markup=get_statistics_keyboard(),
+        f"• Exchange Unrealized PnL: {stats['exchange_unrealized_profit']:.2f}\n"
+        f"• Computed Unrealized PnL: {stats['total_unrealized_pnl']:.2f}\n"
+        f"• Total Realized PnL: {stats['total_realized_pnl']:.2f}\n"
+        f"• Total Realized Profit: {stats['total_realized_profit']:.2f}\n"
+        f"• Total Realized Loss: {stats['total_realized_loss']:.2f}"
     )
 
-
-async def handle_pos_neg_realized_pnl_button(client: Client, message: Message) -> None:
-    """Handle Per Position PnL Charts button."""
-    from src.utils.visualization import draw_bar_chart
-
-    portfolio_manager = get_runner().portfolio_manager
-
-    # Gather realized PnL per position
-    pnl_data = await portfolio_manager.get_positive_vs_negative_realized_pnl()
-
-    # Draw bar chart
     chart_image = draw_bar_chart(
-        pnl_data,
-        title="Realized PnL per Position",
+        {
+            "profit": stats["total_realized_profit"],
+            "loss": abs(stats["total_realized_loss"]),
+        },
+        title="Realized Profit/Loss Chart",
         xlabel="Position ID",
         ylabel="Realized PnL",
     )
 
-    # Send chart image
-    await message.reply_photo(photo=chart_image, caption="📉 Realized PnL per Position")
+    await message.reply_photo(photo=chart_image, caption="📉 Realized Profit/Loss")
 
-    # Print values as well
-    values_text = "\n".join(
-        f"Position {pos_id}: {pnl:.2f}" for pos_id, pnl in pnl_data.items()
+    await message.reply_text(
+        stats_text,
+        reply_markup=get_statistics_keyboard(),
     )
-    await message.reply_text(f"Realized PnL values:\n{values_text}")
 
 
 # =============================================================================

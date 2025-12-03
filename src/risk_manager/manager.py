@@ -200,8 +200,8 @@ class RiskManager:
     async def _check_positions_for_symbol(
         self, symbol: str, current_price: float
     ) -> None:
-        active_positions = await self.position_manager.get_active_positions_with_symbol(
-            symbol
+        active_positions = await self.position_manager.get_active_positions(
+            symbol=symbol
         )
 
         for position in active_positions:

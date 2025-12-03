@@ -32,7 +32,6 @@ from src.infra.redis_client import RedisClient, get_redis_client
 from src.position_manager.base import BasePositionManager
 from src.position_manager.hybrid import HybridPositionManager
 from src.position_manager.in_memory import InMemoryPositionManager
-from src.position_manager.persistent import PersistentPositionManager
 
 from .base import PositionManagerConfig
 
@@ -65,14 +64,6 @@ def create_position_manager(
     """
     if config.mode == "in_memory":
         return InMemoryPositionManager(commission_rate=config.commission_rate)
-    elif config.mode == "persistent":
-        if db_pool is None:
-            raise ValueError(
-                "DatabasePool is required for 'persistent' position manager mode"
-            )
-        return PersistentPositionManager(
-            db_pool=db_pool, commission_rate=config.commission_rate
-        )
     elif config.mode == "hybrid":
         if db_pool is None:
             raise ValueError(

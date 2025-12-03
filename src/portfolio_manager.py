@@ -10,190 +10,86 @@ class PortfolioManager:
         self.client = client
         self.position_manager = position_manager
 
-    def get_exchange_unrealized_pnl(self) -> float:
-        """Calculate the total unrealized PnL across all open positions."""
-        account_info = self.client.account_info()
+    async def get_statistics(self) -> dict:
+        """Calculate portfolio statistics including per-strategy breakdowns."""
+        account_info = await self.client.account_info()
+        open_positions = await self.position_manager.get_all_active_positions()
+        closed_positions = await self.position_manager.get_all_closed_positions()
+        strategies = await self.position_manager.get_strategies()
+        symbols = await self.position_manager.get_traded_symbols()
 
-        return account_info.total_unrealized_profit
-
-    def get_balance(self) -> float:
-        """Fetch the current account balance from the exchange."""
-        account_info = self.client.get_account_info()
-        return account_info.total_balance
-
-    def get_computed_unrealized_pnl(self) -> float:
-        """Calculate the total unrealized PnL from the position manager."""
-        total_unrealized_pnl = 0.0
-        # Fetch all open positions from the position manager
-        open_positions = self.position_manager.get_all_active_positions()
-
-        for position in open_positions:
-            total_unrealized_pnl += position.total_unrealized_pnl
-
-        return total_unrealized_pnl
-
-    def get_total_realized_pnl(self) -> float:
-        """Calculate the total realized PnL from the position manager."""
-        total_realized_pnl = 0.0
-        # Fetch all closed positions from the position manager
-        closed_positions = self.position_manager.get_all_closed_positions()
-
-        for position in closed_positions:
-            total_realized_pnl += position.total_realized_pnl
-
-        return total_realized_pnl
-
-    def get_total_realized_pnl_with_strategy(self, strategy_type: str) -> float:
-        """Calculate the total realized PnL for a specific strategy type."""
-        total_realized_pnl = 0.0
-        # Fetch closed positions for the given strategy type
-        closed_positions = self.position_manager.get_closed_positions_with_strategy(
-            strategy_type
-        )
-
-        for position in closed_positions:
-            total_realized_pnl += position.total_realized_pnl
-
-        return total_realized_pnl
-
-    def get_total_realized_pnl_with_symbol(self, symbol: str) -> float:
-        """Calculate the total realized PnL for a specific trading symbol."""
-        total_realized_pnl = 0.0
-        # Fetch closed positions for the given symbol
-        closed_positions = self.position_manager.get_closed_positions_with_symbol(
-            symbol
-        )
-
-        for position in closed_positions:
-            total_realized_pnl += position.total_realized_pnl
-
-        return total_realized_pnl
-
-    def get_total_unrealized_pnl_with_symbol(self, symbol: str) -> float:
-        """Calculate the total unrealized PnL for a specific trading symbol."""
-        total_unrealized_pnl = 0.0
-        # Fetch open positions for the given symbol
-        open_positions = self.position_manager.get_active_positions_with_symbol(symbol)
-
-        for position in open_positions:
-            total_unrealized_pnl += position.total_unrealized_pnl
-
-        return total_unrealized_pnl
-
-    def get_total_unrealized_pnl_with_strategy(self, strategy_type: str) -> float:
-        """Calculate the total unrealized PnL for a specific strategy type."""
-        total_unrealized_pnl = 0.0
-        # Fetch open positions for the given strategy type
-        open_positions = self.position_manager.get_active_positions_with_strategy(
-            strategy_type
-        )
-
-        for position in open_positions:
-            total_unrealized_pnl += position.total_unrealized_pnl
-
-        return total_unrealized_pnl
-
-    def get_per_strategy_realized_pnl(self) -> dict:
-        """Generate data for a bar chart showing realized PnL per strategy."""
-        strategies = self.position_manager.get_strategies()
-        pnl_data = {}
-
-        for strategy in strategies:
-            realized_pnl = self.get_total_realized_pnl_with_strategy(strategy)
-            pnl_data[strategy] = realized_pnl
-
-        return pnl_data
-
-    def get_per_symbol_realized_pnl(self) -> dict:
-        """Generate data for a bar chart showing realized PnL per symbol."""
-        # This method assumes we have a way to get all symbols traded
-        symbols = self.position_manager.get_traded_symbols()
-        pnl_data = {}
-
-        for symbol in symbols:
-            realized_pnl = self.get_total_realized_pnl_with_symbol(symbol)
-            pnl_data[symbol] = realized_pnl
-
-        return pnl_data
-
-    def get_per_strategy_unrealized_pnl(self) -> dict:
-        """Generate data for a bar chart showing unrealized PnL per strategy."""
-        strategies = self.position_manager.get_strategies()
-        pnl_data = {}
-
-        for strategy in strategies:
-            total_unrealized_pnl = 0.0
-            open_positions = self.position_manager.get_active_positions_with_strategy(
-                strategy
-            )
-
-            for position in open_positions:
-                total_unrealized_pnl += position.total_unrealized_pnl
-
-            pnl_data[strategy] = total_unrealized_pnl
-
-        return pnl_data
-
-    def get_per_symbol_unrealized_pnl(self) -> dict:
-        """Generate data for a bar chart showing unrealized PnL per symbol."""
-        # This method assumes we have a way to get all symbols traded
-        symbols = self.position_manager.get_traded_symbols()
-        pnl_data = {}
-
-        for symbol in symbols:
-            total_unrealized_pnl = 0.0
-            open_positions = self.position_manager.get_active_positions_with_symbol(
-                symbol
-            )
-
-            for position in open_positions:
-                total_unrealized_pnl += position.total_unrealized_pnl
-
-            pnl_data[symbol] = total_unrealized_pnl
-
-        return pnl_data
-
-    def get_positive_vs_negative_realized_pnl(
-        self, strategy_type: str | None = None
-    ) -> dict:
-        """Generate data for a pie chart showing positive vs negative realized PnL."""
-        closed_positions = self.position_manager.get_all_closed_positions()
-        positive_pnl = 0.0
-        negative_pnl = 0.0
-
-        for position in closed_positions:
-            if strategy_type and position.strategy_type != strategy_type:
-                continue
-            if position.total_realized_pnl >= 0:
-                positive_pnl += position.total_realized_pnl
-            else:
-                negative_pnl += abs(position.total_realized_pnl)
-
-        return {
-            "Positive PnL": positive_pnl,
-            "Negative PnL": negative_pnl,
+        stats = {
+            "exchange_unrealized_profit": account_info.total_unrealized_profit,
+            "total_unrealized_pnl": 0.0,
+            "total_realized_pnl": 0.0,
+            "total_realized_profit": 0.0,
+            "total_realized_loss": 0.0,
+            "per_strategy": {},
+            "per_symbol": {},
         }
 
-    def get_positive_vs_negative_unrealized_pnl(
-        self, strategy_type: str | None = None
-    ) -> dict:
-        """Generate data for a pie chart showing positive vs negative unrealized PnL."""
-        open_positions = self.position_manager.get_all_active_positions()
-        positive_pnl = 0.0
-        negative_pnl = 0.0
-
+        # Aggregate overall stats
         for position in open_positions:
-            if strategy_type and position.strategy_type != strategy_type:
-                continue
-            if position.total_unrealized_pnl >= 0:
-                positive_pnl += position.total_unrealized_pnl
+            stats["total_unrealized_pnl"] += position.total_unrealized_pnl
+        for position in closed_positions:
+            stats["total_realized_pnl"] += position.total_realized_pnl
+            if position.total_realized_pnl > 0:
+                stats["total_realized_profit"] += position.total_realized_pnl
             else:
-                negative_pnl += abs(position.total_unrealized_pnl)
+                stats["total_realized_loss"] += position.total_realized_pnl
 
-        return {
-            "Positive PnL": positive_pnl,
-            "Negative PnL": negative_pnl,
-        }
+        # Per-strategy stats
+        for strategy in strategies:
+            strat_stats = {
+                "unrealized_pnl": 0.0,
+                "realized_pnl": 0.0,
+                "realized_profit": 0.0,
+                "realized_loss": 0.0,
+            }
+            # Open positions for unrealized PnL
+            for position in open_positions:
+                if position.strategy_type == strategy:
+                    strat_stats["unrealized_pnl"] += position.total_unrealized_pnl
+            # Closed positions for realized PnL
+            for position in closed_positions:
+                if position.strategy_type == strategy:
+                    strat_stats["realized_pnl"] += position.total_realized_pnl
+                    if position.total_realized_pnl > 0:
+                        strat_stats["realized_profit"] += position.total_realized_pnl
+                    else:
+                        strat_stats["realized_loss"] += position.total_realized_pnl
+            stats["per_strategy"][strategy] = strat_stats
+
+        for symbol in symbols:
+            sym_stats = {
+                "unrealized_pnl": 0.0,
+                "realized_pnl": 0.0,
+                "realized_profit": 0.0,
+                "realized_loss": 0.0,
+            }
+            # Open positions for unrealized PnL
+            for position in open_positions:
+                has_symbol = False
+                for leg in position.legs:
+                    if leg.symbol == symbol:
+                        has_symbol = True
+                if has_symbol:
+                    sym_stats["unrealized_pnl"] += position.total_unrealized_pnl
+            # Closed positions for realized PnL
+            for position in closed_positions:
+                has_symbol = False
+                for leg in position.legs:
+                    if leg.symbol == symbol:
+                        has_symbol = True
+                if has_symbol:
+                    sym_stats["realized_pnl"] += position.total_realized_pnl
+                    if position.total_realized_pnl > 0:
+                        sym_stats["realized_profit"] += position.total_realized_pnl
+                    else:
+                        sym_stats["realized_loss"] += position.total_realized_pnl
+            stats["per_symbol"][symbol] = sym_stats
+
+        return stats
 
 
 _portfolio_manager_instance: PortfolioManager | None = None
