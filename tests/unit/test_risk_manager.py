@@ -446,14 +446,14 @@ class TestHoldingPeriodCheck:
 
         risk_manager.is_listening = True
         risk_manager._current_prices = {"BTCUSDT": 50100.0, "ETHUSDT": 3010.0}
-        mock_position_manager.get_active_positions_with_symbol.return_value = [
+        mock_position_manager.get_activeget_active_positions.return_value = [
             sample_position
         ]
 
         await risk_manager._check_positions_for_symbol("BTCUSDT", 50100.0)
 
         # Verify signal was published for force close
-        mock_position_manager.get_active_positions_with_symbol.assert_called_once()
+        mock_position_manager.get_active_positions.assert_called_once()
         risk_manager.publisher.publish.assert_called_once()
 
         # Verify published signal
