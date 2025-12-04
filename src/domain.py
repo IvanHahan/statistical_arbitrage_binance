@@ -142,17 +142,24 @@ class TickData(BaseModel):
 
 class Candlestick(BaseModel):
 
-    timestamp: int
+    open_time: int
+    close_time: int
     open: float
     high: float
     low: float
     close: float
     volume: float
+    slow_ema: float
+    fast_ema: float
 
     class Config:
         json_schema_extra = {
             "description": "OHLCV candlestick data from Binance futures"
         }
+
+    @property
+    def avg(self) -> float:
+        return (self.open + self.high + self.low + self.close) / 4
 
 
 class PositionInfo(BaseModel):

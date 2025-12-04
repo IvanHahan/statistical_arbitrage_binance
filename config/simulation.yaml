@@ -14,7 +14,7 @@ risk_manager:
   stop_loss_pct: 0.03
   take_profit_pct: 0.1        # 10% take profit   
   trailing_stop_pct: 0.01
-  max_holding_period: 86400         # Maximum hold time in seconds (24h)
+  max_holding_period: 8640000         # Maximum hold time in seconds (100 days)
 
 logging:
   verbosity: INFO
@@ -48,15 +48,17 @@ strategies:
       - ETHUSDT
       - SOLUSDT
       - XRPUSDT
-    fast_ema_period: 12           # Fast EMA period
-    slow_ema_period: 26          # Slow EMA period
-    rsi_period: 14               # RSI calculation period
     rsi_overbought: 70.0         # RSI overbought threshold
     rsi_oversold: 30.0           # RSI oversold threshold
-    adx_period: 14               # ADX calculation period
     min_adx: 25.0                # Minimum ADX for trend confirmation
     min_ema_diff_pct: 0.0001     # Minimum EMA difference (0.1%)
     max_positions: 3             # Maximum concurrent positions
+    price_tracker:
+      fast_ema_period: 12           # Fast EMA period
+      slow_ema_period: 26          # Slow EMA period
+      rsi_period: 14               # RSI calculation period
+      adx_period: 14               # ADX calculation period
+      atr_period: 14
 
   llm_strategy:
     symbols:
@@ -65,15 +67,13 @@ strategies:
       - SOLUSDT
       - XRPUSDT
     tick_accumulation_sec: 1800
-    fast_ema_period: 12           # Fast EMA period
-    slow_ema_period: 26          # Slow EMA period
-    rsi_period: 14               # RSI calculation period
-    rsi_overbought: 70.0         # RSI overbought threshold
-    rsi_oversold: 30.0           # RSI oversold threshold
-    adx_period: 14               # ADX calculation period
-    min_adx: 25.0                # Minimum ADX for trend confirmation
-    min_ema_diff_pct: 0.0001     # Minimum EMA difference (0.1%)
     max_positions: 3             # Maximum concurrent positions
+    price_tracker:
+      fast_ema_period: 12           # Fast EMA period
+      slow_ema_period: 26          # Slow EMA period
+      rsi_period: 14               # RSI calculation period
+      adx_period: 14               # ADX calculation period
+      atr_period: 14
 
   pairs_strategy:
     pairs:

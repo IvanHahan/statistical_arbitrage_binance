@@ -1,9 +1,10 @@
 from typing import List
 
 from loguru import logger
+from pydantic import BaseModel
 
 from src.llm.openai_client import OpenAIClient
-from src.llm.parsers import parse_output_with_thinking
+from src.llm.parsers import parse_json, parse_output_with_thinking
 from src.strategies.trend_strategy import (
     TrendAnalysis,
     TrendStrategy,
@@ -15,6 +16,17 @@ class LLMStrategyConfig(TrendStrategyConfig):
     """Configuration for LLM-based strategy."""
 
     strategy_type: str = "llm_strategy"
+
+
+class PredictionItem(BaseModel):
+    verdict: str  # "RISE", "FALL", or "STABLE"
+    confidence: float  # Confidence score between 0 and 1
+
+
+class Prediction(BaseModel):
+    prediction_1h: PredictionItem
+    prediction_1d: PredictionItem
+    prediction_1w: PredictionItem
 
 
 class LLMStrategy(TrendStrategy):
@@ -67,10 +79,6 @@ class LLMStrategy(TrendStrategy):
                 confidence,
                 metadata={
                     "reason": f"TREND_FOLLOWING_ENTRY {entry_signal}: {reasoning}",
-                    "fast_ema": analysis.fast_ema,
-                    "slow_ema": analysis.slow_ema,
-                    "rsi": analysis.rsi,
-                    "adx": analysis.adx,
                 },
             )
 
@@ -112,10 +120,11 @@ class LLMStrategy(TrendStrategy):
             )
         )
         response = parse_output_with_thinking(response, thinking_token="JUSTIFICATION")
+        prediction: Prediction = parse_json(response.result, data_schema=Prediction)
         logger.info(f"LLM Strategy response for {symbol}:\n{response}")
-        if response.result == "LONG":
+        if prediction.prediction_1h.verdict == "RISE":
             return "LONG", response.reasoning
-        elif response.result == "SHORT":
+        elif prediction.prediction_1h.verdict == "FALL":
             return "SHORT", response.reasoning
         else:
             return None, response.reasoning
@@ -128,13 +137,29 @@ You have access to web search tools to analyze current market risks, news, and s
 You also are given current trend analysis data: {analysis}.
 The analysis data is based on the configuration: {config}.
 Also the last per-candle average prices are: {avg_prices}.
-Based on your research, provide a clear recommendation: should you go long, short, or hold a position in {symbol}?
+Based on your research, provide a prediction for short-term (1 hour), medium-term (1 day), and long-term (1 week) trends for {symbol}.
+
+## Prediction Schena:
+{{
+    "prediction_1h": {{
+        "verdict": "<RISE|FALL|STABLE>",
+        "confidence": <float 0-1>
+    }},
+    "prediction_1d": {{
+        "verdict": "<RISE|FALL|STABLE>",
+        "confidence": <float 0-1>
+    }},
+    "prediction_1w": {{
+        "verdict": "<RISE|FALL|STABLE>",
+        "confidence": <float 0-1>
+    }}
+}}
 
 ## Instructions:
 1. Check latest news, tweets, and market sentiment for any relevant information. Use web search tools.
 2. Check recent world political/economic events that could impact {symbol}. Use web search tools.
 3. Analyze the provided trend data for insights on market direction.
-4. Using all of the above, decide whether to go LONG, SHORT, or HOLD.
+4. Using all of the above, provide predictions for short/medium/long-term trends.
 
 ## Rules:
 - Do not mention urls in your reasoning.
@@ -142,7 +167,7 @@ Based on your research, provide a clear recommendation: should you go long, shor
 
 ## Response Format (strictly follow including tags):
 JUSTIFICATION: <Step-by-step reasoning process with numbered points (8 steps max, <=20 words each)>
-FINAL_OUTPUT: <LONG|SHORT|HOLD>
+FINAL_OUTPUT: <prediction_json>
 """
 
 

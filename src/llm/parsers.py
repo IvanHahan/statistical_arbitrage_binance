@@ -36,7 +36,7 @@ def parse_sections(response: Union[str, AIMessage]) -> Dict[str, str]:
 
 def parse_json(
     response: Union[str, AIMessage], data_schema: Optional[Type] = None
-) -> Dict[str, Any]:
+) -> Dict[str, Any] | Type:
     """Extract and parse JSON object from the response.
 
     Args:

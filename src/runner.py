@@ -136,6 +136,8 @@ class Runner:
         timeframe = "1m"
         if tick_accumulation_sec >= 60 * 60:
             timeframe = "1h"
+        elif tick_accumulation_sec >= 60 * 30:
+            timeframe = "30m"
         elif tick_accumulation_sec >= 15 * 60:
             timeframe = "15m"
         elif tick_accumulation_sec >= 5 * 60:

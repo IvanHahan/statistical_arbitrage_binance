@@ -24,7 +24,7 @@ from src.domain import Candlestick, Position, Signal, TickData, TradeLeg
 from src.monitoring.metrics import trading_signal_count
 from src.position_manager import BasePositionManager
 from src.strategies.base_strategy import BaseStrategy
-from src.strategies.price_tracker import PriceTracker
+from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig
 from src.streams.consumer import BaseConsumer
 from src.streams.publisher import BasePublisher
 from src.utils.logging import logger
@@ -91,7 +91,6 @@ class PairsStrategyConfig(BaseModel):
     pairs: list[tuple[str, str]] = [("BTCUSDT", "ETHUSDT")]
 
     # Statistical parameters
-    lookback_period: int = 100  # Number of price points for analysis
     zscore_entry: float = 2.0  # Enter when |z-score| > this
     zscore_exit: float = 0.5  # Exit when |z-score| < this
     min_correlation: float = 0.7  # Minimum required correlation
@@ -101,9 +100,8 @@ class PairsStrategyConfig(BaseModel):
 
     # Data processing
     stream_prefix: str = "market_data"
-    ema_period: int = 1  # Period for exponential moving average
-    tick_accumulation_sec: float = 0.5  # Seconds to accumulate ticks for price history
     backoff_entry_sec: float = 1.5
+    price_tracker: PriceTrackerConfig
 
     # Commission and profitability
     commission_rate: float = 0.0005  # 0.05% per trade
@@ -139,7 +137,6 @@ class PairsStrategy(BaseStrategy):
 
         # Core configuration
         self.pairs = [tuple(pair) for pair in config.pairs]
-        self.lookback_period = config.lookback_period
         self.zscore_entry = config.zscore_entry
         self.zscore_exit = config.zscore_exit
         self.min_correlation = config.min_correlation
@@ -176,13 +173,7 @@ class PairsStrategy(BaseStrategy):
 
         # Price trackers for each unique symbol
         self.price_trackers: Dict[str, PriceTracker] = {
-            symbol: PriceTracker(
-                symbol=symbol,
-                lookback_period=self.lookback_period,
-                ema_period=config.ema_period,
-                tick_accumulation_period=config.tick_accumulation_sec,
-            )
-            for symbol in all_symbols
+            symbol: PriceTracker(config.price_tracker) for symbol in all_symbols
         }
 
         # Logging timers per pair
@@ -200,11 +191,11 @@ class PairsStrategy(BaseStrategy):
         pairs_str = ", ".join([f"{p[0]}/{p[1]}" for p in self.pairs])
         logger.info(
             f"PairsStrategy initialized with {len(self.pairs)} pair(s): {pairs_str}, "
-            f"lookback={self.lookback_period}, z_entry={self.zscore_entry}, "
+            f"lookback={self.config.price_tracker.lookback_period}, z_entry={self.zscore_entry}, "
             f"z_exit={self.zscore_exit}, min_corr={self.min_correlation}, "
             f"commission={self.commission_rate*100:.2f}%, "
             f"min_profit_margin={self.min_profit_margin_pct*100:.2f}%, "
-            f"tick_accum={config.tick_accumulation_sec}s"
+            f"tick_accum={config.price_tracker.tick_accumulation_sec}s"
         )
 
     # ========================================================================
@@ -247,8 +238,8 @@ class PairsStrategy(BaseStrategy):
                                 pair,
                                 "insufficient_data",
                                 f"Insufficient data for {pair[0]}/{pair[1]}: "
-                                f"{self.price_trackers[pair[0]].get_buffer_size()}/{self.lookback_period} "
-                                f"for {pair[0]}, {self.price_trackers[pair[1]].get_buffer_size()}/{self.lookback_period} "
+                                f"{len(self.price_trackers[pair[0]].candles)}/{self.config.price_tracker.lookback_period} "
+                                f"for {pair[0]}, {len(self.price_trackers[pair[1]].candles)}/{self.config.price_tracker.lookback_period} "
                                 f"for {pair[1]}",
                             )
         except (ValueError, KeyError) as e:
@@ -265,8 +256,8 @@ class PairsStrategy(BaseStrategy):
         try:
             # Step 1: Get EMA-smoothed prices (history + current)
             prices1, prices2 = self._get_ema_prices(pair)
-            current_price1 = float(prices1[-1])
-            current_price2 = float(prices2[-1])
+            current_price1 = self.price_trackers[pair[0]].current_candle.close
+            current_price2 = self.price_trackers[pair[1]].current_candle.close
 
             # Step 2: Analyze spread
             analysis = self._analyze_spread(prices1, prices2, pair)
@@ -310,21 +301,6 @@ class PairsStrategy(BaseStrategy):
         position_symbols = {leg.symbol for leg in position.legs}
         return position_symbols == set(pair)
 
-    def get_metrics(self) -> Dict:
-        """Get strategy state and metrics."""
-        return {
-            "strategy": self.strategy_name,
-            "pairs": self.pairs,
-            "buffer_sizes": {
-                symbol: tracker.get_buffer_size()
-                for symbol, tracker in self.price_trackers.items()
-            },
-            "ema_initialized": {
-                symbol: tracker.ema_initialized
-                for symbol, tracker in self.price_trackers.items()
-            },
-        }
-
     def load_historical_data(self, ticks_histories: Dict[str, Candlestick]) -> None:
         """Load historical tick data into the price tracker.
 
@@ -366,8 +342,8 @@ class PairsStrategy(BaseStrategy):
         symbol1, symbol2 = pair
 
         # Get prices with current from each tracker
-        prices1 = self.price_trackers[symbol1].get_prices()
-        prices2 = self.price_trackers[symbol2].get_prices()
+        prices1 = self.price_trackers[symbol1].avg_prices
+        prices2 = self.price_trackers[symbol2].avg_prices
 
         # Validate: all prices must be positive
         if np.any(prices1 <= 0) or np.any(prices2 <= 0):
