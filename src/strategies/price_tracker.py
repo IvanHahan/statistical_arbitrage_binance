@@ -27,7 +27,7 @@ class PriceTrackerConfig(BaseModel):
 
     # Candle accumulation
     tick_accumulation_sec: float = (
-        5.0  # Candle length (seconds), larger than pure scalping
+        10.0  # Candle length (seconds), larger than pure scalping
     )
 
     # Historical data
