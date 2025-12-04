@@ -103,6 +103,7 @@ class PairsStrategyConfig(BaseModel):
     stream_prefix: str = "market_data"
     ema_period: int = 1  # Period for exponential moving average
     tick_accumulation_sec: float = 0.5  # Seconds to accumulate ticks for price history
+    backoff_entry_sec: float = 1.5
 
     # Commission and profitability
     commission_rate: float = 0.0005  # 0.05% per trade
@@ -157,9 +158,7 @@ class PairsStrategy(BaseStrategy):
         self.is_listening = False
 
         # Entry management timing per pair
-        self._last_entry_time: Dict[tuple[str, str], float] = {
-            pair: 0.0 for pair in self.pairs
-        }
+        self._last_entry_time = 0.0
 
         # Get all unique symbols from all pairs
         all_symbols = set()
@@ -290,14 +289,11 @@ class PairsStrategy(BaseStrategy):
 
             # Step 5: Manage entries (open new positions if criteria met)
             now = time.time()
-            if (
-                now - self._last_entry_time[pair]
-                >= self.config.tick_accumulation_sec * 3
-            ):
+            if now - self._last_entry_time >= self.config.backoff_entry_sec:
                 await self._manage_entries(
                     analysis, current_price1, current_price2, len(pair_positions), pair
                 )
-                self._last_entry_time[pair] = now
+                self._last_entry_time = now
             else:
                 logger.debug(
                     f"Skipping entry management for {pair[0]}/{pair[1]}: only {now - self._last_entry_time[pair]:.1f}s since last entry."

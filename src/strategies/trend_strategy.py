@@ -102,6 +102,7 @@ class TrendStrategyConfig(BaseModel):
     stream_prefix: str = "market_data"
     ema_period: int = 1  # Period for price smoothing
     tick_accumulation_sec: float = 0.5  # Seconds to accumulate ticks
+    backoff_entry_sec: float = 1.5  # Seconds to wait before re-entering a position
 
     # Logging
     log_interval: float = 30.0  # Seconds between periodic logs
@@ -146,9 +147,7 @@ class TrendStrategy(BaseStrategy):
         self.is_listening = False
 
         # Per-symbol state tracking
-        self._last_entry_time: Dict[str, float] = {
-            symbol: 0.0 for symbol in self.symbols
-        }
+        self._last_entry_time = 0.0
 
         # Configure consumer if provided
         if self.consumer:
@@ -287,17 +286,14 @@ class TrendStrategy(BaseStrategy):
 
             # Step 5: Manage entries (open new positions if criteria met)
             now = time.time()
-            if (
-                now - self._last_entry_time[symbol]
-                >= self.config.tick_accumulation_sec * 3
-            ):
+            if now - self._last_entry_time >= self.config.backoff_entry_sec:
                 await self._manage_entries(
                     symbol,
                     analysis,
                     current_price,
                     len(symbol_positions),
                 )
-                self._last_entry_time[symbol] = now
+                self._last_entry_time = now
             else:
                 logger.debug(
                     f"Skipping entry management for {symbol}: only {now - self._last_entry_time[symbol]:.1f}s since last entry."
