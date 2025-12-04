@@ -83,7 +83,11 @@ class Settings(PydanticBaseSettings):
     risk_manager: RiskManagerConfig = RiskManagerConfig()
 
     def propagate_global_config(self):
-        """Copy all global_config fields into any config that has the same attr."""
+        """Copy global_config fields into configs that don't have explicit values.
+
+        Local config values take priority over global defaults. Only propagate
+        global values if the local config field is still at its default value.
+        """
 
         global_cfg = self.global_config
 
@@ -101,11 +105,23 @@ class Settings(PydanticBaseSettings):
             elif isinstance(value, list):
                 all_configs.extend(value)
 
-        # now sync fields
-        for field_name, field_value in global_cfg.__dict__.items():
+        # now sync fields - only if local config is at default value
+        for field_name, global_value in global_cfg.__dict__.items():
             for cfg in all_configs:
                 if hasattr(cfg, field_name):
-                    setattr(cfg, field_name, field_value)
+                    # Get the default value for this field from the config class
+                    field_info = cfg.__class__.model_fields.get(field_name)
+                    if field_info and hasattr(field_info, "default"):
+                        default_value = field_info.default
+                    else:
+                        default_value = None
+
+                    current_value = getattr(cfg, field_name)
+
+                    # Only override if current value matches the default
+                    # (meaning it wasn't explicitly set in the config)
+                    if current_value == default_value:
+                        setattr(cfg, field_name, global_value)
 
     @classmethod
     def from_yaml(cls, path: Path | str):
