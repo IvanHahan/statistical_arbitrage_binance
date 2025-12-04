@@ -1,7 +1,7 @@
 import os
 from typing import Any, Optional
 
-from openai import OpenAI
+from openai import AsyncOpenAI
 from pydantic import Field
 from pydantic_settings import BaseSettings
 
@@ -13,10 +13,10 @@ class OpenAISettings(BaseSettings):
 class OpenAIClient:
     def __init__(self, settings: Optional[OpenAISettings] = None):
         self.settings = settings or OpenAISettings()
-        self.client = OpenAI(api_key=self.settings.api_key)
+        self.client = AsyncOpenAI(api_key=self.settings.api_key)
 
-    def run(self, message: str, model: str = "gpt-5-nano", **kwargs) -> Any:
-        response = self.client.responses.create(
+    async def run(self, message: str, model: str = "gpt-5-nano", **kwargs) -> Any:
+        response = await self.client.responses.create(
             model=model, tools=[{"type": "web_search"}], input=message
         )
         return response.output_text

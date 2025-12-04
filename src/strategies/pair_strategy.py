@@ -331,7 +331,11 @@ class PairsStrategy(BaseStrategy):
 
         Requires historical data AND current period data.
         """
-        return all(self.price_trackers[symbol].has_sufficient_data for symbol in pair)
+        return all(
+            self.price_trackers[symbol].has_sufficient_data
+            and self.price_trackers[symbol].current_candle is not None
+            for symbol in pair
+        )
 
     def _get_ema_prices(self, pair: tuple[str, str]) -> tuple[np.ndarray, np.ndarray]:
         """Get EMA-smoothed prices including current period's running EMA.

@@ -49,7 +49,7 @@ class TrendStrategyConfig(BaseModel):
 
     # Consecutive candle confirmation
     entry_candle_confirmations: int = 2  # Require N consecutive candles for entry
-    exit_candle_confirmations: int = 2  # Require N consecutive candles for exit
+    exit_candle_confirmations: int = 4  # Require N consecutive candles for exit
 
     # Position management
     max_positions: int = 1  # Maximum concurrent positions

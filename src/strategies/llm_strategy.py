@@ -64,7 +64,7 @@ class LLMStrategy(TrendStrategy):
         if n_active_positions >= self.max_positions:
             return
 
-        entry_signal, confidence, reasoning = self._should_open_position(
+        entry_signal, confidence, reasoning = await self._should_open_position(
             symbol,
             analysis,
             n_active_positions,
@@ -83,7 +83,7 @@ class LLMStrategy(TrendStrategy):
             )
             self._last_entry_time = time.time()
 
-    def _should_open_position(
+    async def _should_open_position(
         self,
         symbol: str,
         analysis: TrendAnalysis,
@@ -93,7 +93,7 @@ class LLMStrategy(TrendStrategy):
         if n_active_positions >= self.max_positions:
             return None, None, None
 
-        response = self.openai_client.run(
+        response = await self.openai_client.run(
             PROMPT.format(
                 symbol=symbol,
                 analysis={
