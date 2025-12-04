@@ -724,7 +724,7 @@ class TrendStrategy(BaseStrategy):
 
         # Check trend reversal (only risk-related check for strategy)
         # Only exit on trend reversal if PnL is positive
-        if position.total_unrealized_pnl > 0:
+        if position.total_unrealized_pnl > 1:
             if is_long and analysis.trend_direction == -1:
                 return "TREND_REVERSAL"
             if not is_long and analysis.trend_direction == 1:

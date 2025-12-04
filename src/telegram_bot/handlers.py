@@ -18,25 +18,51 @@ from .keyboards import (
 
 
 def format_position_message(position: Position) -> str:
-    """Format a position update as a readable message."""
-    status_emoji = "🟢" if position.status.lower() == "open" else "🔴"
+    """Format a position update as a readable message, with different info for open/closed."""
+    is_open = position.status.lower() == "open"
+    status_emoji = "🟢" if is_open else "🔴"
+
+    # Determine profit emoji
+    if is_open:
+        pnl = position.total_unrealized_pnl
+    else:
+        pnl = position.total_realized_pnl
+
+    if pnl > 0:
+        profit_emoji = "💰"
+    elif pnl < 0:
+        profit_emoji = "🔻"
+    else:
+        profit_emoji = "⚪️"
+
     legs_info = "\n".join(
         f"  {leg.symbol}: {leg.side} ({leg.status}), qty={leg.quantity}, entry={leg.entry_price}"
         for leg in position.legs
     )
 
-    return (
-        f"{status_emoji} Position Update:\n"
-        f"ID: {position.id}\n"
-        f"Strategy: {position.strategy_type}\n"
-        f"Status: {position.status}\n"
-        f"Unrealized {position.total_unrealized_pnl:.2f}\n"
-        f"Realized {position.total_realized_pnl:.2f}\n"
-        f"Expected {position.total_expected_pnl:.2f}\n"
-        f"Entry Time: {position.entry_time}\n"
-        f"Reason: {position.metadata.get('reason', 'N/A')}\n"
-        f"Legs:\n{legs_info}"
-    )
+    if is_open:
+        return (
+            f"{status_emoji} Open Position {profit_emoji}\n"
+            f"ID: {position.id}\n"
+            f"Strategy: {position.strategy_type}\n"
+            f"Status: {position.status}\n"
+            f"Unrealized PnL: {position.total_unrealized_pnl:.2f}\n"
+            f"Expected PnL: {position.total_expected_pnl:.2f}\n"
+            f"Entry Time: {position.entry_time}\n"
+            f"Reason: {position.metadata.get('reason', 'N/A')}\n"
+            f"Legs:\n{legs_info}"
+        )
+    else:
+        return (
+            f"{status_emoji} Closed Position {profit_emoji}\n"
+            f"ID: {position.id}\n"
+            f"Strategy: {position.strategy_type}\n"
+            f"Status: {position.status}\n"
+            f"Realized PnL: {position.total_realized_pnl:.2f}\n"
+            f"Closed Time: {position.metadata.get('close_time', 'N/A')}\n"
+            f"Reason: {position.metadata.get('reason', 'N/A')}\n"
+            f"Legs:\n{legs_info}"
+        )
 
 
 # =============================================================================

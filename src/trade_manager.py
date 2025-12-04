@@ -1,3 +1,4 @@
+import asyncio
 import json
 from typing import List
 
@@ -226,6 +227,9 @@ class TradeManager:
 
         for position in active_positions:
             await self.close_position(position.id)
+
+        while await self.position_manager.has_active_positions():
+            await asyncio.sleep(3)  # Allow some time for signals to be processed
 
 
 _trade_manager: TradeManager = None
