@@ -55,6 +55,7 @@ class GlobalConfig(BaseModel):
     commission_rate: float = 0.0005  # Commission rate per trade
     lookback_period: int = 100  # Seconds of historical data to consider
     tick_accumulation_sec: float = 60
+    backoff_entry_sec: float = 10.0  # Seconds to back off between entries
 
 
 class Settings(PydanticBaseSettings):
