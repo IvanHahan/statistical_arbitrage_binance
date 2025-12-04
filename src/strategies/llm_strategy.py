@@ -138,7 +138,7 @@ Based on your research, provide a clear recommendation: should you go long, shor
 
 ## Rules:
 - Do not mention urls in your reasoning.
-- Be careful about global economic or political events that could impact the market. If unsure, prefer HOLD. For example, when Trump imposed global tariffs, it caused massive drop in stock markets and crypto.
+- Pay close attention to global economic or political events that could impact the market. If unsure, prefer HOLD. For example, when Trump imposed global tariffs, it caused massive drop in stock markets and crypto.
 
 ## Response Format (strictly follow including tags):
 JUSTIFICATION: <Step-by-step reasoning process with numbered points (8 steps max, <=20 words each)>
