@@ -284,7 +284,6 @@ class PairsStrategy(BaseStrategy):
                 await self._manage_entries(
                     analysis, current_price1, current_price2, len(pair_positions), pair
                 )
-                self._last_entry_time = now
             else:
                 logger.debug(
                     f"Skipping entry management for {pair[0]}/{pair[1]}: only {now - self._last_entry_time[pair]:.1f}s since last entry."
@@ -332,7 +331,7 @@ class PairsStrategy(BaseStrategy):
 
         Requires historical data AND current period data.
         """
-        return all(self.price_trackers[symbol].has_sufficient_data() for symbol in pair)
+        return all(self.price_trackers[symbol].has_sufficient_data for symbol in pair)
 
     def _get_ema_prices(self, pair: tuple[str, str]) -> tuple[np.ndarray, np.ndarray]:
         """Get EMA-smoothed prices including current period's running EMA.
@@ -450,7 +449,7 @@ class PairsStrategy(BaseStrategy):
                     "entry_z_score": analysis.z_score,
                 },
             )
-            await asyncio.sleep(1)  # Rate limiting
+            self._last_entry_time = time.time()
 
     def _should_open_position(
         self,

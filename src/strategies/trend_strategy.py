@@ -254,10 +254,9 @@ class TrendStrategy(BaseStrategy):
                     current_price,
                     len(symbol_positions),
                 )
-                self._last_entry_time = now
             else:
                 logger.debug(
-                    f"Skipping entry management for {symbol}: only {now - self._last_entry_time[symbol]:.1f}s since last entry."
+                    f"Skipping entry management for {symbol}: only {now - self._last_entry_time:.1f}s since last entry."
                 )
 
         except Exception as e:
@@ -266,7 +265,7 @@ class TrendStrategy(BaseStrategy):
 
     def _has_sufficient_data(self, symbol: str) -> bool:
         tracker = self.price_trackers[symbol]
-        return tracker.has_sufficient_data()
+        return tracker.has_sufficient_data
 
     async def _manage_entries(
         self,
@@ -288,6 +287,7 @@ class TrendStrategy(BaseStrategy):
                     "reason": f"TREND_FOLLOWING_ENTRY {entry_signal}",
                 },
             )
+            self._last_entry_time = time.time()
             # await asyncio.sleep(30)  # Rate limiting
 
     def _should_open_position(

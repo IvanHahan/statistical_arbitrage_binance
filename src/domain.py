@@ -142,8 +142,8 @@ class TickData(BaseModel):
 
 class Candlestick(BaseModel):
 
-    open_time: int
-    close_time: int
+    open_time: float
+    close_time: float
     open: float
     high: float
     low: float

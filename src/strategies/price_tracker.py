@@ -37,7 +37,6 @@ class PriceTrackerConfig(BaseModel):
     min_ema_distance_pct: float = (
         0.15  # Only trade if fast EMA is 0.15% above/below slow EMA
     )
-    candle_confirmations: int = 2  # Require 2 consecutive candles to confirm trend
 
     # Volatility & momentum filters
     atr_period: int = 14  # Average True Range for volatility check
@@ -51,8 +50,7 @@ class PriceTrackerConfig(BaseModel):
 
 
 class PriceTracker:
-    def __init__(self, symbol: str, config: PriceTrackerConfig):
-        self.symbol = symbol
+    def __init__(self, config: PriceTrackerConfig):
         self.config = config
 
         self.lookback_period = config.lookback_period
@@ -72,12 +70,16 @@ class PriceTracker:
 
         # internal state for ADX/ATR/RSI smoothing (store last smoothed values)
         self._last_atr: Optional[float] = None
+        self._last_atr_tr_smoothed: Optional[float] = None  # TR smoothing for ATR
         self._last_plus_dm: Optional[float] = None
         self._last_minus_dm: Optional[float] = None
-        self._last_tr_smoothed: Optional[float] = None
+        self._last_adx_tr_smoothed: Optional[float] = None  # TR smoothing for ADX
         self._last_dx_ema: Optional[float] = None  # for ADX smoothing
         self._last_avg_gain: Optional[float] = None  # for RSI Wilder smoothing
         self._last_avg_loss: Optional[float] = None
+
+        # Track last candle count to detect when to update indicators
+        self._last_indicator_candle_count: int = 0
 
     # -------------------------
     # Tick -> Candle accumulation
@@ -247,23 +249,24 @@ class PriceTracker:
             return 0.0
 
         # If we don't yet have a smoothed ATR state, compute initial ATR as mean of first n TRs (or mean of available)
-        if self._last_tr_smoothed is None:
+        if self._last_atr_tr_smoothed is None:
             if len(tr) >= n:
                 init = float(np.mean(tr[-n:]))
             else:
                 init = float(np.mean(tr))
-            self._last_tr_smoothed = init
+            self._last_atr_tr_smoothed = init
+            self._last_atr = init
             return init
 
-        # Wilder smoothing: ATR_t = (ATR_prev*(n-1) + TR_current) / n
-        # apply smoothing iteratively over available TR values (from oldest to newest)
-        prev = self._last_tr_smoothed
-        # iterate over new tr values (if we already smoothed up to previous candle, only the newest TR is "new"
-        # for simplicity, we smooth with the last TR value only (typical incremental update)
-        latest_tr = float(tr[-1])
-        smoothed = (prev * (n - 1) + latest_tr) / n
-        self._last_tr_smoothed = smoothed
-        return float(smoothed)
+        # Only update if new candles have been added since last calculation
+        if len(self.candles) > self._last_indicator_candle_count:
+            # Wilder smoothing: ATR_t = (ATR_prev*(n-1) + TR_current) / n
+            latest_tr = float(tr[-1])
+            smoothed = (self._last_atr_tr_smoothed * (n - 1) + latest_tr) / n
+            self._last_atr_tr_smoothed = smoothed
+            self._last_atr = smoothed
+
+        return float(self._last_atr)
 
     # -------------------------
     # RSI (Wilder)
@@ -292,11 +295,12 @@ class PriceTracker:
                 init_avg_loss = float(np.mean(losses))
             self._last_avg_gain = init_avg_gain
             self._last_avg_loss = init_avg_loss
-        # incremental update using the latest delta
-        latest_gain = float(gains[-1])
-        latest_loss = float(losses[-1])
-        self._last_avg_gain = (self._last_avg_gain * (n - 1) + latest_gain) / n
-        self._last_avg_loss = (self._last_avg_loss * (n - 1) + latest_loss) / n
+        elif len(self.candles) > self._last_indicator_candle_count:
+            # Only update if new candles have been added
+            latest_gain = float(gains[-1])
+            latest_loss = float(losses[-1])
+            self._last_avg_gain = (self._last_avg_gain * (n - 1) + latest_gain) / n
+            self._last_avg_loss = (self._last_avg_loss * (n - 1) + latest_loss) / n
 
         if self._last_avg_loss == 0:
             return 100.0
@@ -335,7 +339,7 @@ class PriceTracker:
         # Smooth TR, +DM, -DM using Wilder smoothing.
         # We'll perform incremental smoothing using stored states; if missing, initialize from last n values.
         if (
-            self._last_tr_smoothed is None
+            self._last_adx_tr_smoothed is None
             or self._last_plus_dm is None
             or self._last_minus_dm is None
         ):
@@ -345,26 +349,28 @@ class PriceTracker:
                 start_plus = float(np.sum(plus_dm[-n:]))
                 start_minus = float(np.sum(minus_dm[-n:]))
                 # Wilder initial-smoothed values are usually simply the sum of first n TR/+DM/-DM (some implementations use mean)
-                self._last_tr_smoothed = start_tr / n
+                self._last_adx_tr_smoothed = start_tr / n
                 self._last_plus_dm = start_plus / n
                 self._last_minus_dm = start_minus / n
             else:
-                self._last_tr_smoothed = float(np.mean(tr))
+                self._last_adx_tr_smoothed = float(np.mean(tr))
                 self._last_plus_dm = float(np.mean(plus_dm))
                 self._last_minus_dm = float(np.mean(minus_dm))
+        elif len(self.candles) > self._last_indicator_candle_count:
+            # Only update if new candles have been added
+            latest_tr = float(tr[-1])
+            latest_plus = float(plus_dm[-1])
+            latest_minus = float(minus_dm[-1])
 
-        # incremental update: take latest TR, +DM, -DM and smooth
-        latest_tr = float(tr[-1])
-        latest_plus = float(plus_dm[-1])
-        latest_minus = float(minus_dm[-1])
-
-        self._last_tr_smoothed = (self._last_tr_smoothed * (n - 1) + latest_tr) / n
-        self._last_plus_dm = (self._last_plus_dm * (n - 1) + latest_plus) / n
-        self._last_minus_dm = (self._last_minus_dm * (n - 1) + latest_minus) / n
+            self._last_adx_tr_smoothed = (
+                self._last_adx_tr_smoothed * (n - 1) + latest_tr
+            ) / n
+            self._last_plus_dm = (self._last_plus_dm * (n - 1) + latest_plus) / n
+            self._last_minus_dm = (self._last_minus_dm * (n - 1) + latest_minus) / n
 
         # DI values
-        plus_di = 100.0 * (self._last_plus_dm / (self._last_tr_smoothed + 1e-12))
-        minus_di = 100.0 * (self._last_minus_dm / (self._last_tr_smoothed + 1e-12))
+        plus_di = 100.0 * (self._last_plus_dm / (self._last_adx_tr_smoothed + 1e-12))
+        minus_di = 100.0 * (self._last_minus_dm / (self._last_adx_tr_smoothed + 1e-12))
 
         # DX
         dx = 100.0 * (abs(plus_di - minus_di) / (plus_di + minus_di + 1e-12))
@@ -374,7 +380,8 @@ class PriceTracker:
             # find recent DX values to initialize (use mean of last n dx values if possible)
             # For simplicity, initialize with current dx
             self._last_dx_ema = dx
-        else:
+        elif len(self.candles) > self._last_indicator_candle_count:
+            # Only update if new candles have been added
             self._last_dx_ema = (self._last_dx_ema * (n - 1) + dx) / n
 
         adx = float(np.clip(self._last_dx_ema, 0.0, 100.0))
@@ -415,7 +422,7 @@ class PriceTracker:
 
         trend_strength = float(adx)
 
-        return TrendAnalysis(
+        analysis = TrendAnalysis(
             rsi=float(rsi),
             adx=float(adx),
             atr=float(atr),
@@ -426,3 +433,8 @@ class PriceTracker:
             ema_slope=float(ema_slope),
             momentum=self._calculate_recent_momentum(),
         )
+
+        # Update candle count tracker after all indicators calculated
+        self._last_indicator_candle_count = len(self.candles)
+
+        return analysis
