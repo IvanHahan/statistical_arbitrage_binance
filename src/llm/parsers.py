@@ -1,27 +1,22 @@
 import json
 import re
-from typing import Any, Dict, List, Optional, Type, Union
+from typing import Any, Dict, List, Optional, Type
 
-from langchain_core.messages import AIMessage
 from toon import decode as toon_decode
 
 from .data_model import ThoughtfulResponse
 
 
-def parse_sections(response: Union[str, AIMessage]) -> Dict[str, str]:
+def parse_sections(response: str) -> Dict[str, str]:
     """Parse sections from the response based on expected section headers.
 
     Args:
         response: The input response to parse.
-        expected_sections: A list of expected section headers.
     Returns:
         A dictionary mapping section headers to their corresponding content.
     """
     # Create a dictionary to store the parsed sections
     sections = {}
-    if isinstance(response, AIMessage):
-        response = response.content
-
     # Find all sections using regex pattern that matches opening and closing tags
     pattern = r"<(\w+)>(.*?)</\1>"
     matches = re.findall(pattern, response, re.DOTALL)
@@ -35,7 +30,7 @@ def parse_sections(response: Union[str, AIMessage]) -> Dict[str, str]:
 
 
 def parse_json(
-    response: Union[str, AIMessage], data_schema: Optional[Type] = None
+    response: str, data_schema: Optional[Type] = None
 ) -> Dict[str, Any] | Type:
     """Extract and parse JSON object from the response.
 
@@ -46,8 +41,6 @@ def parse_json(
         The parsed JSON object as a dictionary or validated model instance.
     """
     try:
-        if isinstance(response, AIMessage):
-            response = response.content
 
         # First try to find JSON content between ```json and ``` markers
         json_pattern = r"```json\s*(.*?)\s*```"
