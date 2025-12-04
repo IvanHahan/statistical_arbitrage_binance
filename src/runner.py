@@ -172,11 +172,11 @@ class Runner:
         logger.info(f"Strategy '{name}' started.")
 
     async def start_all_strategies(self):
-        ticks = await self._preload_ohlcv(
-            self.config.global_config.tick_accumulation_sec,
-            self.config.global_config.lookback_period,
-        )
         for name, strategy in self.strategies.items():
+            ticks = await self._preload_ohlcv(
+                self.config.strategies[name].price_tracker.tick_accumulation_sec,
+                self.config.strategies[name].price_tracker.lookback_period,
+            )
             strategy.load_historical_data(ticks)
             strategy.start_listening()
 
