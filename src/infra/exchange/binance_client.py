@@ -473,12 +473,15 @@ class BinanceClient:
                 for row in data:
                     try:
                         candlestick = Candlestick(
-                            timestamp=int(row[0]),
+                            open_time=float(row[0]),
                             open=float(row[1]),
                             high=float(row[2]),
                             low=float(row[3]),
                             close=float(row[4]),
                             volume=float(row[5]),
+                            close_time=float(row[6]),
+                            slow_ema=0.0,
+                            fast_ema=0.0,
                         )
                         candlesticks.append(candlestick)
                     except (ValueError, IndexError, TypeError) as e:

@@ -18,7 +18,7 @@ from pydantic import BaseModel
 from src.domain import Position, PositionLeg, Signal, TickData, TradeLeg
 from src.monitoring.metrics import risk_force_close_signals
 from src.position_manager.base import BasePositionManager
-from src.strategies.price_tracker import PriceTracker
+from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig
 from src.streams.consumer import BaseConsumer
 from src.streams.publisher import BasePublisher
 from src.utils.logging import logger
@@ -42,6 +42,7 @@ class RiskManagerConfig(BaseModel):
     lookback_period: int = 100  # Historical price points for trackers
     ema_period: int = 1  # EMA period for price smoothing
     tick_accumulation_sec: float = 1.0  # Seconds to accumulate ticks before risk check
+    price_tracker: PriceTrackerConfig = PriceTrackerConfig()
 
 
 class RiskManager:
@@ -68,10 +69,7 @@ class RiskManager:
         # Initialize price trackers for each symbol
         self.price_trackers: Dict[str, PriceTracker] = {
             symbol: PriceTracker(
-                symbol=symbol,
-                lookback_period=config.lookback_period,
-                ema_period=config.ema_period,
-                tick_accumulation_period=config.tick_accumulation_sec,
+                config.price_tracker,
             )
             for symbol in config.symbols
         }
@@ -151,15 +149,10 @@ class RiskManager:
             logger.warning(f"No price tracker for {tick.symbol}, skipping")
             return
 
-        new_candle = tracker.add_tick(tick)
+        candle = tracker.add_tick(tick)
 
         # Only run risk checks when a candlestick is accumulated
-        if new_candle is not None:
-            logger.debug(
-                f"Candlestick accumulated for {tick.symbol}: "
-                f"O={new_candle.open:.2f}, H={new_candle.high:.2f}, "
-                f"L={new_candle.low:.2f}, C={new_candle.close:.2f}"
-            )
+        if candle:
             await self._check_positions_for_symbol(tick.symbol, tick.price)
 
     def _initialize_position_risk_state(self, position: Position) -> None:
