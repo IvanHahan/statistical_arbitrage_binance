@@ -101,7 +101,7 @@ class PairsStrategyConfig(BaseModel):
     # Data processing
     stream_prefix: str = "market_data"
     backoff_entry_sec: float = 1.5
-    price_tracker: PriceTrackerConfig
+    price_tracker: PriceTrackerConfig = PriceTrackerConfig()
 
     # Commission and profitability
     commission_rate: float = 0.0005  # 0.05% per trade

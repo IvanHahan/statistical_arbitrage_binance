@@ -41,8 +41,9 @@ class TrendStrategyConfig(BaseModel):
 
     min_adx: float = 25.0  # Minimum ADX for trend confirmation
 
-    min_ema_diff_pct: float = 0.001  # Minimum EMA difference (0.1%)
-    price_tracker: PriceTrackerConfig
+    min_ema_distance_pct: float = 0.0015  # Minimum EMA difference (0.1%)
+    min_momentum_pct: float = 0.002
+    price_tracker: PriceTrackerConfig = PriceTrackerConfig()
 
     # Position management
     max_positions: int = 1  # Maximum concurrent positions
@@ -79,7 +80,8 @@ class TrendStrategy(BaseStrategy):
         self.rsi_overbought = config.rsi_overbought
         self.rsi_oversold = config.rsi_oversold
         self.min_adx = config.min_adx
-        self.min_ema_diff_pct = config.min_ema_diff_pct
+        self.min_ema_distance_pct = config.min_ema_distance_pct
+        self.min_momentum_pct = config.min_momentum_pct
         self.max_positions = config.max_positions
         self.config = config
         # Components
@@ -243,10 +245,6 @@ class TrendStrategy(BaseStrategy):
                 confidence,
                 metadata={
                     "reason": f"TREND_FOLLOWING_ENTRY {entry_signal}",
-                    "fast_ema": analysis.fast_ema,
-                    "slow_ema": analysis.slow_ema,
-                    "rsi": analysis.rsi,
-                    "adx": analysis.adx,
                 },
             )
             # await asyncio.sleep(30)  # Rate limiting
@@ -270,6 +268,25 @@ class TrendStrategy(BaseStrategy):
             )
             return None
 
+        # Check EMA separation (fee-aware threshold)
+        if analysis.ema_diff_pct < self.min_ema_distance_pct:
+            self._log_throttled(
+                symbol,
+                "entry_eval",
+                f"[{symbol}] Entry rejected: EMA diff={analysis.ema_diff_pct*100:.4f}% "
+                f"< min_distance={self.min_ema_distance_pct}%",
+            )
+            return None
+
+        # Check momentum
+        if abs(analysis.momentum) < self.min_momentum_pct:
+            self._log_throttled(
+                symbol,
+                "entry_eval",
+                f"[{symbol}] Entry rejected: momentum={analysis.momentum:.4f}% < min_momentum={self.min_momentum_pct}%",
+            )
+            return None
+
         # Check for uptrend entry
         if analysis.trend_direction == 1:
             # Avoid buying when overbought
@@ -285,7 +302,7 @@ class TrendStrategy(BaseStrategy):
                 symbol,
                 "entry_eval",
                 f"[{symbol}] LONG signal: ema_diff={analysis.ema_diff_pct*100:.4f}%, "
-                f"rsi={analysis.rsi:.2f}, adx={analysis.adx:.2f}",
+                f"momentum={analysis.momentum:.4f}%, rsi={analysis.rsi:.2f}, adx={analysis.adx:.2f}",
             )
             return "LONG"
 
@@ -304,7 +321,7 @@ class TrendStrategy(BaseStrategy):
                 symbol,
                 "entry_eval",
                 f"[{symbol}] SHORT signal: ema_diff={analysis.ema_diff_pct*100:.4f}%, "
-                f"rsi={analysis.rsi:.2f}, adx={analysis.adx:.2f}",
+                f"momentum={analysis.momentum:.4f}%, rsi={analysis.rsi:.2f}, adx={analysis.adx:.2f}",
             )
             return "SHORT"
 
@@ -335,14 +352,6 @@ class TrendStrategy(BaseStrategy):
         analysis: TrendAnalysis,
         active_positions: List[Position],
     ) -> None:
-        """Evaluate and potentially close existing positions.
-
-        Args:
-            symbol: Trading symbol being evaluated
-            current_price: Current price
-            analysis: Trend analysis results
-            active_positions: List of active positions for this symbol
-        """
         for position in active_positions:
 
             exit_reason = self._should_exit_position(
@@ -359,23 +368,6 @@ class TrendStrategy(BaseStrategy):
         analysis: TrendAnalysis,
         position: Position,
     ) -> Optional[str]:
-        """Determine if position should be exited.
-
-        Exit criteria:
-        1. Trend reversal (EMA crossover in opposite direction)
-
-        Note: Stop-loss, take-profit, and other risk management is handled by RiskManager.
-
-        Args:
-            symbol: Trading symbol being evaluated
-            current_price: Current price
-            analysis: Trend analysis results
-            position: Position to evaluate for exit
-
-        Returns:
-            Exit reason string or None if should hold
-        """
-        # Get position info
         entry_price = position.legs[0].entry_price
         is_long = position.legs[0].side == "LONG"
 

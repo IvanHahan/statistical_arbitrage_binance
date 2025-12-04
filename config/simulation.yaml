@@ -7,7 +7,7 @@ environment: simulation
 global_config:
   commission_rate: 0.0005
   lookback_period: 50
-  tick_accumulation_sec: 300
+  tick_accumulation_sec: 10
   backoff_entry_sec: 1800
 
 risk_manager:
@@ -47,18 +47,11 @@ strategies:
       - BTCUSDT
       - ETHUSDT
       - SOLUSDT
-      - XRPUSDT
-    rsi_overbought: 70.0         # RSI overbought threshold
-    rsi_oversold: 30.0           # RSI oversold threshold
-    min_adx: 25.0                # Minimum ADX for trend confirmation
-    min_ema_diff_pct: 0.0001     # Minimum EMA difference (0.1%)
-    max_positions: 3             # Maximum concurrent positions
+      - XRPUSDT        # Minimum ADX for trend confirmation
     price_tracker:
-      fast_ema_period: 12           # Fast EMA period
-      slow_ema_period: 26          # Slow EMA period
-      rsi_period: 14               # RSI calculation period
-      adx_period: 14               # ADX calculation period
-      atr_period: 14
+      lookback_period: 200
+      tick_accumulation_sec: 10
+    max_positions: 3             # Maximum concurrent positions
 
   llm_strategy:
     symbols:
@@ -66,14 +59,9 @@ strategies:
       - ETHUSDT
       - SOLUSDT
       - XRPUSDT
-    tick_accumulation_sec: 1800
-    max_positions: 3             # Maximum concurrent positions
     price_tracker:
-      fast_ema_period: 12           # Fast EMA period
-      slow_ema_period: 26          # Slow EMA period
-      rsi_period: 14               # RSI calculation period
-      adx_period: 14               # ADX calculation period
-      atr_period: 14
+      tick_accumulation_sec: 1800
+    max_positions: 3             # Maximum concurrent positions
 
   pairs_strategy:
     pairs:
