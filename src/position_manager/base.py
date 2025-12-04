@@ -199,6 +199,10 @@ class BasePositionManager(ABC):
     async def has_active_position(self, strategy_id: str) -> bool:
         pass
 
+    async def has_active_positions(self) -> bool:
+        positions = await self.get_all_active_positions()
+        return len(positions) > 0
+
     async def update_active_positions_by_symbol(
         self,
         symbol: str,
