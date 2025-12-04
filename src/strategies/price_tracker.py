@@ -106,7 +106,6 @@ class PriceTracker:
                 open_time=current_time,
                 close_time=current_time,
             )
-            return None
 
         # update candle OHLCV
         c = self.current_candle
@@ -135,8 +134,6 @@ class PriceTracker:
                 close_time=current_time,
             )
             return completed
-
-        return None
 
     # -------------------------
     # EMA helpers

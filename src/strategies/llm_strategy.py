@@ -1,3 +1,4 @@
+import time
 from typing import List
 
 from loguru import logger
@@ -63,15 +64,14 @@ class LLMStrategy(TrendStrategy):
         if n_active_positions >= self.max_positions:
             return
 
-        entry_signal, reasoning = self._should_open_position(
+        entry_signal, confidence, reasoning = self._should_open_position(
             symbol,
             analysis,
             n_active_positions,
-            avg_prices=self.price_trackers[symbol].get_current_price(),
+            avg_prices=self.price_trackers[symbol].avg_prices,
         )
 
         if entry_signal is not None:
-            confidence = self._calculate_confidence(analysis)
             await self.open_position(
                 symbol,
                 entry_signal,
@@ -81,6 +81,7 @@ class LLMStrategy(TrendStrategy):
                     "reason": f"TREND_FOLLOWING_ENTRY {entry_signal}: {reasoning}",
                 },
             )
+            self._last_entry_time = time.time()
 
     def _should_open_position(
         self,
@@ -90,14 +91,12 @@ class LLMStrategy(TrendStrategy):
         avg_prices: List[float],
     ):
         if n_active_positions >= self.max_positions:
-            return None, None
+            return None, None, None
 
         response = self.openai_client.run(
             PROMPT.format(
                 symbol=symbol,
                 analysis={
-                    "fast_ema": analysis.fast_ema,
-                    "slow_ema": analysis.slow_ema,
                     "rsi": analysis.rsi,
                     "ema_diff": analysis.ema_diff,
                     "adx": analysis.adx,
@@ -111,23 +110,30 @@ class LLMStrategy(TrendStrategy):
                 },
                 avg_prices=avg_prices,
                 config={
-                    "timeframe": f"{self.config.tick_accumulation_sec // 60} minutes",
-                    "lookback_period": self.config.lookback_period,
-                    "slow_ema_period": self.config.slow_ema_period,
-                    "fast_ema_period": self.config.fast_ema_period,
-                    "rsi_period": self.config.rsi_period,
+                    "candlestick_timeperiod": f"{self.config.price_tracker.tick_accumulation_sec // 60} minutes",
+                    "lookback_period": self.config.price_tracker.lookback_period,
+                    "slow_ema_period": self.config.price_tracker.slow_ema_period,
+                    "fast_ema_period": self.config.price_tracker.fast_ema_period,
+                    "rsi_period": self.config.price_tracker.rsi_period,
                 },
-            )
+            ),
+            model="gpt-5-nano",
         )
         response = parse_output_with_thinking(response, thinking_token="JUSTIFICATION")
         prediction: Prediction = parse_json(response.result, data_schema=Prediction)
         logger.info(f"LLM Strategy response for {symbol}:\n{response}")
-        if prediction.prediction_1h.verdict == "RISE":
-            return "LONG", response.reasoning
-        elif prediction.prediction_1h.verdict == "FALL":
-            return "SHORT", response.reasoning
+        if (
+            prediction.prediction_1h.verdict == "RISE"
+            and prediction.prediction_1h.confidence >= 0.6
+        ):
+            return "LONG", prediction.prediction_1h.confidence, response.reasoning
+        elif (
+            prediction.prediction_1h.verdict == "FALL"
+            and prediction.prediction_1h.confidence >= 0.6
+        ):
+            return "SHORT", prediction.prediction_1h.confidence, response.reasoning
         else:
-            return None, response.reasoning
+            return None, 0.0, response.reasoning
 
 
 PROMPT = """

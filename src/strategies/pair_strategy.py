@@ -224,24 +224,24 @@ class PairsStrategy(BaseStrategy):
         try:
             # Add tick to tracker
             tracker = self.price_trackers[tick.symbol]
-            new_candle = tracker.add_tick(tick)
+            tracker.add_tick(tick)
 
             # React to every tick if we have sufficient historical data
-            if new_candle is not None:
-                # Process all pairs that contain this symbol
-                for pair in self.pairs:
-                    if tick.symbol in pair:
-                        if self._has_sufficient_data(pair):
-                            await self.process_pair(pair)
-                        else:
-                            self._log_throttled(
-                                pair,
-                                "insufficient_data",
-                                f"Insufficient data for {pair[0]}/{pair[1]}: "
-                                f"{len(self.price_trackers[pair[0]].candles)}/{self.config.price_tracker.lookback_period} "
-                                f"for {pair[0]}, {len(self.price_trackers[pair[1]].candles)}/{self.config.price_tracker.lookback_period} "
-                                f"for {pair[1]}",
-                            )
+            # Process all pairs that contain this symbol
+            for pair in self.pairs:
+                if tick.symbol in pair:
+                    if self._has_sufficient_data(pair):
+                        await self.process_pair(pair)
+                        tracker.candles.popleft()
+                    else:
+                        self._log_throttled(
+                            pair,
+                            "insufficient_data",
+                            f"Insufficient data for {pair[0]}/{pair[1]}: "
+                            f"{len(self.price_trackers[pair[0]].candles)}/{self.config.price_tracker.lookback_period} "
+                            f"for {pair[0]}, {len(self.price_trackers[pair[1]].candles)}/{self.config.price_tracker.lookback_period} "
+                            f"for {pair[1]}",
+                        )
         except (ValueError, KeyError) as e:
             logger.error(f"Error processing tick for {tick.symbol}: {e}")
 

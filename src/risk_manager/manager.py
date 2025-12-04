@@ -149,15 +149,10 @@ class RiskManager:
             logger.warning(f"No price tracker for {tick.symbol}, skipping")
             return
 
-        new_candle = tracker.add_tick(tick)
+        candle = tracker.add_tick(tick)
 
         # Only run risk checks when a candlestick is accumulated
-        if new_candle is not None:
-            logger.debug(
-                f"Candlestick accumulated for {tick.symbol}: "
-                f"O={new_candle.open:.2f}, H={new_candle.high:.2f}, "
-                f"L={new_candle.low:.2f}, C={new_candle.close:.2f}"
-            )
+        if candle:
             await self._check_positions_for_symbol(tick.symbol, tick.price)
 
     def _initialize_position_risk_state(self, position: Position) -> None:

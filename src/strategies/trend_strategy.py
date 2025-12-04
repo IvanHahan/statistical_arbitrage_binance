@@ -212,19 +212,19 @@ class TrendStrategy(BaseStrategy):
                 return
 
             # Add tick to the appropriate tracker
-            new_candle = self.price_trackers[symbol].add_tick(tick)
+            self.price_trackers[symbol].add_tick(tick)
 
             # Only process when a new candlestick is formed
-            if new_candle is not None:
-                if self._has_sufficient_data(symbol):
-                    await self.process_symbol(symbol)
-                else:
-                    self._log_throttled(
-                        symbol,
-                        "insufficient_data",
-                        f"Insufficient data: {len(self.price_trackers[symbol].candles)}/"
-                        f"{self.config.price_tracker.lookback_period} for {symbol}",
-                    )
+            if self._has_sufficient_data(symbol):
+                await self.process_symbol(symbol)
+                self.price_trackers[symbol].candles.popleft()
+            else:
+                self._log_throttled(
+                    symbol,
+                    "insufficient_data",
+                    f"Insufficient data: {len(self.price_trackers[symbol].candles)}/"
+                    f"{self.config.price_tracker.lookback_period} for {symbol}",
+                )
         except (ValueError, KeyError) as e:
             logger.error(f"Error processing tick for {tick.symbol}: {e}")
 
