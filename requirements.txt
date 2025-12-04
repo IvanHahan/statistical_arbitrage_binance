@@ -57,3 +57,4 @@ types-redis==4.6.0.20241004
 types-PyYAML==6.0.12.20250915
 
 matplotlib==3.10.7
+openai==2.8.0
