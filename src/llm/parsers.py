@@ -95,14 +95,16 @@ def parse_thoughts(text: str) -> List[str]:
     return [t for t in text.split("\n") if t.strip()]
 
 
-def parse_output_with_thinking(text: str) -> ThoughtfulResponse[str]:
+def parse_output_with_thinking(
+    text: str, thinking_token="THINKING"
+) -> ThoughtfulResponse[str]:
     """Extract reasoning from the text within <reasoning> tags.
 
     Args:
         text: The input text containing reasoning.
     """
     # Look for THINKING: and FINAL_OUTPUT: pattern
-    thinking_pattern = r"THINKING:\s*(.*?)\s*FINAL_OUTPUT:\s*(.*)"
+    thinking_pattern = rf"{thinking_token}:\s*(.*?)\s*FINAL_OUTPUT:\s*(.*)"
     match = re.search(thinking_pattern, text, re.DOTALL)
 
     if match:
