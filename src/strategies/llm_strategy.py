@@ -16,7 +16,7 @@ from src.strategies.trend_strategy import (
 class LLMStrategyConfig(TrendStrategyConfig):
     """Configuration for LLM-based strategy."""
 
-    strategy_type: str = "llm_strategy"
+    pass
 
 
 class PredictionItem(BaseModel):
@@ -34,6 +34,7 @@ class LLMStrategy(TrendStrategy):
     """LLM-based trading strategy."""
 
     config_class = LLMStrategyConfig
+    strategy_name = "llm_strategy"
 
     def __init__(
         self,
