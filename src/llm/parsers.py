@@ -2,8 +2,6 @@ import json
 import re
 from typing import Any, Dict, List, Optional, Type
 
-from toon import decode as toon_decode
-
 from .data_model import ThoughtfulResponse
 
 
@@ -109,57 +107,3 @@ def parse_output_with_thinking(
         )
 
     return ThoughtfulResponse(reasoning=reasoning.split("\n"), result=result)
-
-
-def parse_toon(toon_str: str, data_schema=None):
-    """Parse TOON format string to Python object.
-
-    Args:
-        toon_str: TOON formatted string
-        data_schema: Optional Pydantic model class for validation
-
-    Returns:
-        Validated Pydantic model instance if data_schema provided, else dict
-    """
-    if toon_str == "{}":
-        return None
-    # Decode TOON to dict
-    if toon_str.startswith("```toon"):
-        toon_str = toon_str[7:].strip()  # Remove ```toon
-    elif toon_str.startswith("```"):
-        toon_str = toon_str[3:].strip()  # Remove ```
-
-    if toon_str.endswith("```"):
-        toon_str = toon_str[:-3].strip()
-
-    lines = toon_str.split("\n")
-    cleaned_lines = [line for line in lines if line.strip() != ""]
-    toon_str = "\n".join(cleaned_lines)
-
-    # Fix keywords count mismatch
-    def fix_keywords_count(match):
-        values = match.group(1)
-        actual_count = len([v for v in values.split(",") if v.strip()])
-        return f"keywords[{actual_count}]:{values}"
-
-    toon_str = re.sub(r"keywords\[\d+\]:(.+)", fix_keywords_count, toon_str)
-
-    json_obj = toon_decode(toon_str)
-
-    # Fix if any attribute is an int/float
-    if isinstance(json_obj, dict) and "attributes" in json_obj:
-        attrs = json_obj["attributes"]
-        if isinstance(attrs, dict):
-            for key, attr in attrs.items():
-                if isinstance(attr, dict) and "value" in attr:
-                    if isinstance(attr["value"], (int, float)):
-                        attr["value"] = str(attr["value"])
-
-    # Validate with Pydantic schema if provided
-    if data_schema:
-        if json_obj:
-            return data_schema(**json_obj)
-        else:
-            return None
-
-    return json_obj
