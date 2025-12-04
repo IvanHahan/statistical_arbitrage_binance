@@ -6,7 +6,7 @@ environment: simulation
 
 global_config:
   commission_rate: 0.0005
-  lookback_period: 50
+  lookback_period: 200
   tick_accumulation_sec: 10
   backoff_entry_sec: 1800
 
@@ -50,7 +50,7 @@ strategies:
       - XRPUSDT        # Minimum ADX for trend confirmation
     price_tracker:
       lookback_period: 200
-      tick_accumulation_sec: 5
+      tick_accumulation_sec: 10
     max_positions: 3             # Maximum concurrent positions
 
   llm_strategy:
@@ -58,6 +58,7 @@ strategies:
       - BTCUSDT
       - SOLUSDT
     price_tracker:
+      lookback_period: 100
       tick_accumulation_sec: 1800
     max_positions: 3             # Maximum concurrent positions
 
@@ -71,6 +72,9 @@ strategies:
     min_profit_margin_pct: 0.001
     symmetric_exit: false
     max_positions: 3
+    price_tracker:
+      lookback_period: 200
+      tick_accumulation_sec: 10
 
 trade_manager:
   max_positions: 12
