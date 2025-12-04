@@ -472,72 +472,93 @@ class TrendStrategy(BaseStrategy):
         entry_price = position.legs[0].entry_price
         is_long = position.legs[0].side == "LONG"
 
+        # Check each exit condition and track signals
+        exit_signals_triggered = []
+
         # 1️⃣ Trend reversal: EMA crossover in opposite direction
         if is_long and analysis.trend_direction == -1:
-            return self._track_exit_signal(
-                symbol,
-                "TREND_REVERSAL_BEARISH",
-                f"[{symbol}] EXIT LONG: Trend reversal detected (bearish EMA crossover)",
-            )
+            exit_signals_triggered.append("TREND_REVERSAL_BEARISH")
 
         if not is_long and analysis.trend_direction == 1:
-            return self._track_exit_signal(
-                symbol,
-                "TREND_REVERSAL_BULLISH",
-                f"[{symbol}] EXIT SHORT: Trend reversal detected (bullish EMA crossover)",
-            )
+            exit_signals_triggered.append("TREND_REVERSAL_BULLISH")
 
         # 2️⃣ Weakening trend: ADX drops below minimum threshold
         if (
             analysis.trend_strength < self.min_adx * 0.7
         ):  # Exit at 70% of entry threshold
-            return self._track_exit_signal(
-                symbol,
-                "WEAK_TREND",
-                f"[{symbol}] EXIT: Weakening trend (ADX={analysis.trend_strength:.2f} < {self.min_adx * 0.7:.2f})",
-            )
+            exit_signals_triggered.append("WEAK_TREND")
 
         # 3️⃣ Momentum reversal
         if is_long and analysis.momentum < -self.min_momentum_pct:
-            return self._track_exit_signal(
-                symbol,
-                "MOMENTUM_REVERSAL_DOWN",
-                f"[{symbol}] EXIT LONG: Negative momentum detected ({analysis.momentum:.4f}%)",
-            )
+            exit_signals_triggered.append("MOMENTUM_REVERSAL_DOWN")
 
         if not is_long and analysis.momentum > self.min_momentum_pct:
-            return self._track_exit_signal(
-                symbol,
-                "MOMENTUM_REVERSAL_UP",
-                f"[{symbol}] EXIT SHORT: Positive momentum detected ({analysis.momentum:.4f}%)",
-            )
+            exit_signals_triggered.append("MOMENTUM_REVERSAL_UP")
 
         # 4️⃣ RSI extreme levels
         if is_long and analysis.rsi > self.rsi_overbought:
-            return self._track_exit_signal(
-                symbol,
-                "RSI_OVERBOUGHT",
-                f"[{symbol}] EXIT LONG: Overbought RSI ({analysis.rsi:.2f} > {self.rsi_overbought})",
-            )
+            exit_signals_triggered.append("RSI_OVERBOUGHT")
 
         if not is_long and analysis.rsi < self.rsi_oversold:
-            return self._track_exit_signal(
-                symbol,
-                "RSI_OVERSOLD",
-                f"[{symbol}] EXIT SHORT: Oversold RSI ({analysis.rsi:.2f} < {self.rsi_oversold})",
-            )
+            exit_signals_triggered.append("RSI_OVERSOLD")
 
         # 5️⃣ EMA distance shrinking (trend weakening)
         if abs(analysis.ema_diff_pct) < self.min_ema_distance_pct * 0.5:
-            return self._track_exit_signal(
-                symbol,
-                "EMA_CONVERGENCE",
-                f"[{symbol}] EXIT: EMAs converging (diff={analysis.ema_diff_pct:.4f}% < {self.min_ema_distance_pct * 0.5:.4f}%)",
-            )
+            exit_signals_triggered.append("EMA_CONVERGENCE")
 
-        # No exit signal - reset all exit signal counters
-        self._reset_exit_signals(symbol)
-        return None
+        # If any exit signal triggered, track and check if confirmed
+        if exit_signals_triggered:
+            # If multiple signals triggered, pick the first one for consistency
+            primary_signal = exit_signals_triggered[0]
+
+            # Reset all other exit signals since we have a new trigger
+            for signal_type in self._exit_signals[symbol]:
+                if signal_type != primary_signal:
+                    self._exit_signals[symbol][signal_type] = 0
+
+            # Track this signal and check if threshold reached
+            self._exit_signals[symbol][primary_signal] += 1
+
+            if (
+                self._exit_signals[symbol][primary_signal]
+                >= self.exit_candle_confirmations
+            ):
+                # Build log message based on signal type
+                if primary_signal == "TREND_REVERSAL_BEARISH":
+                    log_msg = f"[{symbol}] EXIT LONG: Trend reversal detected (bearish EMA crossover)"
+                elif primary_signal == "TREND_REVERSAL_BULLISH":
+                    log_msg = f"[{symbol}] EXIT SHORT: Trend reversal detected (bullish EMA crossover)"
+                elif primary_signal == "WEAK_TREND":
+                    log_msg = f"[{symbol}] EXIT: Weakening trend (ADX={analysis.trend_strength:.2f} < {self.min_adx * 0.7:.2f})"
+                elif primary_signal == "MOMENTUM_REVERSAL_DOWN":
+                    log_msg = f"[{symbol}] EXIT LONG: Negative momentum detected ({analysis.momentum:.4f}%)"
+                elif primary_signal == "MOMENTUM_REVERSAL_UP":
+                    log_msg = f"[{symbol}] EXIT SHORT: Positive momentum detected ({analysis.momentum:.4f}%)"
+                elif primary_signal == "RSI_OVERBOUGHT":
+                    log_msg = f"[{symbol}] EXIT LONG: Overbought RSI ({analysis.rsi:.2f} > {self.rsi_overbought})"
+                elif primary_signal == "RSI_OVERSOLD":
+                    log_msg = f"[{symbol}] EXIT SHORT: Oversold RSI ({analysis.rsi:.2f} < {self.rsi_oversold})"
+                elif primary_signal == "EMA_CONVERGENCE":
+                    log_msg = f"[{symbol}] EXIT: EMAs converging (diff={analysis.ema_diff_pct:.4f}% < {self.min_ema_distance_pct * 0.5:.4f}%)"
+                else:
+                    log_msg = f"[{symbol}] EXIT: {primary_signal}"
+
+                self._log_throttled(
+                    symbol,
+                    "exit_eval",
+                    f"{log_msg} (confirmed after {self._exit_signals[symbol][primary_signal]} consecutive signals)",
+                )
+                self._reset_exit_signals(symbol)
+                return primary_signal
+            else:
+                logger.debug(
+                    f"[{symbol}] Exit signal {primary_signal}: {self._exit_signals[symbol][primary_signal]}/{self.exit_candle_confirmations}"
+                )
+                return None
+        else:
+            # No exit signal triggered - reset all counters
+            self._reset_exit_signals(symbol)
+            return None
 
     # ========================================================================
     # Signal Tracking Helpers
@@ -552,31 +573,6 @@ class TrendStrategy(BaseStrategy):
         """Reset all exit signal counters for a symbol."""
         for signal_type in self._exit_signals[symbol]:
             self._exit_signals[symbol][signal_type] = 0
-
-    def _track_exit_signal(
-        self, symbol: str, signal_type: str, log_message: str
-    ) -> Optional[str]:
-        self._exit_signals[symbol][signal_type] += 1
-
-        # Reset all other exit signal counters
-        for other_signal in self._exit_signals[symbol]:
-            if other_signal != signal_type:
-                self._exit_signals[symbol][other_signal] = 0
-
-        # Check if threshold reached
-        if self._exit_signals[symbol][signal_type] >= self.exit_candle_confirmations:
-            self._log_throttled(
-                symbol,
-                "exit_eval",
-                f"{log_message} (confirmed after {self._exit_signals[symbol][signal_type]} consecutive signals)",
-            )
-            self._reset_exit_signals(symbol)
-            return signal_type
-        else:
-            logger.debug(
-                f"[{symbol}] Exit signal {signal_type}: {self._exit_signals[symbol][signal_type]}/{self.exit_candle_confirmations}"
-            )
-            return None
 
     # ========================================================================
     # Position Management

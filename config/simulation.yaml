@@ -50,7 +50,7 @@ strategies:
       - XRPUSDT        # Minimum ADX for trend confirmation
     price_tracker:
       lookback_period: 200
-      tick_accumulation_sec: 10
+      tick_accumulation_sec: 5
     max_positions: 3             # Maximum concurrent positions
 
   llm_strategy:
