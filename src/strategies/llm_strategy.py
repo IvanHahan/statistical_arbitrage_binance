@@ -26,12 +26,12 @@ class LLMStrategy(TrendStrategy):
         self,
         config: LLMStrategyConfig,
         position_manager,
-        openai_client: OpenAIClient,
+        openai_client: OpenAIClient | None = None,
         publisher=None,
         consumer=None,
     ):
         super().__init__(config, position_manager, publisher, consumer)
-        self.openai_client = openai_client
+        self.openai_client = openai_client or OpenAIClient()
 
     async def _manage_entries(
         self,
@@ -135,6 +135,10 @@ Based on your research, provide a clear recommendation: should you go long, shor
 2. Check recent world political/economic events that could impact {symbol}. Use web search tools.
 3. Analyze the provided trend data for insights on market direction.
 4. Using all of the above, decide whether to go LONG, SHORT, or HOLD.
+
+## Rules:
+- Do not mention urls in your reasoning.
+- Be careful about global economic or political events that could impact the market. If unsure, prefer HOLD. For example, when Trump imposed global tariffs, it caused massive drop in stock markets and crypto.
 
 ## Response Format (strictly follow including tags):
 JUSTIFICATION: <Step-by-step reasoning process with numbered points (8 steps max, <=20 words each)>
