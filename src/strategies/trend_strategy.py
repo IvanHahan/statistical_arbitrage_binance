@@ -363,9 +363,9 @@ class TrendStrategy(BaseStrategy):
         adx = self._calculate_adx(symbol)
 
         # Determine trend direction
-        if ema_diff_pct > self.min_ema_diff_pct:
+        if current_fast > current_slow:
             trend_direction = 1  # Uptrend
-        elif ema_diff_pct < -self.min_ema_diff_pct:
+        elif current_fast < current_slow:
             trend_direction = -1  # Downtrend
         else:
             trend_direction = 0  # Neutral
