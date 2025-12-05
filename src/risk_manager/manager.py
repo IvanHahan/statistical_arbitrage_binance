@@ -227,8 +227,10 @@ class RiskManager:
                 )
 
             # Update trailing stop if enabled (based on best combined PnL)
-            if self.config.stop_loss_mode == "trailing" and self._is_trailing_stop_hit(
-                position, combined_pnl_pct
+            if (
+                self.config.stop_loss_mode == "trailing"
+                and self._is_trailing_stop_hit(position, combined_pnl_pct)
+                and combined_pnl_usd > 0
             ):
                 await self._trigger_close(position, reason="TRAILING_STOP_HIT")
                 continue
@@ -275,7 +277,7 @@ class RiskManager:
         drawdown_pct = best_combined_pnl - current_combined_pnl_pct
 
         # Use trailing stop only if there's been a profit to trail from
-        if drawdown_pct > 0 and current_combined_pnl_pct > 0:
+        if drawdown_pct > 0:
             effective_stop_loss_pct = (
                 self.config.trailing_stop_pct or self.config.stop_loss_pct
             )
