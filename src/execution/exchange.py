@@ -78,6 +78,7 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
         order = Order(
             symbol=leg.symbol,
             side=leg.side,
+            quote_qty=leg.quote_qty,
             qty=leg.quantity,
             order_type="market",
             # price=leg.price,

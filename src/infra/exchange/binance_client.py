@@ -521,20 +521,6 @@ class BinanceClient:
         )
 
     async def place_order(self, order: Order) -> Order:
-        """Create a new futures order.
-
-        Args:
-            symbol: Futures pair symbol (e.g., 'BTCUSDT')
-            order_type: Order type ('LIMIT', 'MARKET', etc.) - uppercase for binance
-            side: Order side ('BUY' or 'SELL') - uppercase for binance
-            amount: Order amount (quantity)
-            quote_amount: Quote order quantity (for MARKET orders)
-            price: Order price (required for limit orders)
-            params: Additional parameters (e.g., leverage, positionSide)
-
-        Returns:
-            APIResponse with order information or error details
-        """
         start_time = time.time()
 
         request_params: Dict[str, Any] = {

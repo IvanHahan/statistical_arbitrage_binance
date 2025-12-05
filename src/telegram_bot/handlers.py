@@ -75,6 +75,45 @@ async def handle_ping(client: Client, message: Message) -> None:
     await message.reply_text("Pong")
 
 
+async def handle_open(client: Client, message: Message) -> None:
+    """Open a position for a given symbol via manual trade signal.
+
+    Usage: /open BTCUSDT [LONG|SHORT]
+    Defaults to LONG if direction is not specified.
+    """
+    if len(message.command) < 2:
+        await message.reply_text(
+            "Usage: /open <symbol> [LONG|SHORT]\n"
+            "Examples:\n"
+            "  /open BTCUSDT (defaults to LONG)\n"
+            "  /open BTCUSDT LONG\n"
+            "  /open BTCUSDT SHORT"
+        )
+        return
+
+    symbol = message.command[1].upper()
+    direction = message.command[2].upper() if len(message.command) > 2 else "LONG"
+
+    # Validate direction
+    if direction not in ("LONG", "SHORT"):
+        await message.reply_text(
+            f"⚠️ Invalid direction: {direction}\nValid options: LONG, SHORT"
+        )
+        return
+
+    try:
+        trade_manager = get_trade_manager()
+        signal = await trade_manager.open_position(symbol, direction)
+
+        await message.reply_text(
+            f"✅ {direction} position opening signal sent for {symbol}.\n"
+            f"Signal ID: {signal.id}"
+        )
+    except Exception as e:
+        logger.error(f"Failed to open position for {symbol}: {e}")
+        await message.reply_text(f"⚠️ Failed to open position: {e}")
+
+
 async def get_chat_id(client: Client, message: Message) -> None:
     """Reply with the current chat ID."""
     await message.reply_text(f"Chat ID: {message.chat.id}")
@@ -143,6 +182,8 @@ async def handle_help(client: Client, message: Message) -> None:
     help_text = (
         "Available commands:\n"
         "/ping - Check if the bot is responsive\n"
+        "/open <symbol> [LONG|SHORT] - Open a position (defaults to LONG)\n"
+        "  Examples: /open BTCUSDT, /open BTCUSDT SHORT\n"
         "/close_all - Close all active positions\n"
         "/pause_all_strategies - Pause all trading strategies\n"
         "/start_strategy <strategy_name> - Start a specific trading strategy\n"

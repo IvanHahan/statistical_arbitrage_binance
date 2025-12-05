@@ -230,7 +230,7 @@ class RiskManager:
             if (
                 self.config.stop_loss_mode == "trailing"
                 and self._is_trailing_stop_hit(position, combined_pnl_pct)
-                and combined_pnl_usd > 0
+                and combined_pnl_usd > 1
             ):
                 await self._trigger_close(position, reason="TRAILING_STOP_HIT")
                 continue

@@ -25,6 +25,7 @@ from .handlers import (
     handle_list_strategies,
     handle_main_stats_button,
     handle_menu,
+    handle_open,
     handle_pause_all,
     handle_pause_all_button,
     handle_pause_strategy,
@@ -72,6 +73,7 @@ class TelegramBot:
         """Register all bot command and callback handlers."""
         # Command handlers
         self.bot.on_message(filters.command("ping"))(handle_ping)
+        self.bot.on_message(filters.command("open"))(handle_open)
         self.bot.on_message(filters.command("close_all"))(handle_close_all)
         self.bot.on_message(filters.command("pause_all_strategies"))(handle_pause_all)
         self.bot.on_message(filters.command("start_strategy"))(handle_start_strategy)

@@ -173,6 +173,8 @@ class Runner:
 
     async def start_all_strategies(self):
         for name, strategy in self.strategies.items():
+            if strategy.is_listening:
+                continue
             ticks = await self._preload_ohlcv(
                 self.config.strategies[name].price_tracker.tick_accumulation_sec,
                 self.config.strategies[name].price_tracker.lookback_period,

@@ -181,21 +181,37 @@ class TradeManager:
         try:
             for leg in signal.legs:
                 leg_budget = self.config.position_budget_usd / len(signal.legs)
-                quantity = leg.quantity or leg_budget / leg.price
-                leg.quantity = quantity
-
+                if leg.quantity or leg.price:
+                    quantity = leg.quantity or leg_budget / leg.price
+                    leg.quantity = quantity
+                else:
+                    leg.quote_qty = leg_budget
             return await self.execution_engine.execute(signal)
 
         except Exception as e:
             logger.error(f"Error executing signal {signal.id}: {e}")
             raise
 
-    async def close_position(self, position_id: str) -> None:
-        """Close an active position by publishing a FORCE_CLOSE signal.
+    async def open_position(self, symbol: str, direction: str = "LONG") -> Signal:
+        side = "BUY" if direction == "LONG" else "SELL"
+        signal = Signal(
+            strategy="manual",
+            signal_type="OPEN",
+            legs=[
+                TradeLeg(
+                    symbol=symbol,
+                    side=side,
+                    quantity=1,  # todo: implement quote qty
+                )
+            ],
+            confidence=1.0,
+            metadata={"reason": "Manual open_position"},
+        )
+        await self.publisher.publish(TRADE_MANAGER_STREAM, signal.model_dump_json())
+        return signal
 
-        Args:
-            position_id: ID of the position to close
-        """
+    async def close_position(self, position_id: str) -> None:
+
         position = await self.position_manager.get_position_by_id(position_id)
         if not position:
             logger.warning(f"Position {position_id} not found among active positions.")
