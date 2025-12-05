@@ -284,10 +284,6 @@ class PairsStrategy(BaseStrategy):
                 await self._manage_entries(
                     analysis, current_price1, current_price2, len(pair_positions), pair
                 )
-            else:
-                logger.debug(
-                    f"Skipping entry management for {pair[0]}/{pair[1]}: only {now - self._last_entry_time[pair]:.1f}s since last entry."
-                )
 
         except Exception as e:
             logger.error(
