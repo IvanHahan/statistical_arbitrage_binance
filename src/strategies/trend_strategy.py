@@ -48,7 +48,7 @@ class TrendStrategyConfig(BaseModel):
     price_tracker: PriceTrackerConfig = PriceTrackerConfig()
 
     # Consecutive candle confirmation
-    entry_candle_confirmations: int = 2  # Require N consecutive candles for entry
+    entry_candle_confirmations: int = 1  # Require N consecutive candles for entry
     exit_candle_confirmations: int = 5  # Require N consecutive candles for exit
 
     # Position management

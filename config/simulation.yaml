@@ -42,7 +42,6 @@ position_manager:
 strategies:
 
   trend_strategy:
-    entry_candle_confirmations: 1
     symbols: 
       - BTCUSDT
       - ETHUSDT
