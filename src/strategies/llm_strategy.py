@@ -79,7 +79,7 @@ class LLMStrategy(TrendStrategy):
                 current_price,
                 confidence,
                 metadata={
-                    "reason": f"TREND_FOLLOWING_ENTRY {entry_signal}: {reasoning}",
+                    "reason": f"TREND_FOLLOWING_ENTRY {entry_signal}: {reasoning[:100]}",
                 },
             )
             self._last_entry_time = time.time()
