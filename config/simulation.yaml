@@ -10,8 +10,8 @@ global_config:
 
 risk_manager:
   stop_loss_pct: 0.03
-  take_profit_pct: 0.001        # 0.1% take profit   
-  trailing_stop_pct: 0.001
+  take_profit_pct: 0.003        # 0.3% take profit   
+  trailing_stop_pct: 0.0003
   max_holding_period: 8640000         # Maximum hold time in seconds (100 days)
 
 logging:
@@ -28,6 +28,7 @@ market_collector:
     - ETHUSDT
     - XRPUSDT
     - SOLUSDT
+    - BNBUSDT
 
 execution:
   execution_mode: exchange
@@ -41,11 +42,13 @@ position_manager:
 strategies:
 
   trend_strategy:
+    entry_candle_confirmations: 1
     symbols: 
       - BTCUSDT
       - ETHUSDT
       - SOLUSDT
       - XRPUSDT        # Minimum ADX for trend confirmation
+      - BNBUSDT
     max_positions: 3             # Maximum concurrent positions
 
   llm_strategy:
@@ -62,6 +65,7 @@ strategies:
       - [BTCUSDT, ETHUSDT]
       - [SOLUSDT, XRPUSDT]
       - [SOLUSDT, ETHUSDT]
+      - [BNBUSDT, SOLUSDT]
     zscore_entry: 2.0
     zscore_exit: 0
     min_profit_margin_pct: 0.001
