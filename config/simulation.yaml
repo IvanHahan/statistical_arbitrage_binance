@@ -10,8 +10,8 @@ global_config:
 
 risk_manager:
   stop_loss_pct: 0.03
-  take_profit_pct: 0.1        # 10% take profit   
-  trailing_stop_pct: 0.002
+  take_profit_pct: 0.001        # 0.1% take profit   
+  trailing_stop_pct: 0.001
   max_holding_period: 8640000         # Maximum hold time in seconds (100 days)
 
 logging:
