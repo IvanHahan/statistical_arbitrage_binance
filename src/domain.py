@@ -43,7 +43,8 @@ class TradeLeg(BaseModel):
     side: Literal["BUY", "SELL"]
     ratio: float = 1
     quantity: Optional[float] = None
-    price: float
+    price: Optional[float] = None
+    quote_qty: Optional[float] = None
 
 
 class Signal(BaseModel):

@@ -109,14 +109,18 @@ class BasePositionManager(ABC):
         for leg, order in zip(signal.legs, execution_result.orders):
             multiplier = 1 if order.side == "BUY" else -1
             # Initial expected_pnl represents entry slippage
-            expected_pnl = (order.avg_price - leg.price) * order.filled_qty * multiplier
+            expected_pnl = 0.0
+            if leg.price:
+                expected_pnl = (
+                    (order.avg_price - leg.price) * order.filled_qty * multiplier
+                )
 
             legs.append(
                 PositionLeg(
                     id=leg.id,
                     symbol=order.symbol,
                     side="LONG" if order.side == "BUY" else "SHORT",
-                    expected_entry_price=leg.price,
+                    expected_entry_price=leg.price or 0.0,
                     entry_price=order.avg_price,
                     quantity=order.filled_qty,
                     expected_pnl=expected_pnl,

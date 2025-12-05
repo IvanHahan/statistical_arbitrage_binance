@@ -181,9 +181,11 @@ class TradeManager:
         try:
             for leg in signal.legs:
                 leg_budget = self.config.position_budget_usd / len(signal.legs)
-                quantity = leg.quantity or leg_budget / leg.price
-                leg.quantity = quantity
-
+                if leg.quantity or leg.price:
+                    quantity = leg.quantity or leg_budget / leg.price
+                    leg.quantity = quantity
+                else:
+                    leg.quote_qty = leg_budget
             return await self.execution_engine.execute(signal)
 
         except Exception as e:
@@ -199,6 +201,7 @@ class TradeManager:
                 TradeLeg(
                     symbol=symbol,
                     side=side,
+                    quantity=1,  # todo: implement quote qty
                 )
             ],
             confidence=1.0,
