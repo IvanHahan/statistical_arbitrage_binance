@@ -69,6 +69,7 @@ strategies:
     min_profit_margin_pct: 0.001
     symmetric_exit: false
     max_positions: 3
+    min_correlation: 0.1
 
 trade_manager:
   max_positions: 12
