@@ -59,7 +59,8 @@ def format_position_message(position: Position) -> str:
             f"Strategy: {position.strategy_type}\n"
             f"Status: {position.status}\n"
             f"Realized PnL: {position.total_realized_pnl:.2f}\n"
-            f"Closed Time: {position.metadata.get('close_time', 'N/A')}\n"
+            f"Expected PnL: {position.total_expected_pnl:.2f}\n"
+            f"Closed Time: {position.close_time}\n"
             f"Reason: {position.metadata.get('reason', 'N/A')}\n"
             f"Legs:\n{legs_info}"
         )
