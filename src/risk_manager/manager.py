@@ -180,16 +180,6 @@ class RiskManager:
                 f"entry={leg.entry_price:.4f}, side={leg.side}"
             )
 
-    def _calculate_combined_pnl(self, position: Position) -> tuple[float, float]:
-
-        total_entry_value = sum(
-            [leg.entry_price * leg.quantity for leg in position.legs]
-        )
-        net_pnl_usd = position.total_unrealized_pnl
-
-        combined_pnl_pct = net_pnl_usd / total_entry_value
-        return combined_pnl_pct, net_pnl_usd
-
     async def _check_positions_for_symbol(
         self, symbol: str, current_price: float
     ) -> None:
@@ -215,7 +205,8 @@ class RiskManager:
                 self._initialize_leg_risk_state(leg)
 
             # Calculate combined position PnL
-            combined_pnl_pct, combined_pnl_usd = self._calculate_combined_pnl(position)
+            combined_pnl_pct = position.unrealized_pnl_pct
+            combined_pnl_usd = position.total_unrealized_pnl
 
             risk_state = self._position_risk_state[position.id]
 
@@ -230,7 +221,7 @@ class RiskManager:
             if (
                 self.config.stop_loss_mode == "trailing"
                 and self._is_trailing_stop_hit(position, combined_pnl_pct)
-                and combined_pnl_usd > 1
+                and combined_pnl_usd > 2
             ):
                 await self._trigger_close(position, reason="TRAILING_STOP_HIT")
                 continue

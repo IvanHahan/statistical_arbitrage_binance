@@ -212,6 +212,14 @@ class Position(BaseModel):
     total_expected_pnl: float = 0.0
     metadata: dict = Field(default_factory=dict)
 
+    @property
+    def unrealized_pnl_pct(self) -> float:
+        """Calculate total PnL percentage based on entry prices."""
+        total_entry_value = self.metadata.get("position_budget_usd", 0.0)
+        if total_entry_value == 0:
+            return 0.0
+        return self.total_unrealized_pnl / total_entry_value
+
 
 class PositionLeg(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
