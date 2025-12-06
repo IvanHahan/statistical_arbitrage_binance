@@ -10,7 +10,6 @@ global_config:
 
 risk_manager:
   stop_loss_pct: 0.03
-  take_profit_pct: 0.003        # 0.3% take profit   
   trailing_stop_pct: 0.0003
   max_holding_period: 8640000         # Maximum hold time in seconds (100 days)
 
@@ -70,6 +69,7 @@ strategies:
     min_profit_margin_pct: 0.001
     symmetric_exit: false
     max_positions: 3
+    min_correlation: 0.1
 
 trade_manager:
   max_positions: 12

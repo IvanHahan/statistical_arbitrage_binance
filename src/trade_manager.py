@@ -179,6 +179,7 @@ class TradeManager:
 
     async def execute(self, signal: Signal) -> ExecutionResult:
         try:
+            signal.metadata["position_budget_usd"] = self.config.position_budget_usd
             for leg in signal.legs:
                 leg_budget = self.config.position_budget_usd / len(signal.legs)
                 if leg.quantity or leg.price:

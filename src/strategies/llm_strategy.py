@@ -16,7 +16,7 @@ from src.strategies.trend_strategy import (
 class LLMStrategyConfig(TrendStrategyConfig):
     """Configuration for LLM-based strategy."""
 
-    pass
+    take_profit_pct: float = 0.01
 
 
 class PredictionItem(BaseModel):
@@ -135,6 +135,11 @@ class LLMStrategy(TrendStrategy):
             return "SHORT", prediction.prediction_1h.confidence, response.reasoning
         else:
             return None, 0.0, response.reasoning
+
+    async def _should_exit_position(self, symbol, current_price, analysis, position):
+        if position.unrealized_pnl_pct >= self.config.take_profit_pct:
+            return "TAKE_PROFIT_HIT"
+        return None
 
 
 PROMPT = """

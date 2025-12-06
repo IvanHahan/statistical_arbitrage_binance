@@ -60,6 +60,7 @@ class TrendStrategyConfig(BaseModel):
 
     # Logging
     log_interval: float = 30.0  # Seconds between periodic logs
+    take_profit_pct: float = 0.001  # Take profit percentage for positions
 
 
 # ============================================================================
@@ -471,6 +472,9 @@ class TrendStrategy(BaseStrategy):
     ) -> Optional[str]:
         entry_price = position.legs[0].entry_price
         is_long = position.legs[0].side == "LONG"
+
+        if position.unrealized_pnl_pct >= self.config.take_profit_pct:
+            return "TAKE_PROFIT_HIT"
 
         # Check each exit condition and track signals
         exit_signals_triggered = []
