@@ -120,7 +120,7 @@ class BasePositionManager(ABC):
                     id=leg.id,
                     symbol=order.symbol,
                     side="LONG" if order.side == "BUY" else "SHORT",
-                    expected_entry_price=leg.price or 0.0,
+                    expected_entry_price=leg.price or order.avg_price,
                     entry_price=order.avg_price,
                     quantity=order.filled_qty,
                     expected_pnl=expected_pnl,
