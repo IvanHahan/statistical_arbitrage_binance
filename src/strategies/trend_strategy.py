@@ -458,14 +458,14 @@ class TrendStrategy(BaseStrategy):
     ) -> None:
         for position in active_positions:
 
-            exit_reason = self._should_exit_position(
+            exit_reason = await self._should_exit_position(
                 symbol, current_price, analysis, position
             )
             if exit_reason is not None:
                 await self.close_position(position, current_price, reason=exit_reason)
                 await asyncio.sleep(5)  # Rate limiting
 
-    def _should_exit_position(
+    async def _should_exit_position(
         self,
         symbol: str,
         current_price: float,
