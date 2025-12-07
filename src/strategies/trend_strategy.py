@@ -49,7 +49,7 @@ class TrendStrategyConfig(BaseModel):
 
     # Consecutive candle confirmation
     entry_candle_confirmations: int = 1  # Require N consecutive candles for entry
-    exit_candle_confirmations: int = 10  # Require N consecutive candles for exit
+    exit_candle_confirmations: int = 30  # Require N consecutive candles for exit
 
     # Position management
     max_positions: int = 1  # Maximum concurrent positions
@@ -275,7 +275,9 @@ class TrendStrategy(BaseStrategy):
         current_price: float,
         n_active_positions: int,
     ) -> None:
-        entry_signal = self._should_open_position(symbol, analysis, n_active_positions)
+        entry_signal = await self._should_open_position(
+            symbol, analysis, n_active_positions
+        )
 
         if entry_signal is not None:
             confidence = self._calculate_confidence(analysis)
@@ -291,7 +293,7 @@ class TrendStrategy(BaseStrategy):
             self._last_entry_time = time.time()
             # await asyncio.sleep(30)  # Rate limiting
 
-    def _should_open_position(
+    async def _should_open_position(
         self,
         symbol: str,
         analysis: TrendAnalysis,
