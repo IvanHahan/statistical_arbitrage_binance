@@ -49,7 +49,7 @@ class TrendStrategyConfig(BaseModel):
 
     # Consecutive candle confirmation
     entry_candle_confirmations: int = 1  # Require N consecutive candles for entry
-    exit_candle_confirmations: int = 30  # Require N consecutive candles for exit
+    exit_candle_confirmations: int = 3  # Require N consecutive candles for exit
 
     # Position management
     max_positions: int = 1  # Maximum concurrent positions
@@ -477,6 +477,9 @@ class TrendStrategy(BaseStrategy):
 
         if position.unrealized_pnl_pct >= self.config.take_profit_pct:
             return "TAKE_PROFIT_HIT"
+
+        if position.total_unrealized_pnl < 2:
+            return None
 
         # Check each exit condition and track signals
         exit_signals_triggered = []
