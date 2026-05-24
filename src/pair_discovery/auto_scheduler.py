@@ -8,6 +8,7 @@ import asyncio
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Optional
 
+from src.pair_discovery.engine import get_top_symbols_by_volume
 from src.pair_discovery.models import DiscoveredPair
 from src.utils.logging import logger
 
@@ -113,7 +114,7 @@ class AutoDiscoveryScheduler:
         max_pairs = pair_source.max_auto_pairs
 
         # Determine universe
-        universe = self._get_universe(strategy)
+        universe = await self._get_universe(strategy)
         if len(universe) < 2:
             logger.warning(f"Strategy '{strategy_name}' universe too small for discovery")
             return
@@ -164,7 +165,7 @@ class AutoDiscoveryScheduler:
                 f"Error: {str(e)[:200]}"
             )
 
-    def _get_universe(self, strategy) -> list[str]:
+    async def _get_universe(self, strategy) -> list[str]:
         """Determine the symbol universe for discovery."""
         pair_source = strategy.config.pair_source
         universe_config = pair_source.universe
@@ -174,10 +175,19 @@ class AutoDiscoveryScheduler:
 
         if isinstance(universe_config, str):
             if universe_config.lower().startswith("top"):
-                # e.g., "top30" — for now, fall back to market collector symbols
-                # TODO: implement volume-based top-K fetching
-                return self.runner.config.market_collector.symbols
-            # Default: use market collector symbols
+                # Extract k from "top20", "top50", etc.; fallback to config
+                import re
+                match = re.search(r'\d+', universe_config)
+                k = int(match.group()) if match else getattr(pair_source, "universe_top_k", 20)
+                try:
+                    symbols = await get_top_symbols_by_volume(
+                        self.runner.exchange_client, k=k
+                    )
+                    if symbols:
+                        return symbols
+                except Exception as e:
+                    logger.warning(f"Volume-based top-{k} failed: {e}; falling back to config")
+            # Fallback: use market collector symbols
             return self.runner.config.market_collector.symbols
 
         return self.runner.config.market_collector.symbols

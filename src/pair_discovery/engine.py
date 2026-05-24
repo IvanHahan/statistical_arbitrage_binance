@@ -18,6 +18,49 @@ from src.utils.logging import logger
 from .models import DiscoveredPair, DiscoveryConfig
 
 
+async def get_top_symbols_by_volume(
+    client: BinanceClient,
+    k: int,
+    quote_asset: str = "USDT",
+) -> List[str]:
+    """Fetch top k symbols by 24h quote volume from Binance Futures.
+
+    Args:
+        client: Binance client instance.
+        k: Number of top symbols to return.
+        quote_asset: Quote asset to filter by (default: USDT).
+
+    Returns:
+        List of symbol names sorted by descending quote volume.
+    """
+    if k < 2:
+        raise ValueError(f"k must be >= 2, got {k}")
+
+    try:
+        tickers = await client.fetch_all_tickers()
+    except Exception as e:
+        logger.warning(f"Failed to fetch all tickers: {e}")
+        return []
+
+    # Filter: quote asset match, non-zero volume
+    filtered = [
+        t for t in tickers
+        if t.symbol.endswith(quote_asset)
+        and t.quote_volume > 0
+        and t.last_price > 0
+    ]
+
+    # Sort by descending quote volume
+    filtered.sort(key=lambda t: t.quote_volume, reverse=True)
+
+    top_k = [t.symbol for t in filtered[:k]]
+    logger.info(
+        f"Selected top {len(top_k)} {quote_asset} symbols by 24h volume "
+        f"(scanned {len(filtered)} total)"
+    )
+    return top_k
+
+
 class PairDiscoveryEngine:
     """Discovers cointegrated trading pairs from historical price data."""
 

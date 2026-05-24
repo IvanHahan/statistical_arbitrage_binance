@@ -3,6 +3,7 @@
 from pyrogram import Client
 from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
+from src.pair_discovery import get_top_symbols_by_volume
 from src.runner import get_runner
 from src.utils.logging import logger
 
@@ -331,24 +332,13 @@ async def _handle_auto_toggle(
 
 
 async def _get_top_k_universe(runner, k: int) -> list:
-    """Fetch top K USDT pairs by 24h volume.
-
-    Falls back to the first k symbols from the config if volume data
-    cannot be retrieved.
-    """
+    """Fetch top K USDT pairs by 24h quote volume."""
     try:
-        exchange_info = await runner.exchange_client.get_exchange_info()
-        usdt_symbols = [
-            s["symbol"]
-            for s in exchange_info.get("symbols", [])
-            if s["symbol"].endswith("USDT") and s.get("status") == "TRADING"
-        ]
-        # TODO: implement proper volume ranking via 24h ticker
-        logger.warning(
-            "Volume-based top-K selection not yet implemented; "
-            f"falling back to first {k} USDT symbols from exchange info."
-        )
-        return usdt_symbols[:k]
+        symbols = await get_top_symbols_by_volume(runner.exchange_client, k=k)
+        if not symbols:
+            logger.warning(f"Volume-based top-{k} returned empty; falling back to config symbols")
+            return list(runner.config.market_collector.symbols)[:k]
+        return symbols
     except Exception as e:
         logger.error(f"Failed to get top-k universe: {e}")
         config_symbols = list(runner.config.market_collector.symbols)

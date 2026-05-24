@@ -27,7 +27,7 @@ This document tracks all tasks for pair discovery and dynamic pair management. I
 
 ## T-009 — [docs] ADR-003: Auto-Discovery vs Manual Discovery
 - Owner: Dev
-- Status: ⚪ 0% | Dates: planned start 2026-05-28, expected by 2026-05-28
+- Status: ✅ 100% | Dates: started 2026-05-24, completed 2026-05-24
 - Scope: docs/adrs/
 - Design: N/A
 - Acceptance criteria:
@@ -243,7 +243,8 @@ This document tracks all tasks for pair discovery and dynamic pair management. I
 | Date       | Changes                          | Author |
 |------------|----------------------------------|--------|
 | 2026-05-24 | Initial tracker created          | Dev    |
-| 2026-05-24 | T-001 through T-008 completed    | Dev    |
+| 2026-05-24 | T-001 through T-009 completed    | Dev    |
+| 2026-05-24 | T-011 integration tests passing  | Dev    |
 |            |                                  |        |
 
 ---

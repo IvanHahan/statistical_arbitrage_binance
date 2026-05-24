@@ -598,3 +598,79 @@ class TestTimeframeToMinutes:
 
         with pytest.raises(ValueError, match="Unknown timeframe"):
             engine._timeframe_to_minutes("9h")
+
+
+class TestGetTopSymbolsByVolume:
+    @pytest.mark.asyncio
+    async def test_sorts_by_quote_volume_descending(self):
+        client = MagicMock(spec=BinanceClient)
+        client.fetch_all_tickers = AsyncMock(return_value=[
+            MagicMock(symbol="BTCUSDT", quote_volume=1_000_000, last_price=50000),
+            MagicMock(symbol="ETHUSDT", quote_volume=500_000, last_price=3000),
+            MagicMock(symbol="SOLUSDT", quote_volume=200_000, last_price=100),
+            MagicMock(symbol="XRPUSDT", quote_volume=50_000, last_price=0.5),
+        ])
+
+        from src.pair_discovery.engine import get_top_symbols_by_volume
+
+        result = await get_top_symbols_by_volume(client, k=3)
+        assert result == ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
+
+    @pytest.mark.asyncio
+    async def test_filters_non_usdt_and_zero_volume(self):
+        client = MagicMock(spec=BinanceClient)
+        client.fetch_all_tickers = AsyncMock(return_value=[
+            MagicMock(symbol="BTCUSDT", quote_volume=1_000_000, last_price=50000),
+            MagicMock(symbol="ETHBTC", quote_volume=800_000, last_price=0.06),  # wrong quote
+            MagicMock(symbol="SOLUSDT", quote_volume=0, last_price=100),         # zero volume
+            MagicMock(symbol="XRPUSDT", quote_volume=50_000, last_price=0.5),
+        ])
+
+        from src.pair_discovery.engine import get_top_symbols_by_volume
+
+        result = await get_top_symbols_by_volume(client, k=10)
+        assert result == ["BTCUSDT", "XRPUSDT"]
+
+    @pytest.mark.asyncio
+    async def test_respects_k_limit(self):
+        client = MagicMock(spec=BinanceClient)
+        client.fetch_all_tickers = AsyncMock(return_value=[
+            MagicMock(symbol=f"SYM{i}USDT", quote_volume=float(i * 1000), last_price=1.0)
+            for i in range(1, 11)
+        ])
+
+        from src.pair_discovery.engine import get_top_symbols_by_volume
+
+        result = await get_top_symbols_by_volume(client, k=5)
+        assert len(result) == 5
+        assert result[0] == "SYM10USDT"
+        assert result[-1] == "SYM6USDT"
+
+    @pytest.mark.asyncio
+    async def test_returns_empty_on_fetch_failure(self):
+        client = MagicMock(spec=BinanceClient)
+        client.fetch_all_tickers = AsyncMock(side_effect=Exception("API down"))
+
+        from src.pair_discovery.engine import get_top_symbols_by_volume
+
+        result = await get_top_symbols_by_volume(client, k=5)
+        assert result == []
+
+    def test_rejects_k_less_than_2(self):
+        from src.pair_discovery.engine import get_top_symbols_by_volume
+
+        with pytest.raises(ValueError, match="k must be >= 2"):
+            asyncio.run(get_top_symbols_by_volume(MagicMock(), k=1))
+
+    @pytest.mark.asyncio
+    async def test_custom_quote_asset(self):
+        client = MagicMock(spec=BinanceClient)
+        client.fetch_all_tickers = AsyncMock(return_value=[
+            MagicMock(symbol="BTCUSDT", quote_volume=1_000_000, last_price=50000),
+            MagicMock(symbol="ETHBTC", quote_volume=800_000, last_price=0.06),
+        ])
+
+        from src.pair_discovery.engine import get_top_symbols_by_volume
+
+        result = await get_top_symbols_by_volume(client, k=5, quote_asset="BTC")
+        assert result == ["ETHBTC"]

@@ -647,3 +647,97 @@ async def test_end_to_end_expiry_cycle(pair_strategy_with_discovery):
         49530.0, 3000.0, position, ("BTCUSDT", "ETHUSDT")
     )
     assert exit_reason == "MEAN_REVERSION"
+
+
+# ============================================================================
+# Test: Volume-Based Universe Selection
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_get_top_symbols_by_volume_returns_sorted_symbols():
+    """get_top_symbols_by_volume fetches tickers and returns top K by quote volume."""
+    from src.pair_discovery.engine import get_top_symbols_by_volume
+
+    mock_client = MagicMock()
+    mock_client.fetch_all_tickers = AsyncMock(return_value=[
+        MagicMock(symbol="BTCUSDT", quote_volume=5_000_000, last_price=50000),
+        MagicMock(symbol="ETHUSDT", quote_volume=2_000_000, last_price=3000),
+        MagicMock(symbol="SOLUSDT", quote_volume=1_000_000, last_price=100),
+        MagicMock(symbol="XRPUSDT", quote_volume=500_000, last_price=0.5),
+        MagicMock(symbol="DOGEUSDT", quote_volume=100_000, last_price=0.1),
+    ])
+
+    result = await get_top_symbols_by_volume(mock_client, k=3)
+
+    assert result == ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
+    mock_client.fetch_all_tickers.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_auto_scheduler_get_universe_with_top_prefix(pair_strategy_with_discovery):
+    """AutoDiscoveryScheduler._get_universe resolves 'top20' to volume-based symbols."""
+    from src.pair_discovery.auto_scheduler import AutoDiscoveryScheduler
+
+    # Configure strategy with top-prefixed universe
+    pair_strategy_with_discovery.config.pair_source.universe = "top3"
+
+    mock_client = MagicMock()
+    mock_client.fetch_all_tickers = AsyncMock(return_value=[
+        MagicMock(symbol="BTCUSDT", quote_volume=5_000_000, last_price=50000),
+        MagicMock(symbol="ETHUSDT", quote_volume=2_000_000, last_price=3000),
+        MagicMock(symbol="SOLUSDT", quote_volume=1_000_000, last_price=100),
+        MagicMock(symbol="XRPUSDT", quote_volume=500_000, last_price=0.5),
+    ])
+
+    mock_runner = MagicMock()
+    mock_runner.strategies = {"pairs_strategy": pair_strategy_with_discovery}
+    mock_runner.exchange_client = mock_client
+    mock_runner.config.market_collector.symbols = ["BTCUSDT", "ETHUSDT"]
+
+    scheduler = AutoDiscoveryScheduler(mock_runner, check_interval_sec=1.0)
+    universe = await scheduler._get_universe(pair_strategy_with_discovery)
+
+    assert universe == ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
+    mock_client.fetch_all_tickers.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_auto_scheduler_get_universe_fallback_on_volume_failure(pair_strategy_with_discovery):
+    """AutoDiscoveryScheduler falls back to market collector symbols when volume fetch fails."""
+    from src.pair_discovery.auto_scheduler import AutoDiscoveryScheduler
+
+    pair_strategy_with_discovery.config.pair_source.universe = "top20"
+
+    mock_client = MagicMock()
+    mock_client.fetch_all_tickers = AsyncMock(side_effect=Exception("API error"))
+
+    mock_runner = MagicMock()
+    mock_runner.strategies = {"pairs_strategy": pair_strategy_with_discovery}
+    mock_runner.exchange_client = mock_client
+    mock_runner.config.market_collector.symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
+
+    scheduler = AutoDiscoveryScheduler(mock_runner, check_interval_sec=1.0)
+    universe = await scheduler._get_universe(pair_strategy_with_discovery)
+
+    assert universe == ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
+
+
+@pytest.mark.asyncio
+async def test_get_top_symbols_filters_zero_volume_and_non_usdt():
+    """get_top_symbols_by_volume excludes zero-volume and non-USDT symbols."""
+    from src.pair_discovery.engine import get_top_symbols_by_volume
+
+    mock_client = MagicMock()
+    mock_client.fetch_all_tickers = AsyncMock(return_value=[
+        MagicMock(symbol="BTCUSDT", quote_volume=1_000_000, last_price=50000),
+        MagicMock(symbol="ETHBTC", quote_volume=800_000, last_price=0.06),   # wrong quote
+        MagicMock(symbol="SOLUSDT", quote_volume=0, last_price=100),          # zero volume
+        MagicMock(symbol="XRPUSDT", quote_volume=50_000, last_price=0.5),
+    ])
+
+    result = await get_top_symbols_by_volume(mock_client, k=10)
+
+    assert result == ["BTCUSDT", "XRPUSDT"]
+    assert "ETHBTC" not in result
+    assert "SOLUSDT" not in result

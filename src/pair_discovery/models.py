@@ -42,3 +42,4 @@ class DiscoveryConfig(BaseModel):
     timeframe: str = "1h"
     batch_size: int = 1000
     semaphore_limit: int = Field(default=5, description="Max concurrent OHLCV fetches")
+    universe_top_k: int = Field(default=20, description="Number of top-volume symbols to use when universe is 'top'", ge=2)
