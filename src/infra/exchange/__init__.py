@@ -6,7 +6,6 @@ from .binance_client import (
 )
 from .binance_ws_client_off import BinanceWebSocketClient as BinanceWebSocketClientOff
 from .utils import (
-    APIResponse,
     CircuitBreaker,
     CircuitBreakerConfig,
     RateLimitConfig,
@@ -16,7 +15,6 @@ from .utils import (
 
 __all__ = [
     "BinanceClient",
-    "APIResponse",
     "CircuitBreaker",
     "CircuitBreakerConfig",
     "RateLimitConfig",

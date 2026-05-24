@@ -198,6 +198,47 @@ class AccountInfo(BaseModel):
     max_withdraw_amount: float
 
 
+class AssetBalance(BaseModel):
+    """Balance entry for a single asset in the futures account."""
+
+    asset: str
+    balance: float
+    available_balance: float
+    cross_wallet_balance: float
+    cross_un_pnl: float
+    max_withdraw_amount: float
+    margin_available: bool = True
+    update_time: int = 0
+
+
+class FundingRateEntry(BaseModel):
+    """Funding rate history entry for a futures symbol."""
+
+    symbol: str
+    funding_rate: float
+    funding_time: int
+    mark_price: Optional[float] = None
+
+
+class OrderBook(BaseModel):
+    """Order book (depth) for a trading symbol."""
+
+    last_update_id: int
+    bids: List[List[str]]
+    asks: List[List[str]]
+    symbol: Optional[str] = None
+    message_output_time: Optional[int] = None
+    transaction_time: Optional[int] = None
+
+
+class LeverageResult(BaseModel):
+    """Result of setting leverage for a futures symbol."""
+
+    leverage: int
+    max_notional_value: str
+    symbol: str
+
+
 class Position(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     strategy_type: str

@@ -4,6 +4,7 @@ Uses python-binance AsyncClient for native async, plain dict responses.
 - No thread pool overhead (native async)
 - No pydantic model unwrapping (raw dicts)
 - No fragile string-to-method mapping (direct method calls)
+- Returns domain models instead of raw APIResponse payloads
 
 Keeps:
 - Custom weight-based RateLimiter
@@ -24,12 +25,18 @@ from pydantic_settings import BaseSettings
 
 from src.domain import (
     AccountInfo,
+    AssetBalance,
     Candlestick,
+    ExchangeInfo,
+    FundingRateEntry,
+    LeverageResult,
     LotSizeFilter,
     Order,
+    OrderBook,
     PositionInfo,
     PriceFilter,
     SymbolInfo,
+    Ticker24h,
 )
 from src.monitoring.metrics import (
     binance_api_errors_total,
@@ -39,7 +46,6 @@ from src.monitoring.metrics import (
 from src.utils.logging import logger
 
 from .utils import (
-    APIResponse,
     CircuitBreaker,
     CircuitBreakerConfig,
     RateLimitConfig,
@@ -115,7 +121,7 @@ def _precision_from_step(step: str) -> int:
 
 
 class BinanceClient:
-    """Async Binance Futures client using python-binance."""
+    """Async Binance Futures client using python-binance. Returns domain models."""
 
     def __init__(self, config: BinanceRestClientConfig):
         self.config = config
@@ -147,7 +153,7 @@ class BinanceClient:
         endpoint_name: str,
         call: Callable[[], Any],
         weight: int = 1,
-    ) -> Tuple[bool, Any, Optional[str]]:
+    ) -> Any:
         """Execute an API call with rate limiting, circuit breaker, and retry.
 
         Args:
@@ -156,12 +162,13 @@ class BinanceClient:
             weight: API weight for rate limiting.
 
         Returns:
-            Tuple of (success, normalized_data, error_message).
+            Normalized response data (dict/list with snake_case keys).
+
+        Raises:
+            BinanceClientError: On persistent failure.
         """
         if not self.circuit_breaker.allow_request():
-            error_msg = "Circuit breaker is open, rejecting request"
-            logger.error(error_msg)
-            return False, None, error_msg
+            raise BinanceClientError("Circuit breaker is open, rejecting request")
 
         for attempt in range(self.config.retry_config.max_retries):
             try:
@@ -171,7 +178,6 @@ class BinanceClient:
                 result = await call()
                 latency_ms = (time.time() - start_time) * 1000
 
-                # Normalize Binance camelCase responses to snake_case
                 data = _normalize_keys(result)
 
                 self.circuit_breaker.record_success()
@@ -189,7 +195,7 @@ class BinanceClient:
                 logger.debug(
                     f"{endpoint_name} succeeded (latency: {latency_ms:.2f}ms, attempt {attempt + 1})"
                 )
-                return True, data, None
+                return data
 
             except BinanceAPIException as e:
                 error_str = str(e).lower()
@@ -223,10 +229,8 @@ class BinanceClient:
                     )
                     await asyncio.sleep(wait_time)
                 else:
-                    return (
-                        False,
-                        None,
-                        f"{endpoint_name} failed after {self.config.retry_config.max_retries} attempts: {e}",
+                    raise BinanceClientError(
+                        f"{endpoint_name} failed after {self.config.retry_config.max_retries} attempts: {e}"
                     )
 
             except Exception as e:
@@ -240,26 +244,22 @@ class BinanceClient:
                     )
                     await asyncio.sleep(wait_time)
                 else:
-                    return (
-                        False,
-                        None,
-                        f"{endpoint_name} failed after {self.config.retry_config.max_retries} attempts: {e}",
+                    raise BinanceClientError(
+                        f"{endpoint_name} failed after {self.config.retry_config.max_retries} attempts: {e}"
                     )
 
-        return (
-            False,
-            None,
-            f"{endpoint_name} failed after {self.config.retry_config.max_retries} attempts",
+        raise BinanceClientError(
+            f"{endpoint_name} failed after {self.config.retry_config.max_retries} attempts"
         )
 
     async def test_connection(self) -> bool:
         """Test connection to Binance Futures API."""
         try:
-            response = await self.fetch_balance()
-            if response.success:
-                logger.info("Successfully connected to Binance Futures API")
-                return True
-            logger.error(f"Connection test failed: {response.error}")
+            await self.fetch_balance()
+            logger.info("Successfully connected to Binance Futures API")
+            return True
+        except BinanceClientError as e:
+            logger.error(f"Connection test failed: {e}")
             return False
         except Exception as e:
             logger.error(f"Connection test error: {e}")
@@ -278,55 +278,79 @@ class BinanceClient:
             "remaining_percentage": current_rate,
         }
 
-    async def account_balance(self) -> APIResponse:
-        """Fetch futures account balance (returns list of asset balances)."""
-        success, data, error = await self._request(
+    async def account_balance(self) -> List[AssetBalance]:
+        """Fetch futures account balance (list of asset balances)."""
+        data = await self._request(
             "futures_account_balance",
             lambda: self._get_client().futures_account_balance(),
             weight=5,
         )
-        return APIResponse(
-            success=success,
-            data=data,
-            error={"code": "BALANCE_ERROR", "message": error} if error else None,
-        )
+        balances = data if isinstance(data, list) else []
+        return [
+            AssetBalance(
+                asset=b.get("asset", ""),
+                balance=float(b.get("balance", 0)),
+                available_balance=float(b.get("available_balance", 0)),
+                cross_wallet_balance=float(b.get("cross_wallet_balance", 0)),
+                cross_un_pnl=float(b.get("cross_un_pnl", 0)),
+                max_withdraw_amount=float(b.get("max_withdraw_amount", 0)),
+                margin_available=bool(b.get("margin_available", True)),
+                update_time=int(b.get("update_time", 0)),
+            )
+            for b in balances
+        ]
 
     async def account_info(self) -> AccountInfo:
         """Fetch futures account information."""
-        success, data, error = await self._request(
+        data = await self._request(
             "futures_account",
             lambda: self._get_client().futures_account(),
             weight=5,
         )
-        if success and data:
-            return AccountInfo(**data)
-        raise BinanceClientError(f"Failed to fetch account info: {error}")
+        return AccountInfo(**data)
 
-    async def fetch_ticker(self, symbol: str) -> APIResponse:
+    async def fetch_ticker(self, symbol: str) -> Ticker24h:
         """Fetch 24hr ticker for a futures symbol."""
-        success, data, error = await self._request(
+        data = await self._request(
             "futures_ticker",
             lambda: self._get_client().futures_ticker(symbol=symbol),
             weight=1,
         )
-        return APIResponse(
-            success=success,
-            data=data,
-            error={"code": "API_ERROR", "message": error} if error else None,
+        return Ticker24h(
+            symbol=data.get("symbol", symbol),
+            open_time=int(data.get("open_time", 0)),
+            open_price=float(data.get("open_price", 0)),
+            high_price=float(data.get("high_price", 0)),
+            low_price=float(data.get("low_price", 0)),
+            last_price=float(data.get("last_price", 0)),
+            volume=float(data.get("volume", 0)),
+            close_time=int(data.get("close_time", 0)),
+            quote_volume=float(data.get("quote_volume", 0)),
+            count=int(data.get("count", 0)),
+            taker_buy_volume=float(data.get("taker_buy_volume", 0)),
+            taker_buy_quote_volume=float(data.get("taker_buy_quote_volume", 0)),
+            price_change=float(data.get("price_change", 0)),
+            price_change_percent=float(data.get("price_change_percent", 0)),
+            weighted_avg_price=float(data.get("weighted_avg_price", 0)),
+            first_id=int(data.get("first_id", 0)),
+            last_id=int(data.get("last_id", 0)),
         )
 
-    async def fetch_order_book(self, symbol: str, limit: int = 20) -> APIResponse:
+    async def fetch_order_book(self, symbol: str, limit: int = 20) -> OrderBook:
         """Fetch order book for a futures symbol."""
         weight = 5 if limit <= 100 else 10
-        success, data, error = await self._request(
+        data = await self._request(
             "futures_order_book",
             lambda: self._get_client().futures_order_book(symbol=symbol, limit=limit),
             weight=weight,
         )
-        return APIResponse(
-            success=success,
-            data=data,
-            error={"code": "API_ERROR", "message": error} if error else None,
+        return OrderBook(
+            last_update_id=int(data.get("last_update_id", 0)),
+            bids=data.get("bids", []),
+            asks=data.get("asks", []),
+            symbol=data.get("symbol"),
+            message_output_time=data.get("message_output_time"),
+            transaction_time=data.get("transaction_time"),
         )
 
     async def fetch_ohlcv(
@@ -355,17 +379,14 @@ class BinanceClient:
 
         for attempt in range(1, max_retries + 1):
             try:
-                coro = self._request(
-                    "futures_klines",
-                    lambda: self._get_client().futures_klines(**params),
-                    weight=weight,
+                data = await asyncio.wait_for(
+                    self._request(
+                        "futures_klines",
+                        lambda: self._get_client().futures_klines(**params),
+                        weight=weight,
+                    ),
+                    timeout=timeout,
                 )
-                success, data, error = await asyncio.wait_for(coro, timeout=timeout)
-                if not success:
-                    last_error = error
-                    logger.warning(f"fetch_ohlcv attempt {attempt} failed: {error}")
-                    await asyncio.sleep(1.5 * attempt)
-                    continue
                 if not data:
                     return []
 
@@ -394,6 +415,10 @@ class BinanceClient:
                 last_error = f"Timeout after {timeout}s"
                 logger.warning(f"fetch_ohlcv attempt {attempt} timed out after {timeout}s")
                 await asyncio.sleep(1.5 * attempt)
+            except BinanceClientError as e:
+                last_error = str(e)
+                logger.warning(f"fetch_ohlcv attempt {attempt} failed: {e}")
+                await asyncio.sleep(1.5 * attempt)
             except Exception as e:
                 last_error = str(e)
                 logger.warning(f"fetch_ohlcv attempt {attempt} exception: {e}")
@@ -403,18 +428,15 @@ class BinanceClient:
             f"Failed to fetch OHLCV data after {max_retries} attempts: {last_error}"
         )
 
-    async def fetch_pos_info(self, symbol: str) -> APIResponse:
+    async def fetch_pos_info(self, symbol: str) -> List[PositionInfo]:
         """Fetch position information for a symbol."""
-        success, data, error = await self._request(
+        data = await self._request(
             "futures_position_information",
             lambda: self._get_client().futures_position_information(symbol=symbol),
             weight=5,
         )
-        return APIResponse(
-            success=success,
-            data=data,
-            error={"code": "API_ERROR", "message": error} if error else None,
-        )
+        positions = data if isinstance(data, list) else []
+        return [_parse_position_info(p) for p in positions]
 
     async def place_order(self, order: Order) -> Order:
         """Place a futures order."""
@@ -430,13 +452,11 @@ class BinanceClient:
         if order.order_type == "limit":
             params["timeInForce"] = "GTC"
 
-        success, data, error = await self._request(
+        data = await self._request(
             "futures_create_order",
             lambda: self._get_client().futures_create_order(**params),
             weight=1,
         )
-        if not success or not data:
-            raise BinanceClientError(f"Failed to place order: {error}")
 
         order.order_id = str(data["order_id"])
         order.filled_qty = float(data.get("executed_qty", 0))
@@ -451,30 +471,25 @@ class BinanceClient:
 
     async def cancel_order(self, symbol: str, order_id: str) -> bool:
         """Cancel a futures order."""
-        success, data, error = await self._request(
+        await self._request(
             "futures_cancel_order",
             lambda: self._get_client().futures_cancel_order(
                 symbol=symbol, orderId=int(order_id)
             ),
             weight=1,
         )
-        logger.info(
-            f"Futures order cancelled: {symbol} {order_id} (success={success})"
-        )
-        return success
+        logger.info(f"Futures order cancelled: {symbol} {order_id}")
+        return True
 
     async def fetch_order(self, symbol: str, order_id: str) -> Order:
         """Fetch futures order status."""
-        success, data, error = await self._request(
+        data = await self._request(
             "futures_get_order",
             lambda: self._get_client().futures_get_order(
                 symbol=symbol, orderId=int(order_id)
             ),
             weight=1,
         )
-        if not success or not data:
-            raise BinanceClientError(f"Failed to fetch order: {error}")
-
         return Order(
             symbol=symbol,
             order_id=str(data["order_id"]),
@@ -486,29 +501,22 @@ class BinanceClient:
             client_order_id=data.get("client_order_id", ""),
         )
 
-    async def fetch_balance(self) -> APIResponse:
-        """Fetch futures account info (single dict with balances)."""
-        success, data, error = await self._request(
+    async def fetch_balance(self) -> AccountInfo:
+        """Fetch futures account information."""
+        data = await self._request(
             "futures_account",
             lambda: self._get_client().futures_account(),
             weight=5,
         )
-        return APIResponse(
-            success=success,
-            data=data,
-            error={"code": "BALANCE_ERROR", "message": error} if error else None,
-        )
+        return AccountInfo(**data)
 
     async def get_symbol_info(self, symbol: str) -> SymbolInfo:
         """Get trading rules and metadata for a symbol."""
-        success, data, error = await self._request(
+        data = await self._request(
             "futures_exchange_info",
             lambda: self._get_client().futures_exchange_info(),
             weight=1,
         )
-        if not success or not data:
-            raise BinanceClientError(f"Failed to get symbol info: {error}")
-
         symbols = data.get("symbols", [])
         symbol_info = next((s for s in symbols if s.get("symbol") == symbol), None)
         if not symbol_info:
@@ -521,11 +529,8 @@ class BinanceClient:
         )
 
         if not lot_size or not price_filter:
-            raise BinanceClientError(
-                f"Missing required filters for {symbol}"
-            )
+            raise BinanceClientError(f"Missing required filters for {symbol}")
 
-        # Derive precision from step/tick sizes
         qty_precision = _precision_from_step(lot_size["step_size"])
         price_precision = _precision_from_step(price_filter["tick_size"])
 
@@ -547,49 +552,47 @@ class BinanceClient:
             ),
         )
 
-    async def set_leverage(self, symbol: str, leverage: int) -> APIResponse:
+    async def set_leverage(self, symbol: str, leverage: int) -> LeverageResult:
         """Set leverage for a futures symbol."""
-        success, data, error = await self._request(
+        data = await self._request(
             "futures_change_leverage",
             lambda: self._get_client().futures_change_leverage(
                 symbol=symbol, leverage=leverage
             ),
             weight=1,
         )
-        logger.info(f"Set leverage for {symbol} to {leverage}x (success={success})")
-        return APIResponse(
-            success=success,
-            data=data,
-            error={"code": "LEVERAGE_ERROR", "message": error} if error else None,
+        logger.info(f"Set leverage for {symbol} to {leverage}x")
+        return LeverageResult(
+            leverage=int(data["leverage"]),
+            max_notional_value=str(data.get("max_notional_value", "")),
+            symbol=data.get("symbol", symbol),
         )
 
-    async def set_margin_type(self, symbol: str, margin_type: str) -> APIResponse:
-        """Set margin type (ISOLATED or CROSSED) for a futures symbol."""
+    async def set_margin_type(self, symbol: str, margin_type: str) -> None:
+        """Set margin type (ISOLATED or CROSSED) for a futures symbol.
+
+        Silently succeeds if margin type is already set (Binance error -4046).
+        """
         if margin_type not in ("ISOLATED", "CROSSED"):
-            return APIResponse(
-                success=False,
-                data=None,
-                error={
-                    "code": "INVALID_MARGIN_TYPE",
-                    "message": f"Invalid margin type: {margin_type}. Must be 'ISOLATED' or 'CROSSED'",
-                },
+            raise BinanceClientError(
+                f"Invalid margin type: {margin_type}. Must be 'ISOLATED' or 'CROSSED'"
             )
 
-        success, data, error = await self._request(
-            "futures_change_margin_type",
-            lambda: self._get_client().futures_change_margin_type(
-                symbol=symbol, marginType=margin_type
-            ),
-            weight=1,
-        )
-        logger.info(
-            f"Set margin type for {symbol} to {margin_type} (success={success})"
-        )
-        return APIResponse(
-            success=success,
-            data=data,
-            error={"code": "MARGIN_TYPE_ERROR", "message": error} if error else None,
-        )
+        try:
+            await self._request(
+                "futures_change_margin_type",
+                lambda: self._get_client().futures_change_margin_type(
+                    symbol=symbol, marginType=margin_type
+                ),
+                weight=1,
+            )
+            logger.info(f"Set margin type for {symbol} to {margin_type}")
+        except BinanceClientError as e:
+            # -4046 = No need to change margin type (already set)
+            if "-4046" in str(e) or "no need to change" in str(e).lower():
+                logger.debug(f"Margin type for {symbol} already {margin_type}")
+                return
+            raise
 
     async def get_position_info(self, symbol: Optional[str] = None) -> Optional[PositionInfo]:
         """Get current futures position information.
@@ -598,19 +601,15 @@ class BinanceClient:
             PositionInfo for the symbol, or None if no position/open orders exist.
         """
         params = {"symbol": symbol} if symbol else {}
-        success, data, error = await self._request(
+        data = await self._request(
             "futures_position_information",
             lambda: self._get_client().futures_position_information(**params),
             weight=5,
         )
-        if not success or not data:
-            return None
-
-        positions = data if isinstance(data, list) else [data]
+        positions = data if isinstance(data, list) else []
         if not positions:
             return None
 
-        # Filter to the requested symbol, or return first if no symbol filter
         pos = positions[0]
         if symbol:
             for p in positions:
@@ -618,62 +617,61 @@ class BinanceClient:
                     pos = p
                     break
 
-        # Skip zero-position entries
-        if float(pos.get("position_amt", 0)) == 0:
-            # Still return the entry so caller can read leverage/margin_type
-            pass
+        return _parse_position_info(pos)
 
-        return PositionInfo(
-            symbol=pos["symbol"],
-            break_even_price=float(pos.get("break_even_price", 0)),
-            entry_price=float(pos.get("entry_price", 0)),
-            is_auto_add_margin=bool(pos.get("is_auto_add_margin", False)),
-            isolated_margin=float(pos.get("isolated_margin", 0)),
-            isolated_wallet=float(pos.get("isolated_wallet", 0)),
-            leverage=int(pos.get("leverage", 1)),
-            liquidation_price=float(pos.get("liquidation_price", 0)),
-            margin_type=pos.get("margin_type", "ISOLATED").upper(),
-            mark_price=float(pos.get("mark_price", 0)),
-            position_amt=float(pos.get("position_amt", 0)),
-            position_side=pos.get("position_side", "BOTH"),
-            un_realized_profit=float(pos.get("un_realized_profit", 0)),
-            update_time=int(pos.get("update_time", 0)),
-        )
-
-    async def get_funding_rate(self, symbol: str, limit: int = 1) -> APIResponse:
+    async def get_funding_rate(self, symbol: str, limit: int = 1) -> List[FundingRateEntry]:
         """Get funding rate history for a futures symbol."""
-        success, data, error = await self._request(
+        data = await self._request(
             "futures_funding_rate",
             lambda: self._get_client().futures_funding_rate(symbol=symbol, limit=limit),
             weight=1,
         )
-        return APIResponse(
-            success=success,
-            data=data,
-            error={"code": "FUNDING_RATE_ERROR", "message": error} if error else None,
-        )
+        entries = data if isinstance(data, list) else []
+        return [
+            FundingRateEntry(
+                symbol=e.get("symbol", symbol),
+                funding_rate=float(e.get("funding_rate", 0)),
+                funding_time=int(e.get("funding_time", 0)),
+                mark_price=float(e["mark_price"]) if "mark_price" in e else None,
+            )
+            for e in entries
+        ]
 
-    async def get_exchange_info(self) -> Dict[str, Any]:
+    async def get_exchange_info(self) -> ExchangeInfo:
         """Fetch exchange information including all trading symbols."""
-        success, data, error = await self._request(
+        data = await self._request(
             "futures_exchange_info",
             lambda: self._get_client().futures_exchange_info(),
             weight=10,
         )
-        if not success or not data:
-            raise BinanceClientError(f"Failed to get exchange info: {error}")
-        return data
+        return ExchangeInfo(**data)
 
-    async def get_ticker_24h(self, symbol: str) -> Dict[str, Any]:
+    async def get_ticker_24h(self, symbol: str) -> Ticker24h:
         """Fetch 24-hour ticker data for a symbol."""
-        success, data, error = await self._request(
+        data = await self._request(
             "futures_ticker",
             lambda: self._get_client().futures_ticker(symbol=symbol),
             weight=1,
         )
-        if not success or not data:
-            raise BinanceClientError(f"Failed to get ticker for {symbol}: {error}")
-        return data
+        return Ticker24h(
+            symbol=data.get("symbol", symbol),
+            open_time=int(data.get("open_time", 0)),
+            open_price=float(data.get("open_price", 0)),
+            high_price=float(data.get("high_price", 0)),
+            low_price=float(data.get("low_price", 0)),
+            last_price=float(data.get("last_price", 0)),
+            volume=float(data.get("volume", 0)),
+            close_time=int(data.get("close_time", 0)),
+            quote_volume=float(data.get("quote_volume", 0)),
+            count=int(data.get("count", 0)),
+            taker_buy_volume=float(data.get("taker_buy_volume", 0)),
+            taker_buy_quote_volume=float(data.get("taker_buy_quote_volume", 0)),
+            price_change=float(data.get("price_change", 0)),
+            price_change_percent=float(data.get("price_change_percent", 0)),
+            weighted_avg_price=float(data.get("weighted_avg_price", 0)),
+            first_id=int(data.get("first_id", 0)),
+            last_id=int(data.get("last_id", 0)),
+        )
 
     def get_status(self) -> Dict[str, Any]:
         """Get client status information."""
@@ -690,6 +688,26 @@ class BinanceClient:
         await self.close()
 
 
+def _parse_position_info(data: Dict[str, Any]) -> PositionInfo:
+    """Parse normalized position dict into PositionInfo model."""
+    return PositionInfo(
+        symbol=data["symbol"],
+        break_even_price=float(data.get("break_even_price", 0)),
+        entry_price=float(data.get("entry_price", 0)),
+        is_auto_add_margin=bool(data.get("is_auto_add_margin", False)),
+        isolated_margin=float(data.get("isolated_margin", 0)),
+        isolated_wallet=float(data.get("isolated_wallet", 0)),
+        leverage=int(data.get("leverage", 1)),
+        liquidation_price=float(data.get("liquidation_price", 0)),
+        margin_type=data.get("margin_type", "ISOLATED").upper(),
+        mark_price=float(data.get("mark_price", 0)),
+        position_amt=float(data.get("position_amt", 0)),
+        position_side=data.get("position_side", "BOTH"),
+        un_realized_profit=float(data.get("un_realized_profit", 0)),
+        update_time=int(data.get("update_time", 0)),
+    )
+
+
 __all__ = [
     "BinanceClient",
     "BinanceClientConfig",
@@ -698,7 +716,6 @@ __all__ = [
     "RateLimitConfig",
     "RetryConfig",
     "CircuitBreakerConfig",
-    "APIResponse",
     "RateLimiter",
     "CircuitBreaker",
 ]

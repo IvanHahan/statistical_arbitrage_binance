@@ -23,7 +23,7 @@ from src.streams.publisher import AsyncQueuePublisher
 def skip_if_no_credentials():
     """Skip tests if API credentials are not available."""
     api_key = os.getenv("BINANCE_TESTNET_API_KEY")
-    secret_key = os.getenv("BINANCE_TESTNET_API_SECRET")
+    secret_key = os.getenv("BINANCE_TESTNET_API_SECRET") or os.getenv("BINANCE_TESTNET_SECRET_KEY")
 
     if not api_key or not secret_key:
         pytest.skip(
@@ -38,7 +38,7 @@ async def testnet_binance_futures_client(skip_if_no_credentials):
     client = BinanceClient(
         config=BinanceRestClientConfig(
             testnet_api_key=os.getenv("BINANCE_TESTNET_API_KEY"),
-            testnet_api_secret=os.getenv("BINANCE_TESTNET_API_SECRET"),
+            testnet_api_secret=os.getenv("BINANCE_TESTNET_API_SECRET") or os.getenv("BINANCE_TESTNET_SECRET_KEY"),
             live_api_key=os.getenv("BINANCE_LIVE_API_KEY", ""),
             live_api_secret=os.getenv("BINANCE_LIVE_API_SECRET", ""),
             testnet=True,  # Use testnet
