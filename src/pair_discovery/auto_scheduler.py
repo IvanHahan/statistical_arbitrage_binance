@@ -110,7 +110,7 @@ class AutoDiscoveryScheduler:
             return
 
         pair_source = strategy.config.pair_source
-        lookback_days = pair_source.auto_select_lookback_days
+        lookback_days = pair_source.lookback_days
         max_pairs = pair_source.max_auto_pairs
 
         # Determine universe

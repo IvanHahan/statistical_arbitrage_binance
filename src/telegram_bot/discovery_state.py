@@ -9,9 +9,8 @@ from src.pair_discovery.models import DiscoveredPair
 @dataclass
 class DiscoverySession:
     chat_id: int
-    step: str  # "idle", "universe", "lookback", "scanning", "selecting", "done"
+    step: str  # "idle", "universe", "scanning", "selecting", "done"
     universe: Optional[List[str]] = None
-    lookback_days: Optional[int] = None
     results: List[DiscoveredPair] = field(default_factory=list)
     selected_pairs: set = field(default_factory=set)  # indices of selected pairs
     auto_select: bool = False

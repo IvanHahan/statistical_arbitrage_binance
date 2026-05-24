@@ -133,18 +133,6 @@ def get_discovery_universe_keyboard() -> InlineKeyboardMarkup:
     )
 
 
-def get_discovery_lookback_keyboard() -> InlineKeyboardMarkup:
-    """Build inline keyboard for lookback period selection."""
-    return InlineKeyboardMarkup(
-        [
-            [InlineKeyboardButton("7 days", callback_data="discover:lookback:7")],
-            [InlineKeyboardButton("30 days", callback_data="discover:lookback:30")],
-            [InlineKeyboardButton("90 days", callback_data="discover:lookback:90")],
-            [InlineKeyboardButton("❌ Cancel", callback_data="discover:cancel")],
-        ]
-    )
-
-
 def get_discovery_results_keyboard(session) -> InlineKeyboardMarkup:
     """Build keyboard with pair toggle buttons and action buttons.
 

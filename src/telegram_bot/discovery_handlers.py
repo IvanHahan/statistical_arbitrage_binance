@@ -9,7 +9,6 @@ from src.utils.logging import logger
 
 from .discovery_state import DiscoverySession, DiscoveryState
 from .keyboards import (
-    get_discovery_lookback_keyboard,
     get_discovery_results_keyboard,
     get_discovery_universe_keyboard,
     get_main_keyboard,
@@ -60,8 +59,6 @@ async def handle_discovery_callback(callback_query: CallbackQuery) -> None:
 
     if data.startswith("discover:universe:"):
         await _handle_universe_selection(callback_query, data, session)
-    elif data.startswith("discover:lookback:"):
-        await _handle_lookback_selection(callback_query, data, session)
     elif data.startswith("discover:toggle:"):
         await _handle_pair_toggle(callback_query, data, session)
     elif data == "discover:confirm":
@@ -82,7 +79,7 @@ async def handle_discovery_callback(callback_query: CallbackQuery) -> None:
 async def _handle_universe_selection(
     callback_query: CallbackQuery, data: str, session: DiscoverySession
 ) -> None:
-    """Process universe selection and move to lookback step."""
+    """Process universe selection and start discovery immediately."""
     await callback_query.answer()
 
     universe_type = data.split(":", 2)[2]
@@ -106,32 +103,10 @@ async def _handle_universe_selection(
         )
         return
 
-    session.step = "lookback"
-    await callback_query.edit_message_text(
-        f"✅ Universe: {len(session.universe)} symbols\n\n"
-        "Select lookback period for analysis:",
-        reply_markup=get_discovery_lookback_keyboard(),
-    )
-
-
-async def _handle_lookback_selection(
-    callback_query: CallbackQuery, data: str, session: DiscoverySession
-) -> None:
-    """Process lookback selection and start discovery."""
-    await callback_query.answer()
-
-    lookback_str = data.split(":", 2)[2]
-    try:
-        session.lookback_days = int(lookback_str)
-    except ValueError:
-        await callback_query.answer("Invalid lookback period.", show_alert=True)
-        return
-
     session.step = "scanning"
     await callback_query.edit_message_text(
         f"🔍 Scanning {len(session.universe)} symbols "
-        f"({len(session.universe) * (len(session.universe) - 1) // 2} pairs)\n"
-        f"Lookback: {session.lookback_days} days\n\n"
+        f"({len(session.universe) * (len(session.universe) - 1) // 2} pairs)\n\n"
         "⏳ This may take 30-60 seconds..."
     )
 
@@ -142,10 +117,17 @@ async def _run_discovery(callback_query: CallbackQuery, session: DiscoverySessio
     """Execute pair discovery and display results."""
     runner = get_runner()
 
+    # Read lookback from strategy config (fixed, not user-selected)
+    strategy = runner.strategies.get(session.strategy_name)
+    if strategy and hasattr(strategy.config, "pair_source"):
+        lookback_days = strategy.config.pair_source.lookback_days
+    else:
+        lookback_days = 30  # fallback default
+
     try:
         results = await runner.discover_pairs(
             universe=session.universe,
-            lookback_days=session.lookback_days,
+            lookback_days=lookback_days,
         )
     except Exception as e:
         logger.error(f"Pair discovery failed: {e}")
@@ -180,7 +162,7 @@ def _format_results_text(session: DiscoverySession) -> str:
         return (
             f"❌ No valid pairs found.\n"
             f"Scanned {total_pairs} pairs from {len(session.universe)} symbols.\n\n"
-            "Try a larger universe or different lookback period."
+            "Try a larger universe."
         )
 
     lines = [
@@ -285,8 +267,7 @@ async def _handle_rescan(callback_query: CallbackQuery, session: DiscoverySessio
 
     await callback_query.edit_message_text(
         f"🔍 Rescanning {len(session.universe)} symbols "
-        f"({len(session.universe) * (len(session.universe) - 1) // 2} pairs)\n"
-        f"Lookback: {session.lookback_days} days\n\n"
+        f"({len(session.universe) * (len(session.universe) - 1) // 2} pairs)\n\n"
         "⏳ This may take 30-60 seconds..."
     )
 
