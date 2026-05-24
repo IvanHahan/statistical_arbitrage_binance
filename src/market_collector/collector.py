@@ -93,7 +93,7 @@ class MarketDataCollector:
         logger.info(f"Starting data collection for {len(self.config.symbols)} symbols")
 
         asyncio.create_task(
-            self.exchange_client.watch_ticker_raw(
+            self.exchange_client.watch_ticker(
                 self.config.symbols, callback=self._on_ticker_update
             )
         )
