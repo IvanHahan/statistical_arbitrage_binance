@@ -31,6 +31,7 @@ setup(
         "pyyaml>=6.0.1",
         "httpx>=0.25.0",
         "aiohttp>=3.8.6",
+        "python-binance>=1.0.30",
     ],
     extras_require={
         "dev": [
