@@ -22,13 +22,13 @@ from src.streams.publisher import AsyncQueuePublisher
 @pytest.fixture(scope="module")
 def skip_if_no_credentials():
     """Skip tests if API credentials are not available."""
-    api_key = os.getenv("BINANCE_FUTURES_API_KEY")
-    secret_key = os.getenv("BINANCE_FUTURES_SECRET_KEY")
+    api_key = os.getenv("BINANCE_TESTNET_API_KEY")
+    secret_key = os.getenv("BINANCE_TESTNET_API_SECRET")
 
     if not api_key or not secret_key:
         pytest.skip(
-            "Skipping integration tests: BINANCE_FUTURES_API_KEY and "
-            "BINANCE_FUTURES_SECRET_KEY environment variables not set"
+            "Skipping integration tests: BINANCE_TESTNET_API_KEY and "
+            "BINANCE_TESTNET_API_SECRET environment variables not set"
         )
 
 
@@ -37,8 +37,10 @@ async def testnet_binance_futures_client(skip_if_no_credentials):
     """Create a BinanceFuturesClient instance connected to testnet."""
     client = BinanceClient(
         config=BinanceRestClientConfig(
-            futures_api_key=os.getenv("BINANCE_FUTURES_API_KEY"),
-            futures_secret_key=os.getenv("BINANCE_FUTURES_SECRET_KEY"),
+            testnet_api_key=os.getenv("BINANCE_TESTNET_API_KEY"),
+            testnet_api_secret=os.getenv("BINANCE_TESTNET_API_SECRET"),
+            live_api_key=os.getenv("BINANCE_LIVE_API_KEY", ""),
+            live_api_secret=os.getenv("BINANCE_LIVE_API_SECRET", ""),
             testnet=True,  # Use testnet
             rate_limit_config=RateLimitConfig(limit_per_minute=1200),
             retry_config=RetryConfig(max_retries=3),
@@ -52,8 +54,10 @@ async def testnet_binance_futures_client(skip_if_no_credentials):
 async def binance_ws_client():
     client = BinanceWebSocketClient(
         BinanceClientConfig(
-            futures_api_key=os.getenv("BINANCE_FUTURES_API_KEY"),
-            futures_secret_key=os.getenv("BINANCE_FUTURES_SECRET_KEY"),
+            testnet_api_key=os.getenv("BINANCE_TESTNET_API_KEY"),
+            testnet_api_secret=os.getenv("BINANCE_TESTNET_API_SECRET"),
+            live_api_key=os.getenv("BINANCE_LIVE_API_KEY", ""),
+            live_api_secret=os.getenv("BINANCE_LIVE_API_SECRET", ""),
             testnet=True,
         )
     )

@@ -29,8 +29,10 @@ def config_dir():
 def test_env():
     """Set up test environment variables."""
     test_vars = {
-        "BINANCE_API_KEY": "test_api_key",
-        "BINANCE_SECRET_KEY": "test_secret_key",
+        "BINANCE_TESTNET_API_KEY": "test_api_key",
+        "BINANCE_TESTNET_API_SECRET": "test_secret_key",
+        "BINANCE_LIVE_API_KEY": "live_api_key",
+        "BINANCE_LIVE_API_SECRET": "live_secret_key",
         "BINANCE_TESTNET": "true",
         "DATABASE_HOST": "localhost",
         "DATABASE_NAME": "test_trading_db",

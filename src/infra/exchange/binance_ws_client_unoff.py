@@ -48,7 +48,7 @@ class BinanceWebSocketClient:
         Raises:
             ValueError: If API credentials are invalid
         """
-        if not config.futures_secret_key or not config.futures_api_key:
+        if not config.api_key or not config.api_secret:
             raise ValueError("API key and secret key are required")
 
         self.config = config
@@ -72,8 +72,8 @@ class BinanceWebSocketClient:
                 futures_url = "https://fapi.binance.com"
 
             self._client = await AsyncClient.create(
-                api_key=self.config.futures_api_key,
-                api_secret=self.config.futures_secret_key,
+                api_key=self.config.api_key,
+                api_secret=self.config.api_secret,
                 testnet=self.config.testnet,
             )
             # Create socket manager with futures=True flag

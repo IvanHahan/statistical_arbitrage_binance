@@ -4,8 +4,8 @@ These tests verify that the BinanceFuturesClient works correctly with the real
 binance-sdk-derivatives-trading-usds-futures library and Binance Futures testnet API.
 
 Prerequisites:
-- BINANCE_FUTURES_TESTNET_API_KEY environment variable set
-- BINANCE_FUTURES_TESTNET_SECRET_KEY environment variable set
+- BINANCE_TESTNET_API_KEY environment variable set
+- BINANCE_TESTNET_API_SECRET environment variable set
 - Internet connection
 - Access to Binance Futures testnet (https://testnet.binancefuture.com/)
 

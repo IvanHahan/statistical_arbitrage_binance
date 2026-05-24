@@ -66,15 +66,36 @@ class BinanceClientError(Exception):
 
 
 class BinanceClientConfig(BaseSettings):
-    """Configuration settings for BinanceClient."""
+    """Configuration settings for BinanceClient.
 
-    futures_api_key: str
-    futures_secret_key: str
+    Environment variables:
+        BINANCE_TESTNET_API_KEY: API key for testnet
+        BINANCE_TESTNET_API_SECRET: API secret for testnet
+        BINANCE_LIVE_API_KEY: API key for live/mainnet
+        BINANCE_LIVE_API_SECRET: API secret for live/mainnet
+        BINANCE_TESTNET: Set to "true" to use testnet credentials and endpoints
+        BINANCE_SDK: "futures" or "spot" (default: "futures")
+    """
+
+    testnet_api_key: str = ""
+    testnet_api_secret: str = ""
+    live_api_key: str = ""
+    live_api_secret: str = ""
     testnet: bool = True
     sdk: str = "futures"  # 'futures' or 'spot'
 
     class Config:
         env_prefix = "binance_"
+
+    @property
+    def api_key(self) -> str:
+        """Return the active API key based on testnet mode."""
+        return self.testnet_api_key if self.testnet else self.live_api_key
+
+    @property
+    def api_secret(self) -> str:
+        """Return the active API secret based on testnet mode."""
+        return self.testnet_api_secret if self.testnet else self.live_api_secret
 
 
 class BinanceRestClientConfig(BinanceClientConfig):
@@ -103,9 +124,8 @@ class BinanceClient:
             ValueError: If API credentials are invalid
         """
         self.config = config
-        if not config.futures_api_key or not config.futures_secret_key:
+        if not config.api_key or not config.api_secret:
             raise ValueError("API key and secret key are required")
-        self.config = config
         self.rate_limiter = RateLimiter(self.config.rate_limit_config)
         self.circuit_breaker = CircuitBreaker(self.config.circuit_breaker_config)
         # Initialize Binance Futures client for REST API
@@ -124,8 +144,8 @@ class BinanceClient:
             else "https://fapi.binance.com"
         )
         binance_config = ConfigurationRestAPI(
-            api_key=self.config.futures_api_key,
-            api_secret=self.config.futures_secret_key,
+            api_key=self.config.api_key,
+            api_secret=self.config.api_secret,
             base_path=base_url,
         )
         self._client = DerivativesTradingUsdsFutures(
@@ -139,8 +159,8 @@ class BinanceClient:
             else "https://api.binance.com"
         )
         binance_config = ConfigurationRestAPI(
-            api_key=self.config.spot_api_key,
-            api_secret=self.config.spot_secret_key,
+            api_key=self.config.api_key,
+            api_secret=self.config.api_secret,
             base_path=base_url,
         )
         self._client = Spot(
@@ -940,8 +960,7 @@ class BinanceClient:
             Dictionary with status information
         """
         return {
-            "testnet": self.testnet,
-            "ws_active": self._ws_active,
+            "testnet": self.config.testnet,
             "circuit_breaker_state": self.circuit_breaker.state,
             "rate_limit_usage": self.rate_limiter.get_current_rate(),
         }
