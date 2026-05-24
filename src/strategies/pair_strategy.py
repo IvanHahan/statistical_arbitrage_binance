@@ -234,7 +234,6 @@ class PairsStrategy(BaseStrategy):
                 if tick.symbol in pair:
                     if self._has_sufficient_data(pair):
                         await self.process_pair(pair)
-                        tracker.candles.popleft()
                     else:
                         self._log_throttled(
                             pair,
@@ -256,8 +255,8 @@ class PairsStrategy(BaseStrategy):
     async def process_pair(self, pair: tuple[str, str]) -> None:
         """Process a single trading pair: analyze spread and manage positions."""
         try:
-            # Step 1: Get EMA-smoothed prices (history + current)
-            prices1, prices2 = self._get_ema_prices(pair)
+            # Step 1: Get OHLC-average prices for spread analysis
+            prices1, prices2 = self._get_avg_prices(pair)
             current_price1 = self.price_trackers[pair[0]].current_candle.close
             current_price2 = self.price_trackers[pair[1]].current_candle.close
 
@@ -276,15 +275,16 @@ class PairsStrategy(BaseStrategy):
             ]
 
             # Step 4: Manage exits (close existing positions if needed)
-            await self._manage_exits(
+            closed_count = await self._manage_exits(
                 current_price1, current_price2, pair_positions, pair
             )
 
             # Step 5: Manage entries (open new positions if criteria met)
+            n_active = len(pair_positions) - closed_count
             now = time.time()
             if now - self._last_entry_time[pair] >= self.config.backoff_entry_sec:
                 await self._manage_entries(
-                    analysis, current_price1, current_price2, len(pair_positions), pair
+                    analysis, current_price1, current_price2, n_active, pair
                 )
 
         except Exception as e:
@@ -335,14 +335,14 @@ class PairsStrategy(BaseStrategy):
             for symbol in pair
         )
 
-    def _get_ema_prices(self, pair: tuple[str, str]) -> tuple[np.ndarray, np.ndarray]:
-        """Get EMA-smoothed prices including current period's running EMA.
+    def _get_avg_prices(self, pair: tuple[str, str]) -> tuple[np.ndarray, np.ndarray]:
+        """Get OHLC-average prices from completed candles for spread analysis.
 
-        Returns historical EMA values concatenated with the current period's EMA.
+        Uses (open + high + low + close) / 4 as the representative price
+        for each candle to reduce noise vs. using close prices alone.
         """
         symbol1, symbol2 = pair
 
-        # Get prices with current from each tracker
         prices1 = self.price_trackers[symbol1].avg_prices
         prices2 = self.price_trackers[symbol2].avg_prices
 
@@ -382,7 +382,7 @@ class PairsStrategy(BaseStrategy):
 
         # Step 3: Spread statistics
         mean_spread = float(np.mean(spread))
-        std_spread = float(np.std(spread))
+        std_spread = float(np.std(spread, ddof=1))
         current_spread = float(spread[-1])
         z_score = (current_spread - mean_spread) / (std_spread + 1e-10)
 
@@ -544,8 +544,8 @@ class PairsStrategy(BaseStrategy):
         # Expected profit as percentage
         expected_profit_pct = spread_profit / position_value
 
-        # Total commission cost
-        total_commission_pct = 2 * self.commission_rate
+        # Total commission cost (4 trades: open leg1, open leg2, close leg1, close leg2)
+        total_commission_pct = 4 * self.commission_rate
 
         # Minimum required profit
         min_required_pct = total_commission_pct + self.min_profit_margin_pct
@@ -578,15 +578,22 @@ class PairsStrategy(BaseStrategy):
         price2: float,
         active_positions: List[Position],
         pair: tuple[str, str],
-    ) -> None:
-        """Evaluate and potentially close existing positions."""
+    ) -> int:
+        """Evaluate and potentially close existing positions.
+
+        Returns:
+            Number of positions that were closed.
+        """
+        closed_count = 0
         for position in active_positions:
             exit_reason = self._should_exit_position(price1, price2, position, pair)
             if exit_reason is not None:
                 await self.close_position(
                     position, price1, price2, pair, reason=exit_reason
                 )
+                closed_count += 1
                 await asyncio.sleep(1)  # Rate limiting
+        return closed_count
 
     def _should_exit_position(
         self,
@@ -668,7 +675,7 @@ class PairsStrategy(BaseStrategy):
             id=str(uuid4()),
             strategy=self.strategy_name,
             signal_type="OPEN",
-            legs=(leg1, leg2),
+            legs=[leg1, leg2],
             confidence=confidence,
             metadata=metadata,
         )
@@ -704,7 +711,7 @@ class PairsStrategy(BaseStrategy):
             id=position.id,
             strategy=self.strategy_name,
             signal_type="CLOSE",
-            legs=tuple(legs),
+            legs=legs,
             confidence=1.0,
             metadata={"reason": reason},
         )

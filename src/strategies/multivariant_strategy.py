@@ -394,10 +394,11 @@ class MultivariantStrategy(BaseStrategy):
             )
 
             # Step 5: Manage exits (close existing positions if needed)
-            await self._manage_exits(projection, active_positions)
+            closed_count = await self._manage_exits(projection, active_positions)
 
             # Step 6: Manage entries (open new positions if criteria met)
-            await self._manage_entries(projection, prices, len(active_positions))
+            n_active = len(active_positions) - closed_count
+            await self._manage_entries(projection, prices, n_active)
 
         except Exception as e:
             logger.error(f"Error in process(): {e}", exc_info=True)
@@ -696,7 +697,7 @@ class MultivariantStrategy(BaseStrategy):
         # Sum over all legs = commission_rate * 2 * sum(abs_weight / total_weight)
         #                   = commission_rate * 2 * 1.0
         # This applies to the entire basket notional regardless of number of legs
-        total_commission_pct = 2 * self.commission_rate
+        total_commission_pct = 4 * self.commission_rate
 
         # Minimum required profit
         min_required_pct = total_commission_pct + self.min_profit_margin_pct
@@ -716,13 +717,20 @@ class MultivariantStrategy(BaseStrategy):
         self,
         projection: PCAProjection,
         active_positions: List[Position],
-    ) -> None:
-        """Evaluate and potentially close existing positions."""
+    ) -> int:
+        """Evaluate and potentially close existing positions.
+
+        Returns:
+            Number of positions that were closed.
+        """
+        closed_count = 0
         for position in active_positions:
             exit_reason = self._should_exit_position(projection, position)
             if exit_reason is not None:
                 await self.close_position(position, reason=exit_reason)
+                closed_count += 1
                 await asyncio.sleep(1)  # Rate limiting
+        return closed_count
 
     def _should_exit_position(
         self,

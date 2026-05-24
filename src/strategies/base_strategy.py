@@ -3,7 +3,7 @@
 from abc import ABC, abstractmethod
 from typing import Dict, Optional
 
-from src.domain import Candlestick, Signal
+from src.domain import Candlestick, Signal, TickData
 
 
 class BaseStrategy(ABC):
@@ -15,7 +15,7 @@ class BaseStrategy(ABC):
         pass
 
     @abstractmethod
-    async def on_tick(self, symbol: str, tick_data: Dict) -> None:
+    async def on_tick(self, tick: TickData) -> None:
         pass
 
     def validate_signal(self, signal: Signal) -> bool:

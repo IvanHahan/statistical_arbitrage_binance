@@ -345,7 +345,7 @@ async def test_should_open_position_positive_zscore(single_pair_strategy):
         current_spread=250,
         mean_spread=0,
         std_spread=100,
-        z_score=2.5,  # Positive, above threshold
+        z_score=3.0,  # High enough to be profitable with corrected commission
         correlation=0.9,
     )
 
@@ -362,11 +362,11 @@ async def test_should_open_position_negative_zscore(single_pair_strategy):
     """Test LONG_PAIR signal when z-score is negative and low."""
     analysis = SpreadAnalysis(
         ratio=16.67,
-        spread_series=np.array([0, 0, 0, 0, -250]),
-        current_spread=-250,
+        spread_series=np.array([0, 0, 0, 0, -300]),
+        current_spread=-300,
         mean_spread=0,
         std_spread=100,
-        z_score=-2.5,  # Negative, below threshold
+        z_score=-3.0,  # High enough to be profitable with corrected commission
         correlation=0.9,
     )
 
