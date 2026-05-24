@@ -28,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.execution import BaseExecutionEngine, create_execution_engine
 from src.infra.db import DatabasePool
-from src.infra.exchange import BinanceClient, BinanceWebSocketClientUnoff
+from src.infra.exchange import BinanceClient, BinanceWebSocketClientOff
 from src.infra.redis_client import RedisClient
 from src.market_collector import MarketDataCollector
 from src.monitoring import metrics
@@ -121,7 +121,7 @@ class SimulationRunner:
         )
 
         # Initialize market data collector
-        self.exchange_ws_client = BinanceWebSocketClientUnoff(self.config.binance)
+        self.exchange_ws_client = BinanceWebSocketClientOff(self.config.binance)
         self.market_collector = MarketDataCollector(
             self.config.market_collector,
             self.exchange_ws_client,

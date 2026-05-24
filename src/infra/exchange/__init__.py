@@ -1,8 +1,5 @@
 from .binance_client import BinanceClient, BinanceClientConfig, BinanceClientError
 from .binance_ws_client_off import BinanceWebSocketClient as BinanceWebSocketClientOff
-from .binance_ws_client_unoff import (
-    BinanceWebSocketClient as BinanceWebSocketClientUnoff,
-)
 from .utils import (
     APIResponse,
     CircuitBreaker,
@@ -22,7 +19,6 @@ __all__ = [
     "RetryConfig",
     "BinanceClientError",
     "BinanceWebSocketClientOff",
-    "BinanceWebSocketClientUnoff",
     "BinanceClientConfig",
 ]
 
@@ -51,14 +47,14 @@ def init_binance_rest_client(
     _binance_rest_client = BinanceClient(config=config)
 
 
-_binance_ws_client: BinanceWebSocketClientUnoff = None
+_binance_ws_client: BinanceWebSocketClientOff = None
 
 
-def get_binance_ws_client() -> BinanceWebSocketClientUnoff:
+def get_binance_ws_client() -> BinanceWebSocketClientOff:
     """Get the global Binance WebSocket client instance.
 
     Returns:
-        BinanceWebSocketClientUnoff: The initialized Binance WebSocket client
+        BinanceWebSocketClientOff: The initialized Binance WebSocket client
     """
     return _binance_ws_client
 
@@ -72,4 +68,4 @@ def init_binance_ws_client(
         config: BinanceClientConfig with API credentials and settings
     """
     global _binance_ws_client
-    _binance_ws_client = BinanceWebSocketClientUnoff(config=config)
+    _binance_ws_client = BinanceWebSocketClientOff(config=config)
