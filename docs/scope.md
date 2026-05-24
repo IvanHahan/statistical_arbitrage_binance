@@ -1,7 +1,7 @@
 # scope.md
 
 **Version:** 1.0  
-**Last updated:** 2025-11-21  
+**Last updated:** 2026-05-24  
 **Status:** Active — defines project boundaries and success criteria
 
 ---

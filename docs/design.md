@@ -1,8 +1,8 @@
 # System Design Document
 
 **Project:** Statistical Arbitrage Trading Bot (Binance)  
-**Version:** 2.0  
-**Last Updated:** 2025-11-21
+**Version:** 2.1  
+**Last Updated:** 2026-05-24
 
 ---
 
@@ -220,8 +220,8 @@ Single source of truth for positions with in-memory cache and PostgreSQL persist
 | Language | Python 3.11+ | Async-first, rich ecosystem |
 | Messaging | Redis Streams | Low-latency event bus with persistence |
 | Database | PostgreSQL 15 | ACID, complex queries, time-series |
-| Cache | In-memory dict | Sub-microsecond cache for hot positions |
-| Exchange | BinanceFuturesClient, BinanceSpotClient | Official APIs |
+| Cache | Redis | Real-time PnL, position state, stream buffer |
+| Exchange | python-binance AsyncClient | Native async, plain dicts, built-in rate limiting |
 | Web | FastAPI | Async, health checks, monitoring endpoints |
 | Testing | pytest + pytest-asyncio | Native async support |
 | Monitoring | Prometheus + Grafana | Industry standard metrics & dashboards |
@@ -272,17 +272,29 @@ Single source of truth for positions with in-memory cache and PostgreSQL persist
 
 Core data models defined in `src/domain.py` using Pydantic for validation and serialization:
 
-- **Order:** Filled trading order (symbol, side, quantity, price, latency)
-- **TradeLeg:** Single leg of multi-leg signal (symbol, side, quantity, price, hedge ratio)
+- **Order:** Filled trading order (symbol, side, qty, price, status, fills)
+- **TradeLeg:** Single leg of multi-leg signal (symbol, side, quantity, price, ratio)
 - **Signal:** Trading signal with atomic multi-leg execution (id, strategy, signal_type, legs, confidence)
-- **ExecutionResult:** Result of atomic multi-leg execution (success, orders, latency, error)
-- **TickData:** Market tick data from WebSocket (symbol, bid/ask/last, volume, timestamp)
+- **ExecutionResult:** Result of atomic multi-leg execution (success, orders, total_latency_ms, error)
+- **TickData:** Market tick data from WebSocket (symbol, price, bid, ask, volume, timestamp)
 - **PositionLeg:** Individual leg of an open position (symbol, side, entry/exit prices, P&L)
 - **Position:** Aggregated multi-leg position (legs, entry/exit timestamps, status, P&L)
+- **Candlestick:** OHLCV data with EMA fields
+- **SymbolInfo:** Exchange trading rules (lot size, price filters, precision)
+- **PositionInfo:** Current position state from exchange
+- **AccountInfo:** Account balances and margin info
+- **Ticker24h:** 24-hour rolling ticker statistics
+- **AssetBalance:** Per-asset balance entry
+- **FundingRateEntry:** Funding rate history entry
+- **OrderBook:** Bid/ask depth
+- **LeverageResult:** Leverage change confirmation
+- **ExchangeInfo:** Full exchange symbol metadata
 
 **Key Design Decisions:**
 - Pydantic validation on all models for type safety and serialization
-- Millisecond timestamps (consistent with Binance API)
+- Exchange responses normalized from camelCase to snake_case, then parsed into domain models
+- Binance client returns typed domain models directly (not APIResponse wrappers)
+- Failures raise `BinanceClientError` instead of returning success flags
 - Multi-leg atomicity enables complex strategies with atomic execution
 - Concurrent leg execution (not sequential) for speed
 - Position tracking separates expected, realized, and unrealized P&L
@@ -1053,7 +1065,8 @@ statistical_arbitrage_binance/
 │   ├── compare_pca_statistics.py    # Compare old vs new statistics (NEW)
 │   └── run_backtest.py         # Backtesting script
 ├── src/
-│   ├── main.py                 # FastAPI entry point & Runner
+│   ├── main.py                 # FastAPI entry point
+│   ├── runner.py               # Runner orchestrates all services
 │   ├── domain.py               # Domain models (Signal, Position, Order, TickData, etc.)
 │   │
 │   ├── market_collector/       # Stateless: WebSocket market data ingestion
@@ -1063,25 +1076,53 @@ statistical_arbitrage_binance/
 │   │   └── data_validator.py   # Anomaly detection
 │   │
 │   ├── strategies/             # Stateless: Signal generation
+│   │   ├── __init__.py         # Strategy factory
 │   │   ├── base_strategy.py    # Abstract base strategy interface
-│   │   ├── pair_strategy.py    # Pair arbitrage strategy implementation
-│   │   ├── multivariant_strategy.py    # Multivariate arbitrage strategy (NEW)
-│   │   ├── pca_calculator.py   # PCA computation utilities (NEW)
+│   │   ├── pair_strategy.py    # Pair arbitrage strategy
+│   │   ├── multivariant_strategy.py    # Multivariate PCA arbitrage
+│   │   ├── trend_strategy.py   # Trend-following (EMA, RSI, ADX)
+│   │   ├── llm_strategy.py     # LLM-assisted analysis
 │   │   ├── price_tracker.py    # EMA-smoothed price tracking
-│   │   └── __init__.py         # Strategy factory
+│   │   └── base_strategy.py    # Abstract base strategy interface
 │   │
-│   ├── execution.py            # Stateless: Atomic multi-leg order execution
+│   ├── execution/              # Stateless: Atomic multi-leg order execution
+│   │   ├── __init__.py         # Execution engine factory
+│   │   ├── base.py             # BaseExecutionEngine abstract class
+│   │   ├── exchange.py         # ExchangeExecutionEngine (real trading)
+│   │   └── paper.py            # PaperExecutionEngine (simulation)
 │   │
-│   ├── position_manager.py     # Stateful: Position tracking and P&L calculation
+│   ├── trade_manager.py        # Orchestrates signal → execution → position sync
+│   │
+│   ├── portfolio_manager.py    # Portfolio statistics (PnL per strategy/symbol)
+│   │
+│   ├── risk_manager/           # Risk monitoring and FORCE_CLOSE signals
+│   │   ├── __init__.py
+│   │   └── manager.py          # Stop-loss, trailing stop, take-profit, timeout
+│   │
+│   ├── position_manager/       # Stateful: Position tracking and P&L calculation
+│   │   ├── __init__.py         # Position manager factory
+│   │   ├── base.py             # BasePositionManager abstract class
+│   │   ├── hybrid.py           # Hybrid (Redis live + PostgreSQL persist)
+│   │   └── in_memory.py        # In-memory only (backtesting)
 │   │
 │   ├── infra/                  # External integrations
 │   │   ├── __init__.py
-│   │   ├── db.py               # PostgreSQL connection pool
-│   │   ├── redis_client.py     # Redis connection & operations
-│   │   ├── exchange/           # Exchange clients
-│   │   │   ├── __init__.py
-│   │   │   └── binance_*.py    # Binance Futures/Spot clients
-│   │   └── __init__.py
+│   │   ├── db.py               # PostgreSQL connection pool (asyncpg)
+│   │   ├── redis_client.py     # Redis connection & stream operations
+│   │   └── exchange/           # Exchange clients
+│   │       ├── __init__.py     # Global client instances
+│   │       ├── binance_client.py      # Binance REST client (python-binance)
+│   │       ├── binance_ws_client_off.py # Binance WebSocket client
+│   │       └── utils.py        # RateLimiter, CircuitBreaker, RetryConfig
+│   │
+│   ├── llm/                    # LLM integration
+│   │   ├── data_model.py
+│   │   ├── openai_client.py
+│   │   └── parsers.py
+│   │
+│   ├── news/                   # News feeds
+│   │   ├── rss.py
+│   │   └── tweets.py
 │   │
 │   ├── data_operations/        # Database CRUD operations
 │   │   └── positions.py        # Position CRUD
@@ -1092,7 +1133,14 @@ statistical_arbitrage_binance/
 │   │   └── __init__.py
 │   │
 │   ├── monitoring/             # Observability
+│   │   ├── __init__.py
 │   │   └── metrics.py          # Prometheus counter/histogram definitions
+│   │
+│   ├── telegram_bot/           # Telegram bot for manual trading
+│   │   ├── __init__.py
+│   │   ├── bot.py              # Bot initialization and lifecycle
+│   │   ├── handlers.py         # Command handlers (/buy, /sell, /status)
+│   │   └── keyboards.py        # Inline keyboards
 │   │
 │   └── utils/                  # Utilities
 │       ├── config.py           # Settings & YAML loading
@@ -1118,24 +1166,46 @@ statistical_arbitrage_binance/
 
 | Module | Responsibility | Stateful? |
 |--------|---------------|-----------|
-| `main.py` | FastAPI app, Runner initialization, lifecycle | No |
-| `domain.py` | Core domain models & data validation | No |
-| `market_collector/` | WebSocket market data ingestion, normalization | No |
-| `strategies/base_strategy.py` | Abstract strategy interface | No |
-| `strategies/pair_strategy.py` | Pair arbitrage signal generation | No |
-| `strategies/price_tracker.py` | EMA-smoothed price history & correlation | No |
-| `execution.py` | Atomic multi-leg order execution with rollback | No |
-| `position_manager.py` | Position lifecycle & P&L tracking | Yes |
-| `infra/exchange/` | Exchange API abstraction (Binance) | No |
-| `infra/db.py` | Database connection pooling | No |
-| `infra/redis_client.py` | Redis connection & stream operations | No |
-| `data_operations/positions.py` | Position CRUD operations | No |
-| `streams/publisher.py` | Redis stream publishing abstraction | No |
-| `streams/consumer.py` | Redis stream consuming abstraction | No |
+| Module | Responsibility | Stateful? |
+|--------|---------------|-----------|
+| `main.py` | FastAPI app, health/metrics endpoints, startup/shutdown | No |
+| `runner.py` | Orchestrates all services, strategy lifecycle, OHLCV preload | No |
+| `domain.py` | Core domain models (Pydantic), shared across all layers | No |
+| `market_collector/` | WebSocket ingestion, tick parsing, publishing to Redis | No |
+| `strategies/*` | Signal generation (pairs, multivariate, trend, LLM) | No |
+| `execution/` | Atomic multi-leg order execution (exchange + paper) | No |
+| `trade_manager.py` | Signal validation, execution routing, position sync | No |
+| `risk_manager/` | Stop-loss, trailing stop, take-profit, timeout monitoring | Yes |
+| `portfolio_manager.py` | PnL aggregation per strategy and symbol | No |
+| `position_manager/` | Position lifecycle, P&L tracking (hybrid Redis+PG) | Yes |
+| `infra/exchange/` | Binance REST/WebSocket clients, rate limiting | No |
+| `infra/db.py` | PostgreSQL connection pool (asyncpg) | No |
+| `infra/redis_client.py` | Redis connection, KV, Streams operations | No |
+| `streams/` | Redis Streams publisher/consumer abstractions | No |
+| `telegram_bot/` | Manual trading commands, position monitoring | No |
 | `monitoring/metrics.py` | Prometheus metrics definitions | No |
-| `utils/config.py` | YAML config loading & Settings | No |
-| `utils/logging.py` | Async logging setup | No |
-| `utils/exceptions.py` | Custom exception classes | No |
+| `utils/config.py` | YAML config loading, Settings model | No |
+| `utils/logging.py` | Async logging setup (loguru) | No |
+
+---
+
+## 2.5 Exchange Client Architecture
+
+**Technology**: `python-binance` `AsyncClient` (native async, no thread pool)
+
+Replaced the official Binance SDK with python-binance for:
+- Native async (no `asyncio.to_thread()` overhead)
+- Plain dict responses (no Pydantic model unwrapping)
+- Direct method calls (no fragile string-to-method mapping)
+
+Wrapped with custom resiliency:
+- **RateLimiter**: Token-bucket, weight-based (2400 weight/min for futures)
+- **CircuitBreaker**: Opens after 5 failures, half-open after 60s recovery
+- **Retry**: Exponential backoff with jitter, 3 attempts by default
+- **Key normalization**: Converts Binance API camelCase to snake_case recursively
+- **Domain model mapping**: All methods return typed domain models directly
+
+Error handling: raises `BinanceClientError` on persistent failure. Callers use try/except or get typed data.
 
 ---
 
