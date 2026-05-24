@@ -612,5 +612,115 @@ async def test_get_metrics(multi_pair_strategy):
     assert "ema_initialized" in metrics
 
 
+# ============================================================================
+# Regression Tests for Fixed Bugs
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_on_tick_preserves_candle_buffer(single_pair_strategy):
+    """Regression: on_tick must not drop candles below lookback threshold.
+
+    Previously tracker.candles.popleft() was called after process_pair,
+    which dropped the buffer from N to N-1, causing subsequent ticks to
+    fail the _has_sufficient_data check.
+    """
+    pair = single_pair_strategy.pairs[0]
+
+    # Load exactly lookback_period candles
+    btc_candles = create_sample_candles("BTCUSDT", 50000.0, 10)
+    eth_candles = create_sample_candles("ETHUSDT", 3000.0, 10)
+    single_pair_strategy.load_historical_data(
+        {"BTCUSDT": btc_candles, "ETHUSDT": eth_candles}
+    )
+    assert single_pair_strategy.price_trackers["BTCUSDT"].get_buffer_size() == 10
+    assert single_pair_strategy.price_trackers["ETHUSDT"].get_buffer_size() == 10
+
+    now = datetime.now(timezone.utc)
+    tick_btc = TickData(
+        symbol="BTCUSDT",
+        price=50100.0,
+        volume=1.0,
+        bid=50099.0,
+        ask=50101.0,
+        bid_volume=10.0,
+        ask_volume=10.0,
+        timestamp=int(now.timestamp() * 1000),
+    )
+    tick_eth = TickData(
+        symbol="ETHUSDT",
+        price=3005.0,
+        volume=1.0,
+        bid=3004.0,
+        ask=3006.0,
+        bid_volume=10.0,
+        ask_volume=10.0,
+        timestamp=int(now.timestamp() * 1000),
+    )
+
+    # First BTC tick: ETH has no current_candle yet, so insufficient
+    await single_pair_strategy.on_tick(tick_btc)
+    assert single_pair_strategy.price_trackers["BTCUSDT"].get_buffer_size() == 10
+
+    # First ETH tick: both have current_candle + history, process_pair runs
+    await single_pair_strategy.on_tick(tick_eth)
+    # Buffer must still be at 10 (not 9 from the old popleft bug)
+    assert single_pair_strategy.price_trackers["ETHUSDT"].get_buffer_size() == 10
+
+    # Subsequent ticks must still have sufficient data
+    for _ in range(3):
+        await single_pair_strategy.on_tick(tick_btc)
+        await single_pair_strategy.on_tick(tick_eth)
+
+    assert single_pair_strategy.price_trackers["BTCUSDT"].get_buffer_size() == 10
+    assert single_pair_strategy.price_trackers["ETHUSDT"].get_buffer_size() == 10
+    assert single_pair_strategy._has_sufficient_data(pair)
+
+
+@pytest.mark.asyncio
+async def test_calculate_expected_profit_commission(single_pair_strategy):
+    """Commission must account for 4 trades (open+close both legs)."""
+    profit = single_pair_strategy._calculate_expected_profit(
+        z_score=3.0,
+        std_spread=100.0,
+        price1=50000.0,
+        price2=3000.0,
+        ratio=16.67,
+    )
+    # 4 trades at 0.05% each = 0.20%
+    assert profit.total_commission_pct == pytest.approx(0.002, abs=1e-6)
+
+
+@pytest.mark.asyncio
+async def test_manage_exits_returns_closed_count(single_pair_strategy, mock_publisher):
+    """_manage_exits must return the number of positions it closed."""
+    single_pair_strategy.symmetric_exit = False
+    position = create_test_position("pairs_strategy", ("BTCUSDT", "ETHUSDT"), 2.5)
+    pair = single_pair_strategy.pairs[0]
+
+    # z-score of 0.2 is below exit threshold of 0.5 -> should exit
+    closed = await single_pair_strategy._manage_exits(
+        50030.0, 3000.0, [position], pair
+    )
+
+    assert closed == 1
+    mock_publisher.publish.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_manage_exits_returns_zero_when_no_exit(single_pair_strategy):
+    """_manage_exits must return 0 when no positions are closed."""
+    single_pair_strategy.symmetric_exit = False
+    position = create_test_position("pairs_strategy", ("BTCUSDT", "ETHUSDT"), 2.5)
+    pair = single_pair_strategy.pairs[0]
+
+    # z-score still high -> should NOT exit
+    closed = await single_pair_strategy._manage_exits(
+        50250.0, 3000.0, [position], pair
+    )
+
+    assert closed == 0
+
+
 if __name__ == "__main__":
     asyncio.run(test_multi_pair())
