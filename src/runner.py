@@ -1,13 +1,16 @@
 """FastAPI application entry point with health check endpoint."""
 
 import asyncio
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
 
 from src.execution import create_execution_engine
 from src.infra.db import init_db
 from src.infra.exchange import BinanceClient, BinanceWebSocketClientOff
 from src.infra.redis_client import init_redis
 from src.market_collector import MarketDataCollector
+from src.pair_discovery import DiscoveryConfig, PairDiscoveryEngine
+from src.pair_discovery.auto_scheduler import AutoDiscoveryScheduler
+from src.pair_discovery.models import DiscoveredPair
 from src.portfolio_manager import PortfolioManager
 from src.position_manager import init_position_manager
 from src.risk_manager import RiskManager
@@ -40,6 +43,7 @@ class Runner:
         self.trade_manager = self._create_trade_manager()
         self.risk_manager = self._create_risk_manager()
         self.portfolio_manager = self._create_portfolio_manager()
+        self.auto_scheduler: Optional[AutoDiscoveryScheduler] = None
 
     # ------------------------------------------------------------------
     # Initialization
@@ -117,6 +121,21 @@ class Runner:
         self.market_collector.start()
         self.trade_manager.start_listening()
         self.risk_manager.start_listening()
+
+        # Start auto-discovery scheduler if needed
+        for name, strategy in self.strategies.items():
+            if (
+                hasattr(strategy, "config")
+                and hasattr(strategy.config, "pair_source")
+                and strategy.config.pair_source.auto_select
+            ):
+                if self.auto_scheduler is None:
+                    self.auto_scheduler = AutoDiscoveryScheduler(self)
+                logger.info(f"Auto-discovery enabled for strategy '{name}'")
+
+        if self.auto_scheduler:
+            self.auto_scheduler.start()
+
         logger.info("Core services started (no strategies).")
 
     async def stop_services(self):
@@ -197,10 +216,97 @@ class Runner:
             s.stop_listening()
 
     # ------------------------------------------------------------------
+    # Pair discovery
+    # ------------------------------------------------------------------
+
+    async def discover_pairs(
+        self,
+        universe: list[str],
+        lookback_days: int,
+        **filters: Any,
+    ) -> list[DiscoveredPair]:
+        """Run pair discovery on a universe of symbols.
+
+        Creates a PairDiscoveryEngine with the runner's exchange_client,
+        runs discovery, and returns ranked DiscoveredPair list.
+        """
+        config = DiscoveryConfig()
+        engine = PairDiscoveryEngine(client=self.exchange_client, config=config)
+        results = await engine.discover(
+            universe=universe,
+            lookback_days=lookback_days,
+            **filters,
+        )
+        return results
+
+    async def update_strategy_pairs(
+        self,
+        strategy_name: str,
+        discovered_pairs: list[DiscoveredPair],
+        notify: bool = False,
+    ) -> None:
+        """Update a strategy with discovered pairs.
+
+        Extracts all symbols from discovered pairs, adds any new symbols
+        to the market collector, preloads OHLCV for new symbols, then
+        updates the strategy's pairs.
+        """
+        strategy = self.strategies.get(strategy_name)
+        if not strategy:
+            logger.error(f"Strategy '{strategy_name}' not found")
+            return
+
+        if not hasattr(strategy, 'update_pairs'):
+            logger.error(f"Strategy '{strategy_name}' does not support pair updates")
+            return
+
+        # Extract all symbols from discovered pairs
+        all_symbols = set()
+        for dp in discovered_pairs:
+            all_symbols.add(dp.pair[0])
+            all_symbols.add(dp.pair[1])
+
+        # Add new symbols to market collector
+        existing_symbols = set(self.config.market_collector.symbols)
+        new_symbols = list(all_symbols - existing_symbols)
+        if new_symbols:
+            logger.info(f"Adding new symbols to market collector: {new_symbols}")
+            self.market_collector.add_symbols(new_symbols)
+            # Update config so symbols persist
+            self.config.market_collector.symbols = list(existing_symbols | all_symbols)
+
+        # Preload OHLCV for all symbols
+        ticks = await self._preload_ohlcv(
+            self.config.strategies[strategy_name].price_tracker.tick_accumulation_sec,
+            self.config.strategies[strategy_name].price_tracker.lookback_period,
+        )
+
+        # Update strategy pairs
+        strategy.update_pairs(discovered_pairs)
+
+        # Load historical data for new symbols
+        strategy.load_historical_data(ticks)
+
+        # Log confirmation
+        pairs_str = ", ".join([f"{dp.pair[0]}/{dp.pair[1]}" for dp in discovered_pairs])
+        logger.info(f"Strategy '{strategy_name}' updated with pairs: {pairs_str}")
+
+        # Send Telegram notification if requested
+        if notify and hasattr(self, '_telegram_bot'):
+            from src.telegram_bot.bot import trading_bot
+            msg = f"Strategy '{strategy_name}' updated with {len(discovered_pairs)} pairs: {pairs_str}"
+            await trading_bot.bot.send_message(
+                chat_id=trading_bot.config.chat_id,
+                text=msg,
+            )
+
+    # ------------------------------------------------------------------
     # Full system control
     # ------------------------------------------------------------------
 
     async def stop(self):
+        if self.auto_scheduler:
+            self.auto_scheduler.stop()
         await self.pause_all_strategies()
         await self.stop_services()
 

@@ -106,6 +106,45 @@ class MarketDataCollector:
 
         asyncio.create_task(self.exchange_client.close())
 
+    async def update_symbols(self, symbols: list[str]) -> None:
+        """Update the symbol list and restart the WebSocket connection.
+
+        Stops the current connection gracefully, updates the config with the
+        new symbol list, then restarts collection.
+
+        Args:
+            symbols: New list of symbols to collect.
+        """
+        if self.is_running:
+            self.stop()
+            await asyncio.sleep(0.5)
+
+        self.config = self.config.with_symbols(symbols)
+        logger.info(f"Updated symbols to: {symbols}")
+        self.start()
+
+    def add_symbols(self, symbols: list[str]) -> None:
+        """Add symbols to the current subscription list.
+
+        Deduplicates against existing symbols and restarts the connection.
+
+        Args:
+            symbols: Symbols to add.
+        """
+        new_symbols = list(set(self.config.symbols + symbols))
+        asyncio.create_task(self.update_symbols(new_symbols))
+
+    def remove_symbols(self, symbols: list[str]) -> None:
+        """Remove symbols from the current subscription list.
+
+        Filters out the given symbols and restarts the connection.
+
+        Args:
+            symbols: Symbols to remove.
+        """
+        remaining = [s for s in self.config.symbols if s not in symbols]
+        asyncio.create_task(self.update_symbols(remaining))
+
     async def _on_ticker_update(self, symbol: str, ticker: Dict) -> None:
         try:
             # Convert ticker to TickData
@@ -172,7 +211,7 @@ class MarketDataCollector:
 
         return {
             "running": self.is_running,
-            "symbols": self.symbols,
+            "symbols": self.config.symbols,
             "total_ticks_received": self.metrics.total_ticks_received,
             "total_ticks_stored": self.metrics.total_ticks_stored,
             "total_anomalies_detected": self.metrics.total_anomalies_detected,

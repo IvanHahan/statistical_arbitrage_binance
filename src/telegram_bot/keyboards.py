@@ -19,6 +19,7 @@ BTN_PAUSE_ALL = "⏸️ Pause All"
 BTN_CLOSE_ALL = "❌ Close All"
 BTN_HELP = "❓ Help"
 BTN_BACK = "🔙 Back"
+BTN_DISCOVER_PAIRS = "🔍 Discover Pairs"
 BTN_MAIN_STATS = "🏠 Main Statistics"
 BTN_PER_STRATEGY_PNL = "📊 Per Strategy Stats"
 BTN_PER_SYMBOL_PNL = "📈 Per Symbol Stats"
@@ -29,7 +30,7 @@ def get_main_keyboard() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         [
             [KeyboardButton(BTN_POSITIONS), KeyboardButton(BTN_STRATEGIES)],
-            [KeyboardButton(BTN_STATISTICS)],
+            [KeyboardButton(BTN_DISCOVER_PAIRS), KeyboardButton(BTN_STATISTICS)],
             [KeyboardButton(BTN_START_ALL), KeyboardButton(BTN_PAUSE_ALL)],
             [KeyboardButton(BTN_CLOSE_ALL), KeyboardButton(BTN_HELP)],
         ],
@@ -116,5 +117,61 @@ def get_positions_keyboard(positions: list[Position]) -> InlineKeyboardMarkup:
     rows.append(
         [InlineKeyboardButton("🔄 Refresh", callback_data="get_positions_menu")]
     )
+
+    return InlineKeyboardMarkup(rows)
+
+
+def get_discovery_universe_keyboard() -> InlineKeyboardMarkup:
+    """Build inline keyboard for universe selection."""
+    return InlineKeyboardMarkup(
+        [
+            [InlineKeyboardButton("Top 20 by volume", callback_data="discover:universe:top20")],
+            [InlineKeyboardButton("Top 50 by volume", callback_data="discover:universe:top50")],
+            [InlineKeyboardButton("Current symbols", callback_data="discover:universe:current")],
+            [InlineKeyboardButton("❌ Cancel", callback_data="discover:cancel")],
+        ]
+    )
+
+
+def get_discovery_lookback_keyboard() -> InlineKeyboardMarkup:
+    """Build inline keyboard for lookback period selection."""
+    return InlineKeyboardMarkup(
+        [
+            [InlineKeyboardButton("7 days", callback_data="discover:lookback:7")],
+            [InlineKeyboardButton("30 days", callback_data="discover:lookback:30")],
+            [InlineKeyboardButton("90 days", callback_data="discover:lookback:90")],
+            [InlineKeyboardButton("❌ Cancel", callback_data="discover:cancel")],
+        ]
+    )
+
+
+def get_discovery_results_keyboard(session) -> InlineKeyboardMarkup:
+    """Build keyboard with pair toggle buttons and action buttons.
+
+    Args:
+        session: A DiscoverySession instance with results and selected_pairs.
+    """
+    rows = []
+    for i, dp in enumerate(session.results):
+        checkbox = "☑" if i in session.selected_pairs else "☐"
+        label = (
+            f"{checkbox} {dp.pair[0]}/{dp.pair[1]} "
+            f"| c={dp.correlation:.2f} | hl={dp.half_life_hours:.1f}h"
+        )
+        rows.append([InlineKeyboardButton(label, callback_data=f"discover:toggle:{i}")])
+
+    # Action row
+    action_row = []
+    if session.selected_pairs:
+        action_row.append(
+            InlineKeyboardButton("✅ Use Selected", callback_data="discover:confirm")
+        )
+    action_row.append(InlineKeyboardButton("🔄 Rescan", callback_data="discover:rescan"))
+    action_row.append(InlineKeyboardButton("❌ Cancel", callback_data="discover:cancel"))
+    rows.append(action_row)
+
+    # Auto toggle row
+    auto_label = "🤖 Auto: ON" if session.auto_select else "🤖 Auto: OFF"
+    rows.append([InlineKeyboardButton(auto_label, callback_data="discover:auto_toggle")])
 
     return InlineKeyboardMarkup(rows)
