@@ -26,6 +26,7 @@ from src.strategies.pair_strategy import (
     ProfitAnalysis,
     SpreadAnalysis,
 )
+from src.strategies.price_tracker import PriceTrackerConfig
 from src.streams.publisher import BasePublisher
 
 # ============================================================================
@@ -38,7 +39,7 @@ def single_pair_config() -> PairsStrategyConfig:
     """Config with single pair for backward compatibility testing."""
     return PairsStrategyConfig(
         pairs=[("BTCUSDT", "ETHUSDT")],
-        lookback_period=10,
+        price_tracker=PriceTrackerConfig(lookback_period=10),
         zscore_entry=2.0,
         zscore_exit=0.5,
         min_correlation=0.7,
@@ -56,7 +57,7 @@ def multi_pair_config() -> PairsStrategyConfig:
             ("BTCUSDT", "BNBUSDT"),
             ("ETHUSDT", "BNBUSDT"),
         ],
-        lookback_period=10,
+        price_tracker=PriceTrackerConfig(lookback_period=10),
         zscore_entry=2.0,
         zscore_exit=0.5,
         min_correlation=0.7,
@@ -161,15 +162,18 @@ def create_sample_candles(symbol: str, base_price: float, n: int) -> list[Candle
     now = datetime.now(timezone.utc)
     for i in range(n):
         timestamp_dt = now - timedelta(minutes=(n - i))
-        timestamp_ms = int(timestamp_dt.timestamp() * 1000)
+        ts = timestamp_dt.timestamp()
         candles.append(
             Candlestick(
-                timestamp=timestamp_ms,
+                open_time=ts,
+                close_time=ts,
                 open=base_price,
                 high=base_price * 1.01,
                 low=base_price * 0.99,
                 close=base_price,
                 volume=1000.0,
+                slow_ema=0.0,
+                fast_ema=0.0,
             )
         )
     return candles

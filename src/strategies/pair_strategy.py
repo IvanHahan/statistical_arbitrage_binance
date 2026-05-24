@@ -155,7 +155,9 @@ class PairsStrategy(BaseStrategy):
         self.is_listening = False
 
         # Entry management timing per pair
-        self._last_entry_time = 0.0
+        self._last_entry_time: Dict[tuple[str, str], float] = {
+            pair: 0.0 for pair in self.pairs
+        }
 
         # Get all unique symbols from all pairs
         all_symbols = set()
@@ -280,7 +282,7 @@ class PairsStrategy(BaseStrategy):
 
             # Step 5: Manage entries (open new positions if criteria met)
             now = time.time()
-            if now - self._last_entry_time >= self.config.backoff_entry_sec:
+            if now - self._last_entry_time[pair] >= self.config.backoff_entry_sec:
                 await self._manage_entries(
                     analysis, current_price1, current_price2, len(pair_positions), pair
                 )
@@ -449,7 +451,7 @@ class PairsStrategy(BaseStrategy):
                     "entry_z_score": analysis.z_score,
                 },
             )
-            self._last_entry_time = time.time()
+            self._last_entry_time[pair] = time.time()
 
     def _should_open_position(
         self,
@@ -726,6 +728,21 @@ class PairsStrategy(BaseStrategy):
     # ========================================================================
     # Utilities
     # ========================================================================
+
+    def get_metrics(self) -> dict:
+        """Return strategy metrics."""
+        return {
+            "strategy": self.strategy_name,
+            "pairs": self.pairs,
+            "buffer_sizes": {
+                symbol: tracker.get_buffer_size()
+                for symbol, tracker in self.price_trackers.items()
+            },
+            "ema_initialized": {
+                symbol: len(tracker.candles) > 0
+                for symbol, tracker in self.price_trackers.items()
+            },
+        }
 
     def _log_throttled(self, pair: tuple[str, str], key: str, message: str) -> None:
         """Log message only if log_interval has elapsed since last log for this pair."""

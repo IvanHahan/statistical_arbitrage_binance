@@ -282,6 +282,19 @@ class RiskManager:
 
         return False
 
+    def _calculate_combined_pnl(self, position: Position) -> tuple[float, float]:
+        """Calculate combined PnL for a multi-leg position.
+
+        Returns:
+            Tuple of (pnl_pct, pnl_usd)
+        """
+        total_entry_value = sum(
+            leg.entry_price * leg.quantity for leg in position.legs
+        )
+        pnl_usd = position.total_unrealized_pnl
+        pnl_pct = pnl_usd / total_entry_value if total_entry_value > 0 else 0.0
+        return pnl_pct, pnl_usd
+
     def _is_combined_stop_loss_hit(
         self,
         combined_pnl_pct: float,

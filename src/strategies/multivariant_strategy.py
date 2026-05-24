@@ -22,7 +22,7 @@ from src.domain import (
 from src.monitoring.metrics import trading_signal_count
 from src.position_manager import BasePositionManager
 from src.strategies.base_strategy import BaseStrategy
-from src.strategies.price_tracker import PriceTracker
+from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig
 from src.streams.consumer import BaseConsumer
 from src.streams.publisher import BasePublisher
 from src.utils.logging import logger
@@ -252,10 +252,12 @@ class MultivariantStrategy(BaseStrategy):
         # Initialize price trackers for each asset
         for asset in self.assets:
             self.price_trackers[asset] = PriceTracker(
-                symbol=asset,
-                lookback_period=1,  # Fixed lookback for Z-score baseline
-                ema_period=self.config.ema_period,
-                tick_accumulation_period=self.config.tick_accumulation_period,
+                PriceTrackerConfig(
+                    lookback_period=1,  # Fixed lookback for Z-score baseline
+                    slow_ema_period=self.config.ema_period,
+                    fast_ema_period=max(1, self.config.ema_period // 3),
+                    tick_accumulation_sec=self.config.tick_accumulation_period,
+                )
             )
 
         # Configure consumer to listen to all assets
@@ -429,7 +431,7 @@ class MultivariantStrategy(BaseStrategy):
         if not self.assets:
             return False
         return all(
-            self.price_trackers[asset].has_sufficient_data() for asset in self.assets
+            self.price_trackers[asset].has_sufficient_data for asset in self.assets
         )
 
     def _get_current_prices(self) -> np.ndarray:

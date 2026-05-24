@@ -16,8 +16,8 @@ import pytest
 
 from src.domain import Candlestick, Position, PositionLeg, TickData
 from src.position_manager import BasePositionManager
+from src.strategies.price_tracker import PriceTrackerConfig, TrendAnalysis
 from src.strategies.trend_strategy import (
-    TrendAnalysis,
     TrendStrategy,
     TrendStrategyConfig,
 )
@@ -29,19 +29,18 @@ def multi_symbol_config() -> TrendStrategyConfig:
     """Create configuration with multiple symbols."""
     return TrendStrategyConfig(
         symbols=["BTCUSDT", "ETHUSDT", "BNBUSDT"],
-        fast_ema_period=12,
-        slow_ema_period=26,
-        rsi_period=14,
+        price_tracker=PriceTrackerConfig(
+            fast_ema_period=12,
+            slow_ema_period=26,
+            lookback_period=100,
+            tick_accumulation_sec=0.5,
+        ),
         rsi_overbought=70.0,
         rsi_oversold=30.0,
-        adx_period=14,
         min_adx=25.0,
         min_ema_diff_pct=0.001,
-        lookback_period=100,
         max_positions=1,
         stream_prefix="market_data",
-        ema_period=1,
-        tick_accumulation_sec=0.5,
         log_interval=5.0,
     )
 
@@ -62,6 +61,21 @@ def multi_symbol_strategy(multi_symbol_config):
     )
 
     return strategy
+
+
+def _make_candle(close_price: float, i: int = 0) -> Candlestick:
+    """Helper to create a Candlestick with valid fields."""
+    return Candlestick(
+        open=float(close_price * 0.999),
+        high=float(close_price * 1.01),
+        low=float(close_price * 0.99),
+        close=float(close_price),
+        volume=100.0,
+        slow_ema=0.0,
+        fast_ema=0.0,
+        open_time=float(i),
+        close_time=float(i),
+    )
 
 
 class TestMultiSymbolInitialization:
@@ -103,42 +117,9 @@ class TestMultiSymbolDataProcessing:
     def test_historical_data_loading_all_symbols(self, multi_symbol_strategy):
         """Test loading historical data for all symbols."""
         ticks_histories = {
-            "BTCUSDT": [
-                Candlestick(
-                    symbol="BTCUSDT",
-                    open=50000.0 + i,
-                    high=50100.0 + i,
-                    low=49900.0 + i,
-                    close=50000.0 + i,
-                    volume=100.0,
-                    timestamp=i * 1000,
-                )
-                for i in range(100)
-            ],
-            "ETHUSDT": [
-                Candlestick(
-                    symbol="ETHUSDT",
-                    open=3000.0 + i,
-                    high=3010.0 + i,
-                    low=2990.0 + i,
-                    close=3000.0 + i,
-                    volume=100.0,
-                    timestamp=i * 1000,
-                )
-                for i in range(100)
-            ],
-            "BNBUSDT": [
-                Candlestick(
-                    symbol="BNBUSDT",
-                    open=400.0 + i,
-                    high=410.0 + i,
-                    low=390.0 + i,
-                    close=400.0 + i,
-                    volume=100.0,
-                    timestamp=i * 1000,
-                )
-                for i in range(100)
-            ],
+            "BTCUSDT": [_make_candle(50000.0 + i, i) for i in range(100)],
+            "ETHUSDT": [_make_candle(3000.0 + i, i) for i in range(100)],
+            "BNBUSDT": [_make_candle(400.0 + i, i) for i in range(100)],
         }
 
         multi_symbol_strategy.load_historical_data(ticks_histories)
@@ -150,7 +131,6 @@ class TestMultiSymbolDataProcessing:
 
     def test_tick_routing_to_correct_symbol(self, multi_symbol_strategy):
         """Test that ticks are routed to the correct symbol's price tracker."""
-        # Create ticks for different symbols
         btc_tick = TickData(
             symbol="BTCUSDT",
             price=50000.0,
@@ -172,20 +152,15 @@ class TestMultiSymbolDataProcessing:
             timestamp=1000,
         )
 
-        # Process ticks
         import asyncio
 
         asyncio.run(multi_symbol_strategy.on_tick(btc_tick))
         asyncio.run(multi_symbol_strategy.on_tick(eth_tick))
 
-        # Verify ticks went to correct trackers
-        # Note: actual candle formation depends on accumulation period
-        # So we just verify no errors occurred
-
     def test_untracked_symbol_handling(self, multi_symbol_strategy):
         """Test handling of ticks for untracked symbols."""
         unknown_tick = TickData(
-            symbol="DOGEUSDT",  # Not in tracked symbols
+            symbol="DOGEUSDT",
             price=0.1,
             volume=1000.0,
             bid=0.099,
@@ -195,7 +170,6 @@ class TestMultiSymbolDataProcessing:
             timestamp=1000,
         )
 
-        # Should not raise an error, just log a warning
         import asyncio
 
         asyncio.run(multi_symbol_strategy.on_tick(unknown_tick))
@@ -207,46 +181,26 @@ class TestMultiSymbolTrendAnalysis:
     def test_independent_trend_analysis(self, multi_symbol_strategy):
         """Test that each symbol's trend is analyzed independently."""
         # Create uptrend for BTC
-        btc_prices = np.linspace(50000, 51000, 100)
-        # Create downtrend for ETH
-        eth_prices = np.linspace(3100, 3000, 100)
-
-        # Populate trackers with data
-        for i, (btc_price, eth_price) in enumerate(zip(btc_prices, eth_prices)):
+        for i in range(100):
             multi_symbol_strategy.price_trackers["BTCUSDT"].add_candlestick(
-                Candlestick(
-                    symbol="BTCUSDT",
-                    open=float(btc_price),
-                    high=float(btc_price * 1.01),
-                    low=float(btc_price * 0.99),
-                    close=float(btc_price),
-                    volume=100.0,
-                    timestamp=i * 1000,
-                )
+                _make_candle(50000 + i * 10, i)
             )
             multi_symbol_strategy.price_trackers["ETHUSDT"].add_candlestick(
-                Candlestick(
-                    symbol="ETHUSDT",
-                    open=float(eth_price),
-                    high=float(eth_price * 1.01),
-                    low=float(eth_price * 0.99),
-                    close=float(eth_price),
-                    volume=100.0,
-                    timestamp=i * 1000,
-                )
+                _make_candle(3100 - i * 10, i)
             )
 
-        # Analyze trends
-        btc_analysis = multi_symbol_strategy._analyze_trend("BTCUSDT", btc_prices)
-        eth_analysis = multi_symbol_strategy._analyze_trend("ETHUSDT", eth_prices)
+        btc_analysis = multi_symbol_strategy.price_trackers["BTCUSDT"].analyze_trend()
+        eth_analysis = multi_symbol_strategy.price_trackers["ETHUSDT"].analyze_trend()
 
+        assert btc_analysis is not None
+        assert eth_analysis is not None
         # BTC should show uptrend
         assert btc_analysis.trend_direction == 1
-        assert btc_analysis.fast_ema > btc_analysis.slow_ema
+        assert btc_analysis.ema_diff > 0
 
         # ETH should show downtrend
         assert eth_analysis.trend_direction == -1
-        assert eth_analysis.fast_ema < eth_analysis.slow_ema
+        assert eth_analysis.ema_diff < 0
 
 
 class TestMultiSymbolPositionManagement:
@@ -255,14 +209,12 @@ class TestMultiSymbolPositionManagement:
     @pytest.mark.asyncio
     async def test_positions_per_symbol(self, multi_symbol_strategy):
         """Test that positions are managed independently per symbol."""
-        # Simulate active positions for different symbols
         btc_position = Position(
             id="btc_pos",
             strategy_type="trend_strategy",
             legs=[
                 PositionLeg(
                     id="btc_leg",
-                    position_id="btc_pos",
                     symbol="BTCUSDT",
                     side="LONG",
                     entry_price=50000.0,
@@ -280,7 +232,6 @@ class TestMultiSymbolPositionManagement:
             legs=[
                 PositionLeg(
                     id="eth_leg",
-                    position_id="eth_pos",
                     symbol="ETHUSDT",
                     side="SHORT",
                     entry_price=3000.0,
@@ -297,45 +248,36 @@ class TestMultiSymbolPositionManagement:
             eth_position,
         ]
 
-        # Load sufficient data for both symbols
         for symbol in ["BTCUSDT", "ETHUSDT"]:
-            prices = np.linspace(
-                50000 if symbol == "BTCUSDT" else 3000,
-                51000 if symbol == "BTCUSDT" else 3100,
-                100,
-            )
-            for i, price in enumerate(prices):
+            for i in range(100):
                 multi_symbol_strategy.price_trackers[symbol].add_candlestick(
-                    Candlestick(
-                        symbol=symbol,
-                        open=float(price),
-                        high=float(price * 1.01),
-                        low=float(price * 0.99),
-                        close=float(price),
-                        volume=100.0,
-                        timestamp=i * 1000,
-                    )
+                    _make_candle(50000 + i * 10, i)
                 )
+            # Add a tick to create current_candle for process_symbol
+            tick = TickData(
+                symbol=symbol,
+                price=51000.0,
+                volume=1.0,
+                bid=50999.0,
+                ask=51001.0,
+                bid_volume=0.5,
+                ask_volume=0.5,
+                timestamp=100000,
+            )
+            multi_symbol_strategy.price_trackers[symbol].add_tick(tick)
 
-        # Process symbols - should handle positions independently
         await multi_symbol_strategy.process_symbol("BTCUSDT")
         await multi_symbol_strategy.process_symbol("ETHUSDT")
-
-        # Verify no errors occurred
 
     @pytest.mark.asyncio
     async def test_max_positions_per_symbol(self, multi_symbol_strategy):
         """Test that max_positions applies per symbol, not globally."""
-        # With max_positions=1, each symbol can have 1 position
-        # Total of 3 positions across 3 symbols is allowed
-
         btc_position = Position(
             id="btc_pos",
             strategy_type="trend_strategy",
             legs=[
                 PositionLeg(
                     id="btc_leg",
-                    position_id="btc_pos",
                     symbol="BTCUSDT",
                     side="LONG",
                     entry_price=50000.0,
@@ -351,21 +293,20 @@ class TestMultiSymbolPositionManagement:
             btc_position
         ]
 
-        # Create strong uptrend signal for ETH
         analysis = TrendAnalysis(
-            fast_ema=3100.0,
-            slow_ema=3000.0,
-            ema_diff=100.0,
-            ema_diff_pct=0.033,
             rsi=60.0,
             adx=35.0,
+            atr=100.0,
             trend_direction=1,
-            trend_strength=0.7,
+            trend_strength=35.0,
+            ema_diff=100.0,
+            ema_diff_pct=0.033,
+            ema_slope=0.02,
+            momentum=0.01,
         )
 
-        # ETH should be able to open a position even though BTC has one
-        signal = multi_symbol_strategy._should_open_position(
-            "ETHUSDT", analysis, n_active_positions=0  # 0 ETH positions
+        signal = await multi_symbol_strategy._should_open_position(
+            "ETHUSDT", analysis, n_active_positions=0
         )
         assert signal == "LONG"
 
@@ -380,13 +321,9 @@ class TestMultiSymbolPositionManagement:
             metadata={"reason": "TEST"},
         )
 
-        # Verify signal was published
         multi_symbol_strategy.publisher.publish.assert_called_once()
 
-        # Get the call arguments
         call_args = multi_symbol_strategy.publisher.publish.call_args
-
-        # Verify the signal contains the correct symbol
         import json
 
         signal_json = call_args[0][1]

@@ -100,7 +100,7 @@ class PriceTracker:
                 high=price,
                 low=price,
                 close=price,
-                volume=volume,
+                volume=0.0,
                 slow_ema=0.0,
                 fast_ema=0.0,
                 open_time=current_time,
@@ -191,6 +191,10 @@ class PriceTracker:
     # -------------------------
     # Price arrays / properties
     # -------------------------
+    def get_buffer_size(self) -> int:
+        """Return the number of completed candles in the buffer."""
+        return len(self.candles)
+
     @property
     def has_sufficient_data(self) -> bool:
         return len(self.candles) >= self.lookback_period

@@ -114,7 +114,9 @@ class TrendStrategy(BaseStrategy):
         self.is_listening = False
 
         # Per-symbol state tracking
-        self._last_entry_time = 0.0
+        self._last_entry_time: Dict[str, float] = {
+            symbol: 0.0 for symbol in self.symbols
+        }
 
         # Signal tracking for consecutive confirmations
         self._entry_signals: Dict[str, Dict[str, int]] = {
@@ -248,7 +250,7 @@ class TrendStrategy(BaseStrategy):
             await self._manage_exits(symbol, current_price, analysis, symbol_positions)
 
             now = time.time()
-            if now - self._last_entry_time >= self.config.backoff_entry_sec:
+            if now - self._last_entry_time[symbol] >= self.config.backoff_entry_sec:
                 await self._manage_entries(
                     symbol,
                     analysis,
@@ -257,7 +259,7 @@ class TrendStrategy(BaseStrategy):
                 )
             else:
                 logger.debug(
-                    f"Skipping entry management for {symbol}: only {now - self._last_entry_time:.1f}s since last entry."
+                    f"Skipping entry management for {symbol}: only {now - self._last_entry_time[symbol]:.1f}s since last entry."
                 )
 
         except Exception as e:
@@ -290,7 +292,7 @@ class TrendStrategy(BaseStrategy):
                     "reason": f"TREND_FOLLOWING_ENTRY {entry_signal}",
                 },
             )
-            self._last_entry_time = time.time()
+            self._last_entry_time[symbol] = time.time()
             # await asyncio.sleep(30)  # Rate limiting
 
     async def _should_open_position(
@@ -659,6 +661,19 @@ class TrendStrategy(BaseStrategy):
     # ========================================================================
     # Utilities
     # ========================================================================
+
+    def get_metrics(self) -> dict:
+        """Return strategy metrics."""
+        return {
+            "strategy": self.strategy_name,
+            "symbols": {
+                symbol: {
+                    "buffer_size": tracker.get_buffer_size(),
+                    "ema_initialized": len(tracker.candles) > 0,
+                }
+                for symbol, tracker in self.price_trackers.items()
+            },
+        }
 
     def _log_throttled(self, symbol: str, key: str, message: str) -> None:
         """Log message only if log_interval has elapsed since last log.

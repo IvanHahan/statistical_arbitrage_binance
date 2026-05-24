@@ -22,6 +22,7 @@ import pytest
 import pytest_asyncio
 
 from src.domain import (
+    Candlestick,
     PCABasketStatistics,
     PCAComponentStats,
     PCAStatisticsMetadata,
@@ -639,13 +640,22 @@ async def test_has_sufficient_data_false_when_empty(loaded_strategy):
 @pytest.mark.asyncio
 async def test_has_sufficient_data_true_when_all_ready(loaded_strategy):
     """Test sufficient data detection when all price trackers have data."""
-    # Manually populate price trackers by directly appending to prices deque
     for asset in loaded_strategy.assets:
         tracker = loaded_strategy.price_trackers[asset]
-        # Fill prices deque directly (bypassing tick accumulation logic)
+        # Add enough candlesticks to satisfy lookback_period
         for i in range(tracker.lookback_period):
-            tracker.prices.append(40000.0 + i)
-        # Set current_ema to enable has_sufficient_data check
-        tracker.current_ema = 40000.0
+            tracker.add_candlestick(
+                Candlestick(
+                    open=float(40000.0 + i),
+                    high=float(40001.0 + i),
+                    low=float(39999.0 + i),
+                    close=float(40000.0 + i),
+                    volume=100.0,
+                    slow_ema=float(40000.0 + i),
+                    fast_ema=float(40000.0 + i),
+                    open_time=float(i),
+                    close_time=float(i),
+                )
+            )
 
     assert loaded_strategy._has_sufficient_data()
