@@ -35,7 +35,7 @@ class BinanceWebSocketClient:
     def __init__(self, config: BinanceClientConfig):
         self.config = config
         self._stop = asyncio.Event()
-        self._active_ws: Optional[websockets.WebSocketClientProtocol] = None
+        self._active_ws: set[websockets.WebSocketClientProtocol] = set()
 
         logger.info(f"BinanceWebSocketClient initialized (testnet={config.testnet})")
 
@@ -55,12 +55,12 @@ class BinanceWebSocketClient:
     async def close(self) -> None:
         """Signal shutdown and close any active WebSocket."""
         self._stop.set()
-        ws = self._active_ws
-        if ws is not None:
+        for ws in list(self._active_ws):
             try:
                 await ws.close()
             except Exception as e:
                 logger.debug(f"Error closing websocket: {e}")
+        self._active_ws.clear()
         logger.info("BinanceWebSocketClient closed")
 
     async def watch_ticker(
@@ -98,7 +98,7 @@ class BinanceWebSocketClient:
                     ping_interval=20,
                     ping_timeout=10,
                 ) as ws:
-                    self._active_ws = ws
+                    self._active_ws.add(ws)
                     logger.info(
                         f"WebSocket connected for {len(symbol_list)} symbol(s)"
                     )
@@ -137,6 +137,8 @@ class BinanceWebSocketClient:
                 logger.info("WebSocket connection closed")
             except Exception as e:
                 logger.error(f"WebSocket error: {e}")
+            finally:
+                self._active_ws.discard(ws)
 
             if self._stop.is_set():
                 break
@@ -148,14 +150,12 @@ class BinanceWebSocketClient:
                 pass
             backoff = min(backoff * 2, max_backoff)
 
-        self._active_ws = None
-
     def get_status(self) -> Dict[str, Any]:
         """Get current WebSocket client status."""
         return {
             "testnet": self.config.testnet,
             "sdk": self.config.sdk,
-            "connected": self._active_ws is not None,
+            "active_connections": len(self._active_ws),
         }
 
     async def __aenter__(self):
