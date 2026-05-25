@@ -11,6 +11,7 @@ from src.trade_manager import get_trade_manager
 from src.utils.visualization import draw_bar_chart, draw_pie_chart
 
 from .keyboards import (
+    _get_mode_label,
     get_main_keyboard,
     get_positions_keyboard,
     get_strategies_keyboard,
@@ -192,6 +193,7 @@ async def handle_help(client: Client, message: Message) -> None:
         "/start_all_strategies - Start all trading strategies\n"
         "/start - Start the trading bot\n"
         "/stop - Stop the trading bot\n"
+        "/mode - Switch between testnet and live trading\n"
         "/help - Show this help message\n"
         "/menu - Show a keyboard to start/pause strategies\n"
         "/strategies - List available strategies and status\n"
@@ -202,7 +204,9 @@ async def handle_help(client: Client, message: Message) -> None:
 
 async def handle_menu(client: Client, message: Message) -> None:
     """Show persistent keyboard for main actions."""
-    await message.reply_text("Main menu:", reply_markup=get_main_keyboard())
+    runner = get_runner()
+    testnet = runner.config.binance.testnet if runner else True
+    await message.reply_text("Main menu:", reply_markup=get_main_keyboard(testnet))
 
 
 async def handle_list_strategies(client: Client, message: Message) -> None:
@@ -332,12 +336,67 @@ async def handle_statistics_button(client: Client, message: Message) -> None:
 
 async def handle_back_button(client: Client, message: Message) -> None:
     """Handle Back button to return to main keyboard."""
-    from .keyboards import get_main_keyboard
-
+    runner = get_runner()
+    testnet = runner.config.binance.testnet if runner else True
     await message.reply_text(
         "Main Menu",
-        reply_markup=get_main_keyboard(),
+        reply_markup=get_main_keyboard(testnet),
     )
+
+
+async def handle_mode_status(client: Client, message: Message) -> None:
+    """Handle click on the mode indicator button (no-op, just show status)."""
+    runner = get_runner()
+    if not runner:
+        await message.reply_text("Runner not initialized.")
+        return
+
+    testnet = runner.config.binance.testnet
+    label = _get_mode_label(testnet)
+    db_name = runner.config.database.name
+    redis_db = runner.config.redis.db
+    await message.reply_text(
+        f"{label} Mode\n"
+        f"Database: {db_name}\n"
+        f"Redis DB: {redis_db}"
+    )
+
+
+async def handle_switch_mode(client: Client, message: Message) -> None:
+    """Switch between testnet and live trading modes."""
+    runner = get_runner()
+    if not runner:
+        await message.reply_text("Runner not initialized.")
+        return
+
+    current_testnet = runner.config.binance.testnet
+    new_mode = not current_testnet
+
+    await message.reply_text(
+        f"Switching from {_get_mode_label(current_testnet)} to {_get_mode_label(new_mode)}..."
+    )
+
+    try:
+        success = await runner.switch_mode(new_mode)
+        if success:
+            label = _get_mode_label(new_mode)
+            await message.reply_text(
+                f"✅ Switched to {label} mode.\n"
+                f"Database: {runner.config.database.name}\n"
+                f"Redis DB: {runner.config.redis.db}",
+                reply_markup=get_main_keyboard(new_mode),
+            )
+        else:
+            await message.reply_text(
+                "⚠️ Cannot switch mode: close all positions first.",
+                reply_markup=get_main_keyboard(current_testnet),
+            )
+    except Exception as e:
+        logger.error(f"Failed to switch mode: {e}")
+        await message.reply_text(
+            f"⚠️ Failed to switch mode: {e}",
+            reply_markup=get_main_keyboard(current_testnet),
+        )
 
 
 async def handle_main_stats_button(client: Client, message: Message) -> None:
@@ -497,6 +556,9 @@ async def handle_callback(client: Client, callback_query: CallbackQuery) -> None
         await _handle_close_position_callback(callback_query, data)
     elif data == "close_all_positions":
         await _handle_close_all_positions_callback(callback_query)
+    elif data.startswith("discover:"):
+        from .discovery_handlers import handle_discovery_callback
+        await handle_discovery_callback(callback_query)
     else:
         await callback_query.answer("Unknown action")
 

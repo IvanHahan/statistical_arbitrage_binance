@@ -41,14 +41,21 @@ class BinanceWebSocketClient:
 
     @staticmethod
     def _build_ws_url(
-        symbol_list: List[str], update: str, is_futures: bool
+        symbol_list: List[str], update: str, is_futures: bool, testnet: bool = False
     ) -> str:
         """Build Binance combined stream URL."""
-        base = (
-            "wss://fstream.binance.com"
-            if is_futures
-            else "wss://stream.binance.com:9443"
-        )
+        if testnet:
+            base = (
+                "wss://stream.binancefuture.com"
+                if is_futures
+                else "wss://testnet.binance.vision"
+            )
+        else:
+            base = (
+                "wss://fstream.binance.com"
+                if is_futures
+                else "wss://stream.binance.com:9443"
+            )
         streams = "/".join(f"{s.lower()}@{update}" for s in symbol_list)
         return f"{base}/stream?streams={streams}"
 
@@ -61,6 +68,7 @@ class BinanceWebSocketClient:
             except Exception as e:
                 logger.debug(f"Error closing websocket: {e}")
         self._active_ws.clear()
+        self._stop.clear()
         logger.info("BinanceWebSocketClient closed")
 
     async def watch_ticker(
@@ -85,7 +93,9 @@ class BinanceWebSocketClient:
         if not symbol_list:
             raise ValueError("At least one symbol must be provided")
 
-        url = self._build_ws_url(symbol_list, update, self.config.sdk == "futures")
+        url = self._build_ws_url(
+            symbol_list, update, self.config.sdk == "futures", self.config.testnet
+        )
         logger.info(f"WebSocket subscribing: {url}")
 
         backoff = 1.0

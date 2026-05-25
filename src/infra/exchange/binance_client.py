@@ -142,6 +142,18 @@ class BinanceClient:
             )
         return self.__client
 
+    async def set_testnet(self, testnet: bool) -> None:
+        """Switch between testnet and live mode.
+
+        Closes the existing client connection so the next API call
+        recreates the AsyncClient with the new testnet setting.
+        """
+        if self.config.testnet == testnet:
+            return
+        await self.close()
+        self.config.testnet = testnet
+        logger.info(f"BinanceClient switched to {'testnet' if testnet else 'LIVE'}")
+
     async def close(self) -> None:
         """Close the underlying HTTP session."""
         if self.__client is not None:
@@ -645,6 +657,42 @@ class BinanceClient:
             weight=10,
         )
         return ExchangeInfo(**data)
+
+    async def fetch_all_tickers(self) -> List[Ticker24h]:
+        """Fetch 24-hour ticker data for all symbols (weight 40).
+
+        Returns:
+            List of Ticker24h for every trading pair.
+        """
+        data = await self._request(
+            "futures_ticker_all",
+            lambda: self._get_client().futures_ticker(),
+            weight=40,
+        )
+        if isinstance(data, dict):
+            data = [data]
+        return [
+            Ticker24h(
+                symbol=item.get("symbol", ""),
+                open_time=int(item.get("open_time", 0)),
+                open_price=float(item.get("open_price", 0)),
+                high_price=float(item.get("high_price", 0)),
+                low_price=float(item.get("low_price", 0)),
+                last_price=float(item.get("last_price", 0)),
+                volume=float(item.get("volume", 0)),
+                close_time=int(item.get("close_time", 0)),
+                quote_volume=float(item.get("quote_volume", 0)),
+                count=int(item.get("count", 0)),
+                taker_buy_volume=float(item.get("taker_buy_volume", 0)),
+                taker_buy_quote_volume=float(item.get("taker_buy_quote_volume", 0)),
+                price_change=float(item.get("price_change", 0)),
+                price_change_percent=float(item.get("price_change_percent", 0)),
+                weighted_avg_price=float(item.get("weighted_avg_price", 0)),
+                first_id=int(item.get("first_id", 0)),
+                last_id=int(item.get("last_id", 0)),
+            )
+            for item in data
+        ]
 
     async def get_ticker_24h(self, symbol: str) -> Ticker24h:
         """Fetch 24-hour ticker data for a symbol."""

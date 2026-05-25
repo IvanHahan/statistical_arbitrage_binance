@@ -42,6 +42,7 @@ Base strategy interface with async processing. Strategies consume market data an
 - Exit: |z-score| < exit_threshold OR max_holding_period exceeded
 - Validates correlation threshold before trading
 - Output: `Signal(OPEN/CLOSE)` with multi-leg atomic execution
+- **Pair Discovery (NEW):** Supports runtime pair updates via `update_pairs()` from `PairDiscoveryEngine`. Discovered pairs have an expiry time; after expiry, no new positions open but existing positions continue to exit normally. Auto-discovery mode available for fully automated pair rotation.
 
 
 
@@ -70,6 +71,19 @@ Base strategy interface with async processing. Strategies consume market data an
   - No single asset dominates (max component weight < 50%)
   - Statistics must exist and be fresh (e.g., <30 days old)
 - **Output:** `Signal(OPEN/CLOSE)` with 3-10 legs, hedge ratios from eigenvectors
+
+**PairDiscoveryEngine (Pair Selection — NEW):**
+- Discovers cointegrated trading pairs from a universe of assets via historical OHLCV
+- **Algorithm Pipeline:**
+  1. Correlation screening on log-returns (filter: min_correlation)
+  2. ADF cointegration test on OLS spread (filter: max_adf_pvalue)
+  3. Half-life estimation via AR(1) on spread (filter: min/max_half_life_hours)
+  4. Ranking by composite score: `correlation * (1 - adf_pvalue) / half_life`
+- **Discovery Modes:**
+  - Manual: Triggered via Telegram bot (`/discover_pairs`), user selects pairs from ranked list
+  - Auto: `AutoDiscoveryScheduler` monitors expiry, re-runs discovery automatically
+- **Pair Expiry:** Pairs expire after `lookback_hours * expiry_factor` (default factor=0.5). After expiry, new entries blocked but existing positions continue to exit normally.
+- **Integration:** Runner orchestrates discovery → market collector symbol update → OHLCV preload → strategy pair update
 
 **TrendStrategy (Trend Following):**
 - Follows market trends using momentum indicators on a single asset

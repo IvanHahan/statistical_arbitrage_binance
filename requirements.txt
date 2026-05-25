@@ -10,6 +10,7 @@ python-binance==1.0.30
 pandas==2.3.3
 numpy==2.3.4
 scipy==1.16.2
+statsmodels==0.14.4
 
 # Database and Storage
 asyncpg==0.30.0

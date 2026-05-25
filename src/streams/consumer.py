@@ -106,6 +106,16 @@ class RedisStreamConsumer(BaseConsumer):
         self.stream_keys[stream_key] = ">"  # Start from new messages in consumer group
         super().register_callback(stream_key, callback)
 
+    def ensure_stream_registered(self, stream_key: str) -> None:
+        """Ensure a stream key is registered for consumption.
+
+        Adds the stream key to self.stream_keys if not already present.
+        This is used when new streams need to be consumed at runtime.
+        """
+        if stream_key not in self.stream_keys:
+            self.stream_keys[stream_key] = ">"
+            logger.info(f"Registered new stream for consumption: {stream_key}")
+
     def start(self) -> None:
         """Start consuming from streams with auto-restart on failure."""
         if self.is_running:

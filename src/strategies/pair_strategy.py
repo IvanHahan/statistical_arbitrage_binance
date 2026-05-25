@@ -14,7 +14,7 @@ import time
 import warnings
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 from uuid import uuid4
 
 import numpy as np
@@ -84,11 +84,26 @@ class ProfitAnalysis:
     is_profitable: bool
 
 
+class PairSourceConfig(BaseModel):
+    """Configuration for how pairs are sourced."""
+
+    type: Literal["static", "discovered"] = "static"
+    universe: list[str] | str = "top20"
+    expiry_factor: float = 0.5
+    auto_select: bool = False
+    max_auto_pairs: int = 5
+    lookback_days: int = 30
+    universe_top_k: int = 20  # Number of top-volume symbols when universe is "top"-prefixed
+
+
 class PairsStrategyConfig(BaseModel):
     """Configuration for PairsStrategy."""
 
     # Trading pairs - can specify multiple pairs to trade
     pairs: list[tuple[str, str]] = [("BTCUSDT", "ETHUSDT")]
+
+    # Pair source configuration
+    pair_source: PairSourceConfig = PairSourceConfig()
 
     # Statistical parameters
     zscore_entry: float = 2.0  # Enter when |z-score| > this
@@ -154,16 +169,28 @@ class PairsStrategy(BaseStrategy):
         self.consumer = consumer
         self.is_listening = False
 
+        # Pair expiry tracking (for dynamically discovered pairs)
+        self.pair_expiry: Dict[tuple[str, str], datetime] = {}
+        self.discovered_pair_metadata: Dict[tuple[str, str], Any] = {}
+
         # Entry management timing per pair
         self._last_entry_time: Dict[tuple[str, str], float] = {
             pair: 0.0 for pair in self.pairs
         }
 
-        # Get all unique symbols from all pairs
-        all_symbols = set()
-        for pair in self.pairs:
-            all_symbols.add(pair[0])
-            all_symbols.add(pair[1])
+        # Handle discovered pair source with no initial pairs
+        if config.pair_source.type == "discovered" and not self.pairs:
+            logger.info(
+                "PairsStrategy initialized in discovery mode. "
+                "Pairs will be set via update_pairs() when discovered."
+            )
+            all_symbols = set()
+        else:
+            # Get all unique symbols from all pairs
+            all_symbols = set()
+            for pair in self.pairs:
+                all_symbols.add(pair[0])
+                all_symbols.add(pair[1])
 
         # Configure consumer if provided
         if self.consumer:
@@ -190,7 +217,7 @@ class PairsStrategy(BaseStrategy):
             for pair in self.pairs
         }
 
-        pairs_str = ", ".join([f"{p[0]}/{p[1]}" for p in self.pairs])
+        pairs_str = ", ".join([f"{p[0]}/{p[1]}" for p in self.pairs]) if self.pairs else "none (discovery mode)"
         logger.info(
             f"PairsStrategy initialized with {len(self.pairs)} pair(s): {pairs_str}, "
             f"lookback={self.config.price_tracker.lookback_period}, z_entry={self.zscore_entry}, "
@@ -220,6 +247,76 @@ class PairsStrategy(BaseStrategy):
         if self.consumer:
             self.consumer.stop()
             logger.info("PairsStrategy stopped listening for tick data")
+
+    def update_pairs(self, discovered_pairs: list) -> None:
+        """Update active pairs from a list of DiscoveredPair objects.
+
+        Adds new pairs, updates expiry for existing ones, and removes
+        pairs that are no longer in the discovered set. New symbols
+        get PriceTrackers and consumer callbacks registered.
+
+        Args:
+            discovered_pairs: List of DiscoveredPair objects from PairDiscoveryEngine
+        """
+        from src.pair_discovery.models import DiscoveredPair
+
+        new_pairs = []
+        new_symbols = set()
+        for dp in discovered_pairs:
+            if not isinstance(dp, DiscoveredPair):
+                logger.warning(f"Skipping non-DiscoveredPair item: {type(dp)}")
+                continue
+            pair = dp.pair
+            new_pairs.append(pair)
+            new_symbols.add(pair[0])
+            new_symbols.add(pair[1])
+            self.pair_expiry[pair] = dp.expires_at
+            self.discovered_pair_metadata[pair] = dp
+
+        old_pairs_set = set(self.pairs)
+        new_pairs_set = set(new_pairs)
+        added_pairs = new_pairs_set - old_pairs_set
+        expired_pairs = old_pairs_set - new_pairs_set
+
+        # Update pairs list
+        self.pairs = new_pairs
+
+        # Register new symbols: create PriceTracker and consumer callback
+        for symbol in new_symbols:
+            if symbol not in self.price_trackers:
+                self.price_trackers[symbol] = PriceTracker(self.config.price_tracker)
+                if self.consumer:
+                    stream_key = f"{self.config.stream_prefix}:{symbol}"
+                    self.consumer.register_callback(stream_key, self.on_tick)
+                    # Ensure stream is registered for RedisStreamConsumer
+                    if hasattr(self.consumer, "ensure_stream_registered"):
+                        self.consumer.ensure_stream_registered(stream_key)
+                logger.info(f"Added new price tracker and consumer for {symbol}")
+
+        # Initialize timing state for new pairs
+        now = time.time()
+        for pair in added_pairs:
+            self._last_entry_time[pair] = 0.0
+            self.last_log_time[pair] = {
+                "market": 0,
+                "insufficient_data": 0,
+                "exit_eval": 0,
+                "entry_eval": 0,
+            }
+
+        # Remove timing state for expired pairs
+        for pair in expired_pairs:
+            self._last_entry_time.pop(pair, None)
+            self.last_log_time.pop(pair, None)
+            self.pair_expiry.pop(pair, None)
+            self.discovered_pair_metadata.pop(pair, None)
+
+        added_str = ", ".join([f"{p[0]}/{p[1]}" for p in added_pairs]) if added_pairs else "none"
+        expired_str = ", ".join([f"{p[0]}/{p[1]}" for p in expired_pairs]) if expired_pairs else "none"
+        logger.info(
+            f"Updated pairs: {len(self.pairs)} active. "
+            f"New: [{added_str}], Expired: [{expired_str}]"
+        )
 
     async def on_tick(self, tick: TickData) -> None:
         """Handle incoming tick data and react immediately."""
@@ -482,7 +579,17 @@ class PairsStrategy(BaseStrategy):
         else:
             return None  # Z-score not extreme enough
 
-        # Criterion 2: Check correlation
+        # Criterion 2: Check if pair has expired
+        if pair in self.pair_expiry:
+            if datetime.now(timezone.utc) > self.pair_expiry[pair]:
+                self._log_throttled(
+                    pair,
+                    "entry_eval",
+                    f"Pair {pair[0]}/{pair[1]} expired, skipping entry",
+                )
+                return None
+
+        # Criterion 3: Check correlation
         if analysis.correlation < self.min_correlation:
             return None
 
@@ -738,9 +845,24 @@ class PairsStrategy(BaseStrategy):
 
     def get_metrics(self) -> dict:
         """Return strategy metrics."""
+        now = datetime.now(timezone.utc)
         return {
             "strategy": self.strategy_name,
             "pairs": self.pairs,
+            "active_pairs": [
+                p
+                for p in self.pairs
+                if p not in self.pair_expiry or now <= self.pair_expiry[p]
+            ],
+            "expired_pairs": [
+                p
+                for p in self.pairs
+                if p in self.pair_expiry and now > self.pair_expiry[p]
+            ],
+            "pair_expiry": {
+                f"{p[0]}/{p[1]}": self.pair_expiry[p].isoformat()
+                for p in self.pair_expiry
+            },
             "buffer_sizes": {
                 symbol: tracker.get_buffer_size()
                 for symbol, tracker in self.price_trackers.items()

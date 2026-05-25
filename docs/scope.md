@@ -27,6 +27,7 @@ Extend the Statistical Arbitrage Trading Bot with advanced multivariate statisti
 - **Goal 5:** Strategy configuration schema supports pair, multivariate, and trend strategies with clear, documented interface
 - **Goal 6:** Position Manager correctly handles multi-leg positions (5+ legs) and single-leg trend positions with atomic execution and rollback guarantees
 - **Goal 7:** Documentation updated with multivariate and trend strategy design, statistical assumptions, risk model, and operational runbook
+- **Goal 8:** Pair discovery system enables dynamic pair selection via Telegram bot with statistical validation (correlation, cointegration, half-life) and automatic pair rotation
 
 ---
 
@@ -38,6 +39,8 @@ Extend the Statistical Arbitrage Trading Bot with advanced multivariate statisti
 - **Execution atomicity:** 0 partial fills without rollback; 100% multi-leg orders either fully execute or fully reverse
 - **Uptime of existing pair strategy:** ≥ 99.5% during multivariate development
 - **Documentation coverage:** All new modules have docstrings; design decisions documented in `design.md`
+- **Pair discovery latency:** ≤ 60s for universe of 20-50 assets (REST fetching + computation)
+- **Pair expiry accuracy:** No positions opened on expired pairs; existing positions continue to exit normally
 
 ---
 
@@ -50,6 +53,7 @@ Extend the Statistical Arbitrage Trading Bot with advanced multivariate statisti
 - Single-asset trend strategy with momentum indicators
 - Entry/exit logic based on statistical thresholds, correlation regime, and technical indicators
 - Portfolio-level P&L tracking across multi-leg and single-leg positions
+- **Pair discovery system:** Statistical pair selection via correlation, ADF cointegration, and half-life analysis; manual discovery via Telegram bot; optional auto-discovery with automatic pair rotation
 
 **System Integration:**
 - Extend existing execution engine to handle 5+ leg orders atomically
@@ -132,6 +136,8 @@ Extend the Statistical Arbitrage Trading Bot with advanced multivariate statisti
 - **M5:** Paper trading validation (live market data, no real positions) — Target: 2025-12-26
 - **M6:** Documentation complete and operator runbook tested — Target: 2026-01-02
 - **M7:** Live trading with real capital (staged rollout, small position sizes) — Target: 2026-01-09
+- **M8:** Pair discovery system (manual + auto modes) with Telegram bot integration — Target: 2026-05-26
+- **M9:** Auto-discovery scheduler with expiry-based pair rotation — Target: 2026-05-30
 
 ---
 
