@@ -68,6 +68,7 @@ class BinanceWebSocketClient:
             except Exception as e:
                 logger.debug(f"Error closing websocket: {e}")
         self._active_ws.clear()
+        self._stop.clear()
         logger.info("BinanceWebSocketClient closed")
 
     async def watch_ticker(

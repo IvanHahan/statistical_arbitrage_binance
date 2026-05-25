@@ -69,6 +69,7 @@ class MarketDataCollector:
         # State management
         self.is_running = False
         self.metrics = CollectorMetrics()
+        self._ws_task: asyncio.Task | None = None
 
         logger.info(f"MarketDataCollector initialized for symbols: {config.symbols}")
 
@@ -81,7 +82,7 @@ class MarketDataCollector:
         self._on_data_callbacks.append(callback)
         logger.debug(f"Registered callback: {callback.__name__}")
 
-    def start(self) -> None:
+    async def start(self) -> None:
         """Start collecting market data from WebSocket."""
         if self.is_running:
             logger.warning("Collector already running")
@@ -92,19 +93,27 @@ class MarketDataCollector:
 
         logger.info(f"Starting data collection for {len(self.config.symbols)} symbols")
 
-        asyncio.create_task(
+        self._ws_task = asyncio.create_task(
             self.exchange_client.watch_ticker(
                 self.config.symbols, callback=self._on_ticker_update
             )
         )
 
-    def stop(self) -> None:
+    async def stop(self) -> None:
         """Stop collecting market data."""
         logger.info("Stopping data collector")
         self.is_running = False
         self.metrics.connection_state = "disconnected"
 
-        asyncio.create_task(self.exchange_client.close())
+        await self.exchange_client.close()
+
+        if self._ws_task:
+            self._ws_task.cancel()
+            try:
+                await self._ws_task
+            except asyncio.CancelledError:
+                pass
+            self._ws_task = None
 
     async def update_symbols(self, symbols: list[str]) -> None:
         """Update the symbol list and restart the WebSocket connection.
@@ -116,12 +125,12 @@ class MarketDataCollector:
             symbols: New list of symbols to collect.
         """
         if self.is_running:
-            self.stop()
+            await self.stop()
             await asyncio.sleep(0.5)
 
         self.config = self.config.with_symbols(symbols)
         logger.info(f"Updated symbols to: {symbols}")
-        self.start()
+        await self.start()
 
     def add_symbols(self, symbols: list[str]) -> None:
         """Add symbols to the current subscription list.

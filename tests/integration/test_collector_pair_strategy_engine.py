@@ -22,7 +22,7 @@ class TestCollectorStrategyEngine:
         engine = execution_engine
 
         # Start the market data collector
-        collector.start()
+        await collector.start()
         assert collector.is_running
 
         pair_strategy.start_listening()

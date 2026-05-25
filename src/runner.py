@@ -119,7 +119,7 @@ class Runner:
         Runner startup should NOT auto-start strategies.
         """
         await self.initialize()
-        self.market_collector.start()
+        await self.market_collector.start()
         self.trade_manager.start_listening()
         self.risk_manager.start_listening()
 
