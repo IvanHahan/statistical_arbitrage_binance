@@ -91,6 +91,8 @@ async def _handle_universe_selection(
         session.universe = await _get_top_k_universe(runner, 20)
     elif universe_type == "top50":
         session.universe = await _get_top_k_universe(runner, 50)
+    elif universe_type == "top100":
+        session.universe = await _get_top_k_universe(runner, 100)
     else:
         await callback_query.answer("Unknown universe type.", show_alert=True)
         return

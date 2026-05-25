@@ -134,6 +134,7 @@ def get_discovery_universe_keyboard() -> InlineKeyboardMarkup:
         [
             [InlineKeyboardButton("Top 20 by volume", callback_data="discover:universe:top20")],
             [InlineKeyboardButton("Top 50 by volume", callback_data="discover:universe:top50")],
+            [InlineKeyboardButton("Top 100 by volume", callback_data="discover:universe:top100")],
             [InlineKeyboardButton("Current symbols", callback_data="discover:universe:current")],
             [InlineKeyboardButton("❌ Cancel", callback_data="discover:cancel")],
         ]
