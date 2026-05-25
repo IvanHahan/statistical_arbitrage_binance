@@ -142,6 +142,18 @@ class BinanceClient:
             )
         return self.__client
 
+    async def set_testnet(self, testnet: bool) -> None:
+        """Switch between testnet and live mode.
+
+        Closes the existing client connection so the next API call
+        recreates the AsyncClient with the new testnet setting.
+        """
+        if self.config.testnet == testnet:
+            return
+        await self.close()
+        self.config.testnet = testnet
+        logger.info(f"BinanceClient switched to {'testnet' if testnet else 'LIVE'}")
+
     async def close(self) -> None:
         """Close the underlying HTTP session."""
         if self.__client is not None:

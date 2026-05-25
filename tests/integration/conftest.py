@@ -1,9 +1,19 @@
 """Test configuration for pytest."""
 
 import os
+from pathlib import Path
 
 import pytest
 import pytest_asyncio
+from dotenv import load_dotenv
+
+# Load .env from project root so credentials are available
+load_dotenv(Path(__file__).resolve().parents[2] / ".env")
+
+# Use testnet credentials for both testnet and live fields in integration tests.
+# We always keep testnet=True so tests never hit the real live exchange.
+TESTNET_API_KEY = os.getenv("BINANCE_TESTNET_API_KEY", "")
+TESTNET_API_SECRET = os.getenv("BINANCE_TESTNET_SECRET_KEY", "")
 
 from src.execution import ExecutionConfig, ExecutionEngine
 from src.infra.exchange import BinanceClient
@@ -19,29 +29,20 @@ from src.streams.consumer import AsyncQueueConsumer
 from src.streams.publisher import AsyncQueuePublisher
 
 
-@pytest.fixture(scope="module")
-def skip_if_no_credentials():
-    """Skip tests if API credentials are not available."""
-    api_key = os.getenv("BINANCE_TESTNET_API_KEY")
-    secret_key = os.getenv("BINANCE_TESTNET_API_SECRET") or os.getenv("BINANCE_TESTNET_SECRET_KEY")
-
-    if not api_key or not secret_key:
-        pytest.skip(
-            "Skipping integration tests: BINANCE_TESTNET_API_KEY and "
-            "BINANCE_TESTNET_API_SECRET environment variables not set"
-        )
-
-
 @pytest_asyncio.fixture
-async def testnet_binance_futures_client(skip_if_no_credentials):
-    """Create a BinanceFuturesClient instance connected to testnet."""
+async def testnet_binance_futures_client():
+    """Create a BinanceClient instance connected to testnet.
+
+    Uses testnet credentials for both key slots so that switch_mode tests
+    have valid credentials without ever hitting the real live exchange.
+    """
     client = BinanceClient(
         config=BinanceRestClientConfig(
-            testnet_api_key=os.getenv("BINANCE_TESTNET_API_KEY"),
-            testnet_api_secret=os.getenv("BINANCE_TESTNET_API_SECRET") or os.getenv("BINANCE_TESTNET_SECRET_KEY"),
-            live_api_key=os.getenv("BINANCE_LIVE_API_KEY", ""),
-            live_api_secret=os.getenv("BINANCE_LIVE_API_SECRET", ""),
-            testnet=True,  # Use testnet
+            testnet_api_key=TESTNET_API_KEY,
+            testnet_api_secret=TESTNET_API_SECRET,
+            live_api_key=TESTNET_API_KEY,
+            live_api_secret=TESTNET_API_SECRET,
+            testnet=True,
             rate_limit_config=RateLimitConfig(limit_per_minute=1200),
             retry_config=RetryConfig(max_retries=3),
             circuit_breaker_config=CircuitBreakerConfig(failure_threshold=5),
@@ -52,12 +53,16 @@ async def testnet_binance_futures_client(skip_if_no_credentials):
 
 @pytest_asyncio.fixture
 async def binance_ws_client():
+    """Create a BinanceWebSocketClient connected to testnet.
+
+    Uses testnet credentials for both key slots.
+    """
     client = BinanceWebSocketClient(
         BinanceClientConfig(
-            testnet_api_key=os.getenv("BINANCE_TESTNET_API_KEY"),
-            testnet_api_secret=os.getenv("BINANCE_TESTNET_API_SECRET"),
-            live_api_key=os.getenv("BINANCE_LIVE_API_KEY", ""),
-            live_api_secret=os.getenv("BINANCE_LIVE_API_SECRET", ""),
+            testnet_api_key=TESTNET_API_KEY,
+            testnet_api_secret=TESTNET_API_SECRET,
+            live_api_key=TESTNET_API_KEY,
+            live_api_secret=TESTNET_API_SECRET,
             testnet=True,
         )
     )
@@ -93,8 +98,11 @@ async def db_pool():
 @pytest_asyncio.fixture
 async def market_collector(binance_ws_client):
     """Create a collector instance for testing."""
+    from src.market_collector import MarketCollectorConfig
+
+    config = MarketCollectorConfig(symbols=["BTCUSDT", "ETHUSDT"])
     collector = MarketDataCollector(
-        symbols=["BTCUSDT", "ETHUSDT"],
+        config=config,
         exchange_client=binance_ws_client,
     )
     yield collector
@@ -122,8 +130,11 @@ async def market_collector_with_asyncio_publisher(
     binance_ws_client, asyncio_market_publisher
 ):
     """Create a collector instance for testing."""
+    from src.market_collector import MarketCollectorConfig
+
+    config = MarketCollectorConfig(symbols=["BTCUSDT", "ETHUSDT"])
     collector = MarketDataCollector(
-        symbols=["BTCUSDT", "ETHUSDT"],
+        config=config,
         exchange_client=binance_ws_client,
         publisher=asyncio_market_publisher,
     )
@@ -136,11 +147,12 @@ async def market_collector_with_asyncio_publisher(
 async def position_manager(
     db_pool,
 ):
-    """Create a PersistentPositionManager instance for testing."""
-    from src.position_manager import PersistentPositionManager
+    """Create a HybridPositionManager instance for testing (used as persistent fallback)."""
+    from src.position_manager import HybridPositionManager
 
-    manager = PersistentPositionManager(
+    manager = HybridPositionManager(
         db_pool=db_pool,
+        redis_client=None,
     )
     yield manager
 

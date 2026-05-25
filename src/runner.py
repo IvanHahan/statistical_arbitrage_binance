@@ -27,6 +27,7 @@ from src.utils.logging import logger
 class Runner:
     def __init__(self, config: Settings):
         self.config = config
+        self._base_db_name = config.database.name
 
         # Core resources
         self.db = init_db(config.database)
@@ -310,9 +311,63 @@ class Runner:
         await self.pause_all_strategies()
         await self.stop_services()
 
-        self.db.close()
+        await self.db.close()
         await self.redis.disconnect()
         logger.info("Runner fully stopped.")
+
+    async def switch_mode(self, testnet: bool) -> bool:
+        """Switch between testnet and live trading modes.
+
+        Performs a full system restart with separate database and Redis
+        connections for complete data isolation between environments.
+
+        Args:
+            testnet: True for testnet mode, False for live mode.
+
+        Returns:
+            True if switch succeeded, False if blocked by open positions.
+        """
+        if self.config.binance.testnet == testnet:
+            return True
+
+        active = await self.position_manager.get_all_active_positions()
+        if active:
+            logger.warning(
+                f"Refusing mode switch: {len(active)} active position(s) open"
+            )
+            return False
+
+        running = [name for name, s in self.strategies.items() if s.is_listening]
+
+        await self.stop()
+
+        env = "testnet" if testnet else "live"
+        self.config.database.name = f"{self._base_db_name}_{env}"
+        self.config.redis.db = 0 if testnet else 1
+        self.config.binance.testnet = testnet
+        self.config.binance_rest.testnet = testnet
+
+        self.db = init_db(self.config.database)
+        self.redis = init_redis(self.config.redis)
+        self.exchange_client = BinanceClient(self.config.binance_rest)
+        self.exchange_ws_client = BinanceWebSocketClientOff(self.config.binance)
+        self.position_manager = init_position_manager(
+            self.config.position_manager, db_pool=self.db, redis_client=self.redis
+        )
+        self.market_collector = self._create_market_collector()
+        self.strategies = self._create_strategies()
+        self.trade_manager = self._create_trade_manager()
+        self.risk_manager = self._create_risk_manager()
+        self.portfolio_manager = self._create_portfolio_manager()
+        self.auto_scheduler = None
+
+        await self.start()
+
+        for name in running:
+            await self.start_strategy(name)
+
+        logger.info(f"Switched to {env} mode (DB={self.config.database.name}, Redis DB={self.config.redis.db})")
+        return True
 
 
 _runner: Optional[Runner] = None

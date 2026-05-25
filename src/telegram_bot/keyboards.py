@@ -25,10 +25,17 @@ BTN_PER_STRATEGY_PNL = "📊 Per Strategy Stats"
 BTN_PER_SYMBOL_PNL = "📈 Per Symbol Stats"
 
 
-def get_main_keyboard() -> ReplyKeyboardMarkup:
+def _get_mode_label(testnet: bool) -> str:
+    return "🧪 Testnet" if testnet else "💰 Live"
+
+
+def get_main_keyboard(testnet: bool = True) -> ReplyKeyboardMarkup:
     """Build persistent reply keyboard for main actions."""
+    mode_label = _get_mode_label(testnet)
+    switch_label = f"🔄 Switch to {_get_mode_label(not testnet)}"
     return ReplyKeyboardMarkup(
         [
+            [KeyboardButton(mode_label), KeyboardButton(switch_label)],
             [KeyboardButton(BTN_POSITIONS), KeyboardButton(BTN_STRATEGIES)],
             [KeyboardButton(BTN_DISCOVER_PAIRS), KeyboardButton(BTN_STATISTICS)],
             [KeyboardButton(BTN_START_ALL), KeyboardButton(BTN_PAUSE_ALL)],

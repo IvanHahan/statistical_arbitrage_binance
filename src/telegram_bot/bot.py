@@ -26,6 +26,7 @@ from .handlers import (
     handle_list_strategies,
     handle_main_stats_button,
     handle_menu,
+    handle_mode_status,
     handle_open,
     handle_pause_all,
     handle_pause_all_button,
@@ -37,6 +38,7 @@ from .handlers import (
     handle_start_strategy,
     handle_statistics_button,
     handle_strategies_button,
+    handle_switch_mode,
     handler_per_strategy_stats_button,
     handler_per_symbol_stats_button,
 )
@@ -89,6 +91,7 @@ class TelegramBot:
         self.bot.on_message(filters.command("get_chat_id"))(get_chat_id)
         self.bot.on_message(filters.command("get_positions"))(handle_get_positions)
         self.bot.on_message(filters.command("discover_pairs"))(handle_discover_pairs)
+        self.bot.on_message(filters.command("mode"))(handle_switch_mode)
 
         # Callback query handler
         self.bot.on_callback_query()(handle_callback)
@@ -114,6 +117,8 @@ class TelegramBot:
             handle_statistics_button
         )
         self.bot.on_message(filters.regex(f"^{BTN_BACK}$"))(handle_back_button)
+        self.bot.on_message(filters.regex(r"^🧪 Testnet$|^💰 Live$"))(handle_mode_status)
+        self.bot.on_message(filters.regex(r"^🔄 Switch to .*"))(handle_switch_mode)
         self.bot.on_message(filters.regex(f"^{BTN_MAIN_STATS}$"))(
             handle_main_stats_button
         )
