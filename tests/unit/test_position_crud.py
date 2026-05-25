@@ -443,3 +443,41 @@ class TestPositionCRUD:
         assert summary["open_positions"] == 1
         # Verify query was called with position_id parameter
         mock_connection.fetchrow.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_get_active_symbols(
+        self, position_crud, mock_db_pool, mock_connection
+    ):
+        """Test retrieving symbols from only OPEN position legs."""
+        # Setup
+        mock_connection.fetch = AsyncMock(
+            return_value=[
+                {"symbol": "BTCUSDT"},
+                {"symbol": "ETHUSDT"},
+                {"symbol": "SOLUSDT"},
+            ]
+        )
+
+        # Execute
+        symbols = await position_crud.get_active_symbols()
+
+        # Verify
+        assert len(symbols) == 3
+        assert set(symbols) == {"BTCUSDT", "ETHUSDT", "SOLUSDT"}
+
+        # Verify query joins with positions and filters by OPEN status
+        call_args = mock_connection.fetch.call_args
+        assert "positions" in call_args.args[0]
+        assert "status = 'OPEN'" in call_args.args[0]
+        assert "INNER JOIN" in call_args.args[0]
+
+    @pytest.mark.asyncio
+    async def test_get_active_symbols_empty(
+        self, position_crud, mock_db_pool, mock_connection
+    ):
+        """Test retrieving active symbols when no open positions exist."""
+        mock_connection.fetch = AsyncMock(return_value=[])
+
+        symbols = await position_crud.get_active_symbols()
+
+        assert symbols == []
