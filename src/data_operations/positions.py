@@ -219,6 +219,24 @@ class PositionCRUD:
 
             return [row["symbol"] for row in rows]
 
+    async def get_active_symbols(self) -> List[str]:
+        """Retrieve unique symbols from all OPEN position legs.
+
+        Returns:
+            List of unique symbol strings with active positions.
+        """
+        async with self.db_pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                SELECT DISTINCT pl.symbol
+                FROM position_legs pl
+                INNER JOIN positions p ON pl.position_id = p.position_id
+                WHERE p.status = 'OPEN'
+                """
+            )
+
+            return [row["symbol"] for row in rows]
+
     async def get_positions(
         self,
         status: Optional[str] = None,

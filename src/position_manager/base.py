@@ -185,6 +185,19 @@ class BasePositionManager(ABC):
     async def get_traded_symbols(self) -> List[str]:
         pass
 
+    async def get_active_symbols(self) -> List[str]:
+        """Retrieve unique symbols from all OPEN position legs.
+
+        Returns:
+            List of unique symbol strings with active positions.
+        """
+        positions = await self.get_all_active_positions()
+        symbols = set()
+        for pos in positions:
+            for leg in pos.legs:
+                symbols.add(leg.symbol)
+        return list(symbols)
+
     @abstractmethod
     async def close_position(
         self,

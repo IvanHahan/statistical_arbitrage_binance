@@ -117,6 +117,31 @@ class RiskManager:
 
         logger.info("RiskManager started listening")
 
+    def add_symbols(self, symbols: List[str]) -> None:
+        """Add symbols to risk manager subscriptions.
+
+        Registers consumer callbacks and creates price trackers for new symbols.
+
+        Args:
+            symbols: Symbols to add.
+        """
+        new_symbols = [s for s in symbols if s not in self.config.symbols]
+        if not new_symbols:
+            return
+
+        for symbol in new_symbols:
+            self.consumer.register_callback(
+                f"{self.config.stream_prefix}:{symbol}", self.on_tick
+            )
+            if symbol not in self.price_trackers:
+                self.price_trackers[symbol] = PriceTracker(
+                    self.config.price_tracker,
+                )
+            self._subscribed_symbols.add(symbol)
+            logger.info(f"RiskManager added symbol subscription: {symbol}")
+
+        self.config.symbols = list(set(self.config.symbols) | set(new_symbols))
+
     def stop_listening(self) -> None:
         """Stop listening for market data."""
         logger.info("Stopping RiskManager")
