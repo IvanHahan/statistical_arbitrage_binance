@@ -45,6 +45,30 @@ CREATE INDEX IF NOT EXISTS idx_positions_status_entry ON positions (status, entr
 CREATE INDEX IF NOT EXISTS idx_position_legs_position ON position_legs (position_id);
 CREATE INDEX IF NOT EXISTS idx_position_legs_symbol ON position_legs (symbol);
 
+-- Discovered pairs table for persisting pair discovery results (Migration 005)
+CREATE TABLE IF NOT EXISTS discovered_pairs (
+    id SERIAL PRIMARY KEY,
+    symbol_1 VARCHAR(20) NOT NULL,
+    symbol_2 VARCHAR(20) NOT NULL,
+    strategy_type VARCHAR(50),
+    correlation NUMERIC(20, 8) NOT NULL,
+    adf_pvalue NUMERIC(20, 8) NOT NULL,
+    half_life_hours NUMERIC(20, 8) NOT NULL,
+    current_zscore NUMERIC(20, 8) NOT NULL,
+    hedge_ratio NUMERIC(20, 8) NOT NULL,
+    avg_spread NUMERIC(20, 8) NOT NULL,
+    discovered_at TIMESTAMPTZ NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    lookback_days INTEGER NOT NULL,
+    auto_selected BOOLEAN NOT NULL DEFAULT FALSE,
+    CONSTRAINT uq_discovered_pairs UNIQUE (symbol_1, symbol_2, strategy_type)
+);
+
+CREATE INDEX IF NOT EXISTS idx_discovered_pairs_expiry ON discovered_pairs (expires_at);
+CREATE INDEX IF NOT EXISTS idx_discovered_pairs_strategy ON discovered_pairs (strategy_type);
+CREATE INDEX IF NOT EXISTS idx_discovered_pairs_discovered_at ON discovered_pairs (discovered_at);
+
 -- Comments
 COMMENT ON TABLE positions IS 'Multi-leg positions tracking for pair trading and arbitrage strategies';
 COMMENT ON TABLE position_legs IS 'Individual legs of positions (LONG/SHORT) with entry/exit prices and PnL';
+COMMENT ON TABLE discovered_pairs IS 'Persisted pair discovery results for cointegrated trading pairs';
