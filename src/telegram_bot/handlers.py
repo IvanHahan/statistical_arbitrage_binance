@@ -556,6 +556,8 @@ async def handle_callback(client: Client, callback_query: CallbackQuery) -> None
         await _handle_close_position_callback(callback_query, data)
     elif data == "close_all_positions":
         await _handle_close_all_positions_callback(callback_query)
+    elif data == "close_profitable_positions":
+        await _handle_close_profitable_positions_callback(callback_query)
     elif data.startswith("discover:"):
         from .discovery_handlers import handle_discovery_callback
         await handle_discovery_callback(callback_query)
@@ -612,6 +614,42 @@ async def _handle_close_all_positions_callback(
         logger.error(f"Failed to close all positions: {e}")
         await callback_query.answer(
             f"⚠️ Failed to close all positions: {e}", show_alert=True
+        )
+
+
+async def _handle_close_profitable_positions_callback(
+    callback_query: CallbackQuery,
+) -> None:
+    """Handle callback to close all profitable positions."""
+    await callback_query.answer("Closing profitable positions...")
+
+    try:
+        count = await get_trade_manager().close_profitable_positions()
+
+        if count == 0:
+            await callback_query.answer("No profitable positions to close.")
+            return
+
+        # Refresh the positions display
+        positions = await get_position_manager().get_all_active_positions()
+
+        if positions:
+            new_text = "\n\n".join(format_position_message(pos) for pos in positions)
+        else:
+            new_text = f"✅ Closed {count} profitable position(s). No active positions remaining."
+
+        await callback_query.edit_message_text(
+            new_text,
+            reply_markup=(
+                get_positions_keyboard(positions)
+                if positions
+                else get_strategies_keyboard()
+            ),
+        )
+    except Exception as e:
+        logger.error(f"Failed to close profitable positions: {e}")
+        await callback_query.answer(
+            f"⚠️ Failed to close profitable positions: {e}", show_alert=True
         )
 
 

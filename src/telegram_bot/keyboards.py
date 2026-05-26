@@ -110,15 +110,22 @@ def get_positions_keyboard(positions: list[Position]) -> InlineKeyboardMarkup:
         callback_data = f"close_pos:{pos.id}"
         rows.append([InlineKeyboardButton(button_text, callback_data=callback_data)])
 
-    # Add a "Close All" button at the end
+    # Add bulk action buttons
     if positions:
-        rows.append(
-            [
-                InlineKeyboardButton(
-                    "❌ Close All Positions", callback_data="close_all_positions"
-                )
-            ]
+        bulk_rows = []
+        bulk_rows.append(
+            InlineKeyboardButton(
+                "❌ Close All Positions", callback_data="close_all_positions"
+            )
         )
+        # Check if any positions are profitable
+        if any(pos.total_unrealized_pnl > 0 for pos in positions):
+            bulk_rows.append(
+                InlineKeyboardButton(
+                    "💰 Close Profitable", callback_data="close_profitable_positions"
+                )
+            )
+        rows.append(bulk_rows)
 
     # Add a refresh button
     rows.append(

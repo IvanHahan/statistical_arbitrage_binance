@@ -238,6 +238,26 @@ class TradeManager:
         await self.publisher.publish(TRADE_MANAGER_STREAM, signal.model_dump_json())
         logger.info(f"Published FORCE_CLOSE signal for position {position.id}.")
 
+    async def close_profitable_positions(self) -> int:
+        """Close all positions with positive unrealized PnL.
+
+        Returns:
+            Number of positions queued for closing.
+        """
+        active_positions = await self.position_manager.get_all_active_positions()
+        profitable_positions = [
+            pos for pos in active_positions if pos.total_unrealized_pnl > 0
+        ]
+        logger.info(
+            f"Closing {len(profitable_positions)} profitable positions "
+            f"out of {len(active_positions)} total active."
+        )
+
+        for position in profitable_positions:
+            await self.close_position(position.id)
+
+        return len(profitable_positions)
+
     async def close_all_positions(self) -> None:
         active_positions = await self.position_manager.get_all_active_positions()
         logger.info(f"Closing {len(active_positions)} active positions.")
