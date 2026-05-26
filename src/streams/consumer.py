@@ -216,6 +216,24 @@ class RedisStreamConsumer(BaseConsumer):
             )
             return result
         except Exception as e:
+            error_msg = str(e)
+            if "NOGROUP" in error_msg:
+                logger.warning(
+                    f"Consumer group missing for stream(s), recreating: {error_msg}"
+                )
+                try:
+                    await self._create_consumer_groups()
+                    result = await self.redis_client.client.xreadgroup(
+                        self.consumer_group,
+                        self.consumer_name,
+                        self.stream_keys,
+                        count=100,
+                        block=1000,
+                    )
+                    return result
+                except Exception as e2:
+                    logger.error(f"Still failed after recreating groups: {str(e2)}")
+                    return None
             logger.error(f"Error reading from consumer group: {str(e)}")
             return None
 
