@@ -5,8 +5,8 @@
 environment: simulation
 
 global_config:
-  commission_rate: 0.0005
-  backoff_entry_sec: 1800
+  commission_rate: 0.0002
+  backoff_entry_sec: 300
 
 risk_manager:
   stop_loss_pct: 0.03
