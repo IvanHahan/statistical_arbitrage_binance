@@ -425,6 +425,64 @@ class TestRedisStreamBackendSpecific:
         assert len(events_group1) >= 1
         assert len(events_group2) >= 1
 
+    @pytest.mark.asyncio
+    async def test_runtime_stream_registration(self, redis_backend):
+        """Test that registering a new stream at runtime works.
+
+        This reproduces the pair-discovery bug: when new symbols are added
+        after the consumer is already running, the new stream's consumer
+        group must be created automatically.
+        """
+        received_events: List[Dict[str, Any]] = []
+        stop_event = asyncio.Event()
+
+        async def callback(data: Dict[str, Any]) -> None:
+            received_events.append(data)
+            stop_event.set()
+
+        def parser(data: Dict[str, str]):
+            return data
+
+        consumer = RedisStreamConsumer(
+            redis_client=redis_backend.redis_client,
+            parser=parser,
+            consumer_group="runtime-test-group",
+            consumer_name="runtime-consumer",
+        )
+
+        # Start with one stream
+        consumer.register_callback("stream_a", callback)
+        consumer.start()
+        await asyncio.sleep(0.3)
+
+        # Publish to initial stream — should work
+        await redis_backend.publish("stream_a", {"stream": "a", "value": 1})
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=3.0)
+        except asyncio.TimeoutError:
+            pass
+
+        assert len(received_events) >= 1, "Should receive event from initial stream"
+        stop_event.clear()
+        received_events.clear()
+
+        # Register a NEW stream at runtime (simulates pair discovery)
+        consumer.register_callback("stream_c", callback)
+
+        # Publish to the new stream — this would fail with NOGROUP before the fix
+        await redis_backend.publish("stream_c", {"stream": "c", "value": 3})
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=5.0)
+        except asyncio.TimeoutError:
+            pass
+        finally:
+            consumer.stop()
+
+        assert len(received_events) >= 1, (
+            "Should receive event from runtime-registered stream. "
+            "If this fails, the NOGROUP bug is present."
+        )
+
 
 @pytest.mark.asyncio
 class TestAsyncQueueStreamBackendSpecific:

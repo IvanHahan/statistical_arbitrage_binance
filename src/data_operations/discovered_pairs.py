@@ -1,0 +1,140 @@
+"""CRUD operations for discovered pairs.
+
+Provides async database operations for persisting and retrieving
+pair discovery results.
+"""
+
+from datetime import datetime, timezone
+from typing import List, Optional
+
+from loguru import logger
+
+from src.infra.db import DatabasePool
+from src.pair_discovery.models import DiscoveredPair
+
+
+class DiscoveredPairCRUD:
+    """CRUD operations for discovered pairs."""
+
+    def __init__(self, db_pool: DatabasePool):
+        self.db_pool = db_pool
+
+    async def save_pairs(
+        self,
+        strategy_type: str,
+        pairs: List[DiscoveredPair],
+    ) -> None:
+        """Save discovered pairs for a strategy, replacing existing entries.
+
+        Args:
+            strategy_type: Strategy identifier (e.g., 'pairs_strategy')
+            pairs: List of DiscoveredPair objects to persist
+        """
+        async with self.db_pool.acquire() as conn:
+            async with conn.transaction():
+                # Remove existing pairs for this strategy
+                await conn.execute(
+                    "DELETE FROM discovered_pairs WHERE strategy_type = $1",
+                    strategy_type,
+                )
+
+                # Insert new pairs
+                for dp in pairs:
+                    await conn.execute(
+                        """
+                        INSERT INTO discovered_pairs (
+                            symbol_1, symbol_2, strategy_type, correlation,
+                            adf_pvalue, half_life_hours, current_zscore,
+                            hedge_ratio, avg_spread, discovered_at, expires_at,
+                            lookback_days, auto_selected
+                        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+                        """,
+                        dp.pair[0],
+                        dp.pair[1],
+                        strategy_type,
+                        dp.correlation,
+                        dp.adf_pvalue,
+                        dp.half_life_hours,
+                        dp.current_zscore,
+                        dp.hedge_ratio,
+                        dp.avg_spread,
+                        dp.discovered_at,
+                        dp.expires_at,
+                        dp.lookback_days,
+                        dp.auto_selected,
+                    )
+
+        logger.info(
+            f"Saved {len(pairs)} discovered pair(s) for strategy '{strategy_type}'"
+        )
+
+    async def get_active_pairs(
+        self,
+        strategy_type: Optional[str] = None,
+    ) -> List[DiscoveredPair]:
+        """Retrieve non-expired discovered pairs.
+
+        Args:
+            strategy_type: Optional strategy filter
+
+        Returns:
+            List of non-expired DiscoveredPair objects
+        """
+        now = datetime.now(timezone.utc)
+
+        query = """
+            SELECT symbol_1, symbol_2, correlation, adf_pvalue,
+                   half_life_hours, current_zscore, hedge_ratio,
+                   avg_spread, discovered_at, expires_at,
+                   lookback_days, auto_selected
+            FROM discovered_pairs
+            WHERE expires_at > $1
+        """
+        params: list = [now]
+
+        if strategy_type:
+            query += " AND strategy_type = $2"
+            params.append(strategy_type)
+
+        async with self.db_pool.acquire() as conn:
+            rows = await conn.fetch(query, *params)
+
+        pairs = []
+        for row in rows:
+            pairs.append(
+                DiscoveredPair(
+                    pair=(row["symbol_1"], row["symbol_2"]),
+                    correlation=float(row["correlation"]),
+                    adf_pvalue=float(row["adf_pvalue"]),
+                    half_life_hours=float(row["half_life_hours"]),
+                    current_zscore=float(row["current_zscore"]),
+                    hedge_ratio=float(row["hedge_ratio"]),
+                    avg_spread=float(row["avg_spread"]),
+                    discovered_at=row["discovered_at"],
+                    expires_at=row["expires_at"],
+                    lookback_days=row["lookback_days"],
+                    auto_selected=row["auto_selected"],
+                )
+            )
+
+        return pairs
+
+    async def delete_expired_pairs(self) -> int:
+        """Delete all expired discovered pairs.
+
+        Returns:
+            Number of rows deleted
+        """
+        now = datetime.now(timezone.utc)
+
+        async with self.db_pool.acquire() as conn:
+            result = await conn.execute(
+                "DELETE FROM discovered_pairs WHERE expires_at <= $1",
+                now,
+            )
+
+        # asyncpg returns something like "DELETE 5"
+        deleted_count = int(result.split()[-1]) if result else 0
+        if deleted_count > 0:
+            logger.info(f"Deleted {deleted_count} expired discovered pair(s)")
+        return deleted_count

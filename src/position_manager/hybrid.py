@@ -217,6 +217,10 @@ class HybridPositionManager(BasePositionManager):
         symbols = await self.position_crud.get_traded_symbols()
         return symbols
 
+    async def get_active_symbols(self) -> List[str]:
+        symbols = await self.position_crud.get_active_symbols()
+        return symbols
+
     async def sync_pnls(self, positions: List[Position]) -> List[Position]:
         """Utility to sync a list of positions with Redis PnL data."""
         synced_positions = []

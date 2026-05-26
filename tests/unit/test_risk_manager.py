@@ -622,3 +622,58 @@ class TestBestPnLTracking:
 
         # Best should remain unchanged
         assert state["best_combined_pnl_pct"] == 0.05
+
+
+class TestAddSymbols:
+    """Test dynamic symbol addition to risk manager."""
+
+    def test_add_symbols_new(self, risk_manager, mock_consumer):
+        """Test adding new symbols creates trackers and callbacks."""
+        baseline = mock_consumer.register_callback.call_count  # 2 from __init__
+        assert "XRPUSDT" not in risk_manager.config.symbols
+        assert "XRPUSDT" not in risk_manager.price_trackers
+
+        risk_manager.add_symbols(["XRPUSDT", "DOTUSDT"])
+
+        assert "XRPUSDT" in risk_manager.config.symbols
+        assert "DOTUSDT" in risk_manager.config.symbols
+        assert "XRPUSDT" in risk_manager.price_trackers
+        assert "DOTUSDT" in risk_manager.price_trackers
+        assert "XRPUSDT" in risk_manager._subscribed_symbols
+
+        # Verify 2 new callbacks registered (baseline + 2)
+        assert mock_consumer.register_callback.call_count == baseline + 2
+        mock_consumer.register_callback.assert_any_call(
+            "market_data:XRPUSDT", risk_manager.on_tick
+        )
+        mock_consumer.register_callback.assert_any_call(
+            "market_data:DOTUSDT", risk_manager.on_tick
+        )
+
+    def test_add_symbols_existing_ignored(self, risk_manager, mock_consumer):
+        """Test adding already-subscribed symbols is a no-op."""
+        initial_symbols = list(risk_manager.config.symbols)
+        initial_call_count = mock_consumer.register_callback.call_count
+
+        risk_manager.add_symbols(["BTCUSDT"])
+
+        assert risk_manager.config.symbols == initial_symbols
+        assert mock_consumer.register_callback.call_count == initial_call_count
+
+    def test_add_symbols_partially_new(self, risk_manager, mock_consumer):
+        """Test adding mix of new and existing symbols."""
+        baseline = mock_consumer.register_callback.call_count  # 2 from __init__
+        risk_manager.add_symbols(["BTCUSDT", "SOLUSDT"])
+
+        assert "SOLUSDT" in risk_manager.config.symbols
+        assert "BTCUSDT" in risk_manager.config.symbols
+        # Only one new callback registered (baseline + 1)
+        assert mock_consumer.register_callback.call_count == baseline + 1
+
+    def test_add_symbols_empty_list(self, risk_manager, mock_consumer):
+        """Test adding empty symbol list is a no-op."""
+        initial_call_count = mock_consumer.register_callback.call_count
+
+        risk_manager.add_symbols([])
+
+        assert mock_consumer.register_callback.call_count == initial_call_count

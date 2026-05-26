@@ -93,10 +93,10 @@ def default_config():
 class TestDiscoveryConfig:
     def test_default_values(self):
         cfg = DiscoveryConfig()
-        assert cfg.min_correlation == 0.7
+        assert cfg.min_correlation == 0.5
         assert cfg.max_adf_pvalue == 0.05
         assert cfg.min_half_life_hours == 1.0
-        assert cfg.max_half_life_hours == 240.0
+        assert cfg.max_half_life_hours == 350.0
         assert cfg.expiry_factor == 0.5
         assert cfg.max_pairs == 10
         assert cfg.timeframe == "1h"

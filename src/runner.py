@@ -3,6 +3,7 @@
 import asyncio
 from typing import Any, Dict, Optional
 
+from src.data_operations.discovered_pairs import DiscoveredPairCRUD
 from src.execution import create_execution_engine
 from src.infra.db import init_db
 from src.infra.exchange import BinanceClient, BinanceWebSocketClientOff
@@ -45,6 +46,7 @@ class Runner:
         self.risk_manager = self._create_risk_manager()
         self.portfolio_manager = self._create_portfolio_manager()
         self.auto_scheduler: Optional[AutoDiscoveryScheduler] = None
+        self.discovered_pair_crud = DiscoveredPairCRUD(self.db)
 
     # ------------------------------------------------------------------
     # Initialization
@@ -119,7 +121,15 @@ class Runner:
         Runner startup should NOT auto-start strategies.
         """
         await self.initialize()
+
+        # Ensure we subscribe to symbols from open positions
+        await self._sync_symbols_from_open_positions()
+
         await self.market_collector.start()
+
+        # Load persisted discovered pairs for strategies in discovery mode
+        await self._load_persisted_pairs()
+
         self.trade_manager.start_listening()
         self.risk_manager.start_listening()
 
@@ -138,6 +148,65 @@ class Runner:
             self.auto_scheduler.start()
 
         logger.info("Core services started (no strategies).")
+
+    async def _sync_symbols_from_open_positions(self) -> None:
+        """Subscribe market collector and risk manager to symbols with open positions.
+
+        On restart, open positions from previously-discovered pairs must still
+        receive price ticks. This queries the database for all OPEN position
+        legs and ensures their symbols are in the subscription list.
+        """
+        try:
+            active_symbols = await self.position_manager.get_active_symbols()
+            if not active_symbols:
+                return
+
+            config_symbols = set(self.config.market_collector.symbols)
+            missing_symbols = [s for s in active_symbols if s not in config_symbols]
+
+            if missing_symbols:
+                logger.info(
+                    f"Adding {len(missing_symbols)} symbol(s) from open positions: {missing_symbols}"
+                )
+                self.market_collector.add_symbols(missing_symbols)
+                self.config.market_collector.symbols = list(
+                    config_symbols | set(missing_symbols)
+                )
+                self.risk_manager.add_symbols(missing_symbols)
+        except Exception as e:
+            logger.warning(f"Failed to sync symbols from open positions: {e}")
+
+    async def _load_persisted_pairs(self) -> None:
+        """Load non-expired discovered pairs from DB for discovery-mode strategies.
+
+        On restart, strategies configured with pair_source.type='discovered'
+        need their pairs restored so they can continue monitoring for entry
+        signals. Open positions are handled separately via symbol sync.
+        """
+        for name, strategy in self.strategies.items():
+            if not (
+                hasattr(strategy, "config")
+                and hasattr(strategy.config, "pair_source")
+                and strategy.config.pair_source.type == "discovered"
+            ):
+                continue
+
+            if not hasattr(strategy, "update_pairs"):
+                continue
+
+            try:
+                persisted = await self.discovered_pair_crud.get_active_pairs(
+                    strategy_type=name
+                )
+                if not persisted:
+                    continue
+
+                logger.info(
+                    f"Loading {len(persisted)} persisted pair(s) for strategy '{name}'"
+                )
+                await self.update_strategy_pairs(name, persisted)
+            except Exception as e:
+                logger.warning(f"Failed to load persisted pairs for '{name}': {e}")
 
     async def stop_services(self):
         """Stop the non-strategy parts of the system."""
@@ -267,12 +336,13 @@ class Runner:
             all_symbols.add(dp.pair[0])
             all_symbols.add(dp.pair[1])
 
-        # Add new symbols to market collector
+        # Add new symbols to market collector and risk manager
         existing_symbols = set(self.config.market_collector.symbols)
         new_symbols = list(all_symbols - existing_symbols)
         if new_symbols:
             logger.info(f"Adding new symbols to market collector: {new_symbols}")
             self.market_collector.add_symbols(new_symbols)
+            self.risk_manager.add_symbols(new_symbols)
             # Update config so symbols persist
             self.config.market_collector.symbols = list(existing_symbols | all_symbols)
 
@@ -287,6 +357,14 @@ class Runner:
 
         # Load historical data for new symbols
         strategy.load_historical_data(ticks)
+
+        # Persist discovered pairs to database
+        try:
+            await self.discovered_pair_crud.save_pairs(
+                strategy_name, discovered_pairs
+            )
+        except Exception as e:
+            logger.warning(f"Failed to persist discovered pairs: {e}")
 
         # Log confirmation
         pairs_str = ", ".join([f"{dp.pair[0]}/{dp.pair[1]}" for dp in discovered_pairs])
@@ -359,6 +437,7 @@ class Runner:
         self.trade_manager = self._create_trade_manager()
         self.risk_manager = self._create_risk_manager()
         self.portfolio_manager = self._create_portfolio_manager()
+        self.discovered_pair_crud = DiscoveredPairCRUD(self.db)
         self.auto_scheduler = None
 
         await self.start()
