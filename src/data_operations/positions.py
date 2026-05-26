@@ -78,9 +78,9 @@ class PositionCRUD:
                         """
                         INSERT INTO position_legs (
                             leg_id, position_id, symbol, side, entry_price, expected_entry_price,
-                            quantity, exit_price, realized_pnl, unrealized_pnl, expected_pnl
+                            quantity, current_price, exit_price, realized_pnl, unrealized_pnl, expected_pnl
                         )
-                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
                         """,
                         leg.id,
                         position_id,
@@ -89,6 +89,7 @@ class PositionCRUD:
                         leg.entry_price,
                         leg.expected_entry_price,
                         leg.quantity,
+                        leg.current_price,
                         leg.exit_price,
                         leg.realized_pnl,
                         leg.unrealized_pnl,
@@ -143,7 +144,7 @@ class PositionCRUD:
             leg_rows = await conn.fetch(
                 """
                 SELECT leg_id, position_id, symbol, side, entry_price,
-                       quantity, exit_price, realized_pnl, unrealized_pnl,
+                       quantity, current_price, exit_price, realized_pnl, unrealized_pnl,
                        expected_pnl, expected_exit_price, expected_entry_price
                 FROM position_legs
                 WHERE position_id = $1
@@ -160,6 +161,7 @@ class PositionCRUD:
                     side=leg_row["side"],
                     entry_price=leg_row["entry_price"],
                     quantity=leg_row["quantity"],
+                    current_price=leg_row["current_price"],
                     exit_price=leg_row["exit_price"],
                     realized_pnl=leg_row["realized_pnl"],
                     unrealized_pnl=leg_row["unrealized_pnl"],
@@ -313,7 +315,7 @@ class PositionCRUD:
                 leg_rows = await conn.fetch(
                     """
                     SELECT leg_id, position_id, symbol, side, entry_price,
-                           quantity, exit_price, realized_pnl, unrealized_pnl,
+                           quantity, current_price, exit_price, realized_pnl, unrealized_pnl,
                            expected_pnl, expected_exit_price, expected_entry_price
                     FROM position_legs
                     WHERE position_id = $1
@@ -330,6 +332,7 @@ class PositionCRUD:
                         side=leg_row["side"],
                         entry_price=leg_row["entry_price"],
                         quantity=leg_row["quantity"],
+                        current_price=leg_row["current_price"],
                         exit_price=leg_row["exit_price"],
                         realized_pnl=leg_row["realized_pnl"],
                         unrealized_pnl=leg_row["unrealized_pnl"],
@@ -364,13 +367,13 @@ class PositionCRUD:
     async def update_pnl(
         self,
         position_id: str,
-        leg_updates: Optional[List[tuple[str, float, float, float]]] = None,
+        leg_updates: Optional[List[tuple[str, float, float, float, float]]] = None,
     ) -> Optional[Position]:
         """Update PnL for a position and its legs.
 
         Args:
             position_id: Unique identifier of the position
-            leg_updates: List of tuples (leg_id, unrealized_pnl, realized_pnl, expected_pnl)
+            leg_updates: List of tuples (leg_id, unrealized_pnl, realized_pnl, expected_pnl, current_price)
 
         Returns:
             Updated Position object if found, None otherwise
@@ -384,16 +387,18 @@ class PositionCRUD:
                         unrealized_pnl,
                         realized_pnl,
                         expected_pnl,
+                        current_price,
                     ) in leg_updates:
                         await conn.execute(
                             """
                             UPDATE position_legs
-                            SET unrealized_pnl = $1, realized_pnl = $2, expected_pnl = $3
-                            WHERE leg_id = $4 AND position_id = $5
+                            SET unrealized_pnl = $1, realized_pnl = $2, expected_pnl = $3, current_price = $4
+                            WHERE leg_id = $5 AND position_id = $6
                             """,
                             unrealized_pnl,
                             realized_pnl,
                             expected_pnl,
+                            current_price,
                             leg_id,
                             position_id,
                         )

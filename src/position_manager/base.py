@@ -52,6 +52,7 @@ class BasePositionManager(ABC):
         multiplier = 1 if leg.side == "LONG" else -1
 
         if current_price is not None:
+            leg.current_price = current_price
             # Commission is paid both on entry and exit, always negative
             commission = (
                 (leg.entry_price + current_price) * leg.quantity * self.commission_rate

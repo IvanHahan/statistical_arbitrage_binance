@@ -227,7 +227,7 @@ class TradeManager:
                     id=leg.id,
                     symbol=leg.symbol,
                     side="SELL" if leg.side == "LONG" else "BUY",
-                    price=leg.entry_price,
+                    price=leg.current_price or leg.entry_price,
                     quantity=leg.quantity,
                 )
                 for leg in position.legs

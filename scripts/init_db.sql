@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS positions (
 );
 
 -- Position legs table for individual legs of a position
--- Migration 002 adds status; 003 adds expected_entry_price, expected_exit_price, expected_pnl
+-- Migration 002 adds status; 003 adds expected_entry_price, expected_exit_price, expected_pnl; 006 adds current_price
 CREATE TABLE IF NOT EXISTS position_legs (
     leg_id VARCHAR(36) PRIMARY KEY,
     position_id VARCHAR(36) NOT NULL,
@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS position_legs (
     entry_price NUMERIC(20, 8) NOT NULL,
     expected_entry_price NUMERIC(20, 8) NOT NULL DEFAULT 0.0,
     quantity NUMERIC(20, 8) NOT NULL,
+    current_price NUMERIC(20, 8) NOT NULL DEFAULT 0.0,
     exit_price NUMERIC(20, 8) NOT NULL DEFAULT 0.0,
     expected_exit_price NUMERIC(20, 8) NOT NULL DEFAULT 0.0,
     realized_pnl NUMERIC(20, 8) NOT NULL DEFAULT 0.0,

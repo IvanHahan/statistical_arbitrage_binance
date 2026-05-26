@@ -271,6 +271,7 @@ class PositionLeg(BaseModel):
     entry_price: float
     expected_entry_price: float
     quantity: float
+    current_price: float = 0.0
     exit_price: float = 0.0
     expected_exit_price: float = 0.0
     realized_pnl: float = 0.0
