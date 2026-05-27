@@ -374,9 +374,6 @@ class ExchangeSymbol(BaseModel):
     quote_asset: str
     base_asset_precision: int
     quote_precision: int
-    quote_asset_precision: int
-    base_commission_precision: int
-    quote_commission_precision: int
     order_types: List[str] = Field(default_factory=list)
     iceberg_allowed: bool = False
     oco_allowed: bool = False
