@@ -579,6 +579,50 @@ class TestDiscover:
         )
         assert len(results_loose) >= len(results_strict)
 
+    @pytest.mark.asyncio
+    async def test_discover_skips_missing_symbols_no_keyerror(self, default_config):
+        """Symbols that fail to fetch should be skipped without KeyError.
+
+        Regression: when a symbol like BNXUSDT failed to fetch OHLCV,
+        it was excluded from prices_df but discover() still iterated
+        the original universe list, causing KeyError.
+        """
+        n = 500
+        rng = np.random.default_rng(42)
+        idx = pd.date_range("2024-01-01", periods=n, freq="h", tz="UTC")
+
+        a, b = _cointegrated_prices(n, seed=42)
+        prices = pd.DataFrame(
+            {
+                "BTCUSDT": a,
+                "ETHUSDT": b,
+            },
+            index=idx,
+        )
+        client = _make_mock_client(prices)
+        engine = PairDiscoveryEngine(client, default_config)
+
+        # Include a symbol that has no data in the mock
+        results = await engine.discover(
+            universe=["BTCUSDT", "ETHUSDT", "MISSINGUSDT"],
+            lookback_days=30,
+        )
+        # Should not raise KeyError, and should still find the valid pair
+        assert isinstance(results, list)
+
+    @pytest.mark.asyncio
+    async def test_discover_all_symbols_missing_returns_empty(self, default_config):
+        """If all symbols fail to fetch, return empty list gracefully."""
+        client = MagicMock(spec=BinanceClient)
+        client.fetch_ohlcv = AsyncMock(return_value=[])
+        engine = PairDiscoveryEngine(client, default_config)
+
+        results = await engine.discover(
+            universe=["MISSING1", "MISSING2"],
+            lookback_days=30,
+        )
+        assert results == []
+
 
 class TestTimeframeToMinutes:
     def test_known_timeframes(self, default_config):
@@ -674,3 +718,78 @@ class TestGetTopSymbolsByVolume:
 
         result = await get_top_symbols_by_volume(client, k=5, quote_asset="BTC")
         assert result == ["ETHBTC"]
+
+    @pytest.mark.asyncio
+    async def test_filters_non_trading_symbols(self):
+        """Symbols not in TRADING status should be excluded.
+
+        Regression: delisted/breaking symbols like BNXUSDT were included,
+        causing APIError(code=-1122) during OHLCV fetch.
+        """
+        from src.domain import ExchangeInfo, ExchangeSymbol
+        from src.pair_discovery.engine import get_top_symbols_by_volume
+
+        exchange_info = ExchangeInfo(
+            timezone="UTC",
+            server_time=0,
+            symbols=[
+                ExchangeSymbol(
+                    symbol="BTCUSDT", status="TRADING",
+                    base_asset="BTC", quote_asset="USDT",
+                    base_asset_precision=8, quote_precision=8,
+                ),
+                ExchangeSymbol(
+                    symbol="BNXUSDT", status="BREAK",
+                    base_asset="BNX", quote_asset="USDT",
+                    base_asset_precision=8, quote_precision=8,
+                ),
+                ExchangeSymbol(
+                    symbol="ETHUSDT", status="TRADING",
+                    base_asset="ETH", quote_asset="USDT",
+                    base_asset_precision=8, quote_precision=8,
+                ),
+            ],
+        )
+
+        client = MagicMock(spec=BinanceClient)
+        client.get_exchange_info = AsyncMock(return_value=exchange_info)
+        client.fetch_all_tickers = AsyncMock(return_value=[
+            MagicMock(symbol="BTCUSDT", quote_volume=1_000_000, last_price=50000),
+            MagicMock(symbol="BNXUSDT", quote_volume=900_000, last_price=1.0),
+            MagicMock(symbol="ETHUSDT", quote_volume=500_000, last_price=3000),
+        ])
+
+        result = await get_top_symbols_by_volume(client, k=3)
+        assert "BNXUSDT" not in result
+        assert result == ["BTCUSDT", "ETHUSDT"]
+
+    @pytest.mark.asyncio
+    async def test_continues_when_exchange_info_fails(self):
+        """If get_exchange_info fails, should fall back to ticker-only filtering."""
+        from src.pair_discovery.engine import get_top_symbols_by_volume
+
+        client = MagicMock(spec=BinanceClient)
+        client.get_exchange_info = AsyncMock(side_effect=Exception("timeout"))
+        client.fetch_all_tickers = AsyncMock(return_value=[
+            MagicMock(symbol="BTCUSDT", quote_volume=1_000_000, last_price=50000),
+        ])
+
+        result = await get_top_symbols_by_volume(client, k=3)
+        assert result == ["BTCUSDT"]
+
+    @pytest.mark.asyncio
+    async def test_all_symbols_trading_when_no_exchange_info(self):
+        """When exchange_info fails, all valid tickers are accepted."""
+        from src.pair_discovery.engine import get_top_symbols_by_volume
+
+        client = MagicMock(spec=BinanceClient)
+        client.get_exchange_info = AsyncMock(side_effect=Exception("timeout"))
+        client.fetch_all_tickers = AsyncMock(return_value=[
+            MagicMock(symbol="BTCUSDT", quote_volume=1_000_000, last_price=50000),
+            MagicMock(symbol="DELISTUSDT", quote_volume=100, last_price=0.01),
+        ])
+
+        result = await get_top_symbols_by_volume(client, k=10)
+        # Without exchange info, we can't filter by status, so both pass
+        assert "BTCUSDT" in result
+        assert "DELISTUSDT" in result

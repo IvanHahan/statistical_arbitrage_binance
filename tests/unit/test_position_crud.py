@@ -133,6 +133,7 @@ class TestPositionCRUD:
                     "entry_price": 50000.0,
                     "expected_entry_price": 49950.0,
                     "quantity": 0.1,
+                    "current_price": 50100.0,
                     "exit_price": 0.0,
                     "expected_exit_price": 0.0,
                     "realized_pnl": 0.0,
@@ -147,6 +148,7 @@ class TestPositionCRUD:
                     "entry_price": 3000.0,
                     "expected_entry_price": 3005.0,
                     "quantity": 1.0,
+                    "current_price": 2900.0,
                     "exit_price": 0.0,
                     "expected_exit_price": 0.0,
                     "realized_pnl": 0.0,
@@ -210,6 +212,7 @@ class TestPositionCRUD:
                         "entry_price": 50000.0,
                         "expected_entry_price": 49950.0,
                         "quantity": 0.1,
+                        "current_price": 50100.0,
                         "exit_price": 0.0,
                         "expected_exit_price": 0.0,
                         "realized_pnl": 0.0,
@@ -305,8 +308,8 @@ class TestPositionCRUD:
         mock_connection.fetch = AsyncMock(return_value=[])
 
         leg_updates = [
-            ("leg-1", 100.0, 0.0, 98.0),
-            ("leg-2", 50.0, 0.0, 47.0),
+            ("leg-1", 100.0, 0.0, 98.0, 50100.0),
+            ("leg-2", 50.0, 0.0, 47.0, 2900.0),
         ]
 
         # Execute
