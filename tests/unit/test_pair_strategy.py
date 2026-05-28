@@ -498,6 +498,67 @@ async def test_should_exit_symmetric(single_pair_strategy):
     assert exit_reason == "FULL_REVERSION"
 
 
+@pytest.mark.asyncio
+async def test_should_exit_missing_metadata_returns_none(single_pair_strategy, caplog):
+    """Position missing required metadata keys should return None instead of crashing."""
+    single_pair_strategy.symmetric_exit = False
+    pair = single_pair_strategy.pairs[0]
+
+    position = Position(
+        id="bad-metadata-pos",
+        strategy_type="pairs_strategy",
+        entry_time=datetime.now(timezone.utc) - timedelta(minutes=10),
+        status="OPEN",
+        legs=[
+            PositionLeg(
+                id="leg1", symbol="BTCUSDT", side="LONG", quantity=1.0,
+                entry_price=50000.0, expected_entry_price=50000.0,
+            ),
+            PositionLeg(
+                id="leg2", symbol="ETHUSDT", side="SHORT", quantity=16.67,
+                entry_price=3000.0, expected_entry_price=3000.0,
+            ),
+        ],
+        metadata={"reason": "ENTRY_SIGNAL LONG_PAIR"},  # Missing ratio, mean_spread, etc.
+    )
+
+    # Should return None, not raise KeyError
+    exit_reason = single_pair_strategy._should_exit_position(
+        50030.0, 3000.0, position, pair
+    )
+    assert exit_reason is None
+
+
+@pytest.mark.asyncio
+async def test_should_exit_partial_metadata_returns_none(single_pair_strategy):
+    """Position with only some metadata keys should return None."""
+    single_pair_strategy.symmetric_exit = False
+    pair = single_pair_strategy.pairs[0]
+
+    position = Position(
+        id="partial-metadata-pos",
+        strategy_type="pairs_strategy",
+        entry_time=datetime.now(timezone.utc) - timedelta(minutes=10),
+        status="OPEN",
+        legs=[
+            PositionLeg(
+                id="leg1", symbol="BTCUSDT", side="LONG", quantity=1.0,
+                entry_price=50000.0, expected_entry_price=50000.0,
+            ),
+        ],
+        metadata={
+            "ratio": 16.67,
+            "mean_spread": 0.0,
+            # Missing std_spread and entry_z_score
+        },
+    )
+
+    exit_reason = single_pair_strategy._should_exit_position(
+        50030.0, 3000.0, position, pair
+    )
+    assert exit_reason is None
+
+
 # ============================================================================
 # Test: Position Matching
 # ============================================================================

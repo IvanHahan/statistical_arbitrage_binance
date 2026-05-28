@@ -135,8 +135,25 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
                     market=order.market,
                 )
 
-                await self.client.place_order(reverse_order)
-                logger.info(f"Execution {execution_id}: Rollback leg {idx} SUCCESS")
+                placed_order = await self.client.place_order(reverse_order)
+                filled_order = await self._poll_order_status(
+                    placed_order.order_id, placed_order.symbol
+                )
+
+                if filled_order.status not in ("FILLED", "PARTIALLY_FILLED"):
+                    logger.error(
+                        f"Execution {execution_id}: Rollback leg {idx} FAILED - "
+                        f"Order status={filled_order.status}, filled={filled_order.filled_qty}. "
+                        f"Manual intervention may be required."
+                    )
+                elif filled_order.filled_qty < order.filled_qty:
+                    logger.warning(
+                        f"Execution {execution_id}: Rollback leg {idx} PARTIAL - "
+                        f"Expected {order.filled_qty}, filled {filled_order.filled_qty}. "
+                        f"Residual position may remain on exchange."
+                    )
+                else:
+                    logger.info(f"Execution {execution_id}: Rollback leg {idx} SUCCESS")
 
             except Exception as e:
                 logger.error(

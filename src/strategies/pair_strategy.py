@@ -720,6 +720,16 @@ class PairsStrategy(BaseStrategy):
             "MEAN_REVERSION" if spread reverted
             None if should hold (timeouts moved to RiskManager)
         """
+        # Validate required metadata keys exist
+        required_keys = {"ratio", "mean_spread", "std_spread", "entry_z_score"}
+        missing = required_keys - set(position.metadata.keys())
+        if missing:
+            logger.warning(
+                f"Position {position.id} missing metadata keys {missing}; "
+                f"cannot evaluate exit. Skipping."
+            )
+            return None
+
         pos_ratio = position.metadata["ratio"]
         pos_mean = position.metadata["mean_spread"]
         pos_std = position.metadata["std_spread"]

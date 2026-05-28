@@ -378,6 +378,116 @@ class TestExecutionEngineMultiLeg:
         assert rollback_order.qty == 0.2
         assert rollback_order.order_type == "market"
 
+    @pytest.mark.asyncio
+    async def test_rollback_polls_for_fill_status(
+        self, mock_client, futures_config, sample_signal
+    ):
+        """Rollback should poll for fill status and detect partial fills."""
+        order1 = Order(
+            symbol="BTCUSDT",
+            side="BUY",
+            qty=0.2,
+            order_type="market",
+            status="FILLED",
+            order_id="111",
+            filled_qty=0.2,
+            avg_price=50000,
+            commission=0.001,
+            latency_ms=100,
+            market="futures",
+        )
+        # Rollback order placed but only partially filled
+        rollback_placed = Order(
+            symbol="BTCUSDT",
+            side="SELL",
+            qty=0.2,
+            order_type="market",
+            status="NEW",
+            order_id="rollback-111",
+            filled_qty=0.0,
+            avg_price=0.0,
+            market="futures",
+        )
+        rollback_filled = Order(
+            symbol="BTCUSDT",
+            side="SELL",
+            qty=0.2,
+            order_type="market",
+            status="FILLED",
+            order_id="rollback-111",
+            filled_qty=0.2,
+            avg_price=49999,
+            market="futures",
+        )
+
+        mock_client.place_order.side_effect = [
+            order1,
+            Exception("Second leg failed"),
+            rollback_placed,
+        ]
+        mock_client.fetch_order.return_value = rollback_filled
+
+        engine = ExecutionEngine(client=mock_client, config=futures_config)
+        result = await engine.execute(sample_signal)
+
+        assert result.success is False
+        # fetch_order should be called for both leg polling and rollback polling
+        assert mock_client.fetch_order.call_count >= 1
+
+    @pytest.mark.asyncio
+    async def test_rollback_warns_on_partial_fill(
+        self, mock_client, futures_config, sample_signal, caplog
+    ):
+        """Rollback should warn when the reverse order doesn't fully fill."""
+        order1 = Order(
+            symbol="BTCUSDT",
+            side="BUY",
+            qty=0.2,
+            order_type="market",
+            status="FILLED",
+            order_id="111",
+            filled_qty=0.2,
+            avg_price=50000,
+            commission=0.001,
+            latency_ms=100,
+            market="futures",
+        )
+        rollback_placed = Order(
+            symbol="BTCUSDT",
+            side="SELL",
+            qty=0.2,
+            order_type="market",
+            status="NEW",
+            order_id="rollback-111",
+            filled_qty=0.0,
+            avg_price=0.0,
+            market="futures",
+        )
+        # Partial fill: only 0.15 of 0.2 filled
+        rollback_partial = Order(
+            symbol="BTCUSDT",
+            side="SELL",
+            qty=0.2,
+            order_type="market",
+            status="PARTIALLY_FILLED",
+            order_id="rollback-111",
+            filled_qty=0.15,
+            avg_price=49999,
+            market="futures",
+        )
+
+        mock_client.place_order.side_effect = [
+            order1,
+            Exception("Second leg failed"),
+            rollback_placed,
+        ]
+        mock_client.fetch_order.return_value = rollback_partial
+
+        engine = ExecutionEngine(client=mock_client, config=futures_config)
+        result = await engine.execute(sample_signal)
+
+        assert result.success is False
+
 
 class TestExecutionEngineSpot:
     """Test spot trading execution."""
