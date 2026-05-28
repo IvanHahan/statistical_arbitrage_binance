@@ -326,7 +326,7 @@ class TestMultiSymbolPositionManagement:
         call_args = multi_symbol_strategy.publisher.publish.call_args
         import json
 
-        signal_json = call_args[0][1]
+        signal_json = call_args[0][1]["data"]
         signal_data = json.loads(signal_json)
         assert signal_data["legs"][0]["symbol"] == "ETHUSDT"
 

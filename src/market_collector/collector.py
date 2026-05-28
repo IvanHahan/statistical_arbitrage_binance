@@ -10,7 +10,7 @@ Handles:
 
 import asyncio
 from datetime import datetime
-from typing import Callable, Dict, List, Optional
+from typing import Awaitable, Callable, Dict, List, Optional
 
 from pydantic import BaseModel
 
@@ -73,7 +73,7 @@ class MarketDataCollector:
 
         logger.info(f"MarketDataCollector initialized for symbols: {config.symbols}")
 
-    def register_callback(self, callback: Callable[[TickData], None]) -> None:
+    def register_callback(self, callback: Callable[[TickData], Awaitable[None]]) -> None:
         """Register a callback to be invoked on each tick.
 
         Args:
@@ -160,7 +160,8 @@ class MarketDataCollector:
             tick = self._parse_ticker(symbol, ticker)
             self.metrics.total_ticks_received += 1
             self.metrics.last_update_timestamp = datetime.utcnow()
-            self.metrics.connection_state = "connected"
+            if self.is_running:
+                self.metrics.connection_state = "connected"
 
             # Emit Prometheus metric for tick received
             try:
@@ -170,7 +171,7 @@ class MarketDataCollector:
 
             if self.publisher:
                 await self.publisher.publish(
-                    f"{self.config.stream_prefix}:{tick.symbol}", tick.model_dump_json()
+                    f"{self.config.stream_prefix}:{tick.symbol}", {"data": tick.model_dump_json()}
                 )
 
             for callback in self._on_data_callbacks:

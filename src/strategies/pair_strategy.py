@@ -248,12 +248,16 @@ class PairsStrategy(BaseStrategy):
             self.consumer.stop()
             logger.info("PairsStrategy stopped listening for tick data")
 
-    def update_pairs(self, discovered_pairs: list) -> None:
+    async def update_pairs(self, discovered_pairs: list) -> None:
         """Update active pairs from a list of DiscoveredPair objects.
 
         Adds new pairs, updates expiry for existing ones, and removes
         pairs that are no longer in the discovered set. New symbols
         get PriceTrackers and consumer callbacks registered.
+
+        Pairs with open positions are retained even if not re-discovered,
+        so that exit logic continues to run. Their expiry remains expired,
+        blocking new entries but allowing exits.
 
         Args:
             discovered_pairs: List of DiscoveredPair objects from PairDiscoveryEngine
@@ -278,8 +282,32 @@ class PairsStrategy(BaseStrategy):
         added_pairs = new_pairs_set - old_pairs_set
         expired_pairs = old_pairs_set - new_pairs_set
 
-        # Update pairs list
-        self.pairs = new_pairs
+        # Retain pairs that have open positions — exits must still be evaluated
+        pairs_to_retain = set()
+        if expired_pairs:
+            try:
+                active_positions = await self.position_manager.get_active_positions(
+                    strategy_type=self.strategy_name
+                )
+                for pair in expired_pairs:
+                    for position in active_positions:
+                        if self._position_matches_pair(position, pair):
+                            pairs_to_retain.add(pair)
+                            logger.info(
+                                f"Retaining pair {pair[0]}/{pair[1]} in "
+                                f"{self.strategy_name} due to open position {position.id}"
+                            )
+                            break
+            except Exception as e:
+                logger.warning(
+                    f"Failed to check active positions when updating pairs: {e}"
+                )
+
+        # Remove retained pairs from expired set — their state stays intact
+        expired_pairs = expired_pairs - pairs_to_retain
+
+        # Final pair list: new pairs + retained pairs with open positions
+        self.pairs = new_pairs + list(pairs_to_retain)
 
         # Register new symbols: create PriceTracker and consumer callback
         for symbol in new_symbols:
@@ -304,7 +332,7 @@ class PairsStrategy(BaseStrategy):
                 "entry_eval": 0,
             }
 
-        # Remove timing state for expired pairs
+        # Remove timing state for truly expired pairs (not retained)
         for pair in expired_pairs:
             self._last_entry_time.pop(pair, None)
             self.last_log_time.pop(pair, None)
@@ -313,9 +341,10 @@ class PairsStrategy(BaseStrategy):
 
         added_str = ", ".join([f"{p[0]}/{p[1]}" for p in added_pairs]) if added_pairs else "none"
         expired_str = ", ".join([f"{p[0]}/{p[1]}" for p in expired_pairs]) if expired_pairs else "none"
+        retained_str = ", ".join([f"{p[0]}/{p[1]}" for p in pairs_to_retain]) if pairs_to_retain else "none"
         logger.info(
             f"Updated pairs: {len(self.pairs)} active. "
-            f"New: [{added_str}], Expired: [{expired_str}]"
+            f"New: [{added_str}], Expired: [{expired_str}], Retained (open pos): [{retained_str}]"
         )
 
     async def on_tick(self, tick: TickData) -> None:
@@ -359,6 +388,8 @@ class PairsStrategy(BaseStrategy):
 
             # Step 2: Analyze spread
             analysis = self._analyze_spread(prices1, prices2, pair)
+            if analysis is None:
+                return
 
             # Step 3: Get active positions for this specific pair
             all_active_positions = await self.position_manager.get_active_positions(
@@ -454,7 +485,7 @@ class PairsStrategy(BaseStrategy):
 
     def _analyze_spread(
         self, prices1: np.ndarray, prices2: np.ndarray, pair: tuple[str, str]
-    ) -> SpreadAnalysis:
+    ) -> Optional[SpreadAnalysis]:
         """Analyze spread between two price series.
 
         Process:
@@ -480,11 +511,15 @@ class PairsStrategy(BaseStrategy):
         # Step 3: Spread statistics
         mean_spread = float(np.mean(spread))
         std_spread = float(np.std(spread, ddof=1))
+        if std_spread <= 0:
+            return None
         current_spread = float(spread[-1])
-        z_score = (current_spread - mean_spread) / (std_spread + 1e-10)
+        z_score = (current_spread - mean_spread) / std_spread
 
         # Step 4: Correlation
         correlation = float(np.corrcoef(prices1, prices2)[0, 1])
+        if np.isnan(correlation):
+            correlation = 0.0
 
         # Log periodically
         self._log_throttled(
@@ -671,8 +706,8 @@ class PairsStrategy(BaseStrategy):
         - Correlation strength relative to minimum
         - Z-score magnitude relative to entry threshold
         """
-        corr_confidence = min(1.0, abs(analysis.correlation) / self.min_correlation)
-        z_confidence = min(1.0, abs(analysis.z_score) / self.zscore_entry)
+        corr_confidence = max(0.0, min(1.0, abs(analysis.correlation) / abs(self.min_correlation)))
+        z_confidence = max(0.0, min(1.0, abs(analysis.z_score) / abs(self.zscore_entry)))
         return (corr_confidence + z_confidence) / 2
 
     # ========================================================================
@@ -720,6 +755,16 @@ class PairsStrategy(BaseStrategy):
             "MEAN_REVERSION" if spread reverted
             None if should hold (timeouts moved to RiskManager)
         """
+        # Validate required metadata keys exist
+        required_keys = {"ratio", "mean_spread", "std_spread", "entry_z_score"}
+        missing = required_keys - set(position.metadata.keys())
+        if missing:
+            logger.warning(
+                f"Position {position.id} missing metadata keys {missing}; "
+                f"cannot evaluate exit. Skipping."
+            )
+            return None
+
         pos_ratio = position.metadata["ratio"]
         pos_mean = position.metadata["mean_spread"]
         pos_std = position.metadata["std_spread"]
@@ -831,8 +876,7 @@ class PairsStrategy(BaseStrategy):
     async def _publish_signal(self, signal: Signal) -> None:
         """Publish signal to Redis stream."""
         stream_name = f"signals:{self.strategy_name.lower()}"
-        signal_data = signal.model_dump_json()
-        entry_id = await self.publisher.publish(stream_name, signal_data)
+        entry_id = await self.publisher.publish(stream_name, {"data": signal.model_dump_json()})
 
         if entry_id:
             logger.debug(f"Published signal {signal.id} to {stream_name}")

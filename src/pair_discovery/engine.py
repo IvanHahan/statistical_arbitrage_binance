@@ -25,6 +25,9 @@ async def get_top_symbols_by_volume(
 ) -> List[str]:
     """Fetch top k symbols by 24h quote volume from Binance Futures.
 
+    Filters out symbols that are not in TRADING status to avoid
+    APIError(code=-1122) "Invalid symbol status" during OHLCV fetch.
+
     Args:
         client: Binance client instance.
         k: Number of top symbols to return.
@@ -37,17 +40,27 @@ async def get_top_symbols_by_volume(
         raise ValueError(f"k must be >= 2, got {k}")
 
     try:
+        exchange_info = await client.get_exchange_info()
+        valid_symbols = {
+            s.symbol for s in exchange_info.symbols if s.status == "TRADING"
+        }
+    except Exception as e:
+        logger.warning(f"Failed to fetch exchange info: {e}")
+        valid_symbols = set()
+
+    try:
         tickers = await client.fetch_all_tickers()
     except Exception as e:
         logger.warning(f"Failed to fetch all tickers: {e}")
         return []
 
-    # Filter: quote asset match, non-zero volume
+    # Filter: quote asset match, non-zero volume, and valid trading status
     filtered = [
         t for t in tickers
         if t.symbol.endswith(quote_asset)
         and t.quote_volume > 0
         and t.last_price > 0
+        and (not valid_symbols or t.symbol in valid_symbols)
     ]
 
     # Sort by descending quote volume
@@ -98,11 +111,16 @@ class PairDiscoveryEngine:
             logger.warning("No price data fetched, returning empty results")
             return []
 
-        pair_count = len(universe) * (len(universe) - 1) // 2
+        available_symbols = [s for s in universe if s in prices_df.columns]
+        dropped = len(universe) - len(available_symbols)
+        if dropped:
+            logger.warning(f"Dropped {dropped} symbols with no price data")
+
+        pair_count = len(available_symbols) * (len(available_symbols) - 1) // 2
         logger.info(f"Analyzing {pair_count} pairs...")
 
         pair_stats: List[Dict[str, Any]] = []
-        for sym_i, sym_j in combinations(universe, 2):
+        for sym_i, sym_j in combinations(available_symbols, 2):
             prices_i = prices_df[sym_i].values
             prices_j = prices_df[sym_j].values
 

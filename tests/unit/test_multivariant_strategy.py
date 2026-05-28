@@ -544,7 +544,7 @@ async def test_open_position_creates_multiple_legs(loaded_strategy):
 
     # Verify legs were created
     call_args = loaded_strategy.publisher.publish.call_args[0]
-    signal_json = call_args[1]
+    signal_json = call_args[1]["data"]
     signal_dict = json.loads(signal_json)
 
     # Should have multiple legs
@@ -571,7 +571,7 @@ async def test_close_position_generates_close_signal(loaded_strategy):
     published_data = loaded_strategy.publisher.publish.call_args[0]
     assert "signals:multivariant_strategy" in published_data[0]
 
-    signal_json = published_data[1]
+    signal_json = published_data[1]["data"]
     signal_dict = json.loads(signal_json)
     assert signal_dict["signal_type"] == "CLOSE"
 

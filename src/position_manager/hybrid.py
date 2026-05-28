@@ -60,7 +60,7 @@ class HybridPositionManager(BasePositionManager):
         Args:
             position: Position with updated PnL values
         """
-        if not self.redis.is_connected:
+        if not self.redis or not self.redis.is_connected:
             logger.warning("Redis not connected, PnL not stored in live layer")
             return
 
@@ -103,7 +103,7 @@ class HybridPositionManager(BasePositionManager):
         Returns:
             Position with merged PnL values from Redis
         """
-        if not self.redis.is_connected:
+        if not self.redis or not self.redis.is_connected:
             return position
 
         try:
@@ -145,7 +145,7 @@ class HybridPositionManager(BasePositionManager):
         Args:
             position: Position being closed
         """
-        if not self.redis.is_connected or not self.redis.client:
+        if not self.redis or not self.redis.is_connected or not self.redis.client:
             return
 
         try:

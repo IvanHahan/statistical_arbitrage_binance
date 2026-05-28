@@ -1,6 +1,7 @@
 import asyncio
 import json
-from typing import List
+import time
+from typing import Dict, List
 
 from loguru import logger
 from pydantic import BaseModel
@@ -12,6 +13,14 @@ from src.streams.consumer import BaseConsumer
 from src.streams.publisher import BasePublisher
 
 
+class CloseFailureRecord:
+    """Tracks repeated close failures for a single position."""
+
+    def __init__(self):
+        self.count = 0
+        self.last_failure_time = 0.0
+
+
 class TradeManagerConfig(BaseModel):
     """Configuration for TradeManager.
 
@@ -21,6 +30,8 @@ class TradeManagerConfig(BaseModel):
 
     position_budget_usd: float = 1000.0  # Default USD budget per position
     max_positions: int = 1  # Max concurrent open positions
+    max_close_failures: int = 3  # Max close attempts before cooldown
+    close_failure_cooldown_sec: float = 300.0  # Cooldown after repeated close failures
     # Paper trading settings
 
 
@@ -51,6 +62,7 @@ class TradeManager:
         self.position_manager = position_manager
         self.consumer = consumer
         self.publisher = publisher
+        self._close_failures: Dict[str, CloseFailureRecord] = {}
         if self.consumer:
             self.consumer.parser = lambda data: Signal(**json.loads(data["data"]))
         self.consumer.register_callback(TRADE_MANAGER_STREAM, self._on_signal)
@@ -103,14 +115,42 @@ class TradeManager:
                     )
                     return
 
+                # Check cooldown for repeated close failures
+                failure_record = self._close_failures.get(signal.id)
+                if failure_record:
+                    time_since_last = time.time() - failure_record.last_failure_time
+                    if (
+                        failure_record.count >= self.config.max_close_failures
+                        and time_since_last < self.config.close_failure_cooldown_sec
+                    ):
+                        logger.warning(
+                            f"Position {signal.id} close has failed {failure_record.count} times. "
+                            f"Cooling down for {self.config.close_failure_cooldown_sec - time_since_last:.0f}s. "
+                            f"Skipping {signal.signal_type} signal."
+                        )
+                        return
+
             # Execute the signal
             result = await self.execute(signal)
 
+            # Track close failures to prevent death loops
+            if signal.signal_type in ("CLOSE", "FORCE_CLOSE"):
+                if result.success:
+                    self._close_failures.pop(signal.id, None)
+                else:
+                    record = self._close_failures.setdefault(signal.id, CloseFailureRecord())
+                    record.count += 1
+                    record.last_failure_time = time.time()
+                    logger.warning(
+                        f"Position {signal.id} close attempt {record.count} failed. "
+                        f"Will skip after {self.config.max_close_failures} failures."
+                    )
+
             # Sync position if position_manager is available
             position = await self.sync_position(signal, result)
-            position.metadata = signal.metadata
             if position:
-                await self.publisher.publish(TRADES_STREAM, position.model_dump_json())
+                position.metadata = signal.metadata
+                await self.publisher.publish(TRADES_STREAM, {"data": position.model_dump_json()})
 
         except Exception as e:
             logger.error(f"Error processing signal from stream: {e}")
@@ -208,7 +248,7 @@ class TradeManager:
             confidence=1.0,
             metadata={"reason": "Manual open_position"},
         )
-        await self.publisher.publish(TRADE_MANAGER_STREAM, signal.model_dump_json())
+        await self.publisher.publish(TRADE_MANAGER_STREAM, {"data": signal.model_dump_json()})
         return signal
 
     async def close_position(self, position_id: str) -> None:
@@ -235,7 +275,7 @@ class TradeManager:
             confidence=1.0,
             metadata={"reason": "Manual close_position"},
         )
-        await self.publisher.publish(TRADE_MANAGER_STREAM, signal.model_dump_json())
+        await self.publisher.publish(TRADE_MANAGER_STREAM, {"data": signal.model_dump_json()})
         logger.info(f"Published FORCE_CLOSE signal for position {position.id}.")
 
     async def close_profitable_positions(self) -> int:

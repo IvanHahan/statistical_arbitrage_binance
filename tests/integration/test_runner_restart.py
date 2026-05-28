@@ -5,6 +5,7 @@ Tests that the runner correctly:
 2. Loads persisted discovered pairs from the database
 """
 
+import uuid
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -45,21 +46,23 @@ class TestRunnerSymbolSyncOnRestart:
             redis_client=redis_client,
         )
 
+        uid = uuid.uuid4().hex[:8]
+
         # Create an OPEN position
         open_signal = Signal(
-            id="open-pos-1",
+            id=f"open-pos-{uid}",
             strategy="pairs_strategy",
             signal_type="OPEN",
             legs=[
-                TradeLeg(id="leg-1", symbol="XRPUSDT", side="BUY"),
-                TradeLeg(id="leg-2", symbol="DOTUSDT", side="SELL"),
+                TradeLeg(id=f"leg-{uid}-1", symbol="XRPUSDT", side="BUY"),
+                TradeLeg(id=f"leg-{uid}-2", symbol="DOTUSDT", side="SELL"),
             ],
             confidence=0.9,
             metadata={},
         )
         open_result = ExecutionResult(
-            signal_id="open-pos-1",
-            id="exec-1",
+            signal_id=open_signal.id,
+            id=f"exec-{uid}-1",
             success=True,
             orders=[
                 Order(
@@ -70,8 +73,8 @@ class TestRunnerSymbolSyncOnRestart:
                     qty=100.0,
                     status="FILLED",
                     filled_qty=100.0,
-                    order_id="order-1",
-                    client_order_id="leg-1",
+                    order_id=f"order-{uid}-1",
+                    client_order_id=open_signal.legs[0].id,
                 ),
                 Order(
                     symbol="DOTUSDT",
@@ -81,8 +84,8 @@ class TestRunnerSymbolSyncOnRestart:
                     qty=10.0,
                     status="FILLED",
                     filled_qty=10.0,
-                    order_id="order-2",
-                    client_order_id="leg-2",
+                    order_id=f"order-{uid}-2",
+                    client_order_id=open_signal.legs[1].id,
                 ),
             ],
             total_latency_ms=100,
@@ -93,19 +96,19 @@ class TestRunnerSymbolSyncOnRestart:
 
         # Create a CLOSED position
         closed_signal = Signal(
-            id="closed-pos-1",
+            id=f"closed-pos-{uid}",
             strategy="pairs_strategy",
             signal_type="OPEN",
             legs=[
-                TradeLeg(id="leg-3", symbol="BTCUSDT", side="BUY"),
-                TradeLeg(id="leg-4", symbol="ETHUSDT", side="SELL"),
+                TradeLeg(id=f"leg-{uid}-3", symbol="BTCUSDT", side="BUY"),
+                TradeLeg(id=f"leg-{uid}-4", symbol="ETHUSDT", side="SELL"),
             ],
             confidence=0.9,
             metadata={},
         )
         closed_result = ExecutionResult(
-            signal_id="closed-pos-1",
-            id="exec-2",
+            signal_id=closed_signal.id,
+            id=f"exec-{uid}-2",
             success=True,
             orders=[
                 Order(
@@ -116,8 +119,8 @@ class TestRunnerSymbolSyncOnRestart:
                     qty=0.1,
                     status="FILLED",
                     filled_qty=0.1,
-                    order_id="order-3",
-                    client_order_id="leg-3",
+                    order_id=f"order-{uid}-3",
+                    client_order_id=closed_signal.legs[0].id,
                 ),
                 Order(
                     symbol="ETHUSDT",
@@ -127,8 +130,8 @@ class TestRunnerSymbolSyncOnRestart:
                     qty=1.0,
                     status="FILLED",
                     filled_qty=1.0,
-                    order_id="order-4",
-                    client_order_id="leg-4",
+                    order_id=f"order-{uid}-4",
+                    client_order_id=closed_signal.legs[1].id,
                 ),
             ],
             total_latency_ms=100,
@@ -137,7 +140,7 @@ class TestRunnerSymbolSyncOnRestart:
         closed_pos = await position_manager.create_position(closed_signal, closed_result)
         await position_manager.close_position(
             closed_pos.id,
-            exit_prices={"leg-3": 51000.0, "leg-4": 2900.0},
+            exit_prices={closed_signal.legs[0].id: 51000.0, closed_signal.legs[1].id: 2900.0},
             status="CLOSED",
         )
 

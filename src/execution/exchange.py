@@ -72,7 +72,7 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
         Returns:
             Filled Order object
         """
-        # Calculate quantity from USD target and expected price
+        start_time = time.time()
 
         # Create Order object
         order = Order(
@@ -81,7 +81,6 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
             quote_qty=leg.quote_qty,
             qty=leg.quantity,
             order_type="market",
-            # price=leg.price,
             market="futures" if self.config.client_type == "futures" else "spot",
             client_order_id=leg.id,
         )
@@ -105,6 +104,7 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
 
         filled_order = await self._poll_order_status(order.order_id, order.symbol)
 
+        filled_order.latency_ms = int((time.time() - start_time) * 1000)
         return filled_order
 
     async def _rollback(self, filled_orders: List[Order], execution_id: str) -> None:
@@ -135,8 +135,25 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
                     market=order.market,
                 )
 
-                await self.client.place_order(reverse_order)
-                logger.info(f"Execution {execution_id}: Rollback leg {idx} SUCCESS")
+                placed_order = await self.client.place_order(reverse_order)
+                filled_order = await self._poll_order_status(
+                    placed_order.order_id, placed_order.symbol
+                )
+
+                if filled_order.status not in ("FILLED", "PARTIALLY_FILLED"):
+                    logger.error(
+                        f"Execution {execution_id}: Rollback leg {idx} FAILED - "
+                        f"Order status={filled_order.status}, filled={filled_order.filled_qty}. "
+                        f"Manual intervention may be required."
+                    )
+                elif filled_order.filled_qty < order.filled_qty:
+                    logger.warning(
+                        f"Execution {execution_id}: Rollback leg {idx} PARTIAL - "
+                        f"Expected {order.filled_qty}, filled {filled_order.filled_qty}. "
+                        f"Residual position may remain on exchange."
+                    )
+                else:
+                    logger.info(f"Execution {execution_id}: Rollback leg {idx} SUCCESS")
 
             except Exception as e:
                 logger.error(

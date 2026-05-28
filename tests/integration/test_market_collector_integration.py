@@ -44,7 +44,7 @@ class TestMarketDataCollectorWatchTicker:
         market_collector.symbols = ["BTCUSDT"]
         event = asyncio.Event()
 
-        def callback(tick: TickData) -> None:
+        async def callback(tick: TickData) -> None:
             """Callback to process received tick data."""
             logger.info(f"Received tick: {tick}")
             event.set()

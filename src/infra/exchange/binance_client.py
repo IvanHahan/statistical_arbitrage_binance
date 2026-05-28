@@ -60,6 +60,23 @@ class BinanceClientError(Exception):
     pass
 
 
+# Client-side error codes that should not trigger retries or circuit breaker.
+# These indicate bad requests (invalid symbol, bad parameters, etc.) where
+# retrying is guaranteed to fail and the service itself is healthy.
+_NON_RETRYABLE_CLIENT_CODES: frozenset[int] = frozenset({
+    -1121,  # Invalid symbol
+    -1122,  # Invalid symbol status
+    -1127,  # Bad interval
+    -1128,  # Optional parameters bad
+    -1130,  # Bad data
+    -2010,  # New order rejected
+    -2011,  # Cancel rejected
+    -2013,  # Order does not exist
+    -2014,  # API-key format invalid
+    -2015,  # Rejected API key
+})
+
+
 class BinanceClientConfig(BaseSettings):
     """Configuration settings for BinanceClient.
 
@@ -210,7 +227,10 @@ class BinanceClient:
                 return data
 
             except BinanceAPIException as e:
+                error_code = e.code if hasattr(e, "code") else 0
                 error_str = str(e).lower()
+
+                # Rate limit: back off and retry
                 if "rate" in error_str and "limit" in error_str:
                     wait_time = self.config.rate_limit_config.retry_after_ms / 1000.0
                     logger.warning(f"Rate limited, waiting {wait_time}s before retry")
@@ -223,11 +243,23 @@ class BinanceClient:
                     await asyncio.sleep(wait_time)
                     continue
 
+                # Client-side errors (bad symbol, bad params, etc.):
+                # don't retry, don't trip circuit breaker — raise immediately.
+                if error_code in _NON_RETRYABLE_CLIENT_CODES:
+                    try:
+                        binance_api_errors_total.labels(
+                            endpoint=endpoint_name,
+                            error_code=str(error_code),
+                        ).inc()
+                    except Exception:
+                        pass
+                    raise BinanceClientError(f"{endpoint_name}: {e}")
+
                 self.circuit_breaker.record_failure()
                 try:
                     binance_api_errors_total.labels(
                         endpoint=endpoint_name,
-                        error_code=str(e.code) if hasattr(e, "code") else "unknown",
+                        error_code=str(error_code) if error_code else "unknown",
                     ).inc()
                 except Exception:
                     pass
