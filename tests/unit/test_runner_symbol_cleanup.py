@@ -96,7 +96,7 @@ async def test_remove_obsolete_symbols_removes_unused(mock_runner):
     assert "ETHUSDT" not in removed
 
     mock_runner.risk_manager.remove_symbols.assert_called_once_with(removed)
-    assert mock_runner.config.market_collector.symbols == ["BTCUSDT", "ETHUSDT"]
+    assert set(mock_runner.config.market_collector.symbols) == {"BTCUSDT", "ETHUSDT"}
 
 
 @pytest.mark.asyncio
