@@ -194,7 +194,7 @@ class TestExecutionEngineIntegration:
                     side="BUY",
                     price=3000,
                     ratio=1,
-                    quantity=0.01,
+                    quantity=0.02,
                 ),
             ],
             confidence=0.95,
@@ -214,7 +214,7 @@ class TestExecutionEngineIntegration:
         "symbol,side,ratio,price,quantity",
         [
             ("BTCUSDT", "BUY", 1, 50000, 0.001),
-            ("ETHUSDT", "BUY", 1, 3000, 0.01),
+            ("ETHUSDT", "BUY", 1, 3000, 0.02),
             ("BNBUSDT", "SELL", 1, 600, 0.1),
         ],
     )
