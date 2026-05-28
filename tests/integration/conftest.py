@@ -81,17 +81,26 @@ async def redis_client():
     await client.disconnect()
 
 
+async def _clean_db(pool):
+    """Truncate test tables to ensure isolation."""
+    async with pool.acquire() as conn:
+        await conn.execute("TRUNCATE TABLE position_legs, positions, discovered_pairs RESTART IDENTITY CASCADE")
+
+
 @pytest_asyncio.fixture
 async def db_pool():
     from src.infra.db import DatabaseConfig, init_db
 
     try:
-        pool = await init_db(DatabaseConfig())
+        pool = init_db(DatabaseConfig())
+        await pool.initialize()
     except Exception as e:
         pytest.skip(f"Skipping test: could not connect to database ({e})")
         return
 
+    await _clean_db(pool)
     yield pool
+    await _clean_db(pool)
     await pool.close()
 
 
@@ -195,16 +204,15 @@ async def pair_strategy(
 @pytest_asyncio.fixture
 async def execution_engine(
     testnet_binance_futures_client,
-    position_manager,
-    asyncio_strategy_publisher,
 ):
     """Create an ExecutionEngine instance for testing."""
 
     engine = ExecutionEngine(
         client=testnet_binance_futures_client,
-        position_manager=position_manager,
-        config=ExecutionConfig(),
-        consumer=AsyncQueueConsumer(asyncio_strategy_publisher.queues),
+        config=ExecutionConfig(
+            client_type="futures",
+            leverage_ratio=1.0,
+            margin_mode="ISOLATED",
+        ),
     )
     yield engine
-    engine.stop_listening()
