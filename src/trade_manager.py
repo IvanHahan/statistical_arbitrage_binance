@@ -150,7 +150,7 @@ class TradeManager:
             position = await self.sync_position(signal, result)
             if position:
                 position.metadata = signal.metadata
-                await self.publisher.publish(TRADES_STREAM, position.model_dump_json())
+                await self.publisher.publish(TRADES_STREAM, {"data": position.model_dump_json()})
 
         except Exception as e:
             logger.error(f"Error processing signal from stream: {e}")
@@ -248,7 +248,7 @@ class TradeManager:
             confidence=1.0,
             metadata={"reason": "Manual open_position"},
         )
-        await self.publisher.publish(TRADE_MANAGER_STREAM, signal.model_dump_json())
+        await self.publisher.publish(TRADE_MANAGER_STREAM, {"data": signal.model_dump_json()})
         return signal
 
     async def close_position(self, position_id: str) -> None:
@@ -275,7 +275,7 @@ class TradeManager:
             confidence=1.0,
             metadata={"reason": "Manual close_position"},
         )
-        await self.publisher.publish(TRADE_MANAGER_STREAM, signal.model_dump_json())
+        await self.publisher.publish(TRADE_MANAGER_STREAM, {"data": signal.model_dump_json()})
         logger.info(f"Published FORCE_CLOSE signal for position {position.id}.")
 
     async def close_profitable_positions(self) -> int:

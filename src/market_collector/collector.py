@@ -171,7 +171,7 @@ class MarketDataCollector:
 
             if self.publisher:
                 await self.publisher.publish(
-                    f"{self.config.stream_prefix}:{tick.symbol}", tick.model_dump_json()
+                    f"{self.config.stream_prefix}:{tick.symbol}", {"data": tick.model_dump_json()}
                 )
 
             for callback in self._on_data_callbacks:

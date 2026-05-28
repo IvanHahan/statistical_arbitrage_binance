@@ -359,6 +359,8 @@ class PairsStrategy(BaseStrategy):
 
             # Step 2: Analyze spread
             analysis = self._analyze_spread(prices1, prices2, pair)
+            if analysis is None:
+                return
 
             # Step 3: Get active positions for this specific pair
             all_active_positions = await self.position_manager.get_active_positions(
@@ -454,7 +456,7 @@ class PairsStrategy(BaseStrategy):
 
     def _analyze_spread(
         self, prices1: np.ndarray, prices2: np.ndarray, pair: tuple[str, str]
-    ) -> SpreadAnalysis:
+    ) -> Optional[SpreadAnalysis]:
         """Analyze spread between two price series.
 
         Process:
@@ -480,11 +482,15 @@ class PairsStrategy(BaseStrategy):
         # Step 3: Spread statistics
         mean_spread = float(np.mean(spread))
         std_spread = float(np.std(spread, ddof=1))
+        if std_spread <= 0:
+            return None
         current_spread = float(spread[-1])
-        z_score = (current_spread - mean_spread) / (std_spread + 1e-10)
+        z_score = (current_spread - mean_spread) / std_spread
 
         # Step 4: Correlation
         correlation = float(np.corrcoef(prices1, prices2)[0, 1])
+        if np.isnan(correlation):
+            correlation = 0.0
 
         # Log periodically
         self._log_throttled(
@@ -671,8 +677,8 @@ class PairsStrategy(BaseStrategy):
         - Correlation strength relative to minimum
         - Z-score magnitude relative to entry threshold
         """
-        corr_confidence = min(1.0, abs(analysis.correlation) / self.min_correlation)
-        z_confidence = min(1.0, abs(analysis.z_score) / self.zscore_entry)
+        corr_confidence = max(0.0, min(1.0, abs(analysis.correlation) / abs(self.min_correlation)))
+        z_confidence = max(0.0, min(1.0, abs(analysis.z_score) / abs(self.zscore_entry)))
         return (corr_confidence + z_confidence) / 2
 
     # ========================================================================
@@ -841,8 +847,7 @@ class PairsStrategy(BaseStrategy):
     async def _publish_signal(self, signal: Signal) -> None:
         """Publish signal to Redis stream."""
         stream_name = f"signals:{self.strategy_name.lower()}"
-        signal_data = signal.model_dump_json()
-        entry_id = await self.publisher.publish(stream_name, signal_data)
+        entry_id = await self.publisher.publish(stream_name, {"data": signal.model_dump_json()})
 
         if entry_id:
             logger.debug(f"Published signal {signal.id} to {stream_name}")

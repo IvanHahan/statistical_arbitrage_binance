@@ -7,6 +7,8 @@ import pytest
 import pytest_asyncio
 from dotenv import load_dotenv
 
+from src.strategies.price_tracker import PriceTrackerConfig
+
 # Load .env from project root so credentials are available
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 
@@ -27,6 +29,7 @@ from src.infra.redis_client import RedisClient
 from src.market_collector import MarketDataCollector
 from src.streams.consumer import AsyncQueueConsumer
 from src.streams.publisher import AsyncQueuePublisher
+from src.trade_manager import TradeManager, TradeManagerConfig
 
 
 @pytest_asyncio.fixture
@@ -84,7 +87,9 @@ async def redis_client():
 async def _clean_db(pool):
     """Truncate test tables to ensure isolation."""
     async with pool.acquire() as conn:
-        await conn.execute("TRUNCATE TABLE position_legs, positions, discovered_pairs RESTART IDENTITY CASCADE")
+        await conn.execute(
+            "TRUNCATE TABLE position_legs, positions, discovered_pairs RESTART IDENTITY CASCADE"
+        )
 
 
 @pytest_asyncio.fixture
@@ -117,7 +122,7 @@ async def market_collector(binance_ws_client):
     yield collector
     # Cleanup
     if collector.is_running:
-        collector.stop()
+        await collector.stop()
 
 
 @pytest_asyncio.fixture
@@ -129,6 +134,13 @@ async def asyncio_market_publisher():
 
 @pytest_asyncio.fixture
 async def asyncio_strategy_publisher():
+    """Create an AsyncQueuePublisher instance for testing."""
+    publisher = AsyncQueuePublisher()
+    yield publisher
+
+
+@pytest_asyncio.fixture
+async def asyncio_trade_publisher():
     """Create an AsyncQueuePublisher instance for testing."""
     publisher = AsyncQueuePublisher()
     yield publisher
@@ -149,7 +161,7 @@ async def market_collector_with_asyncio_publisher(
     )
     yield collector
     # Cleanup
-    collector.stop()
+    await collector.stop()
 
 
 @pytest_asyncio.fixture
@@ -190,7 +202,14 @@ async def pair_strategy(
     """Create a PairsStrategy instance for testing."""
     from src.strategies.pair_strategy import PairsStrategy, PairsStrategyConfig
 
-    config = PairsStrategyConfig()
+    config = PairsStrategyConfig(
+        zscore_entry=-1.0,
+        zscore_exit=-1.0,
+        min_correlation=-1.0,
+        commission_rate=0.0,
+        min_profit_margin_pct=0.0,
+        price_tracker=PriceTrackerConfig(lookback_period=3, tick_accumulation_sec=0.1),
+    )
     strategy = PairsStrategy(
         config=config,
         consumer=AsyncQueueConsumer(asyncio_market_publisher.queues),
@@ -199,6 +218,24 @@ async def pair_strategy(
     )
     yield strategy
     strategy.stop_listening()
+
+
+@pytest_asyncio.fixture
+async def trade_manager(
+    position_manager,
+    execution_engine,
+    asyncio_strategy_publisher: AsyncQueuePublisher,
+    asyncio_trade_publisher: AsyncQueuePublisher,
+):
+    """Create a TradeManager instance for testing."""
+    manager = TradeManager(
+        position_manager=position_manager,
+        execution_engine=execution_engine,
+        consumer=AsyncQueueConsumer(asyncio_strategy_publisher.queues),
+        publisher=asyncio_trade_publisher,
+        config=TradeManagerConfig(),
+    )
+    yield manager
 
 
 @pytest_asyncio.fixture

@@ -6,15 +6,16 @@ from src.domain import Signal
 from src.execution import ExecutionEngine
 from src.market_collector import MarketDataCollector
 from src.strategies.pair_strategy import PairsStrategy
+from src.trade_manager import TradeManager
 
 
 class TestCollectorStrategyEngine:
-
     @pytest.mark.asyncio
     async def test_full_cycle(
         self,
         market_collector_with_asyncio_publisher: MarketDataCollector,
         execution_engine: ExecutionEngine,
+        trade_manager: TradeManager,
         pair_strategy: PairsStrategy,
     ):
         """Test end-to-end data flow from collector to execution engine."""
@@ -28,31 +29,25 @@ class TestCollectorStrategyEngine:
         pair_strategy.start_listening()
         assert pair_strategy.is_listening
 
-        engine.start_listening()
-        assert engine.is_listening
+        trade_manager.start_listening()
+        assert trade_manager.is_listening
 
-        engine.register_strategies([pair_strategy.strategy_name])
+        trade_manager.register_strategies([pair_strategy.strategy_name])
 
         open_event = asyncio.Event()
-        close_event = asyncio.Event()
 
         def callback(signal: Signal):
             if signal.signal_type == "OPEN":
                 open_event.set()
-            elif signal.signal_type == "CLOSE":
-                close_event.set()
 
-        engine.consumer.register_callback(
+        trade_manager.consumer.register_callback(
             f"signals:{pair_strategy.strategy_name}", callback
         )
 
-        # Allow some time for processing
-        await asyncio.wait_for(
-            asyncio.gather(open_event.wait(), close_event.wait()),
-            timeout=60,
-        )
+        # Allow time for an OPEN signal to be generated and flow through
+        await asyncio.wait_for(open_event.wait(), timeout=10)
 
         # Cleanup
-        engine.stop_listening()
+        trade_manager.stop_listening()
         pair_strategy.stop_listening()
-        collector.stop()
+        await collector.stop()

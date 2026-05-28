@@ -286,8 +286,8 @@ async def test_spread_analysis_validation(single_pair_strategy):
 
     pair = single_pair_strategy.pairs[0]
 
-    with pytest.raises(ValueError, match="std_spread must be > 0"):
-        single_pair_strategy._analyze_spread(prices1, prices2, pair)
+    result = single_pair_strategy._analyze_spread(prices1, prices2, pair)
+    assert result is None
 
 
 # ============================================================================
@@ -639,9 +639,9 @@ async def test_invalid_prices_raise_error(single_pair_strategy):
 
     pair = single_pair_strategy.pairs[0]
 
-    # This should raise due to zero std_spread
-    with pytest.raises(ValueError, match="std_spread must be > 0"):
-        single_pair_strategy._analyze_spread(prices1, prices2, pair)
+    # Zero std_spread returns None instead of raising
+    result = single_pair_strategy._analyze_spread(prices1, prices2, pair)
+    assert result is None
 
 
 @pytest.mark.asyncio

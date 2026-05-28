@@ -650,8 +650,7 @@ class TrendStrategy(BaseStrategy):
     async def _publish_signal(self, signal: Signal) -> None:
         """Publish signal to Redis stream."""
         stream_name = f"signals:{self.strategy_name.lower()}"
-        signal_data = signal.model_dump_json()
-        entry_id = await self.publisher.publish(stream_name, signal_data)
+        entry_id = await self.publisher.publish(stream_name, {"data": signal.model_dump_json()})
 
         if entry_id:
             logger.debug(f"Published signal {signal.id} to {stream_name}")

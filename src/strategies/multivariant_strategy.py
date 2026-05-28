@@ -855,7 +855,7 @@ class MultivariantStrategy(BaseStrategy):
         # Publish signal
         if self.publisher:
             await self.publisher.publish(
-                f"signals:{self.strategy_name}", signal.model_dump_json()
+                f"signals:{self.strategy_name}", {"data": signal.model_dump_json()}
             )
 
         # Record signal metric
@@ -893,7 +893,7 @@ class MultivariantStrategy(BaseStrategy):
         # Publish signal
         if self.publisher:
             await self.publisher.publish(
-                f"signals:{self.strategy_name}", signal.model_dump_json()
+                f"signals:{self.strategy_name}", {"data": signal.model_dump_json()}
             )
 
         # Record signal metric

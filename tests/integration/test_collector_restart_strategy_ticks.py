@@ -152,7 +152,7 @@ def pair_strategy(market_publisher, strategy_publisher, mock_position_manager):
     )
     # Override parser: AsyncQueueConsumer passes the raw published string,
     # not a Redis-style dict with nested "data" key.
-    consumer.parser = lambda data: TickData(**json.loads(data))
+    consumer.parser = lambda data: TickData(**json.loads(data["data"]))
     return strategy
 
 

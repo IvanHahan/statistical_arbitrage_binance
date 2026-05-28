@@ -495,7 +495,8 @@ class TestForceCloseSignal:
 
         # Extract and verify signal
         call_args = risk_manager.publisher.publish.call_args
-        stream_name, signal_json = call_args[0]
+        stream_name, signal_data = call_args[0]
+        signal_json = signal_data["data"]
 
         assert "signals:" in stream_name
         assert "FORCE_CLOSE" in signal_json
@@ -512,7 +513,7 @@ class TestForceCloseSignal:
         import json
 
         call_args = risk_manager.publisher.publish.call_args
-        signal_json = call_args[0][1]
+        signal_json = call_args[0][1]["data"]
         signal_data = json.loads(signal_json)
 
         # LONG BTC should close with SELL

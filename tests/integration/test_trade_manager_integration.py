@@ -483,5 +483,5 @@ async def test_position_metadata_set_on_success(
     assert trades_queue is not None
     assert trades_queue.qsize() >= 1
     item = trades_queue.get_nowait()
-    published = json.loads(item["data"])
+    published = json.loads(item["data"]["data"])
     assert published["metadata"]["custom_key"] == "custom_value"

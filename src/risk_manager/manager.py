@@ -393,9 +393,7 @@ class RiskManager:
         """
         # Publish to the strategy's signal stream for proper routing
         stream_name = f"signals:{signal.strategy}"
-        signal_data = signal.model_dump_json()
-
-        entry_id = await self.publisher.publish(stream_name, signal_data)
+        entry_id = await self.publisher.publish(stream_name, {"data": signal.model_dump_json()})
 
         if entry_id:
             # Record metric

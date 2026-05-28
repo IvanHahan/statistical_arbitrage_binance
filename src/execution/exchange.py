@@ -72,7 +72,7 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
         Returns:
             Filled Order object
         """
-        # Calculate quantity from USD target and expected price
+        start_time = time.time()
 
         # Create Order object
         order = Order(
@@ -81,7 +81,6 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
             quote_qty=leg.quote_qty,
             qty=leg.quantity,
             order_type="market",
-            # price=leg.price,
             market="futures" if self.config.client_type == "futures" else "spot",
             client_order_id=leg.id,
         )
@@ -105,6 +104,7 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
 
         filled_order = await self._poll_order_status(order.order_id, order.symbol)
 
+        filled_order.latency_ms = int((time.time() - start_time) * 1000)
         return filled_order
 
     async def _rollback(self, filled_orders: List[Order], execution_id: str) -> None:
