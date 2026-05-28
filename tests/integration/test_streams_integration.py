@@ -75,7 +75,6 @@ class RedisStreamBackend(StreamTestBackend):
 
         self.consumer = RedisStreamConsumer(
             redis_client=self.redis_client,
-            stream_keys={"test_stream": ">", "stream_a": ">", "stream_b": ">"},
             parser=parser,
             consumer_group="test-group",
             consumer_name=f"test-consumer-{id(self)}",
@@ -128,7 +127,7 @@ class AsyncQueueStreamBackend(StreamTestBackend):
         self.publisher = AsyncQueuePublisher()
         self.consumer = AsyncQueueConsumer(self.publisher.queues)
 
-    def teardown(self) -> None:
+    async def teardown(self) -> None:
         """Teardown AsyncQueue backend."""
         self.stop()
         self.consumer.stop()

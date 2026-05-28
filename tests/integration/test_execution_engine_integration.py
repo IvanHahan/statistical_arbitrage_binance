@@ -46,6 +46,7 @@ class TestExecutionEngineIntegration:
                     side="BUY",
                     price=50000,
                     ratio=1,
+                    quantity=0.001,
                 )
             ],
             confidence=0.95,
@@ -85,6 +86,7 @@ class TestExecutionEngineIntegration:
                     side="SELL",
                     price=50000,
                     ratio=1,
+                    quantity=0.001,
                 )
             ],
             confidence=0.95,
@@ -132,12 +134,14 @@ class TestExecutionEngineIntegration:
                     side="BUY",
                     price=50000,
                     ratio=1,
+                    quantity=0.001,
                 ),
                 TradeLeg(
                     symbol="ETHUSDT",
                     side="SELL",
                     price=3000,
                     ratio=1,
+                    quantity=0.01,
                 ),
             ],
             confidence=0.95,
@@ -183,12 +187,14 @@ class TestExecutionEngineIntegration:
                     side="SELL",
                     price=50000,
                     ratio=1,
+                    quantity=0.001,
                 ),
                 TradeLeg(
                     symbol="ETHUSDT",
                     side="BUY",
                     price=3000,
                     ratio=1,
+                    quantity=0.01,
                 ),
             ],
             confidence=0.95,
@@ -205,11 +211,11 @@ class TestExecutionEngineIntegration:
         )
 
     @pytest.mark.parametrize(
-        "symbol,side,ratio,price",
+        "symbol,side,ratio,price,quantity",
         [
-            ("BTCUSDT", "BUY", 1, 50000),
-            ("ETHUSDT", "BUY", 1, 3000),
-            ("BNBUSDT", "SELL", 1, 600),
+            ("BTCUSDT", "BUY", 1, 50000, 0.001),
+            ("ETHUSDT", "BUY", 1, 3000, 0.01),
+            ("BNBUSDT", "SELL", 1, 600, 0.1),
         ],
     )
     async def test_various_symbols_execution(
@@ -219,6 +225,7 @@ class TestExecutionEngineIntegration:
         side,
         ratio,
         price,
+        quantity,
     ):
         """Test execution on various trading pairs.
 
@@ -245,6 +252,7 @@ class TestExecutionEngineIntegration:
                     side=side,
                     price=price,
                     ratio=ratio,
+                    quantity=quantity,
                 )
             ],
             confidence=0.95,
@@ -272,6 +280,7 @@ class TestExecutionEngineIntegration:
                     side=close_side,
                     ratio=ratio,
                     price=price,
+                    quantity=quantity,
                 )
             ],
             confidence=0.95,
@@ -314,6 +323,7 @@ class TestExecutionEngineRobustness:
                     side="BUY",
                     ratio=1,
                     price=50000,
+                    quantity=0.001,
                 )
             ],
             confidence=0.95,
@@ -340,6 +350,7 @@ class TestExecutionEngineRobustness:
                         side="SELL",
                         price=50000,
                         ratio=1,
+                        quantity=0.001,
                     )
                 ],
                 confidence=0.95,
@@ -379,6 +390,7 @@ class TestExecutionEngineRobustness:
                     side="BUY",
                     ratio=1,
                     price=50000,
+                    quantity=0.001,
                 )
             ],
             confidence=0.95,
@@ -421,6 +433,7 @@ class TestExecutionEngineRobustness:
                     side="SELL",
                     ratio=1,
                     price=50000,
+                    quantity=0.001,
                 )
             ],
             confidence=0.95,
