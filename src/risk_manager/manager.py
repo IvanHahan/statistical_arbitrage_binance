@@ -142,6 +142,27 @@ class RiskManager:
 
         self.config.symbols = list(set(self.config.symbols) | set(new_symbols))
 
+    def remove_symbols(self, symbols: List[str]) -> None:
+        """Remove symbols from risk manager subscriptions.
+
+        Removes consumer callbacks and price trackers for obsolete symbols.
+        Only removes symbols that are no longer in the config list.
+
+        Args:
+            symbols: Symbols to remove.
+        """
+        obsolete = [s for s in symbols if s in self.config.symbols]
+        if not obsolete:
+            return
+
+        for symbol in obsolete:
+            self._subscribed_symbols.discard(symbol)
+            self.price_trackers.pop(symbol, None)
+            self._current_prices.pop(symbol, None)
+            logger.info(f"RiskManager removed symbol subscription: {symbol}")
+
+        self.config.symbols = [s for s in self.config.symbols if s not in obsolete]
+
     def stop_listening(self) -> None:
         """Stop listening for market data."""
         logger.info("Stopping RiskManager")

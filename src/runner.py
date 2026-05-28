@@ -176,6 +176,50 @@ class Runner:
         except Exception as e:
             logger.warning(f"Failed to sync symbols from open positions: {e}")
 
+    async def _remove_obsolete_symbols(self) -> None:
+        """Remove symbols no longer needed by any strategy pair or open position.
+
+        Collects all symbols required by:
+        1. All strategies' current pairs (including retained pairs with open positions)
+        2. All open positions across all strategies
+
+        Any symbol in the market collector not in this set is removed from
+        both the market collector and the risk manager.
+        """
+        # Collect symbols needed by all strategies
+        needed_symbols = set()
+        for strategy in self.strategies.values():
+            if hasattr(strategy, "pairs"):
+                for pair in strategy.pairs:
+                    needed_symbols.add(pair[0])
+                    needed_symbols.add(pair[1])
+
+        # Collect symbols from all open positions
+        try:
+            active_positions = await self.position_manager.get_all_active_positions()
+            for position in active_positions:
+                for leg in position.legs:
+                    needed_symbols.add(leg.symbol)
+        except Exception as e:
+            logger.warning(f"Failed to query active positions for symbol cleanup: {e}")
+            return  # Don't remove anything if we can't verify open positions
+
+        # Compute obsolete symbols
+        current_symbols = set(self.config.market_collector.symbols)
+        obsolete = list(current_symbols - needed_symbols)
+
+        if not obsolete:
+            return
+
+        logger.info(
+            f"Removing obsolete symbols: {obsolete}. "
+            f"Needed: {sorted(needed_symbols)}"
+        )
+
+        self.market_collector.remove_symbols(obsolete)
+        self.risk_manager.remove_symbols(obsolete)
+        self.config.market_collector.symbols = list(current_symbols - set(obsolete))
+
     async def _load_persisted_pairs(self) -> None:
         """Load non-expired discovered pairs from DB for discovery-mode strategies.
 
@@ -319,7 +363,8 @@ class Runner:
 
         Extracts all symbols from discovered pairs, adds any new symbols
         to the market collector, preloads OHLCV for new symbols, then
-        updates the strategy's pairs.
+        updates the strategy's pairs. After update, removes obsolete
+        symbols that are no longer needed by any strategy or open position.
         """
         strategy = self.strategies.get(strategy_name)
         if not strategy:
@@ -357,6 +402,9 @@ class Runner:
 
         # Load historical data for new symbols
         strategy.load_historical_data(ticks)
+
+        # Remove obsolete symbols no longer needed by any strategy or open position
+        await self._remove_obsolete_symbols()
 
         # Persist discovered pairs to database
         try:

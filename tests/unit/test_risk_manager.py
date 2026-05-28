@@ -678,3 +678,44 @@ class TestAddSymbols:
         risk_manager.add_symbols([])
 
         assert mock_consumer.register_callback.call_count == initial_call_count
+
+
+class TestRemoveSymbols:
+    """Test dynamic symbol removal from risk manager."""
+
+    def test_remove_symbols_existing(self, risk_manager):
+        """Test removing existing symbols cleans up trackers and state."""
+        assert "BTCUSDT" in risk_manager.config.symbols
+        assert "BTCUSDT" in risk_manager.price_trackers
+        risk_manager._current_prices["BTCUSDT"] = 50000.0
+
+        risk_manager.remove_symbols(["BTCUSDT"])
+
+        assert "BTCUSDT" not in risk_manager.config.symbols
+        assert "BTCUSDT" not in risk_manager.price_trackers
+        assert "BTCUSDT" not in risk_manager._current_prices
+        assert "BTCUSDT" not in risk_manager._subscribed_symbols
+
+    def test_remove_symbols_not_in_config_ignored(self, risk_manager):
+        """Test removing symbols not in config is a no-op."""
+        initial_symbols = list(risk_manager.config.symbols)
+
+        risk_manager.remove_symbols(["UNKNOWN"])
+
+        assert risk_manager.config.symbols == initial_symbols
+
+    def test_remove_symbols_partial(self, risk_manager):
+        """Test removing some symbols while keeping others."""
+        risk_manager.remove_symbols(["BTCUSDT"])
+
+        assert "BTCUSDT" not in risk_manager.config.symbols
+        assert "ETHUSDT" in risk_manager.config.symbols
+        assert "ETHUSDT" in risk_manager.price_trackers
+
+    def test_remove_symbols_empty_list(self, risk_manager):
+        """Test removing empty symbol list is a no-op."""
+        initial_symbols = list(risk_manager.config.symbols)
+
+        risk_manager.remove_symbols([])
+
+        assert risk_manager.config.symbols == initial_symbols
