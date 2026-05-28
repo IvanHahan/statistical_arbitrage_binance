@@ -353,7 +353,7 @@ class Runner:
         )
 
         # Update strategy pairs
-        strategy.update_pairs(discovered_pairs)
+        await strategy.update_pairs(discovered_pairs)
 
         # Load historical data for new symbols
         strategy.load_historical_data(ticks)
