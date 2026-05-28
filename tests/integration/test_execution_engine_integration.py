@@ -141,7 +141,7 @@ class TestExecutionEngineIntegration:
                     side="SELL",
                     price=3000,
                     ratio=1,
-                    quantity=0.01,
+                    quantity=0.02,
                 ),
             ],
             confidence=0.95,
