@@ -1,6 +1,7 @@
 """Integration tests for BinanceClient error handling against real testnet API."""
 
 import pytest
+import pytest_asyncio
 
 from src.infra.exchange.binance_client import (
     BinanceClient,

@@ -13,7 +13,7 @@ load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 # Use testnet credentials for both testnet and live fields in integration tests.
 # We always keep testnet=True so tests never hit the real live exchange.
 TESTNET_API_KEY = os.getenv("BINANCE_TESTNET_API_KEY", "")
-TESTNET_API_SECRET = os.getenv("BINANCE_TESTNET_SECRET_KEY", "")
+TESTNET_API_SECRET = os.getenv("BINANCE_TESTNET_API_SECRET", "")
 
 from src.execution import ExecutionConfig, ExecutionEngine
 from src.infra.exchange import BinanceClient
