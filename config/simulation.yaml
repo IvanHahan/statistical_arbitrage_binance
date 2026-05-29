@@ -68,7 +68,7 @@ strategies:
     zscore_exit: 0
     min_profit_margin_pct: 0.0005
     symmetric_exit: false
-    max_positions: 3
+    max_positions_per_pair: 3
     min_correlation: 0.1
 
 trade_manager:

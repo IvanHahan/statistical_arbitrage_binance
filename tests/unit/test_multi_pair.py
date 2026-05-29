@@ -381,7 +381,7 @@ async def test_should_open_position_negative_zscore(single_pair_strategy):
 @pytest.mark.asyncio
 async def test_should_open_position_max_positions(single_pair_strategy):
     """Test entry blocked when max positions reached."""
-    single_pair_strategy.max_positions = 1
+    single_pair_strategy.max_positions_per_pair = 1
 
     analysis = SpreadAnalysis(
         ratio=16.67,

@@ -111,7 +111,7 @@ class PairsStrategyConfig(BaseModel):
     min_correlation: float = 0.7  # Minimum required correlation
 
     # Position management
-    max_positions: int = 1  # Maximum concurrent positions
+    max_positions_per_pair: int = 1  # Maximum concurrent positions per pair
 
     # Data processing
     stream_prefix: str = "market_data"
@@ -155,7 +155,7 @@ class PairsStrategy(BaseStrategy):
         self.zscore_entry = config.zscore_entry
         self.zscore_exit = config.zscore_exit
         self.min_correlation = config.min_correlation
-        self.max_positions = config.max_positions
+        self.max_positions_per_pair = config.max_positions_per_pair
         self.commission_rate = config.commission_rate
         self.min_profit_margin_pct = config.min_profit_margin_pct
         self.config = config
@@ -598,7 +598,7 @@ class PairsStrategy(BaseStrategy):
         Entry criteria (all must be met):
         1. |z_score| > zscore_entry
         2. correlation > min_correlation
-        3. n_active_positions < max_positions
+        3. n_active_positions < max_positions_per_pair
         4. expected_profit > commission + margin
 
         Returns:
@@ -628,8 +628,8 @@ class PairsStrategy(BaseStrategy):
         if analysis.correlation < self.min_correlation:
             return None
 
-        # Criterion 3: Check position capacity
-        if n_active_positions >= self.max_positions:
+        # Criterion 4: Check per-pair position capacity
+        if n_active_positions >= self.max_positions_per_pair:
             return None
 
         # Criterion 4: Check profitability
