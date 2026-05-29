@@ -70,11 +70,10 @@ strategies:
     zscore_entry: 2.0
     zscore_exit: 0.5
     min_correlation: 0.65
-    commission_rate: 0.0002
-    min_profit_margin_pct: 0.001
     backoff_entry_sec: 300
     symmetric_exit: false
     max_positions_per_pair: 2
+    min_spread_pct: 0.001
 
 trade_manager:
   max_positions: 12

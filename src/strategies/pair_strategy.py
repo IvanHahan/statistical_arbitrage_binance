@@ -67,23 +67,6 @@ class SpreadAnalysis:
             raise ValueError(f"correlation must be in [-1, 1], got {self.correlation}")
 
 
-@dataclass(frozen=True)
-class ProfitAnalysis:
-    """Expected profit analysis for a potential trade.
-
-    Attributes:
-        expected_profit_pct: Expected profit as % of position value
-        total_commission_pct: Total commission cost as % (4 trades)
-        min_required_pct: Minimum required profit (commission + margin)
-        is_profitable: True if expected profit > min_required
-    """
-
-    expected_profit_pct: float
-    total_commission_pct: float
-    min_required_pct: float
-    is_profitable: bool
-
-
 class PairSourceConfig(BaseModel):
     """Configuration for how pairs are sourced."""
 
@@ -112,15 +95,12 @@ class PairsStrategyConfig(BaseModel):
 
     # Position management
     max_positions_per_pair: int = 1  # Maximum concurrent positions per pair
+    min_spread_pct: float = 0.001  # Minimum expected spread profit as % of position value (0.1%)
 
     # Data processing
     stream_prefix: str = "market_data"
     backoff_entry_sec: float = 1.5
     price_tracker: PriceTrackerConfig = PriceTrackerConfig()
-
-    # Commission and profitability
-    commission_rate: float = 0.0005  # 0.05% per trade
-    min_profit_margin_pct: float = 0.03  # 0.1% safety margin above commission
 
     # Logging
     log_interval: float = 30.0  # Seconds between periodic logs
@@ -156,8 +136,7 @@ class PairsStrategy(BaseStrategy):
         self.zscore_exit = config.zscore_exit
         self.min_correlation = config.min_correlation
         self.max_positions_per_pair = config.max_positions_per_pair
-        self.commission_rate = config.commission_rate
-        self.min_profit_margin_pct = config.min_profit_margin_pct
+        self.min_spread_pct = config.min_spread_pct
         self.config = config
 
         # Symmetric exit config
@@ -222,8 +201,6 @@ class PairsStrategy(BaseStrategy):
             f"PairsStrategy initialized with {len(self.pairs)} pair(s): {pairs_str}, "
             f"lookback={self.config.price_tracker.lookback_period}, z_entry={self.zscore_entry}, "
             f"z_exit={self.zscore_exit}, min_corr={self.min_correlation}, "
-            f"commission={self.commission_rate*100:.2f}%, "
-            f"min_profit_margin={self.min_profit_margin_pct*100:.2f}%, "
             f"tick_accum={config.price_tracker.tick_accumulation_sec}s"
         )
 
@@ -597,9 +574,9 @@ class PairsStrategy(BaseStrategy):
 
         Entry criteria (all must be met):
         1. |z_score| > zscore_entry
-        2. correlation > min_correlation
-        3. n_active_positions < max_positions_per_pair
-        4. expected_profit > commission + margin
+        2. Pair has not expired
+        3. correlation > min_correlation
+        4. n_active_positions < max_positions_per_pair
 
         Returns:
             "LONG_PAIR" (buy asset1, sell asset2) if z_score < -entry
@@ -632,72 +609,35 @@ class PairsStrategy(BaseStrategy):
         if n_active_positions >= self.max_positions_per_pair:
             return None
 
-        # Criterion 4: Check profitability
-        profit = self._calculate_expected_profit(
-            analysis.z_score, analysis.std_spread, price1, price2, analysis.ratio
-        )
+        # Criterion 5: Check expected spread profit is meaningful relative to position value
+        if self.zscore_exit is not None:
+            z_change = abs(analysis.z_score) - self.zscore_exit
+        else:
+            z_change = abs(analysis.z_score)
+        expected_spread_profit = z_change * analysis.std_spread
+        position_value = price1 + analysis.ratio * price2
+        expected_profit_pct = expected_spread_profit / position_value if position_value > 0 else 0.0
+
+        if expected_profit_pct < self.min_spread_pct:
+            self._log_throttled(
+                pair,
+                "entry_eval",
+                f"Entry eval for {pair[0]}/{pair[1]}: z={analysis.z_score:.4f}, "
+                f"exp_profit={expected_profit_pct*100:.4f}% < min={self.min_spread_pct*100:.4f}%, "
+                f"spread too small — skipping",
+            )
+            return None
 
         # Log entry evaluation
         self._log_throttled(
             pair,
             "entry_eval",
             f"Entry eval for {pair[0]}/{pair[1]}: z={analysis.z_score:.4f}, "
-            f"exp_profit={profit.expected_profit_pct*100:.4f}%, "
-            f"min_req={profit.min_required_pct*100:.4f}%, "
-            f"profitable={profit.is_profitable}",
+            f"corr={analysis.correlation:.4f}, exp_profit={expected_profit_pct*100:.4f}%, "
+            f"signal={signal}",
         )
 
-        return signal if profit.is_profitable else None
-
-    def _calculate_expected_profit(
-        self,
-        z_score: float,
-        std_spread: float,
-        price1: float,
-        price2: float,
-        ratio: float,
-    ) -> ProfitAnalysis:
-        """Calculate expected profit from mean reversion.
-
-        Logic:
-        - Current z-score deviation: z_score
-        - Expected exit z-score: ±zscore_exit
-        - Z-score change: |z_score| - zscore_exit
-        - Spread profit: z_change × std_spread
-        - Position value: price1 + ratio × price2 (total cost of pair)
-        - Profit %: spread_profit / position_value
-
-        Commission:
-        - 4 trades total: open leg1, open leg2, close leg1, close leg2
-        - Total commission: 4 × commission_rate
-        """
-        # Expected z-score change from entry to exit
-        if self.symmetric_exit:
-            z_change = abs(z_score) * 2
-        else:
-            z_change = abs(z_score) - self.zscore_exit
-
-        # Expected profit in spread units
-        spread_profit = z_change * std_spread
-
-        # Total position value (both legs)
-        position_value = price1 + ratio * price2
-
-        # Expected profit as percentage
-        expected_profit_pct = spread_profit / position_value
-
-        # Total commission cost (4 trades: open leg1, open leg2, close leg1, close leg2)
-        total_commission_pct = 4 * self.commission_rate
-
-        # Minimum required profit
-        min_required_pct = total_commission_pct + self.min_profit_margin_pct
-
-        return ProfitAnalysis(
-            expected_profit_pct=expected_profit_pct,
-            total_commission_pct=total_commission_pct,
-            min_required_pct=min_required_pct,
-            is_profitable=expected_profit_pct > min_required_pct,
-        )
+        return signal
 
     def _calculate_confidence(self, analysis: SpreadAnalysis) -> float:
         """Calculate trade confidence score (0 to 1).

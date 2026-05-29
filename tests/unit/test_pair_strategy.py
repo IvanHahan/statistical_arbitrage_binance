@@ -24,7 +24,6 @@ from src.position_manager import BasePositionManager
 from src.strategies.pair_strategy import (
     PairsStrategy,
     PairsStrategyConfig,
-    ProfitAnalysis,
     SpreadAnalysis,
 )
 from src.strategies.price_tracker import PriceTrackerConfig
@@ -44,8 +43,6 @@ def single_pair_config() -> PairsStrategyConfig:
         zscore_entry=2.0,
         zscore_exit=0.5,
         min_correlation=0.7,
-        commission_rate=0.0005,
-        min_profit_margin_pct=0.001,
     )
 
 
@@ -62,8 +59,6 @@ def multi_pair_config() -> PairsStrategyConfig:
         zscore_entry=2.0,
         zscore_exit=0.5,
         min_correlation=0.7,
-        commission_rate=0.0005,
-        min_profit_margin_pct=0.001,
     )
 
 
@@ -294,27 +289,6 @@ async def test_spread_analysis_validation(single_pair_strategy):
 # ============================================================================
 # Test: Entry Logic
 # ============================================================================
-
-
-@pytest.mark.asyncio
-async def test_calculate_expected_profit(single_pair_strategy):
-    """Test expected profit calculation."""
-    z_score = 2.5
-    std_spread = 100.0
-    price1 = 50000.0
-    price2 = 3000.0
-    ratio = 16.67
-
-    profit = single_pair_strategy._calculate_expected_profit(
-        z_score, std_spread, price1, price2, ratio
-    )
-
-    assert isinstance(profit, ProfitAnalysis)
-    assert profit.expected_profit_pct > 0
-    assert profit.total_commission_pct > 0
-    assert profit.is_profitable == (
-        profit.expected_profit_pct > profit.min_required_pct
-    )
 
 
 @pytest.mark.asyncio
@@ -737,20 +711,6 @@ async def test_on_tick_preserves_candle_buffer(single_pair_strategy):
     assert single_pair_strategy.price_trackers["BTCUSDT"].get_buffer_size() == 10
     assert single_pair_strategy.price_trackers["ETHUSDT"].get_buffer_size() == 10
     assert single_pair_strategy._has_sufficient_data(pair)
-
-
-@pytest.mark.asyncio
-async def test_calculate_expected_profit_commission(single_pair_strategy):
-    """Commission must account for 4 trades (open+close both legs)."""
-    profit = single_pair_strategy._calculate_expected_profit(
-        z_score=3.0,
-        std_spread=100.0,
-        price1=50000.0,
-        price2=3000.0,
-        ratio=16.67,
-    )
-    # 4 trades at 0.05% each = 0.20%
-    assert profit.total_commission_pct == pytest.approx(0.002, abs=1e-6)
 
 
 @pytest.mark.asyncio
