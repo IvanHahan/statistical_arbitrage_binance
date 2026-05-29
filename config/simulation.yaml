@@ -64,12 +64,17 @@ strategies:
       - [SOLUSDT, XRPUSDT]
       - [SOLUSDT, ETHUSDT]
       - [BNBUSDT, SOLUSDT]
+    price_tracker:
+      tick_accumulation_sec: 60
+      lookback_period: 1000
     zscore_entry: 2.0
-    zscore_exit: 0
-    min_profit_margin_pct: 0.0005
+    zscore_exit: 0.5
+    min_correlation: 0.65
+    commission_rate: 0.0002
+    min_profit_margin_pct: 0.001
+    backoff_entry_sec: 300
     symmetric_exit: false
-    max_positions_per_pair: 3
-    min_correlation: 0.1
+    max_positions_per_pair: 2
 
 trade_manager:
   max_positions: 12

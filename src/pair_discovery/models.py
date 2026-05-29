@@ -33,17 +33,17 @@ class DiscoveredPair:
 class DiscoveryConfig(BaseModel):
     """Configuration for pair discovery."""
 
-    min_correlation: float = 0.5
+    min_correlation: float = 0.7
     max_adf_pvalue: float = 0.05
-    min_half_life_hours: float = 1.0
+    min_half_life_hours: float = 2.0
     max_half_life_hours: float = 30.0
-    expiry_factor: float = 0.5
+    expiry_factor: float = 0.3
     max_pairs: int = 10
     timeframe: str = "1h"
     batch_size: int = 1000
     semaphore_limit: int = Field(default=5, description="Max concurrent OHLCV fetches")
     universe_top_k: int = Field(
-        default=100,
+        default=30,
         description="Number of top-volume symbols to use when universe is 'top'",
         ge=2,
     )
