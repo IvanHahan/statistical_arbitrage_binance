@@ -33,7 +33,7 @@ class DiscoveredPair:
 class DiscoveryConfig(BaseModel):
     """Configuration for pair discovery."""
 
-    min_correlation: float = 0.7
+    min_correlation: float = 0.5
     max_adf_pvalue: float = 0.05
     min_half_life_hours: float = 2.0
     max_half_life_hours: float = 30.0
