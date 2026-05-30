@@ -22,7 +22,7 @@ from src.strategies.multivariant_strategy import MultivariantStrategy
 from src.streams.consumer import RedisStreamConsumer
 from src.streams.publisher import RedisPublisher
 from src.symbol_registry import SymbolRegistry
-from src.trade_manager import init_trade_manager
+from src.trade_manager import TRADE_MANAGER_STREAM, init_trade_manager
 from src.utils.config import Settings
 from src.utils.logging import logger
 
@@ -129,13 +129,13 @@ class Runner:
         self.discovered_pair_crud = DiscoveredPairCRUD(self.db)
 
         # --- ALL callback registrations happen HERE at the end ---
-        self._register_symbol_callbacks()
+        self._register_all_callbacks()
 
-    def _register_symbol_callbacks(self):
-        """Register SymbolRegistry callbacks on each component's consumer.
+    def _register_all_callbacks(self):
+        """Register ALL callbacks on each component's consumer.
 
-        Each component uses its existing consumer for both market data
-        and symbol registry events. Callbacks parse raw dicts themselves.
+        Centralizes callback wiring so component __init__ methods stay
+        decoupled from stream registration. Each callback parses raw dicts.
         """
 
         def _wrap(handler):
@@ -147,7 +147,35 @@ class Runner:
 
             return wrapper
 
-        # MarketCollector
+        # TradeManager — on-demand trades
+        self.trade_manager.consumer.register_callback(
+            TRADE_MANAGER_STREAM, self.trade_manager._on_signal
+        )
+
+        # SymbolRegistry — position updates from executed_trades
+        sr_consumer = self.symbol_registry._consumer
+        if sr_consumer:
+            from src.domain import Position
+            sr_consumer.parser = lambda data: Position(**json.loads(data["data"]))
+            sr_consumer.register_callback(
+                "executed_trades", self.symbol_registry._on_position_update
+            )
+
+        # RiskManager — market data ticks + symbol registry events
+        rm_consumer = self.risk_manager.consumer
+        for symbol in self.risk_manager.config.symbols:
+            rm_consumer.register_callback(
+                f"{self.risk_manager.config.stream_prefix}:{symbol}",
+                self.risk_manager._on_tick_raw,
+            )
+        rm_consumer.register_callback(
+            "symbols:added", _wrap(self.risk_manager.on_symbols_added)
+        )
+        rm_consumer.register_callback(
+            "symbols:removed", _wrap(self.risk_manager.on_symbols_removed)
+        )
+
+        # MarketCollector — symbol registry events
         mc_consumer = self.market_collector.symbol_consumer
         if mc_consumer:
             mc_consumer.register_callback(
@@ -157,25 +185,39 @@ class Runner:
                 "symbols:removed", _wrap(self.market_collector.on_symbols_removed)
             )
 
-        # RiskManager (uses same consumer for market data + symbol events)
-        rm_consumer = self.risk_manager.consumer
-        rm_consumer.register_callback(
-            "symbols:added", _wrap(self.risk_manager.on_symbols_added)
-        )
-        rm_consumer.register_callback(
-            "symbols:removed", _wrap(self.risk_manager.on_symbols_removed)
-        )
-
-        # Strategies
-        for strategy in self.strategies.values():
+        # Strategies — market data ticks + symbol registry events
+        for name, strategy in self.strategies.items():
             sc = getattr(strategy, "symbol_consumer", None) or getattr(
                 strategy, "consumer", None
             )
-            if sc:
-                sc.register_callback("symbols:added", _wrap(strategy.on_symbols_added))
-                sc.register_callback(
-                    "symbols:removed", _wrap(strategy.on_symbols_removed)
-                )
+            if not sc:
+                continue
+
+            # Symbol registry events
+            sc.register_callback("symbols:added", _wrap(strategy.on_symbols_added))
+            sc.register_callback(
+                "symbols:removed", _wrap(strategy.on_symbols_removed)
+            )
+
+            # Market data ticks (strategy-specific)
+            if hasattr(strategy, "symbols"):
+                # TrendStrategy
+                for symbol in strategy.symbols:
+                    sc.register_callback(
+                        f"{strategy.config.stream_prefix}:{symbol}",
+                        strategy._on_tick_raw,
+                    )
+            elif hasattr(strategy, "pairs"):
+                # PairsStrategy
+                all_symbols = set()
+                for pair in strategy.pairs:
+                    all_symbols.add(pair[0])
+                    all_symbols.add(pair[1])
+                for symbol in all_symbols:
+                    sc.register_callback(
+                        f"{strategy.config.stream_prefix}:{symbol}",
+                        strategy._on_tick_raw,
+                    )
 
     # ------------------------------------------------------------------
     # _bootstrap: build registry, init symbols, start collector

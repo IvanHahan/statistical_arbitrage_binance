@@ -136,11 +136,9 @@ class TestRiskManagerInitialization:
         for tracker in risk_manager.price_trackers.values():
             assert isinstance(tracker, PriceTracker)
 
-    def test_consumer_parser_configured(self, risk_manager, mock_consumer):
-        """Test consumer parser is configured for TickData."""
-        assert mock_consumer.register_callback.called
-        # Should register callbacks for each symbol
-        assert mock_consumer.register_callback.call_count == 2
+    def test_consumer_callbacks_not_registered_in_init(self, risk_manager, mock_consumer):
+        """Callback registration is done in Runner._setup, not __init__."""
+        assert not mock_consumer.register_callback.called
 
     def test_disabled_manager_not_listening(
         self, risk_manager_config, mock_position_manager, mock_consumer, mock_publisher
@@ -648,7 +646,7 @@ class TestAddSymbols:
 
     def test_add_symbols_new(self, risk_manager, mock_consumer):
         """Test adding new symbols creates trackers and callbacks."""
-        baseline = mock_consumer.register_callback.call_count  # 2 from __init__
+        baseline = mock_consumer.register_callback.call_count  # 0 — callbacks registered in Runner._setup
         assert "XRPUSDT" not in risk_manager.config.symbols
         assert "XRPUSDT" not in risk_manager.price_trackers
 
@@ -681,7 +679,7 @@ class TestAddSymbols:
 
     def test_add_symbols_partially_new(self, risk_manager, mock_consumer):
         """Test adding mix of new and existing symbols."""
-        baseline = mock_consumer.register_callback.call_count  # 2 from __init__
+        baseline = mock_consumer.register_callback.call_count  # 0 — callbacks registered in Runner._setup
         risk_manager.add_symbols(["BTCUSDT", "SOLUSDT"])
 
         assert "SOLUSDT" in risk_manager.config.symbols

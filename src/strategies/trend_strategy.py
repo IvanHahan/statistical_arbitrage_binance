@@ -137,13 +137,6 @@ class TrendStrategy(BaseStrategy):
             for symbol in self.symbols
         }
 
-        # Configure consumer if provided — each callback parses its own data
-        if self.consumer:
-            for symbol in self.symbols:
-                self.consumer.register_callback(
-                    f"{config.stream_prefix}:{symbol}", self._on_tick_raw
-                )
-
         # Price trackers - one per symbol
         self.price_trackers: Dict[str, PriceTracker] = {
             symbol: PriceTracker(config.price_tracker) for symbol in self.symbols

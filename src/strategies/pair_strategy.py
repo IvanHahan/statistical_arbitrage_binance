@@ -171,13 +171,6 @@ class PairsStrategy(BaseStrategy):
                 all_symbols.add(pair[0])
                 all_symbols.add(pair[1])
 
-        # Configure consumer if provided — each callback parses its own data
-        if self.consumer:
-            for symbol in all_symbols:
-                self.consumer.register_callback(
-                    f"{config.stream_prefix}:{symbol}", self._on_tick_raw
-                )
-
         # Price trackers for each unique symbol
         self.price_trackers: Dict[str, PriceTracker] = {
             symbol: PriceTracker(config.price_tracker) for symbol in all_symbols

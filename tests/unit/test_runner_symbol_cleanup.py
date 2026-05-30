@@ -47,6 +47,21 @@ def mock_runner():
         # Mock trade manager
         runner.trade_manager = MagicMock()
         runner.trade_manager.start_listening = MagicMock()
+        runner.trade_manager.consumer = MagicMock()
+        runner.trade_manager.consumer.register_callback = MagicMock()
+        runner.trade_manager._on_signal = AsyncMock()
+
+        # Mock symbol registry consumer
+        runner.symbol_registry._consumer = MagicMock()
+        runner.symbol_registry._consumer.register_callback = MagicMock()
+        runner.symbol_registry._on_position_update = AsyncMock()
+
+        # Mock risk manager config
+        rm_config = MagicMock()
+        rm_config.symbols = ["BTCUSDT", "ETHUSDT"]
+        rm_config.stream_prefix = "market_data"
+        runner.risk_manager.config = rm_config
+        runner.risk_manager._on_tick_raw = AsyncMock()
 
         # Mock config
         runner.config = MagicMock()
@@ -116,12 +131,11 @@ async def test_bootstrap_no_handlers_when_empty(mock_runner):
 # ============================================================================
 
 
-def test_register_symbol_callbacks_registers_on_market_collector(mock_runner):
-    """_register_symbol_callbacks should register on market_collector's symbol_consumer."""
+def test_register_all_callbacks_registers_on_market_collector(mock_runner):
+    """_register_all_callbacks should register on market_collector's symbol_consumer."""
     from src.runner import Runner
 
-    # Make _register_symbol_callbacks callable directly
-    Runner._register_symbol_callbacks(mock_runner)
+    Runner._register_all_callbacks(mock_runner)
 
     mock_runner.market_collector.symbol_consumer.register_callback.assert_called()
     calls = mock_runner.market_collector.symbol_consumer.register_callback.call_args_list
@@ -130,17 +144,41 @@ def test_register_symbol_callbacks_registers_on_market_collector(mock_runner):
     assert "symbols:removed" in stream_keys
 
 
-def test_register_symbol_callbacks_registers_on_risk_manager(mock_runner):
-    """_register_symbol_callbacks should register on risk_manager's consumer."""
+def test_register_all_callbacks_registers_on_risk_manager(mock_runner):
+    """_register_all_callbacks should register on risk_manager's consumer."""
     from src.runner import Runner
 
-    Runner._register_symbol_callbacks(mock_runner)
+    Runner._register_all_callbacks(mock_runner)
 
     mock_runner.risk_manager.consumer.register_callback.assert_called()
     calls = mock_runner.risk_manager.consumer.register_callback.call_args_list
     stream_keys = {call[0][0] for call in calls}
     assert "symbols:added" in stream_keys
     assert "symbols:removed" in stream_keys
+    assert "market_data:BTCUSDT" in stream_keys
+    assert "market_data:ETHUSDT" in stream_keys
+
+
+def test_register_all_callbacks_registers_trade_manager(mock_runner):
+    """_register_all_callbacks should register trade_manager on-demand stream."""
+    from src.runner import Runner
+
+    Runner._register_all_callbacks(mock_runner)
+
+    mock_runner.trade_manager.consumer.register_callback.assert_called_once()
+    call = mock_runner.trade_manager.consumer.register_callback.call_args
+    assert call[0][0] == "trade_on_demand"
+
+
+def test_register_all_callbacks_registers_symbol_registry(mock_runner):
+    """_register_all_callbacks should register symbol_registry on executed_trades."""
+    from src.runner import Runner
+
+    Runner._register_all_callbacks(mock_runner)
+
+    mock_runner.symbol_registry._consumer.register_callback.assert_called_once()
+    call = mock_runner.symbol_registry._consumer.register_callback.call_args
+    assert call[0][0] == "executed_trades"
 
 
 # ============================================================================

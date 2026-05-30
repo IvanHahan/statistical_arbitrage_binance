@@ -35,9 +35,6 @@ class SymbolRegistry:
         self._publisher = publisher
         self._consumer = consumer
         self._current_set: Set[str] = set()
-        if self._consumer:
-            self._consumer.parser = lambda data: Position(**json.loads(data["data"]))
-            self._consumer.register_callback(TRADES_STREAM, self._on_position_update)
 
     async def build(self) -> None:
         """Compute the initial canonical set. Does NOT publish."""

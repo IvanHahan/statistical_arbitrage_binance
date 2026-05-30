@@ -48,12 +48,6 @@ class RiskManager:
         self.consumer = consumer
         self.publisher = publisher
 
-        # Register market data callbacks — each callback parses its own data
-        for symbol in config.symbols:
-            self.consumer.register_callback(
-                f"{config.stream_prefix}:{symbol}", self._on_tick_raw
-            )
-
         # Price trackers for each symbol
         self.price_trackers: Dict[str, PriceTracker] = {
             symbol: PriceTracker(config.price_tracker)

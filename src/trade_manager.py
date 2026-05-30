@@ -65,7 +65,6 @@ class TradeManager:
         self._close_failures: Dict[str, CloseFailureRecord] = {}
         if self.consumer:
             self.consumer.parser = lambda data: Signal(**json.loads(data["data"]))
-        self.consumer.register_callback(TRADE_MANAGER_STREAM, self._on_signal)
 
     def register_strategies(self, strategies: List[str]) -> None:
         """Register strategy streams to listen for signals.
