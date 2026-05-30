@@ -226,23 +226,20 @@ class PairsStrategy(BaseStrategy):
 
     def _extract_new_pairs(
         self, discovered_pairs: list
-    ) -> tuple[list[tuple[str, str]], set[str]]:
-        """Validate discovered pairs and extract new pair tuples + symbols."""
+    ) -> list[tuple[str, str]]:
+        """Validate discovered pairs and extract new pair tuples with metadata."""
         from src.pair_discovery.models import DiscoveredPair
 
         new_pairs: list[tuple[str, str]] = []
-        new_symbols: set[str] = set()
         for dp in discovered_pairs:
             if not isinstance(dp, DiscoveredPair):
                 logger.warning(f"Skipping non-DiscoveredPair item: {type(dp)}")
                 continue
             pair = dp.pair
             new_pairs.append(pair)
-            new_symbols.add(pair[0])
-            new_symbols.add(pair[1])
             self.pair_expiry[pair] = dp.expires_at
             self.discovered_pair_metadata[pair] = dp
-        return new_pairs, new_symbols
+        return new_pairs
 
     def _compute_pair_diffs(
         self, old_pairs: list[tuple[str, str]], new_pairs: list[tuple[str, str]]
@@ -349,6 +346,22 @@ class PairsStrategy(BaseStrategy):
                 self.consumer.unregister_callback(stream_key, self._on_tick_raw)
             logger.info(f"Removed price tracker and consumer for {symbol}")
 
+    async def on_pairs_updated(self, event: dict) -> None:
+        """Handle pair update events from PairDiscoveryJob.
+
+        Args:
+            event: Dict with ``strategy_name`` and ``pairs`` keys.
+        """
+        from src.pair_discovery.models import DiscoveredPair
+
+        strategy_name = event.get("strategy_name")
+        if strategy_name and strategy_name != self.strategy_name:
+            return
+
+        raw_pairs = event.get("pairs", [])
+        discovered_pairs = [DiscoveredPair(**dp) for dp in raw_pairs]
+        await self.update_pairs(discovered_pairs)
+
     # ------------------------------------------------------------------
     # Public pair update API
     # ------------------------------------------------------------------
@@ -357,8 +370,11 @@ class PairsStrategy(BaseStrategy):
         """Update active pairs from a list of DiscoveredPair objects.
 
         Adds new pairs, updates expiry for existing ones, and removes
-        pairs that are no longer in the discovered set. New symbols
-        get PriceTrackers and consumer callbacks registered.
+        pairs that are no longer in the discovered set.
+
+        Symbol registration (PriceTrackers, tick callbacks) is handled
+        separately by ``on_symbols_added`` / ``on_symbols_removed``.
+        This method only manages the pair list and pair-level state.
 
         Pairs with open positions are retained even if not re-discovered,
         so that exit logic continues to run. Their expiry remains expired,
@@ -367,20 +383,17 @@ class PairsStrategy(BaseStrategy):
         Args:
             discovered_pairs: List of DiscoveredPair objects from PairDiscoveryEngine
         """
-        new_pairs, new_symbols = self._extract_new_pairs(discovered_pairs)
+        new_pairs = self._extract_new_pairs(discovered_pairs)
         added_pairs, expired_pairs = self._compute_pair_diffs(self.pairs, new_pairs)
         pairs_to_retain = await self._retain_pairs_with_open_positions(expired_pairs)
         expired_pairs = expired_pairs - pairs_to_retain
 
         self.pairs = new_pairs + list(pairs_to_retain)
 
-        for symbol in new_symbols:
-            self._register_symbol(symbol)
         for pair in added_pairs:
             self._init_pair_timing(pair)
         for pair in expired_pairs:
             self._cleanup_expired_pair_state(pair)
-        self._cleanup_orphaned_symbols()
 
         added_str = ", ".join([f"{p[0]}/{p[1]}" for p in added_pairs]) if added_pairs else "none"
         expired_str = ", ".join([f"{p[0]}/{p[1]}" for p in expired_pairs]) if expired_pairs else "none"

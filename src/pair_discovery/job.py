@@ -1,0 +1,192 @@
+"""Pair discovery job.
+
+Encapsulates the entire pair discovery flow:
+policy check → universe resolution → data fetch
+→ CPU analysis (process pool) → result publishing.
+"""
+
+import asyncio
+import json
+from concurrent.futures import ProcessPoolExecutor
+from datetime import datetime, timezone
+from typing import Any, Dict, List
+
+from src.data_operations.discovered_pairs import DiscoveredPairCRUD
+from src.infra.db import DatabasePool
+from src.infra.exchange import BinanceClient
+from src.pair_discovery.engine import (
+    DiscoveryConfig,
+    PairDiscoveryEngine,
+    analyze_pairs_sync,
+    get_top_symbols_by_volume,
+)
+from src.pair_discovery.models import DiscoveredPair
+from src.streams.publisher import BasePublisher
+from src.utils.logging import logger
+
+
+class PairDiscoveryJob:
+    """Encapsulates the entire pair discovery flow.
+
+    The job is self-contained: policy check → universe → data fetch
+    → CPU analysis (process pool) → result publishing.
+    Scheduled by APScheduler and executed as an async background task.
+    """
+
+    def __init__(
+        self,
+        strategy_name: str,
+        strategy,
+        exchange_client: BinanceClient,
+        publisher: BasePublisher,
+        db_pool: DatabasePool,
+        process_pool: ProcessPoolExecutor,
+        fallback_symbols: List[str],
+    ):
+        self.strategy_name = strategy_name
+        self.strategy = strategy
+        self.exchange_client = exchange_client
+        self.publisher = publisher
+        self.db_pool = db_pool
+        self.process_pool = process_pool
+        self.fallback_symbols = fallback_symbols
+
+        self.pair_source = strategy.config.pair_source
+        self.lookback_days = self.pair_source.lookback_days
+        self.max_pairs = self.pair_source.max_auto_pairs
+
+    # ------------------------------------------------------------------
+    # Public entry point
+    # ------------------------------------------------------------------
+
+    async def run(self) -> None:
+        """Execute the full discovery job."""
+        if not self._should_run():
+            return
+
+        logger.info(f"PairDiscoveryJob starting for '{self.strategy_name}'")
+
+        universe = await self._resolve_universe()
+        if len(universe) < 2:
+            logger.warning(f"Universe too small for '{self.strategy_name}'")
+            return
+
+        config = DiscoveryConfig()
+        engine = PairDiscoveryEngine(self.exchange_client, config)
+
+        # 1. Fetch data (I/O-bound, async)
+        try:
+            prices_df = await engine._fetch_historical_data(universe, self.lookback_days)
+        except Exception as e:
+            logger.error(f"Data fetch failed: {e}")
+            return
+
+        if prices_df.empty:
+            logger.warning(f"No price data for '{self.strategy_name}'")
+            return
+
+        available = [s for s in universe if s in prices_df.columns]
+        if len(available) < 2:
+            logger.warning(f"Not enough symbols with data")
+            return
+
+        # 2. CPU-bound analysis on process pool
+        prices_dict = {sym: prices_df[sym].dropna().tolist() for sym in available}
+        loop = asyncio.get_running_loop()
+        try:
+            raw_results = await loop.run_in_executor(
+                self.process_pool,
+                analyze_pairs_sync,
+                prices_dict,
+                available,
+                self.lookback_days,
+                config,
+            )
+        except Exception as e:
+            logger.error(f"Discovery analysis failed: {e}", exc_info=True)
+            return
+
+        if not raw_results:
+            logger.warning(f"No valid pairs found for '{self.strategy_name}'")
+            return
+
+        # 3. Select and publish results (back in event loop)
+        for dp_dict in raw_results[:self.max_pairs]:
+            dp_dict["auto_selected"] = True
+
+        await self._publish_results(raw_results[:self.max_pairs])
+
+    # ------------------------------------------------------------------
+    # Policy
+    # ------------------------------------------------------------------
+
+    def _should_run(self) -> bool:
+        """Check if discovery should run based on pair expiry."""
+        if not hasattr(self.strategy, "pairs") or not self.strategy.pairs:
+            return True
+
+        now = datetime.now(timezone.utc)
+        for pair in self.strategy.pairs:
+            if pair not in self.strategy.pair_expiry:
+                return False  # Static pair
+            if now <= self.strategy.pair_expiry[pair]:
+                return False  # Still active
+
+        return True
+
+    # ------------------------------------------------------------------
+    # Universe resolution
+    # ------------------------------------------------------------------
+
+    async def _resolve_universe(self) -> list[str]:
+        universe_config = self.pair_source.universe
+
+        if isinstance(universe_config, list):
+            return universe_config
+
+        if isinstance(universe_config, str) and universe_config.lower().startswith("top"):
+            import re
+            match = re.search(r"\d+", universe_config)
+            k = int(match.group()) if match else getattr(self.pair_source, "universe_top_k", 20)
+            try:
+                symbols = await get_top_symbols_by_volume(self.exchange_client, k=k)
+                if symbols:
+                    return symbols
+            except Exception as e:
+                logger.warning(f"Volume-based top-{k} failed: {e}; falling back")
+
+        return self.fallback_symbols
+
+    # ------------------------------------------------------------------
+    # Result publishing
+    # ------------------------------------------------------------------
+
+    async def _publish_results(self, selected: List[Dict]) -> None:
+        """Publish pair update and discovery completion events."""
+        crud = DiscoveredPairCRUD(self.db_pool)
+        try:
+            discovered_pairs = [DiscoveredPair(**dp) for dp in selected]
+            await crud.save_pairs(self.strategy_name, discovered_pairs)
+        except Exception as e:
+            logger.warning(f"Failed to persist discovered pairs: {e}")
+
+        await self.publisher.publish(
+            "pairs:updated",
+            {
+                "data": json.dumps(
+                    {
+                        "strategy_name": self.strategy_name,
+                        "pairs": selected,
+                    }
+                )
+            },
+        )
+        await self.publisher.publish(
+            "discovery:completed",
+            {
+                "data": json.dumps({"strategy_names": [self.strategy_name]})
+            },
+        )
+
+        pairs_str = ", ".join([f"{dp['pair'][0]}/{dp['pair'][1]}" for dp in selected])
+        logger.info(f"Strategy '{self.strategy_name}' updated with pairs: {pairs_str}")

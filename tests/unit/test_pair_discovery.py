@@ -10,6 +10,7 @@ import pytest
 
 from src.infra.exchange.binance_client import BinanceClient
 from src.pair_discovery import DiscoveredPair, DiscoveryConfig, PairDiscoveryEngine
+from src.pair_discovery.engine import _compute_half_life, _compute_pair_stats
 
 
 class FakeCandle:
@@ -231,7 +232,7 @@ class TestComputePairStats:
         client = MagicMock(spec=BinanceClient)
         engine = PairDiscoveryEngine(client, default_config)
 
-        stats = engine._compute_pair_stats(a, b)
+        stats = _compute_pair_stats(a, b, default_config.timeframe)
         assert stats is not None
         assert stats["correlation"] > 0.8
         assert stats["adf_pvalue"] < 0.10
@@ -244,37 +245,27 @@ class TestComputePairStats:
     def test_independent_pair_high_pvalue(self, default_config):
         n = 500
         a, b = _independent_prices(n)
-        client = MagicMock(spec=BinanceClient)
-        engine = PairDiscoveryEngine(client, default_config)
 
-        stats = engine._compute_pair_stats(a, b)
+        stats = _compute_pair_stats(a, b, default_config.timeframe)
         assert stats is not None
         assert stats["adf_pvalue"] > 0.10
 
     def test_too_short_series(self, default_config):
-        client = MagicMock(spec=BinanceClient)
-        engine = PairDiscoveryEngine(client, default_config)
-        assert engine._compute_pair_stats(np.ones(5), np.ones(5)) is None
+        assert _compute_pair_stats(np.ones(5), np.ones(5), default_config.timeframe) is None
 
     def test_non_positive_prices(self, default_config):
-        client = MagicMock(spec=BinanceClient)
-        engine = PairDiscoveryEngine(client, default_config)
-        assert engine._compute_pair_stats(np.zeros(100), np.ones(100)) is None
-        assert engine._compute_pair_stats(np.ones(100), -np.ones(100)) is None
+        assert _compute_pair_stats(np.zeros(100), np.ones(100), default_config.timeframe) is None
+        assert _compute_pair_stats(np.ones(100), -np.ones(100), default_config.timeframe) is None
 
     def test_zero_std_returns(self, default_config):
-        client = MagicMock(spec=BinanceClient)
-        engine = PairDiscoveryEngine(client, default_config)
         flat = np.ones(100) * 50
         varying = np.cumsum(np.random.default_rng(7).normal(0, 1, 100)) + 100
-        assert engine._compute_pair_stats(flat, varying) is None
+        assert _compute_pair_stats(flat, varying, default_config.timeframe) is None
 
     def test_zero_beta(self, default_config):
-        client = MagicMock(spec=BinanceClient)
-        engine = PairDiscoveryEngine(client, default_config)
         a = np.ones(100) * 50
         b = np.zeros(100)
-        assert engine._compute_pair_stats(a, b) is None
+        assert _compute_pair_stats(a, b, default_config.timeframe) is None
 
 
 class TestComputeHalfLife:
@@ -287,9 +278,7 @@ class TestComputeHalfLife:
         for t in range(1, n):
             spread[t] = rho * spread[t - 1] + rng.normal(0, 0.1)
 
-        client = MagicMock(spec=BinanceClient)
-        engine = PairDiscoveryEngine(client, default_config)
-        hl = engine._compute_half_life(spread)
+        hl = _compute_half_life(spread, default_config.timeframe)
         assert np.isfinite(hl)
         assert hl > 0
 
@@ -297,15 +286,11 @@ class TestComputeHalfLife:
         rng = np.random.default_rng(43)
         # Strong trend = rho >= 1 => infinite half-life
         spread = np.cumsum(rng.normal(0.5, 0.3, 500))
-        client = MagicMock(spec=BinanceClient)
-        engine = PairDiscoveryEngine(client, default_config)
-        hl = engine._compute_half_life(spread)
+        hl = _compute_half_life(spread, default_config.timeframe)
         assert hl == float("inf")
 
     def test_too_short(self, default_config):
-        client = MagicMock(spec=BinanceClient)
-        engine = PairDiscoveryEngine(client, default_config)
-        assert engine._compute_half_life(np.array([1.0])) == float("inf")
+        assert _compute_half_life(np.array([1.0]), default_config.timeframe) == float("inf")
 
 
 class TestFilterAndRank:

@@ -2,7 +2,10 @@
 
 import asyncio
 import json
+from concurrent.futures import ProcessPoolExecutor
 from typing import Any, Dict, Optional
+
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from src.data_operations.discovered_pairs import DiscoveredPairCRUD
 from src.execution import create_execution_engine
@@ -10,8 +13,7 @@ from src.infra.db import init_db
 from src.infra.exchange import BinanceClient, BinanceWebSocketClientOff
 from src.infra.redis_client import init_redis
 from src.market_collector import MarketDataCollector
-from src.pair_discovery import DiscoveryConfig, PairDiscoveryEngine
-from src.pair_discovery.auto_scheduler import AutoDiscoveryScheduler
+from src.pair_discovery.job import PairDiscoveryJob
 from src.pair_discovery.models import DiscoveredPair
 from src.portfolio_manager import PortfolioManager
 from src.position_manager import init_position_manager
@@ -47,7 +49,11 @@ class Runner:
         self.trade_manager = None
         self.portfolio_manager = None
         self.discovered_pair_crud = None
-        self.auto_scheduler: Optional[AutoDiscoveryScheduler] = None
+        self.publisher = None
+
+        # Scheduler and process pool
+        self.scheduler = AsyncIOScheduler()
+        self.process_pool = ProcessPoolExecutor(max_workers=2)
 
     # ------------------------------------------------------------------
     # Public lifecycle
@@ -124,6 +130,9 @@ class Runner:
             client=self.exchange_client,
             position_manager=self.position_manager,
         )
+
+        # Publisher (shared)
+        self.publisher = RedisPublisher(self.redis)
 
         # Discovered pairs CRUD
         self.discovered_pair_crud = DiscoveredPairCRUD(self.db)
@@ -231,6 +240,20 @@ class Runner:
                         strategy._on_tick_raw,
                     )
 
+                # Pair update events from discovery job
+                sc.register_callback(
+                    "pairs:updated",
+                    strategy.on_pairs_updated,
+                    parser=lambda data: json.loads(data["data"]),
+                )
+
+        # SymbolRegistry — discovery completed events
+        if sr_consumer:
+            sr_consumer.register_callback(
+                "discovery:completed",
+                self.symbol_registry._on_discovery_completed,
+            )
+
     # ------------------------------------------------------------------
     # _bootstrap: build registry, init symbols, start collector
     # ------------------------------------------------------------------
@@ -259,22 +282,39 @@ class Runner:
     # ------------------------------------------------------------------
 
     async def _schedule(self):
-        """Start trade manager, risk manager, symbol registry, and auto-discovery scheduler."""
+        """Start trade manager, risk manager, symbol registry, and scheduled jobs."""
 
-        # Start auto-discovery scheduler if needed
+        # Schedule pair discovery jobs for auto-select strategies
         for name, strategy in self.strategies.items():
             if (
                 hasattr(strategy, "config")
                 and hasattr(strategy.config, "pair_source")
                 and strategy.config.pair_source.auto_select
             ):
-                if self.auto_scheduler is None:
-                    self.auto_scheduler = AutoDiscoveryScheduler(self)
-                logger.info(f"Auto-discovery enabled for strategy '{name}'")
+                interval = getattr(
+                    strategy.config.pair_source, "check_interval_sec", 900.0
+                )
+                job = PairDiscoveryJob(
+                    strategy_name=name,
+                    strategy=strategy,
+                    exchange_client=self.exchange_client,
+                    publisher=self.publisher,
+                    db_pool=self.db,
+                    process_pool=self.process_pool,
+                    fallback_symbols=self.config.market_collector.symbols,
+                )
+                self.scheduler.add_job(
+                    job.run,
+                    trigger="interval",
+                    seconds=interval,
+                    id=f"discovery:{name}",
+                    replace_existing=True,
+                )
+                logger.info(
+                    f"Scheduled PairDiscoveryJob for '{name}' every {interval}s"
+                )
 
-        if self.auto_scheduler:
-            self.auto_scheduler.start()
-
+        self.scheduler.start()
         logger.info("Core services started (no strategies).")
 
     # ------------------------------------------------------------------
@@ -360,80 +400,12 @@ class Runner:
             s.stop_listening()
 
     # ------------------------------------------------------------------
-    # Pair discovery
-    # ------------------------------------------------------------------
-
-    async def discover_pairs(
-        self,
-        universe: list[str],
-        lookback_days: int,
-        **filters: Any,
-    ) -> list[DiscoveredPair]:
-        """Run pair discovery on a universe of symbols."""
-        config = DiscoveryConfig()
-        engine = PairDiscoveryEngine(client=self.exchange_client, config=config)
-        results = await engine.discover(
-            universe=universe,
-            lookback_days=lookback_days,
-            **filters,
-        )
-        return results
-
-    async def update_strategy_pairs(
-        self,
-        strategy_name: str,
-        discovered_pairs: list[DiscoveredPair],
-        notify: bool = False,
-    ) -> None:
-        """Update a strategy with discovered pairs."""
-        strategy = self.strategies.get(strategy_name)
-        if not strategy:
-            logger.error(f"Strategy '{strategy_name}' not found")
-            return
-
-        if not hasattr(strategy, "update_pairs"):
-            logger.error(f"Strategy '{strategy_name}' does not support pair updates")
-            return
-
-        all_symbols = set()
-        for dp in discovered_pairs:
-            all_symbols.add(dp.pair[0])
-            all_symbols.add(dp.pair[1])
-
-        ticks = await self._preload_ohlcv(
-            self.config.strategies[strategy_name].price_tracker.tick_accumulation_sec,
-            self.config.strategies[strategy_name].price_tracker.lookback_period,
-        )
-
-        await strategy.update_pairs(discovered_pairs)
-        strategy.load_historical_data(ticks)
-
-        try:
-            await self.discovered_pair_crud.save_pairs(strategy_name, discovered_pairs)
-        except Exception as e:
-            logger.warning(f"Failed to persist discovered pairs: {e}")
-
-        await self.symbol_registry.on_discovery_run()
-
-        pairs_str = ", ".join([f"{dp.pair[0]}/{dp.pair[1]}" for dp in discovered_pairs])
-        logger.info(f"Strategy '{strategy_name}' updated with pairs: {pairs_str}")
-
-        if notify and hasattr(self, "_telegram_bot"):
-            from src.telegram_bot.bot import trading_bot
-
-            msg = f"Strategy '{strategy_name}' updated with {len(discovered_pairs)} pairs: {pairs_str}"
-            await trading_bot.bot.send_message(
-                chat_id=trading_bot.config.chat_id,
-                text=msg,
-            )
-
-    # ------------------------------------------------------------------
     # Full system control
     # ------------------------------------------------------------------
 
     async def stop(self):
-        if self.auto_scheduler:
-            self.auto_scheduler.stop()
+        self.scheduler.shutdown(wait=False)
+        self.process_pool.shutdown(wait=True)
         await self.pause_all_strategies()
         await self.stop_services()
 
@@ -472,7 +444,8 @@ class Runner:
         self.trade_manager = None
         self.portfolio_manager = None
         self.discovered_pair_crud = None
-        self.auto_scheduler = None
+        self.scheduler = AsyncIOScheduler()
+        self.process_pool = ProcessPoolExecutor(max_workers=2)
 
         # Re-init core resources
         self.db = init_db(self.config.database)

@@ -25,7 +25,7 @@ def mock_runner():
         runner.symbol_registry = AsyncMock()
         runner.symbol_registry.build = AsyncMock()
         runner.symbol_registry.get_symbols = MagicMock(return_value=set())
-        runner.symbol_registry.on_discovery_run = AsyncMock()
+        runner.symbol_registry._on_discovery_completed = AsyncMock()
 
         # Mock market collector
         runner.market_collector = AsyncMock()
@@ -71,9 +71,6 @@ def mock_runner():
         str_config = MagicMock()
         str_config.price_tracker = pt_config
         runner.config.strategies = {"pairs_strategy": str_config}
-
-        # Mock auto scheduler
-        runner.auto_scheduler = None
 
         return runner
 
@@ -171,51 +168,15 @@ def test_register_all_callbacks_registers_trade_manager(mock_runner):
 
 
 def test_register_all_callbacks_registers_symbol_registry(mock_runner):
-    """_register_all_callbacks should register symbol_registry on executed_trades."""
+    """_register_all_callbacks should register symbol_registry on executed_trades and discovery:completed."""
     from src.runner import Runner
 
     Runner._register_all_callbacks(mock_runner)
 
-    mock_runner.symbol_registry._consumer.register_callback.assert_called_once()
-    call = mock_runner.symbol_registry._consumer.register_callback.call_args
-    assert call[0][0] == "executed_trades"
-
-
-# ============================================================================
-# update_strategy_pairs triggers symbol_registry.on_discovery_run
-# ============================================================================
-
-
-@pytest.mark.asyncio
-async def test_update_strategy_pairs_calls_on_discovery_run(mock_runner):
-    """update_strategy_pairs should call symbol_registry.on_discovery_run()."""
-    from src.pair_discovery.models import DiscoveredPair
-    from datetime import datetime, timezone
-
-    strategy = MagicMock()
-    strategy.update_pairs = AsyncMock()
-    strategy.load_historical_data = MagicMock()
-    strategy.consumer = MagicMock()
-    strategy.consumer.register_callback = MagicMock()
-    mock_runner.strategies["pairs_strategy"] = strategy
-
-    pair = DiscoveredPair(
-        pair=("BTCUSDT", "ETHUSDT"),
-        correlation=0.85,
-        adf_pvalue=0.02,
-        half_life_hours=5.0,
-        current_zscore=2.5,
-        hedge_ratio=16.67,
-        avg_spread=100.0,
-        discovered_at=datetime.now(timezone.utc),
-        expires_at=datetime.now(timezone.utc),
-        lookback_days=30,
-    )
-
-    with patch.object(mock_runner, "_preload_ohlcv", AsyncMock(return_value={})):
-        await mock_runner.update_strategy_pairs("pairs_strategy", [pair])
-
-    mock_runner.symbol_registry.on_discovery_run.assert_called_once()
+    calls = mock_runner.symbol_registry._consumer.register_callback.call_args_list
+    stream_keys = {call[0][0] for call in calls}
+    assert "executed_trades" in stream_keys
+    assert "discovery:completed" in stream_keys
 
 
 # ============================================================================
@@ -224,8 +185,10 @@ async def test_update_strategy_pairs_calls_on_discovery_run(mock_runner):
 
 
 def test_old_methods_removed():
-    """_sync_symbols_from_open_positions and _remove_obsolete_symbols should not exist."""
+    """Old methods should not exist on Runner."""
     from src.runner import Runner
 
     assert not hasattr(Runner, "_sync_symbols_from_open_positions")
     assert not hasattr(Runner, "_remove_obsolete_symbols")
+    assert not hasattr(Runner, "update_strategy_pairs")
+    assert not hasattr(Runner, "discover_pairs")

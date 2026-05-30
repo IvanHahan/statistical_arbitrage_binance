@@ -588,14 +588,12 @@ async def test_get_metrics(multi_pair_strategy):
 
 
 @pytest.mark.asyncio
-async def test_update_pairs_cleans_orphaned_trackers(multi_pair_strategy, mock_position_manager):
-    """Test update_pairs removes price trackers for symbols no longer in any pair."""
-    # Fixture starts with 3 pairs: BTC/ETH, BTC/BNB, ETH/BNB
-    # Add an orphaned price tracker for a symbol not in any pair
-    multi_pair_strategy.price_trackers["XRPUSDT"] = PriceTracker(
-        PriceTrackerConfig(lookback_period=5)
-    )
+async def test_update_pairs_cleans_expired_pair_state(multi_pair_strategy, mock_position_manager):
+    """Test update_pairs removes timing/metadata for expired pairs.
 
+    Symbol tracker cleanup is handled separately by on_symbols_removed.
+    """
+    # Fixture starts with 3 pairs: BTC/ETH, BTC/BNB, ETH/BNB
     mock_position_manager.get_active_positions = AsyncMock(return_value=[])
 
     from src.pair_discovery.models import DiscoveredPair
@@ -615,23 +613,18 @@ async def test_update_pairs_cleans_orphaned_trackers(multi_pair_strategy, mock_p
 
     await multi_pair_strategy.update_pairs(discovered)
 
-    # XRPUSDT should be removed — no active pair uses it
-    assert "XRPUSDT" not in multi_pair_strategy.price_trackers
-    # BNBUSDT should also be removed — no pair uses it anymore
-    assert "BNBUSDT" not in multi_pair_strategy.price_trackers
-    # BTCUSDT and ETHUSDT should remain
-    assert "BTCUSDT" in multi_pair_strategy.price_trackers
-    assert "ETHUSDT" in multi_pair_strategy.price_trackers
+    # Pair list updated
+    assert multi_pair_strategy.pairs == [("BTCUSDT", "ETHUSDT")]
     # Expired pair timing state removed
     assert ("BTCUSDT", "BNBUSDT") not in multi_pair_strategy._last_entry_time
     assert ("ETHUSDT", "BNBUSDT") not in multi_pair_strategy.last_log_time
 
 
 @pytest.mark.asyncio
-async def test_update_pairs_retains_open_position_symbols(
+async def test_update_pairs_retains_open_position_pairs(
     multi_pair_strategy, mock_position_manager
 ):
-    """Test update_pairs retains symbols for pairs with open positions."""
+    """Test update_pairs retains pairs with open positions."""
     multi_pair_strategy.pairs = [
         ("BTCUSDT", "ETHUSDT"),
         ("BTCUSDT", "BNBUSDT"),
@@ -674,8 +667,7 @@ async def test_update_pairs_retains_open_position_symbols(
 
     await multi_pair_strategy.update_pairs(discovered)
 
-    # BNBUSDT should be retained because BTC/BNB has open position
-    assert "BNBUSDT" in multi_pair_strategy.price_trackers
+    # BTC/BNB should be retained because it has open position
     assert ("BTCUSDT", "BNBUSDT") in multi_pair_strategy.pairs
 
 

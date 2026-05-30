@@ -4,12 +4,13 @@ Tests cover:
 - Full discovery pipeline: mock exchange data → discovery engine → ranked pairs
 - Strategy pair update: discovered pairs → strategy update → verify state
 - Pair expiry: expired pairs block entries but allow exits
-- Runner orchestration: discover_pairs() + update_strategy_pairs()
-- Auto-discovery scheduler: triggers when pairs expire
+- PairDiscoveryJob: full encapsulated discovery flow
+- Volume-based universe selection
 """
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import numpy as np
@@ -18,7 +19,6 @@ import pytest
 
 from src.domain import Position, PositionLeg, Signal
 from src.pair_discovery import DiscoveryConfig, PairDiscoveryEngine
-from src.pair_discovery.auto_scheduler import AutoDiscoveryScheduler
 from src.pair_discovery.models import DiscoveredPair
 from src.position_manager import BasePositionManager
 from src.strategies.pair_strategy import PairsStrategy, PairsStrategyConfig
@@ -242,7 +242,11 @@ async def test_strategy_update_pairs(pair_strategy_with_discovery):
         ),
     ]
 
-    pair_strategy_with_discovery.update_pairs(discovered)
+    await pair_strategy_with_discovery.update_pairs(discovered)
+    # Symbol registration is handled separately by on_symbols_added
+    await pair_strategy_with_discovery.on_symbols_added(
+        SimpleNamespace(symbols={"BTCUSDT", "ETHUSDT", "SOLUSDT"})
+    )
 
     assert len(pair_strategy_with_discovery.pairs) == 2
     assert ("BTCUSDT", "ETHUSDT") in pair_strategy_with_discovery.pairs
@@ -279,7 +283,7 @@ async def test_strategy_expiry_blocks_entries(pair_strategy_with_discovery):
         ),
     ]
 
-    pair_strategy_with_discovery.update_pairs(discovered)
+    await pair_strategy_with_discovery.update_pairs(discovered)
 
     from src.strategies.pair_strategy import SpreadAnalysis
 
@@ -319,7 +323,7 @@ async def test_strategy_expiry_allows_exits(pair_strategy_with_discovery):
         ),
     ]
 
-    pair_strategy_with_discovery.update_pairs(discovered)
+    await pair_strategy_with_discovery.update_pairs(discovered)
 
     position = Position(
         id="test-pos-1",
@@ -374,7 +378,7 @@ async def test_strategy_update_replaces_old_pairs(pair_strategy_with_discovery):
             lookback_days=30,
         ),
     ]
-    pair_strategy_with_discovery.update_pairs(first)
+    await pair_strategy_with_discovery.update_pairs(first)
     assert ("BTCUSDT", "ETHUSDT") in pair_strategy_with_discovery._last_entry_time
 
     # Second discovery replaces the first
@@ -392,7 +396,7 @@ async def test_strategy_update_replaces_old_pairs(pair_strategy_with_discovery):
             lookback_days=30,
         ),
     ]
-    pair_strategy_with_discovery.update_pairs(second)
+    await pair_strategy_with_discovery.update_pairs(second)
 
     assert pair_strategy_with_discovery.pairs == [("ETHUSDT", "SOLUSDT")]
     assert ("BTCUSDT", "ETHUSDT") not in pair_strategy_with_discovery._last_entry_time
@@ -400,88 +404,38 @@ async def test_strategy_update_replaces_old_pairs(pair_strategy_with_discovery):
 
 
 # ============================================================================
-# Test: Runner Orchestration Integration
+# Test: PairDiscoveryJob
 # ============================================================================
 
 
 @pytest.mark.asyncio
-async def test_runner_discover_pairs(discovery_config, synthetic_price_data):
-    """Runner.discover_pairs() returns ranked DiscoveredPair list."""
-    from src.runner import Runner
+async def test_pair_discovery_job_should_run_when_no_pairs(pair_strategy_with_discovery):
+    """PairDiscoveryJob._should_run returns True when strategy has no pairs."""
+    from concurrent.futures import ProcessPoolExecutor
+    from src.pair_discovery.job import PairDiscoveryJob
 
-    mock_client = _make_mock_client_from_df(synthetic_price_data)
-
-    # Build a minimal runner with mocked dependencies
-    runner = MagicMock(spec=Runner)
-    runner.exchange_client = mock_client
-    runner.discover_pairs = AsyncMock(
-        side_effect=Runner.discover_pairs.__get__(runner, Runner)
-    )
-
-    # We can't easily test the full Runner without a lot of setup,
-    # so we test the discovery engine directly which is what Runner uses
-    engine = PairDiscoveryEngine(mock_client, discovery_config)
-    results = await engine.discover(
-        universe=["BTCUSDT", "ETHUSDT", "SOLUSDT"],
-        lookback_days=30,
-    )
-
-    assert len(results) > 0
-    assert all(isinstance(dp, DiscoveredPair) for dp in results)
-    # Results should be sorted by score descending
-    scores = [dp.score for dp in results]
-    assert scores == sorted(scores, reverse=True)
-
-
-# ============================================================================
-# Test: Auto-Discovery Scheduler Integration
-# ============================================================================
-
-
-@pytest.mark.asyncio
-async def test_auto_scheduler_triggers_on_expiry(pair_strategy_with_discovery):
-    """Scheduler triggers discovery when all pairs have expired."""
-    now = datetime.now(timezone.utc)
-
-    # Set up a strategy with an expired pair
-    discovered = [
-        DiscoveredPair(
-            pair=("BTCUSDT", "ETHUSDT"),
-            correlation=0.91,
-            adf_pvalue=0.01,
-            half_life_hours=8.0,
-            current_zscore=1.5,
-            hedge_ratio=16.5,
-            avg_spread=1200.0,
-            discovered_at=now - timedelta(hours=48),
-            expires_at=now - timedelta(hours=1),  # Expired
-            lookback_days=30,
-        ),
-    ]
-    pair_strategy_with_discovery.update_pairs(discovered)
-    # Enable auto-select for scheduler
     pair_strategy_with_discovery.config.pair_source.auto_select = True
 
-    # Build a mock runner
-    mock_runner = MagicMock()
-    mock_runner.strategies = {"pairs_strategy": pair_strategy_with_discovery}
-    mock_runner.discover_pairs = AsyncMock(return_value=[])
-    mock_runner.update_strategy_pairs = AsyncMock()
+    job = PairDiscoveryJob(
+        strategy_name="pairs_strategy",
+        strategy=pair_strategy_with_discovery,
+        exchange_client=MagicMock(),
+        publisher=MagicMock(),
+        db_pool=MagicMock(),
+        process_pool=ProcessPoolExecutor(max_workers=1),
+        fallback_symbols=["BTCUSDT", "ETHUSDT"],
+    )
 
-    scheduler = AutoDiscoveryScheduler(mock_runner, check_interval_sec=1.0)
-
-    # Run a single check
-    await scheduler._check_and_rediscover()
-
-    # Should have triggered discovery because pair is expired
-    mock_runner.discover_pairs.assert_called_once()
+    assert job._should_run() is True
 
 
 @pytest.mark.asyncio
-async def test_auto_scheduler_no_trigger_when_active(pair_strategy_with_discovery):
-    """Scheduler does NOT trigger when pairs are still active."""
-    now = datetime.now(timezone.utc)
+async def test_pair_discovery_job_should_not_run_when_active(pair_strategy_with_discovery):
+    """PairDiscoveryJob._should_run returns False when pairs are still active."""
+    from concurrent.futures import ProcessPoolExecutor
+    from src.pair_discovery.job import PairDiscoveryJob
 
+    now = datetime.now(timezone.utc)
     discovered = [
         DiscoveredPair(
             pair=("BTCUSDT", "ETHUSDT"),
@@ -496,39 +450,57 @@ async def test_auto_scheduler_no_trigger_when_active(pair_strategy_with_discover
             lookback_days=30,
         ),
     ]
-    pair_strategy_with_discovery.update_pairs(discovered)
+    await pair_strategy_with_discovery.update_pairs(discovered)
+    pair_strategy_with_discovery.config.pair_source.auto_select = True
 
-    mock_runner = MagicMock()
-    mock_runner.strategies = {"pairs_strategy": pair_strategy_with_discovery}
-    mock_runner.discover_pairs = AsyncMock(return_value=[])
-    mock_runner.update_strategy_pairs = AsyncMock()
+    job = PairDiscoveryJob(
+        strategy_name="pairs_strategy",
+        strategy=pair_strategy_with_discovery,
+        exchange_client=MagicMock(),
+        publisher=MagicMock(),
+        db_pool=MagicMock(),
+        process_pool=ProcessPoolExecutor(max_workers=1),
+        fallback_symbols=["BTCUSDT", "ETHUSDT"],
+    )
 
-    scheduler = AutoDiscoveryScheduler(mock_runner, check_interval_sec=1.0)
-    await scheduler._check_and_rediscover()
-
-    # Should NOT have triggered discovery
-    mock_runner.discover_pairs.assert_not_called()
+    assert job._should_run() is False
 
 
 @pytest.mark.asyncio
-async def test_auto_scheduler_triggers_when_no_pairs(pair_strategy_with_discovery):
-    """Scheduler triggers discovery when strategy has no pairs at all."""
-    # Strategy starts with no pairs
-    assert len(pair_strategy_with_discovery.pairs) == 0
+async def test_pair_discovery_job_should_run_when_expired(pair_strategy_with_discovery):
+    """PairDiscoveryJob._should_run returns True when all pairs have expired."""
+    from concurrent.futures import ProcessPoolExecutor
+    from src.pair_discovery.job import PairDiscoveryJob
 
-    # Enable auto-select for scheduler
+    now = datetime.now(timezone.utc)
+    discovered = [
+        DiscoveredPair(
+            pair=("BTCUSDT", "ETHUSDT"),
+            correlation=0.91,
+            adf_pvalue=0.01,
+            half_life_hours=8.0,
+            current_zscore=1.5,
+            hedge_ratio=16.5,
+            avg_spread=1200.0,
+            discovered_at=now - timedelta(hours=48),
+            expires_at=now - timedelta(hours=1),  # Expired
+            lookback_days=30,
+        ),
+    ]
+    await pair_strategy_with_discovery.update_pairs(discovered)
     pair_strategy_with_discovery.config.pair_source.auto_select = True
 
-    mock_runner = MagicMock()
-    mock_runner.strategies = {"pairs_strategy": pair_strategy_with_discovery}
-    mock_runner.discover_pairs = AsyncMock(return_value=[])
-    mock_runner.update_strategy_pairs = AsyncMock()
+    job = PairDiscoveryJob(
+        strategy_name="pairs_strategy",
+        strategy=pair_strategy_with_discovery,
+        exchange_client=MagicMock(),
+        publisher=MagicMock(),
+        db_pool=MagicMock(),
+        process_pool=ProcessPoolExecutor(max_workers=1),
+        fallback_symbols=["BTCUSDT", "ETHUSDT"],
+    )
 
-    scheduler = AutoDiscoveryScheduler(mock_runner, check_interval_sec=1.0)
-    await scheduler._check_and_rediscover()
-
-    # Should trigger discovery because no pairs exist
-    mock_runner.discover_pairs.assert_called_once()
+    assert job._should_run() is True
 
 
 # ============================================================================
@@ -552,7 +524,7 @@ async def test_end_to_end_discovery_and_update(
     assert len(results) > 0
 
     # Step 2: Update strategy with discovered pairs
-    pair_strategy_with_discovery.update_pairs(results)
+    await pair_strategy_with_discovery.update_pairs(results)
 
     # Step 3: Verify strategy state
     assert len(pair_strategy_with_discovery.pairs) == len(results)
@@ -589,7 +561,7 @@ async def test_end_to_end_expiry_cycle(pair_strategy_with_discovery):
         ),
     ]
 
-    pair_strategy_with_discovery.update_pairs(discovered)
+    await pair_strategy_with_discovery.update_pairs(discovered)
 
     # Initially active - use z_score=5.0 to ensure profitability
     from src.strategies.pair_strategy import SpreadAnalysis
@@ -675,11 +647,11 @@ async def test_get_top_symbols_by_volume_returns_sorted_symbols():
 
 
 @pytest.mark.asyncio
-async def test_auto_scheduler_get_universe_with_top_prefix(pair_strategy_with_discovery):
-    """AutoDiscoveryScheduler._get_universe resolves 'top20' to volume-based symbols."""
-    from src.pair_discovery.auto_scheduler import AutoDiscoveryScheduler
+async def test_pair_discovery_job_get_universe_with_top_prefix(pair_strategy_with_discovery):
+    """PairDiscoveryJob._resolve_universe resolves 'top20' to volume-based symbols."""
+    from concurrent.futures import ProcessPoolExecutor
+    from src.pair_discovery.job import PairDiscoveryJob
 
-    # Configure strategy with top-prefixed universe
     pair_strategy_with_discovery.config.pair_source.universe = "top3"
 
     mock_client = MagicMock()
@@ -690,35 +662,42 @@ async def test_auto_scheduler_get_universe_with_top_prefix(pair_strategy_with_di
         MagicMock(symbol="XRPUSDT", quote_volume=500_000, last_price=0.5),
     ])
 
-    mock_runner = MagicMock()
-    mock_runner.strategies = {"pairs_strategy": pair_strategy_with_discovery}
-    mock_runner.exchange_client = mock_client
-    mock_runner.config.market_collector.symbols = ["BTCUSDT", "ETHUSDT"]
-
-    scheduler = AutoDiscoveryScheduler(mock_runner, check_interval_sec=1.0)
-    universe = await scheduler._get_universe(pair_strategy_with_discovery)
+    job = PairDiscoveryJob(
+        strategy_name="pairs_strategy",
+        strategy=pair_strategy_with_discovery,
+        exchange_client=mock_client,
+        publisher=MagicMock(),
+        db_pool=MagicMock(),
+        process_pool=ProcessPoolExecutor(max_workers=1),
+        fallback_symbols=["BTCUSDT", "ETHUSDT"],
+    )
+    universe = await job._resolve_universe()
 
     assert universe == ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
     mock_client.fetch_all_tickers.assert_awaited_once()
 
 
 @pytest.mark.asyncio
-async def test_auto_scheduler_get_universe_fallback_on_volume_failure(pair_strategy_with_discovery):
-    """AutoDiscoveryScheduler falls back to market collector symbols when volume fetch fails."""
-    from src.pair_discovery.auto_scheduler import AutoDiscoveryScheduler
+async def test_pair_discovery_job_get_universe_fallback_on_volume_failure(pair_strategy_with_discovery):
+    """PairDiscoveryJob falls back to fallback_symbols when volume fetch fails."""
+    from concurrent.futures import ProcessPoolExecutor
+    from src.pair_discovery.job import PairDiscoveryJob
 
     pair_strategy_with_discovery.config.pair_source.universe = "top20"
 
     mock_client = MagicMock()
     mock_client.fetch_all_tickers = AsyncMock(side_effect=Exception("API error"))
 
-    mock_runner = MagicMock()
-    mock_runner.strategies = {"pairs_strategy": pair_strategy_with_discovery}
-    mock_runner.exchange_client = mock_client
-    mock_runner.config.market_collector.symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
-
-    scheduler = AutoDiscoveryScheduler(mock_runner, check_interval_sec=1.0)
-    universe = await scheduler._get_universe(pair_strategy_with_discovery)
+    job = PairDiscoveryJob(
+        strategy_name="pairs_strategy",
+        strategy=pair_strategy_with_discovery,
+        exchange_client=mock_client,
+        publisher=MagicMock(),
+        db_pool=MagicMock(),
+        process_pool=ProcessPoolExecutor(max_workers=1),
+        fallback_symbols=["BTCUSDT", "ETHUSDT", "SOLUSDT"],
+    )
+    universe = await job._resolve_universe()
 
     assert universe == ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
 

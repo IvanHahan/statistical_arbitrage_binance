@@ -68,8 +68,9 @@ class SymbolRegistry:
         logger.debug(f"Position closed with symbols: {symbols}")
         await self._recompute_and_emit()
 
-    async def on_discovery_run(self) -> None:
-        logger.debug("Discovery run completed, recomputing symbols")
+    async def _on_discovery_completed(self, event: dict) -> None:
+        """Handle discovery completion events."""
+        logger.debug("Discovery completed, recomputing symbols")
         await self._recompute_and_emit()
 
     def start_listening(self) -> None:

@@ -5,7 +5,7 @@ Tests cover:
 - build() does NOT publish to Redis
 - _recompute_and_emit() publishes only net changes via RedisPublisher
 - on_position_opened/closed triggers recompute
-- on_discovery_run triggers recompute
+- _on_discovery_completed triggers recompute
 - Redis publish failures are isolated
 """
 
@@ -125,7 +125,7 @@ async def test_recompute_no_emit_when_no_net_change(registry, mock_publisher):
 
     mock_publisher.publish.reset_mock()
     with _patch_queries(open_symbols=["BTCUSDT"], discovery_symbols=["ETHUSDT"]):
-        await registry.on_discovery_run()
+        await registry._on_discovery_completed({})
 
     mock_publisher.publish.assert_not_called()
 
@@ -137,7 +137,7 @@ async def test_recompute_handles_simultaneous_add_and_remove(registry, mock_publ
 
     mock_publisher.publish.reset_mock()
     with _patch_queries(open_symbols=["ETHUSDT"], discovery_symbols=[]):
-        await registry.on_discovery_run()
+        await registry._on_discovery_completed({})
 
     calls = mock_publisher.publish.call_args_list
     assert len(calls) == 2
@@ -174,13 +174,13 @@ async def test_on_position_closed_triggers_recompute(registry, mock_publisher):
 
 
 @pytest.mark.asyncio
-async def test_on_discovery_run_triggers_recompute(registry, mock_publisher):
+async def test_on_discovery_completed_triggers_recompute(registry, mock_publisher):
     with _patch_queries(open_symbols=["BTCUSDT"], discovery_symbols=[]):
         await registry.build()
 
     mock_publisher.publish.reset_mock()
     with _patch_queries(open_symbols=["BTCUSDT"], discovery_symbols=["ETHUSDT"]):
-        await registry.on_discovery_run()
+        await registry._on_discovery_completed({})
 
     mock_publisher.publish.assert_called_once()
     stream, data = mock_publisher.publish.call_args[0]
