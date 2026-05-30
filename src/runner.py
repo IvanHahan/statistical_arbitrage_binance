@@ -102,6 +102,7 @@ class Runner:
         self.symbol_registry = SymbolRegistry(
             db_pool=self.db,
             publisher=RedisPublisher(self.redis),
+            consumer=RedisStreamConsumer(self.redis, process_latest_only=False),
         )
 
         # Trade manager
@@ -115,7 +116,6 @@ class Runner:
             publisher=RedisPublisher(self.redis),
             position_manager=self.position_manager,
             execution_engine=engine,
-            symbol_registry=self.symbol_registry,
         )
         self.trade_manager.register_strategies(list(self.strategies.keys()))
 
@@ -140,9 +140,11 @@ class Runner:
 
         def _wrap(handler):
             """Wrap a symbol handler to parse Redis stream data."""
+
             async def wrapper(data: dict):
                 payload = json.loads(data["data"])
                 await handler({"symbols": set(payload["symbols"])})
+
             return wrapper
 
         # MarketCollector
@@ -166,10 +168,14 @@ class Runner:
 
         # Strategies
         for strategy in self.strategies.values():
-            sc = getattr(strategy, "symbol_consumer", None) or getattr(strategy, "consumer", None)
+            sc = getattr(strategy, "symbol_consumer", None) or getattr(
+                strategy, "consumer", None
+            )
             if sc:
                 sc.register_callback("symbols:added", _wrap(strategy.on_symbols_added))
-                sc.register_callback("symbols:removed", _wrap(strategy.on_symbols_removed))
+                sc.register_callback(
+                    "symbols:removed", _wrap(strategy.on_symbols_removed)
+                )
 
     # ------------------------------------------------------------------
     # _bootstrap: build registry, init symbols, start collector
@@ -190,15 +196,16 @@ class Runner:
 
         # Start market data collection
         await self.market_collector.start()
+        self.trade_manager.start_listening()
+        self.risk_manager.start_listening()
+        self.symbol_registry.start_listening()
 
     # ------------------------------------------------------------------
     # _schedule: start listeners, schedulers
     # ------------------------------------------------------------------
 
     async def _schedule(self):
-        """Start trade manager, risk manager, and auto-discovery scheduler."""
-        self.trade_manager.start_listening()
-        self.risk_manager.start_listening()
+        """Start trade manager, risk manager, symbol registry, and auto-discovery scheduler."""
 
         # Start auto-discovery scheduler if needed
         for name, strategy in self.strategies.items():
@@ -225,6 +232,7 @@ class Runner:
         self.market_collector.stop()
         self.risk_manager.stop_listening()
         self.trade_manager.stop_listening()
+        self.symbol_registry.stop_listening()
         logger.info("Core services stopped.")
 
     # ------------------------------------------------------------------
@@ -329,7 +337,7 @@ class Runner:
             logger.error(f"Strategy '{strategy_name}' not found")
             return
 
-        if not hasattr(strategy, 'update_pairs'):
+        if not hasattr(strategy, "update_pairs"):
             logger.error(f"Strategy '{strategy_name}' does not support pair updates")
             return
 
@@ -347,9 +355,7 @@ class Runner:
         strategy.load_historical_data(ticks)
 
         try:
-            await self.discovered_pair_crud.save_pairs(
-                strategy_name, discovered_pairs
-            )
+            await self.discovered_pair_crud.save_pairs(strategy_name, discovered_pairs)
         except Exception as e:
             logger.warning(f"Failed to persist discovered pairs: {e}")
 
@@ -358,8 +364,9 @@ class Runner:
         pairs_str = ", ".join([f"{dp.pair[0]}/{dp.pair[1]}" for dp in discovered_pairs])
         logger.info(f"Strategy '{strategy_name}' updated with pairs: {pairs_str}")
 
-        if notify and hasattr(self, '_telegram_bot'):
+        if notify and hasattr(self, "_telegram_bot"):
             from src.telegram_bot.bot import trading_bot
+
             msg = f"Strategy '{strategy_name}' updated with {len(discovered_pairs)} pairs: {pairs_str}"
             await trading_bot.bot.send_message(
                 chat_id=trading_bot.config.chat_id,
@@ -424,7 +431,9 @@ class Runner:
         for name in running:
             await self.start_strategy(name)
 
-        logger.info(f"Switched to {env} mode (DB={self.config.database.name}, Redis DB={self.config.redis.db})")
+        logger.info(
+            f"Switched to {env} mode (DB={self.config.database.name}, Redis DB={self.config.redis.db})"
+        )
         return True
 
 
