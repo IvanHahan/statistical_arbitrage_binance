@@ -10,7 +10,8 @@ global_config:
 
 risk_manager:
   stop_loss_pct: 0.03
-  trailing_stop_pct: 0.0003
+  trailing_stop_pct: 0.003           # 0.3% — close if position drops 0.3% from peak
+  trailing_stop_activation_pct: 0.005 # 0.5% — only activate after +0.5% profit
   max_holding_period: 8640000         # Maximum hold time in seconds (100 days)
 
 logging:

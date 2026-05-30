@@ -28,6 +28,7 @@ class RiskManagerConfig(BaseModel):
 
     stop_loss_pct: float = 0.02  # 5% default stop loss
     trailing_stop_pct: float = 0.01  # Optional trailing stop
+    trailing_stop_activation_pct: float = 0.005  # Min profit before trailing stop activates
     take_profit_pct: Optional[float] = None  # Optional take profit percentage
     max_position_loss_usd: Optional[float] = None  # Max USD loss per position
     sync_interval_ms: int = 1000  # Sync positions every 1s
@@ -310,19 +311,22 @@ class RiskManager:
         risk_state = self._position_risk_state[position.id]
         best_combined_pnl = risk_state["best_combined_pnl_pct"]
 
-        # Only update if we're currently in drawdown from the best
+        # Trailing stop only activates after position reaches min profit threshold
+        if best_combined_pnl < self.config.trailing_stop_activation_pct:
+            return False
+
+        # Only trigger if we're currently in drawdown from the best
         drawdown_pct = best_combined_pnl - current_combined_pnl_pct
 
-        # Use trailing stop only if there's been a profit to trail from
         if drawdown_pct > 0:
             effective_stop_loss_pct = (
                 self.config.trailing_stop_pct or self.config.stop_loss_pct
             )
             if drawdown_pct >= effective_stop_loss_pct:
-                logger.debug(
+                logger.info(
                     f"Position {position.id} trailing stop hit: "
-                    f"best_pnl={best_combined_pnl:.2f}%, current={current_combined_pnl_pct:.2f}%, "
-                    f"drawdown={drawdown_pct:.2f}%"
+                    f"best_pnl={best_combined_pnl:.4f}%, current={current_combined_pnl_pct:.4f}%, "
+                    f"drawdown={drawdown_pct:.4f}% >= threshold={effective_stop_loss_pct:.4f}%"
                 )
                 return True
 

@@ -429,6 +429,21 @@ class TestTrailingStopConditions:
         # Drawdown 0.5% < trailing_stop_pct 1%, so not triggered
         assert result is False
 
+    def test_trailing_stop_not_hit_below_activation(self, risk_manager, sample_position):
+        """Test trailing stop not triggered if best_pnl below activation threshold."""
+        risk_manager._initialize_position_risk_state(sample_position)
+        risk_state = risk_manager._position_risk_state[sample_position.id]
+        # Best was +0.3%, below default activation of 0.5%
+        risk_state["best_combined_pnl_pct"] = 0.003
+
+        result = risk_manager._is_trailing_stop_hit(
+            position=sample_position,
+            current_combined_pnl_pct=-0.01,  # Deep drawdown
+        )
+
+        # Not triggered because position never reached activation threshold
+        assert result is False
+
 
 class TestHoldingPeriodCheck:
     """Test max holding period check."""
