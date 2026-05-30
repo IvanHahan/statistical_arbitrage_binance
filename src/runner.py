@@ -138,14 +138,10 @@ class Runner:
         decoupled from stream registration. Each callback parses raw dicts.
         """
 
-        def _wrap(handler):
-            """Wrap a symbol handler to parse Redis stream data."""
-
-            async def wrapper(data: dict):
-                payload = json.loads(data["data"])
-                await handler({"symbols": set(payload["symbols"])})
-
-            return wrapper
+        # Shared parser for symbol registry events (symbols:added / symbols:removed)
+        def _parse_symbol_event(data: dict) -> dict:
+            payload = json.loads(data["data"])
+            return {"symbols": set(payload["symbols"])}
 
         # TradeManager — on-demand trades
         self.trade_manager.consumer.register_callback(
@@ -156,6 +152,7 @@ class Runner:
         sr_consumer = self.symbol_registry._consumer
         if sr_consumer:
             from src.domain import Position
+
             sr_consumer.register_callback(
                 "executed_trades",
                 self.symbol_registry._on_position_update,
@@ -170,20 +167,28 @@ class Runner:
                 self.risk_manager._on_tick_raw,
             )
         rm_consumer.register_callback(
-            "symbols:added", _wrap(self.risk_manager.on_symbols_added)
+            "symbols:added",
+            self.risk_manager.on_symbols_added,
+            parser=_parse_symbol_event,
         )
         rm_consumer.register_callback(
-            "symbols:removed", _wrap(self.risk_manager.on_symbols_removed)
+            "symbols:removed",
+            self.risk_manager.on_symbols_removed,
+            parser=_parse_symbol_event,
         )
 
         # MarketCollector — symbol registry events
         mc_consumer = self.market_collector.symbol_consumer
         if mc_consumer:
             mc_consumer.register_callback(
-                "symbols:added", _wrap(self.market_collector.on_symbols_added)
+                "symbols:added",
+                self.market_collector.on_symbols_added,
+                parser=_parse_symbol_event,
             )
             mc_consumer.register_callback(
-                "symbols:removed", _wrap(self.market_collector.on_symbols_removed)
+                "symbols:removed",
+                self.market_collector.on_symbols_removed,
+                parser=_parse_symbol_event,
             )
 
         # Strategies — market data ticks + symbol registry events
@@ -195,9 +200,15 @@ class Runner:
                 continue
 
             # Symbol registry events
-            sc.register_callback("symbols:added", _wrap(strategy.on_symbols_added))
             sc.register_callback(
-                "symbols:removed", _wrap(strategy.on_symbols_removed)
+                "symbols:added",
+                strategy.on_symbols_added,
+                parser=_parse_symbol_event,
+            )
+            sc.register_callback(
+                "symbols:removed",
+                strategy.on_symbols_removed,
+                parser=_parse_symbol_event,
             )
 
             # Market data ticks (strategy-specific)
