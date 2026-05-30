@@ -7,45 +7,49 @@ import asyncio
 import uuid
 from abc import ABC
 from collections import defaultdict
-from typing import Any, Callable, Dict, Generic, List, Optional, TypeVar
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from loguru import logger
 
 from src.infra.redis_client import RedisClient
 
-T = TypeVar("T")
+
+# Each callback entry is (callback, optional_parser)
+CallbackEntry = Tuple[Callable[[Any], None], Optional[Callable[[Any], Any]]]
 
 
-class BaseConsumer(ABC, Generic[T]):
+class BaseConsumer(ABC):
     """Abstract base class for stream consumers."""
 
     def __init__(
         self,
-        parser: Optional[Callable[[Dict[str, Any]], T]] = None,
         process_latest_only: bool = True,
     ):
         super().__init__()
-        self.parser = parser
         self.process_latest_only = process_latest_only
-        self._callbacks: Dict[str, List[Callable[[Dict[str, Any]], None]]] = (
-            defaultdict(list)
-        )
+        self._callbacks: Dict[str, List[CallbackEntry]] = defaultdict(list)
         self._consume_task: Optional[asyncio.Task] = None
         self.is_running = False
 
     def register_callback(
-        self, stream_key: str, callback: Callable[[Dict[str, Any]], None]
+        self,
+        stream_key: str,
+        callback: Callable[[Any], None],
+        parser: Optional[Callable[[Any], Any]] = None,
     ) -> None:
         """Register a callback to be invoked on each consumed event.
 
         Args:
-            callback: Async callback function accepting event data
+            stream_key: Stream key to listen on
+            callback: Async callback function accepting parsed event data
+            parser: Optional function to parse raw stream data before passing
+                    to the callback
         """
-        self._callbacks[stream_key].append(callback)
+        self._callbacks[stream_key].append((callback, parser))
         logger.debug(f"Registered callback: {callback.__name__}")
 
     def unregister_callback(
-        self, stream_key: str, callback: Callable[[Dict[str, Any]], None]
+        self, stream_key: str, callback: Callable[[Any], None]
     ) -> None:
         """Remove a previously registered callback for a stream.
 
@@ -55,7 +59,10 @@ class BaseConsumer(ABC, Generic[T]):
         """
         if stream_key in self._callbacks:
             try:
-                self._callbacks[stream_key].remove(callback)
+                self._callbacks[stream_key] = [
+                    entry for entry in self._callbacks[stream_key]
+                    if entry[0] is not callback
+                ]
                 logger.debug(f"Unregistered callback: {callback.__name__} from {stream_key}")
                 if not self._callbacks[stream_key]:
                     del self._callbacks[stream_key]
@@ -78,15 +85,11 @@ class BaseConsumer(ABC, Generic[T]):
 
 
 class RedisStreamConsumer(BaseConsumer):
-    """Generic consumer for Redis Streams.
-
-    Type parameter T should be the parsed data type returned by the parser.
-    """
+    """Generic consumer for Redis Streams."""
 
     def __init__(
         self,
         redis_client: RedisClient,
-        parser: Optional[Callable[[str, Dict[str, str]], T]] = None,
         consumer_group: Optional[str] = None,
         consumer_name: Optional[str] = None,
         process_latest_only: bool = True,
@@ -95,16 +98,13 @@ class RedisStreamConsumer(BaseConsumer):
 
         Args:
             redis_client: RedisClient instance
-            stream_keys: Dict of {stream_key: last_id} to consume from
-            parser: Function to parse stream entry (entry_id, data) -> T
             consumer_group: Optional consumer group name for load balancing
             consumer_name: Optional consumer name within group
             process_latest_only: If True, only process latest message per batch (default: True)
         """
-        super().__init__(parser=parser, process_latest_only=process_latest_only)
+        super().__init__(process_latest_only=process_latest_only)
         self.redis_client = redis_client
         self.stream_keys = dict()
-        self.parser = parser or (lambda data: data)  # type: ignore
         self.consumer_group = consumer_group or f"group-{uuid.uuid4().hex}"
         self.consumer_name = consumer_name or f"consumer-{uuid.uuid4().hex}"
 
@@ -114,18 +114,24 @@ class RedisStreamConsumer(BaseConsumer):
             )
 
     def register_callback(
-        self, stream_key: str, callback: Callable[[Dict[str, Any]], None]
+        self,
+        stream_key: str,
+        callback: Callable[[Any], None],
+        parser: Optional[Callable[[Any], Any]] = None,
     ) -> None:
         """Register a callback to be invoked on each consumed event.
 
         Args:
-            callback: Async callback function accepting event data
+            stream_key: Stream key to listen on
+            callback: Async callback function accepting parsed event data
+            parser: Optional function to parse raw stream data before passing
+                    to the callback
         """
         self.stream_keys[stream_key] = ">"  # Start from new messages in consumer group
-        super().register_callback(stream_key, callback)
+        super().register_callback(stream_key, callback, parser=parser)
 
     def unregister_callback(
-        self, stream_key: str, callback: Callable[[Dict[str, Any]], None]
+        self, stream_key: str, callback: Callable[[Any], None]
     ) -> None:
         """Remove a previously registered callback and clean up stream key if empty."""
         super().unregister_callback(stream_key, callback)
@@ -289,32 +295,29 @@ class RedisStreamConsumer(BaseConsumer):
             # Process only the latest entry
             latest_entry_id, latest_data = entries[-1]
 
-            try:
-                # Parse using the provided parser function
-                parsed_data = self.parser(latest_data)
+            # Invoke callbacks — each gets data parsed by its own parser
+            for callback, parser in self._callbacks[stream_key]:
+                try:
+                    parsed_data = parser(latest_data) if parser else latest_data
+                    await callback(parsed_data)
+                except Exception as e:
+                    logger.error(
+                        f"Error in stream callback for {stream_key}: {str(e)}",
+                        exc_info=True,
+                    )
 
-                # Invoke callbacks
-                for callback in self._callbacks[stream_key]:
+            # Acknowledge ALL messages including stale ones if using consumer group
+            if self.consumer_group:
+                for entry_id, _ in entries:
                     try:
-                        await callback(parsed_data)
-                    except Exception as e:
-                        logger.error(
-                            f"Error in stream callback: {str(e)}",
-                            exc_info=True,
-                        )
-
-                # Acknowledge ALL messages including stale ones if using consumer group
-                if self.consumer_group:
-                    for entry_id, _ in entries:
                         await self.redis_client.client.xack(
                             stream_key, self.consumer_group, entry_id
                         )
-
-            except Exception as e:
-                logger.error(
-                    f"Error processing stream entry {latest_entry_id}: {str(e)}",
-                    exc_info=True,
-                )
+                    except Exception as e:
+                        logger.error(
+                            f"Error acking message {entry_id} on {stream_key}: {str(e)}",
+                            exc_info=True,
+                        )
 
     async def _process_messages(self, messages: list) -> None:
         """Process messages from streams.
@@ -324,33 +327,21 @@ class RedisStreamConsumer(BaseConsumer):
         """
         for stream_key, entries in messages:
             for entry_id, data in entries:
-                try:
-                    # Parse using the provided parser function
-                    parsed_data = self.parser(data)
-
-                    # Update last processed ID for this stream
-                    # self.stream_keys[stream_key] = entry_id
-
-                    # Invoke callbacks
-                    for callback in self._callbacks[stream_key]:
-                        try:
-                            await callback(parsed_data)
-                        except Exception as e:
-                            logger.error(
-                                f"Error in stream callback: {str(e)}",
-                                exc_info=True,
-                            )
-
-                    # Acknowledge message if using consumer group
-                    if self.consumer_group:
-                        await self.redis_client.client.xack(
-                            stream_key, self.consumer_group, entry_id
+                # Invoke callbacks — each gets data parsed by its own parser
+                for callback, parser in self._callbacks[stream_key]:
+                    try:
+                        parsed_data = parser(data) if parser else data
+                        await callback(parsed_data)
+                    except Exception as e:
+                        logger.error(
+                            f"Error in stream callback: {str(e)}",
+                            exc_info=True,
                         )
 
-                except Exception as e:
-                    logger.error(
-                        f"Error processing stream entry {entry_id}: {str(e)}",
-                        exc_info=True,
+                # Acknowledge message if using consumer group
+                if self.consumer_group:
+                    await self.redis_client.client.xack(
+                        stream_key, self.consumer_group, entry_id
                     )
 
 
@@ -364,7 +355,6 @@ class AsyncQueueConsumer(BaseConsumer):
     def __init__(
         self,
         queues: Dict[str, asyncio.Queue],
-        parser: Optional[Callable[[Dict[str, Any]], T]] = None,
         process_latest_only: bool = True,
     ):
         """Initialize queue consumer.
@@ -373,7 +363,7 @@ class AsyncQueueConsumer(BaseConsumer):
             queues: Dict of {stream_key: asyncio.Queue} to consume from
             process_latest_only: If True, only process latest message per batch (default: True)
         """
-        super().__init__(parser=parser, process_latest_only=process_latest_only)
+        super().__init__(process_latest_only=process_latest_only)
         self.queues = queues
         self._stream_tasks: Dict[str, asyncio.Task] = {}
 
@@ -434,16 +424,15 @@ class AsyncQueueConsumer(BaseConsumer):
                             )
 
                     try:
-                        # Extract and parse data from event
+                        # Extract raw data from event
                         event_data = event.get("data", {})
-                        if self.parser:
-                            event_data = self.parser(event_data)
 
                         # Invoke all callbacks registered for this stream
-                        callbacks = self._callbacks.get(stream_key, [])
-                        for callback in callbacks:
+                        # Each callback gets data parsed by its own parser
+                        for callback, parser in self._callbacks.get(stream_key, []):
                             try:
-                                await callback(event_data)
+                                parsed_data = parser(event_data) if parser else event_data
+                                await callback(parsed_data)
                             except Exception as e:
                                 logger.error(
                                     f"Error in callback {callback.__name__} for stream {stream_key}: {e}",

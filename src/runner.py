@@ -156,9 +156,10 @@ class Runner:
         sr_consumer = self.symbol_registry._consumer
         if sr_consumer:
             from src.domain import Position
-            sr_consumer.parser = lambda data: Position(**json.loads(data["data"]))
             sr_consumer.register_callback(
-                "executed_trades", self.symbol_registry._on_position_update
+                "executed_trades",
+                self.symbol_registry._on_position_update,
+                parser=lambda data: Position(**json.loads(data["data"])),
             )
 
         # RiskManager — market data ticks + symbol registry events

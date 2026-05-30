@@ -11,14 +11,24 @@ class TestBaseConsumerCallbackManagement:
     """Test callback registration and unregistration."""
 
     def test_register_callback(self):
-        """Test callback is added to _callbacks."""
+        """Test callback is added to _callbacks as (callback, parser) tuple."""
         consumer = BaseConsumer()
         callback = AsyncMock()
 
         consumer.register_callback("stream:1", callback)
 
         assert "stream:1" in consumer._callbacks
-        assert callback in consumer._callbacks["stream:1"]
+        assert (callback, None) in consumer._callbacks["stream:1"]
+
+    def test_register_callback_with_parser(self):
+        """Test callback with parser is stored correctly."""
+        consumer = BaseConsumer()
+        callback = AsyncMock()
+        parser = lambda x: x
+
+        consumer.register_callback("stream:1", callback, parser=parser)
+
+        assert (callback, parser) in consumer._callbacks["stream:1"]
 
     def test_unregister_callback_removes_specific_callback(self):
         """Test unregister_callback removes only the specified callback."""
@@ -31,8 +41,8 @@ class TestBaseConsumerCallbackManagement:
 
         consumer.unregister_callback("stream:1", callback_a)
 
-        assert callback_a not in consumer._callbacks["stream:1"]
-        assert callback_b in consumer._callbacks["stream:1"]
+        assert callback_a not in [c for c, _ in consumer._callbacks["stream:1"]]
+        assert callback_b in [c for c, _ in consumer._callbacks["stream:1"]]
 
     def test_unregister_callback_cleans_empty_stream(self):
         """Test stream key is removed when last callback is unregistered."""
@@ -53,7 +63,7 @@ class TestBaseConsumerCallbackManagement:
         consumer.register_callback("stream:1", callback)
         consumer.unregister_callback("stream:1", other_callback)
 
-        assert callback in consumer._callbacks["stream:1"]
+        assert callback in [c for c, _ in consumer._callbacks["stream:1"]]
 
     def test_unregister_callback_unknown_stream_noop(self):
         """Test unregistering from unknown stream does not raise."""
@@ -87,7 +97,7 @@ class TestRedisStreamConsumerCallbackManagement:
         redis_consumer.register_callback("market_data:BTCUSDT", callback)
 
         assert "market_data:BTCUSDT" in redis_consumer.stream_keys
-        assert callback in redis_consumer._callbacks["market_data:BTCUSDT"]
+        assert (callback, None) in redis_consumer._callbacks["market_data:BTCUSDT"]
 
     def test_unregister_callback_removes_stream_key_when_empty(self, redis_consumer):
         """Test stream key is removed when last callback is unregistered."""
@@ -109,7 +119,7 @@ class TestRedisStreamConsumerCallbackManagement:
         redis_consumer.unregister_callback("market_data:BTCUSDT", callback_a)
 
         assert "market_data:BTCUSDT" in redis_consumer.stream_keys
-        assert callback_b in redis_consumer._callbacks["market_data:BTCUSDT"]
+        assert callback_b in [c for c, _ in redis_consumer._callbacks["market_data:BTCUSDT"]]
 
     def test_multiple_streams_isolated(self, redis_consumer):
         """Test callbacks for different streams are isolated."""
@@ -123,4 +133,4 @@ class TestRedisStreamConsumerCallbackManagement:
 
         assert "market_data:BTCUSDT" not in redis_consumer.stream_keys
         assert "market_data:ETHUSDT" in redis_consumer.stream_keys
-        assert eth_callback in redis_consumer._callbacks["market_data:ETHUSDT"]
+        assert eth_callback in [c for c, _ in redis_consumer._callbacks["market_data:ETHUSDT"]]

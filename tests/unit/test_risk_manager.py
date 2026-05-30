@@ -44,7 +44,6 @@ def mock_position_manager():
 def mock_consumer():
     """Mock consumer."""
     consumer = MagicMock()
-    consumer.parser = None
     consumer.register_callback = MagicMock()
     consumer.unregister_callback = MagicMock()
     consumer.start = MagicMock()

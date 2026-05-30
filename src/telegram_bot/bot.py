@@ -174,8 +174,11 @@ class TelegramBot:
     def _setup_consumer(self) -> None:
         """Initialize and configure the Redis stream consumer."""
         self.consumer = RedisStreamConsumer(redis_client=get_redis_client())
-        self.consumer.parser = lambda data: Position(**json.loads(data["data"]))
-        self.consumer.register_callback(TRADES_STREAM, self.on_position_update)
+        self.consumer.register_callback(
+            TRADES_STREAM,
+            self.on_position_update,
+            parser=lambda data: Position(**json.loads(data["data"])),
+        )
 
     async def startup(self) -> None:
         """Initialize bot components and send startup notification."""

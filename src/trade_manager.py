@@ -63,8 +63,6 @@ class TradeManager:
         self.consumer = consumer
         self.publisher = publisher
         self._close_failures: Dict[str, CloseFailureRecord] = {}
-        if self.consumer:
-            self.consumer.parser = lambda data: Signal(**json.loads(data["data"]))
 
     def register_strategies(self, strategies: List[str]) -> None:
         """Register strategy streams to listen for signals.
@@ -76,8 +74,11 @@ class TradeManager:
             logger.error("Consumer not configured; cannot register strategies.")
             return
 
+        _parser = lambda data: Signal(**json.loads(data["data"]))
         for strategy in strategies:
-            self.consumer.register_callback(f"signals:{strategy}", self._on_signal)
+            self.consumer.register_callback(
+                f"signals:{strategy}", self._on_signal, parser=_parser
+            )
             logger.info(f"Registered strategy stream: {strategy}")
 
     async def _on_signal(self, signal: Signal) -> None:
