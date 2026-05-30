@@ -37,6 +37,10 @@ from .handlers import (
     handle_start_all_button,
     handle_start_strategy,
     handle_statistics_button,
+    handle_status_button,
+    handle_status_collector_button,
+    handle_status_risk_button,
+    handle_status_strategy_button,
     handle_strategies_button,
     handle_switch_mode,
     handler_per_strategy_stats_button,
@@ -54,6 +58,10 @@ from .keyboards import (
     BTN_POSITIONS,
     BTN_START_ALL,
     BTN_STATISTICS,
+    BTN_STATUS,
+    BTN_STATUS_COLLECTOR,
+    BTN_STATUS_RISK,
+    BTN_STATUS_STRATEGY,
     BTN_STRATEGIES,
     get_main_keyboard,
 )
@@ -130,6 +138,18 @@ class TelegramBot:
         )
         self.bot.on_message(filters.regex(f"^{BTN_DISCOVER_PAIRS}$"))(
             handle_discover_pairs_button
+        )
+
+        # Status submenu button handlers
+        self.bot.on_message(filters.regex(f"^{BTN_STATUS}$"))(handle_status_button)
+        self.bot.on_message(filters.regex(f"^{BTN_STATUS_COLLECTOR}$"))(
+            handle_status_collector_button
+        )
+        self.bot.on_message(filters.regex(f"^{BTN_STATUS_STRATEGY}$"))(
+            handle_status_strategy_button
+        )
+        self.bot.on_message(filters.regex(f"^{BTN_STATUS_RISK}$"))(
+            handle_status_risk_button
         )
 
     async def on_position_update(self, position: Position) -> None:

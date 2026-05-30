@@ -184,6 +184,9 @@ class PairsStrategy(BaseStrategy):
             symbol: PriceTracker(config.price_tracker) for symbol in all_symbols
         }
 
+        # Per-symbol last tick tracking for status queries
+        self._last_tick_per_symbol: Dict[str, datetime] = {}
+
         # Logging timers per pair
         self.log_interval = config.log_interval
         self.last_log_time: Dict[tuple[str, str], Dict[str, float]] = {
@@ -367,6 +370,9 @@ class PairsStrategy(BaseStrategy):
     async def on_tick(self, tick: TickData) -> None:
         """Handle incoming tick data and react immediately."""
         try:
+            # Track last tick time per symbol
+            self._last_tick_per_symbol[tick.symbol] = datetime.now(timezone.utc)
+
             # Add tick to tracker
             tracker = self.price_trackers[tick.symbol]
             tracker.add_tick(tick)
@@ -870,8 +876,19 @@ class PairsStrategy(BaseStrategy):
     def get_metrics(self) -> dict:
         """Return strategy metrics."""
         now = datetime.now(timezone.utc)
+
+        # Build per-symbol last tick times (ISO format, or None if no tick yet)
+        last_tick_per_symbol = {
+            sym: self._last_tick_per_symbol[sym].isoformat()
+            if sym in self._last_tick_per_symbol
+            else None
+            for sym in self.price_trackers
+        }
+
         return {
             "strategy": self.strategy_name,
+            "is_listening": self.is_listening,
+            "total_pairs": len(self.pairs),
             "pairs": self.pairs,
             "active_pairs": [
                 p
@@ -895,6 +912,7 @@ class PairsStrategy(BaseStrategy):
                 symbol: len(tracker.candles) > 0
                 for symbol, tracker in self.price_trackers.items()
             },
+            "last_tick_per_symbol": last_tick_per_symbol,
         }
 
     def _log_throttled(self, pair: tuple[str, str], key: str, message: str) -> None:

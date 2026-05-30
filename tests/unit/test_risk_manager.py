@@ -759,3 +759,89 @@ class TestRemoveSymbols:
 
         # Method should not crash even if symbol not stored in leg state
         assert "leg-1" in risk_manager._leg_risk_state
+
+
+class TestGetMetrics:
+    """Test get_metrics method for status reporting."""
+
+    def test_get_metrics_returns_expected_structure(self, risk_manager):
+        """get_metrics must return dictionary with expected keys."""
+        metrics = risk_manager.get_metrics()
+        assert isinstance(metrics, dict)
+        assert "is_listening" in metrics
+        assert "enabled" in metrics
+        assert "symbols" in metrics
+        assert "total_symbols" in metrics
+        assert "stop_loss_mode" in metrics
+        assert "stop_loss_pct" in metrics
+        assert "trailing_stop_pct" in metrics
+        assert "last_tick_per_symbol" in metrics
+        assert "price_tracker_buffer_sizes" in metrics
+
+    def test_get_metrics_symbols_count(self, risk_manager):
+        """total_symbols must match config symbols."""
+        metrics = risk_manager.get_metrics()
+        assert metrics["total_symbols"] == len(risk_manager.config.symbols)
+        assert metrics["symbols"] == risk_manager.config.symbols
+
+    def test_get_metrics_listening_status(self, risk_manager):
+        """is_listening must reflect actual state."""
+        risk_manager.is_listening = False
+        metrics = risk_manager.get_metrics()
+        assert metrics["is_listening"] is False
+
+        risk_manager.is_listening = True
+        metrics = risk_manager.get_metrics()
+        assert metrics["is_listening"] is True
+
+    @pytest.mark.asyncio
+    async def test_get_metrics_tracks_last_tick(self, risk_manager):
+        """last_tick_per_symbol must be populated after on_tick."""
+        risk_manager.is_listening = True
+        tick = TickData(
+            symbol="BTCUSDT",
+            price=50100.0,
+            volume=10.0,
+            bid=50099.0,
+            ask=50101.0,
+            bid_volume=5.0,
+            ask_volume=5.0,
+        )
+        await risk_manager.on_tick(tick)
+
+        metrics = risk_manager.get_metrics()
+        assert metrics["last_tick_per_symbol"]["BTCUSDT"] is not None
+        assert metrics["last_tick_per_symbol"]["ETHUSDT"] is None
+
+        # Verify ISO format
+        ts = metrics["last_tick_per_symbol"]["BTCUSDT"]
+        from datetime import datetime as dt
+        dt.fromisoformat(ts.replace("Z", "+00:00"))
+
+    @pytest.mark.asyncio
+    async def test_get_metrics_last_tick_disabled(self, risk_manager):
+        """Ticks should not be tracked when risk manager is disabled."""
+        risk_manager.config.enabled = False
+        risk_manager.is_listening = True
+        tick = TickData(
+            symbol="BTCUSDT",
+            price=50100.0,
+            volume=10.0,
+            bid=50099.0,
+            ask=50101.0,
+            bid_volume=5.0,
+            ask_volume=5.0,
+        )
+        await risk_manager.on_tick(tick)
+
+        metrics = risk_manager.get_metrics()
+        assert metrics["last_tick_per_symbol"]["BTCUSDT"] is None
+
+    def test_get_metrics_price_tracker_buffer_sizes(self, risk_manager):
+        """price_tracker_buffer_sizes should reflect all symbol trackers."""
+        metrics = risk_manager.get_metrics()
+        buffer_sizes = metrics["price_tracker_buffer_sizes"]
+        assert "BTCUSDT" in buffer_sizes
+        assert "ETHUSDT" in buffer_sizes
+        assert buffer_sizes["BTCUSDT"] == 0  # No ticks yet
+        assert buffer_sizes["ETHUSDT"] == 0

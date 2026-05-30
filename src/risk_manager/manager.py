@@ -86,6 +86,9 @@ class RiskManager:
         # In-memory risk state tracking for legs (leg_id -> risk_state)
         self._leg_risk_state: Dict[str, Dict] = {}
 
+        # Per-symbol last tick tracking for status queries
+        self._last_tick_per_symbol: Dict[str, datetime] = {}
+
         # Running state
         self.is_listening = False
         self._sync_task: Optional[asyncio.Task] = None
@@ -190,6 +193,9 @@ class RiskManager:
         """
         if not self.config.enabled or not self.is_listening:
             return
+
+        # Track last tick time per symbol
+        self._last_tick_per_symbol[tick.symbol] = datetime.now(timezone.utc)
 
         # Update current price for symbol
         self._current_prices[tick.symbol] = tick.price
@@ -417,6 +423,35 @@ class RiskManager:
 
         # Publish to execution engine
         await self._publish_signal(signal)
+
+    def get_metrics(self) -> dict:
+        """Return risk manager metrics and health status.
+
+        Returns:
+            Dictionary with risk manager metrics.
+        """
+        # Build per-symbol last tick times (ISO format, or None if no tick yet)
+        last_tick_per_symbol = {
+            sym: self._last_tick_per_symbol[sym].isoformat()
+            if sym in self._last_tick_per_symbol
+            else None
+            for sym in self.config.symbols
+        }
+
+        return {
+            "is_listening": self.is_listening,
+            "enabled": self.config.enabled,
+            "symbols": self.config.symbols,
+            "total_symbols": len(self.config.symbols),
+            "stop_loss_mode": self.config.stop_loss_mode,
+            "stop_loss_pct": self.config.stop_loss_pct,
+            "trailing_stop_pct": self.config.trailing_stop_pct,
+            "last_tick_per_symbol": last_tick_per_symbol,
+            "price_tracker_buffer_sizes": {
+                sym: tracker.get_buffer_size()
+                for sym, tracker in self.price_trackers.items()
+            },
+        }
 
     async def _publish_signal(self, signal: Signal) -> None:
         """Publish FORCE_CLOSE signal to execution engine.

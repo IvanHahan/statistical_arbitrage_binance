@@ -24,6 +24,12 @@ BTN_MAIN_STATS = "🏠 Main Statistics"
 BTN_PER_STRATEGY_PNL = "📊 Per Strategy Stats"
 BTN_PER_SYMBOL_PNL = "📈 Per Symbol Stats"
 
+# Status submenu buttons
+BTN_STATUS = "📡 Status"
+BTN_STATUS_COLLECTOR = "📡 Collector"
+BTN_STATUS_STRATEGY = "📊 Strategy"
+BTN_STATUS_RISK = "🛡 Risk"
+
 
 def _get_mode_label(testnet: bool) -> str:
     return "🧪 Testnet" if testnet else "💰 Live"
@@ -38,8 +44,9 @@ def get_main_keyboard(testnet: bool = True) -> ReplyKeyboardMarkup:
             [KeyboardButton(mode_label), KeyboardButton(switch_label)],
             [KeyboardButton(BTN_POSITIONS), KeyboardButton(BTN_STRATEGIES)],
             [KeyboardButton(BTN_DISCOVER_PAIRS), KeyboardButton(BTN_STATISTICS)],
-            [KeyboardButton(BTN_START_ALL), KeyboardButton(BTN_PAUSE_ALL)],
-            [KeyboardButton(BTN_CLOSE_ALL), KeyboardButton(BTN_HELP)],
+            [KeyboardButton(BTN_STATUS), KeyboardButton(BTN_START_ALL)],
+            [KeyboardButton(BTN_PAUSE_ALL), KeyboardButton(BTN_CLOSE_ALL)],
+            [KeyboardButton(BTN_HELP)],
         ],
         resize_keyboard=True,
         is_persistent=True,
@@ -133,6 +140,19 @@ def get_positions_keyboard(positions: list[Position]) -> InlineKeyboardMarkup:
     )
 
     return InlineKeyboardMarkup(rows)
+
+
+def get_status_keyboard() -> ReplyKeyboardMarkup:
+    """Build reply keyboard for status submenu."""
+    return ReplyKeyboardMarkup(
+        [
+            [KeyboardButton(BTN_BACK)],
+            [KeyboardButton(BTN_STATUS_COLLECTOR)],
+            [KeyboardButton(BTN_STATUS_STRATEGY), KeyboardButton(BTN_STATUS_RISK)],
+        ],
+        resize_keyboard=True,
+        is_persistent=True,
+    )
 
 
 def get_discovery_universe_keyboard() -> InlineKeyboardMarkup:

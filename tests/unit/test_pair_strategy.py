@@ -941,5 +941,90 @@ async def test_update_pairs_partial_retain_mixed_positions(
     assert len(strategy.pairs) == 2
 
 
+# ============================================================================
+# Test: get_metrics includes last_tick_per_symbol and is_listening
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_get_metrics_includes_is_listening(single_pair_strategy):
+    """get_metrics must include is_listening field."""
+    metrics = single_pair_strategy.get_metrics()
+    assert "is_listening" in metrics
+    assert metrics["is_listening"] is False
+
+    single_pair_strategy.is_listening = True
+    metrics = single_pair_strategy.get_metrics()
+    assert metrics["is_listening"] is True
+
+
+@pytest.mark.asyncio
+async def test_get_metrics_includes_last_tick_per_symbol(single_pair_strategy):
+    """get_metrics must include last_tick_per_symbol after ticks arrive."""
+    # Initially no ticks
+    metrics = single_pair_strategy.get_metrics()
+    assert "last_tick_per_symbol" in metrics
+    assert metrics["last_tick_per_symbol"]["BTCUSDT"] is None
+    assert metrics["last_tick_per_symbol"]["ETHUSDT"] is None
+
+    # Simulate a tick
+    tick = TickData(
+        symbol="BTCUSDT",
+        price=50000.0,
+        volume=10.0,
+        bid=49999.0,
+        ask=50001.0,
+        bid_volume=5.0,
+        ask_volume=5.0,
+    )
+    await single_pair_strategy.on_tick(tick)
+
+    metrics = single_pair_strategy.get_metrics()
+    assert metrics["last_tick_per_symbol"]["BTCUSDT"] is not None
+    assert metrics["last_tick_per_symbol"]["ETHUSDT"] is None
+
+
+@pytest.mark.asyncio
+async def test_get_metrics_tracks_all_symbols(single_pair_strategy):
+    """last_tick_per_symbol should track all strategy symbols."""
+    # Ticks for both symbols
+    tick_btc = TickData(
+        symbol="BTCUSDT",
+        price=50000.0,
+        volume=10.0,
+        bid=49999.0,
+        ask=50001.0,
+        bid_volume=5.0,
+        ask_volume=5.0,
+    )
+    tick_eth = TickData(
+        symbol="ETHUSDT",
+        price=3000.0,
+        volume=10.0,
+        bid=2999.0,
+        ask=3001.0,
+        bid_volume=5.0,
+        ask_volume=5.0,
+    )
+    await single_pair_strategy.on_tick(tick_btc)
+    await single_pair_strategy.on_tick(tick_eth)
+
+    metrics = single_pair_strategy.get_metrics()
+    last_ticks = metrics["last_tick_per_symbol"]
+    assert last_ticks["BTCUSDT"] is not None
+    assert last_ticks["ETHUSDT"] is not None
+    # Verify ISO format timestamps
+    from datetime import datetime as dt
+    dt.fromisoformat(last_ticks["BTCUSDT"].replace("Z", "+00:00"))
+    dt.fromisoformat(last_ticks["ETHUSDT"].replace("Z", "+00:00"))
+
+
+@pytest.mark.asyncio
+async def test_get_metrics_total_pairs(single_pair_strategy, multi_pair_strategy):
+    """get_metrics must report correct total_pairs count."""
+    assert single_pair_strategy.get_metrics()["total_pairs"] == 1
+    assert multi_pair_strategy.get_metrics()["total_pairs"] == 3
+
+
 if __name__ == "__main__":
     asyncio.run(test_multi_pair())

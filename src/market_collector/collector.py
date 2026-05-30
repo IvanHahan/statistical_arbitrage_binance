@@ -71,6 +71,9 @@ class MarketDataCollector:
         self.metrics = CollectorMetrics()
         self._ws_task: asyncio.Task | None = None
 
+        # Per-symbol last tick tracking
+        self._last_tick_per_symbol: Dict[str, datetime] = {}
+
         logger.info(f"MarketDataCollector initialized for symbols: {config.symbols}")
 
     def register_callback(self, callback: Callable[[TickData], Awaitable[None]]) -> None:
@@ -159,7 +162,9 @@ class MarketDataCollector:
             # Convert ticker to TickData
             tick = self._parse_ticker(symbol, ticker)
             self.metrics.total_ticks_received += 1
-            self.metrics.last_update_timestamp = datetime.utcnow()
+            now = datetime.utcnow()
+            self.metrics.last_update_timestamp = now
+            self._last_tick_per_symbol[symbol] = now
             if self.is_running:
                 self.metrics.connection_state = "connected"
 
@@ -219,6 +224,14 @@ class MarketDataCollector:
             delta = now - self.metrics.last_update_timestamp
             self.metrics.last_update_ms = int(delta.total_seconds() * 1000)
 
+        # Per-symbol last tick times (ISO format, or None if no tick yet)
+        last_tick_per_symbol = {
+            sym: self._last_tick_per_symbol[sym].isoformat()
+            if sym in self._last_tick_per_symbol
+            else None
+            for sym in self.config.symbols
+        }
+
         return {
             "running": self.is_running,
             "symbols": self.config.symbols,
@@ -229,4 +242,5 @@ class MarketDataCollector:
             "connection_state": self.metrics.connection_state,
             "uptime_seconds": self.metrics.uptime_seconds,
             "last_update_ms": self.metrics.last_update_ms,
+            "last_tick_per_symbol": last_tick_per_symbol,
         }
