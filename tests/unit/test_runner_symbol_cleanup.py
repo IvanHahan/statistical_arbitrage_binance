@@ -246,3 +246,165 @@ async def test_remove_obsolete_symbols_retained_pair_symbols(mock_runner):
 
     # Nothing to remove — all symbols are needed
     mock_runner.market_collector.remove_symbols.assert_not_called()
+
+
+# ============================================================================
+# Test: _sync_symbols_from_open_positions
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_sync_symbols_reconstructs_pairs_from_open_positions(mock_runner):
+    """Test open position pairs are restored to strategy on restart."""
+    from src.domain import Position, PositionLeg
+    from datetime import datetime, timezone
+
+    # Strategy with no pairs (discovery mode, empty initial state)
+    strategy = MagicMock(spec=PairsStrategy)
+    strategy.pairs = []
+    strategy.price_trackers = {}
+    strategy.config = MagicMock()
+    strategy.config.price_tracker = PriceTrackerConfig(lookback_period=10)
+    strategy.config.stream_prefix = "market_data"
+    strategy._last_entry_time = {}
+    strategy.last_log_time = {}
+    strategy.strategy_name = "pairs_strategy"
+    mock_runner.strategies["pairs_strategy"] = strategy
+
+    # Open position with XRP/DOGE — not in config symbols
+    open_position = Position(
+        id="pos-1",
+        strategy_type="pairs_strategy",
+        status="OPEN",
+        legs=[
+            PositionLeg(
+                id="leg1", symbol="XRPUSDT", side="LONG",
+                entry_price=1.0, expected_entry_price=1.0, quantity=100.0,
+            ),
+            PositionLeg(
+                id="leg2", symbol="DOGEUSDT", side="SHORT",
+                entry_price=0.1, expected_entry_price=0.1, quantity=1000.0,
+            ),
+        ],
+    )
+    mock_runner.position_manager.get_active_symbols = AsyncMock(
+        return_value=["XRPUSDT", "DOGEUSDT"]
+    )
+    mock_runner.position_manager.get_all_active_positions = AsyncMock(
+        return_value=[open_position]
+    )
+
+    await mock_runner._sync_symbols_from_open_positions()
+
+    # Symbols added to market collector and risk manager
+    mock_runner.market_collector.add_symbols.assert_called_once_with(
+        ["XRPUSDT", "DOGEUSDT"]
+    )
+    mock_runner.risk_manager.add_symbols.assert_called_once_with(
+        ["XRPUSDT", "DOGEUSDT"]
+    )
+
+    # Pair reconstructed and added to strategy
+    assert ("XRPUSDT", "DOGEUSDT") in strategy.pairs
+    # Price trackers created
+    assert "XRPUSDT" in strategy.price_trackers
+    assert "DOGEUSDT" in strategy.price_trackers
+    # Timing state initialized
+    assert strategy._last_entry_time[("XRPUSDT", "DOGEUSDT")] == 0.0
+    assert "market" in strategy.last_log_time[("XRPUSDT", "DOGEUSDT")]
+
+
+@pytest.mark.asyncio
+async def test_sync_symbols_skips_non_pair_strategies(mock_runner):
+    """Test _sync_symbols_from_open_positions skips strategies without pairs."""
+    from src.domain import Position, PositionLeg
+    from datetime import datetime, timezone
+
+    # Strategy without pairs attribute (e.g., trend strategy)
+    trend_strategy = MagicMock()
+    del trend_strategy.pairs  # Remove pairs attribute
+    mock_runner.strategies["trend_strategy"] = trend_strategy
+
+    # Use ADAUSDT which is NOT in config symbols
+    open_position = Position(
+        id="pos-1",
+        strategy_type="trend_strategy",
+        status="OPEN",
+        legs=[
+            PositionLeg(
+                id="leg1", symbol="ADAUSDT", side="LONG",
+                entry_price=0.5, expected_entry_price=0.5, quantity=100.0,
+            ),
+        ],
+    )
+    mock_runner.position_manager.get_active_symbols = AsyncMock(
+        return_value=["ADAUSDT"]
+    )
+    mock_runner.position_manager.get_all_active_positions = AsyncMock(
+        return_value=[open_position]
+    )
+
+    # Should not crash
+    await mock_runner._sync_symbols_from_open_positions()
+
+    # Market collector still gets the symbol (even though strategy is skipped)
+    mock_runner.market_collector.add_symbols.assert_called_once_with(["ADAUSDT"])
+
+
+@pytest.mark.asyncio
+async def test_sync_symbols_no_open_positions(mock_runner):
+    """Test _sync_symbols_from_open_positions is a no-op with no open positions."""
+    mock_runner.position_manager.get_active_symbols = AsyncMock(return_value=[])
+
+    await mock_runner._sync_symbols_from_open_positions()
+
+    mock_runner.market_collector.add_symbols.assert_not_called()
+    mock_runner.risk_manager.add_symbols.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_sync_symbols_existing_symbols_not_duplicated(mock_runner):
+    """Test symbols already in config are not re-added."""
+    from src.domain import Position, PositionLeg
+    from datetime import datetime, timezone
+
+    strategy = MagicMock(spec=PairsStrategy)
+    strategy.pairs = []
+    strategy.price_trackers = {}
+    strategy.config = MagicMock()
+    strategy.config.price_tracker = PriceTrackerConfig(lookback_period=10)
+    strategy.config.stream_prefix = "market_data"
+    strategy._last_entry_time = {}
+    strategy.last_log_time = {}
+    strategy.strategy_name = "pairs_strategy"
+    mock_runner.strategies["pairs_strategy"] = strategy
+
+    # BTCUSDT is already in config symbols, ADAUSDT is new
+    open_position = Position(
+        id="pos-1",
+        strategy_type="pairs_strategy",
+        status="OPEN",
+        legs=[
+            PositionLeg(
+                id="leg1", symbol="BTCUSDT", side="LONG",
+                entry_price=50000.0, expected_entry_price=50000.0, quantity=0.1,
+            ),
+            PositionLeg(
+                id="leg2", symbol="ADAUSDT", side="SHORT",
+                entry_price=0.5, expected_entry_price=0.5, quantity=100.0,
+            ),
+        ],
+    )
+    mock_runner.position_manager.get_active_symbols = AsyncMock(
+        return_value=["BTCUSDT", "ADAUSDT"]
+    )
+    mock_runner.position_manager.get_all_active_positions = AsyncMock(
+        return_value=[open_position]
+    )
+
+    await mock_runner._sync_symbols_from_open_positions()
+
+    # Only ADAUSDT is missing from config, so only ADAUSDT is added
+    mock_runner.market_collector.add_symbols.assert_called_once_with(["ADAUSDT"])
+    # But pair is still reconstructed
+    assert ("BTCUSDT", "ADAUSDT") in strategy.pairs

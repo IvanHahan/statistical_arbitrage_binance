@@ -155,6 +155,9 @@ class Runner:
         On restart, open positions from previously-discovered pairs must still
         receive price ticks. This queries the database for all OPEN position
         legs and ensures their symbols are in the subscription list.
+
+        Also reconstructs pair strategy pairs from open positions so exit logic
+        continues to run for orphaned positions.
         """
         try:
             active_symbols = await self.position_manager.get_active_symbols()
@@ -173,6 +176,63 @@ class Runner:
                     config_symbols | set(missing_symbols)
                 )
                 self.risk_manager.add_symbols(missing_symbols)
+
+            # Reconstruct pairs from open positions for pair strategies
+            active_positions = await self.position_manager.get_all_active_positions()
+            for strategy_name, strategy in self.strategies.items():
+                if not hasattr(strategy, "pairs") or not hasattr(strategy, "price_trackers"):
+                    continue
+
+                strategy_positions = [
+                    pos for pos in active_positions
+                    if pos.strategy_type == strategy_name
+                ]
+
+                added_pairs = []
+                for position in strategy_positions:
+                    if len(position.legs) != 2:
+                        continue  # Only pair positions have 2 legs
+                    pair = (position.legs[0].symbol, position.legs[1].symbol)
+                    reverse_pair = (position.legs[1].symbol, position.legs[0].symbol)
+
+                    if pair not in strategy.pairs and reverse_pair not in strategy.pairs:
+                        strategy.pairs.append(pair)
+                        added_pairs.append(pair)
+                        logger.info(
+                            f"Restored pair {pair[0]}/{pair[1]} to {strategy_name} "
+                            f"from open position {position.id}"
+                        )
+
+                # Ensure price trackers exist for all symbols in restored pairs
+                for pair in added_pairs:
+                    for symbol in pair:
+                        if symbol not in strategy.price_trackers:
+                            from src.strategies.price_tracker import PriceTracker
+                            strategy.price_trackers[symbol] = PriceTracker(
+                                strategy.config.price_tracker
+                            )
+                            if hasattr(strategy, "consumer") and strategy.consumer:
+                                stream_key = f"{strategy.config.stream_prefix}:{symbol}"
+                                strategy.consumer.register_callback(
+                                    stream_key, strategy.on_tick
+                                )
+
+                # Initialize timing state for restored pairs
+                if added_pairs and hasattr(strategy, "_last_entry_time"):
+                    import time
+                    for pair in added_pairs:
+                        strategy._last_entry_time[pair] = 0.0
+                        strategy.last_log_time[pair] = {
+                            "market": 0,
+                            "insufficient_data": 0,
+                            "exit_eval": 0,
+                            "entry_eval": 0,
+                        }
+
+                if added_pairs:
+                    logger.info(
+                        f"{strategy_name}: restored {len(added_pairs)} pair(s) from open positions"
+                    )
         except Exception as e:
             logger.warning(f"Failed to sync symbols from open positions: {e}")
 

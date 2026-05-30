@@ -225,6 +225,108 @@ class PairsStrategy(BaseStrategy):
             self.consumer.stop()
             logger.info("PairsStrategy stopped listening for tick data")
 
+    # ------------------------------------------------------------------
+    # Pair lifecycle helpers
+    # ------------------------------------------------------------------
+
+    def _extract_new_pairs(
+        self, discovered_pairs: list
+    ) -> tuple[list[tuple[str, str]], set[str]]:
+        """Validate discovered pairs and extract new pair tuples + symbols."""
+        from src.pair_discovery.models import DiscoveredPair
+
+        new_pairs: list[tuple[str, str]] = []
+        new_symbols: set[str] = set()
+        for dp in discovered_pairs:
+            if not isinstance(dp, DiscoveredPair):
+                logger.warning(f"Skipping non-DiscoveredPair item: {type(dp)}")
+                continue
+            pair = dp.pair
+            new_pairs.append(pair)
+            new_symbols.add(pair[0])
+            new_symbols.add(pair[1])
+            self.pair_expiry[pair] = dp.expires_at
+            self.discovered_pair_metadata[pair] = dp
+        return new_pairs, new_symbols
+
+    def _compute_pair_diffs(
+        self, old_pairs: list[tuple[str, str]], new_pairs: list[tuple[str, str]]
+    ) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
+        """Compute added and expired pair sets."""
+        old_set = set(old_pairs)
+        new_set = set(new_pairs)
+        return new_set - old_set, old_set - new_set
+
+    async def _retain_pairs_with_open_positions(
+        self, expired_pairs: set[tuple[str, str]]
+    ) -> set[tuple[str, str]]:
+        """Find expired pairs that must be retained due to open positions."""
+        retained: set[tuple[str, str]] = set()
+        if not expired_pairs:
+            return retained
+        try:
+            active_positions = await self.position_manager.get_active_positions(
+                strategy_type=self.strategy_name
+            )
+            for pair in expired_pairs:
+                for position in active_positions:
+                    if self._position_matches_pair(position, pair):
+                        retained.add(pair)
+                        logger.info(
+                            f"Retaining pair {pair[0]}/{pair[1]} in "
+                            f"{self.strategy_name} due to open position {position.id}"
+                        )
+                        break
+        except Exception as e:
+            logger.warning(
+                f"Failed to check active positions when updating pairs: {e}"
+            )
+        return retained
+
+    def _register_symbol(self, symbol: str) -> None:
+        """Create PriceTracker and consumer callback for a new symbol."""
+        if symbol in self.price_trackers:
+            return
+        self.price_trackers[symbol] = PriceTracker(self.config.price_tracker)
+        if self.consumer:
+            stream_key = f"{self.config.stream_prefix}:{symbol}"
+            self.consumer.register_callback(stream_key, self.on_tick)
+            if hasattr(self.consumer, "ensure_stream_registered"):
+                self.consumer.ensure_stream_registered(stream_key)
+        logger.info(f"Added new price tracker and consumer for {symbol}")
+
+    def _init_pair_timing(self, pair: tuple[str, str]) -> None:
+        """Initialize backoff/log timers for a newly added pair."""
+        self._last_entry_time[pair] = 0.0
+        self.last_log_time[pair] = {
+            "market": 0,
+            "insufficient_data": 0,
+            "exit_eval": 0,
+            "entry_eval": 0,
+        }
+
+    def _cleanup_expired_pair_state(self, pair: tuple[str, str]) -> None:
+        """Remove timing and metadata for an expired pair."""
+        self._last_entry_time.pop(pair, None)
+        self.last_log_time.pop(pair, None)
+        self.pair_expiry.pop(pair, None)
+        self.discovered_pair_metadata.pop(pair, None)
+
+    def _cleanup_orphaned_symbols(self) -> None:
+        """Remove price trackers and callbacks for symbols no longer in any pair."""
+        active_symbols = {s for pair in self.pairs for s in pair}
+        orphaned = [s for s in self.price_trackers if s not in active_symbols]
+        for symbol in orphaned:
+            self.price_trackers.pop(symbol, None)
+            if self.consumer:
+                stream_key = f"{self.config.stream_prefix}:{symbol}"
+                self.consumer.unregister_callback(stream_key, self.on_tick)
+            logger.info(f"Removed orphaned price tracker and consumer for {symbol}")
+
+    # ------------------------------------------------------------------
+    # Public pair update API
+    # ------------------------------------------------------------------
+
     async def update_pairs(self, discovered_pairs: list) -> None:
         """Update active pairs from a list of DiscoveredPair objects.
 
@@ -239,82 +341,20 @@ class PairsStrategy(BaseStrategy):
         Args:
             discovered_pairs: List of DiscoveredPair objects from PairDiscoveryEngine
         """
-        from src.pair_discovery.models import DiscoveredPair
-
-        new_pairs = []
-        new_symbols = set()
-        for dp in discovered_pairs:
-            if not isinstance(dp, DiscoveredPair):
-                logger.warning(f"Skipping non-DiscoveredPair item: {type(dp)}")
-                continue
-            pair = dp.pair
-            new_pairs.append(pair)
-            new_symbols.add(pair[0])
-            new_symbols.add(pair[1])
-            self.pair_expiry[pair] = dp.expires_at
-            self.discovered_pair_metadata[pair] = dp
-
-        old_pairs_set = set(self.pairs)
-        new_pairs_set = set(new_pairs)
-        added_pairs = new_pairs_set - old_pairs_set
-        expired_pairs = old_pairs_set - new_pairs_set
-
-        # Retain pairs that have open positions — exits must still be evaluated
-        pairs_to_retain = set()
-        if expired_pairs:
-            try:
-                active_positions = await self.position_manager.get_active_positions(
-                    strategy_type=self.strategy_name
-                )
-                for pair in expired_pairs:
-                    for position in active_positions:
-                        if self._position_matches_pair(position, pair):
-                            pairs_to_retain.add(pair)
-                            logger.info(
-                                f"Retaining pair {pair[0]}/{pair[1]} in "
-                                f"{self.strategy_name} due to open position {position.id}"
-                            )
-                            break
-            except Exception as e:
-                logger.warning(
-                    f"Failed to check active positions when updating pairs: {e}"
-                )
-
-        # Remove retained pairs from expired set — their state stays intact
+        new_pairs, new_symbols = self._extract_new_pairs(discovered_pairs)
+        added_pairs, expired_pairs = self._compute_pair_diffs(self.pairs, new_pairs)
+        pairs_to_retain = await self._retain_pairs_with_open_positions(expired_pairs)
         expired_pairs = expired_pairs - pairs_to_retain
 
-        # Final pair list: new pairs + retained pairs with open positions
         self.pairs = new_pairs + list(pairs_to_retain)
 
-        # Register new symbols: create PriceTracker and consumer callback
         for symbol in new_symbols:
-            if symbol not in self.price_trackers:
-                self.price_trackers[symbol] = PriceTracker(self.config.price_tracker)
-                if self.consumer:
-                    stream_key = f"{self.config.stream_prefix}:{symbol}"
-                    self.consumer.register_callback(stream_key, self.on_tick)
-                    # Ensure stream is registered for RedisStreamConsumer
-                    if hasattr(self.consumer, "ensure_stream_registered"):
-                        self.consumer.ensure_stream_registered(stream_key)
-                logger.info(f"Added new price tracker and consumer for {symbol}")
-
-        # Initialize timing state for new pairs
-        now = time.time()
+            self._register_symbol(symbol)
         for pair in added_pairs:
-            self._last_entry_time[pair] = 0.0
-            self.last_log_time[pair] = {
-                "market": 0,
-                "insufficient_data": 0,
-                "exit_eval": 0,
-                "entry_eval": 0,
-            }
-
-        # Remove timing state for truly expired pairs (not retained)
+            self._init_pair_timing(pair)
         for pair in expired_pairs:
-            self._last_entry_time.pop(pair, None)
-            self.last_log_time.pop(pair, None)
-            self.pair_expiry.pop(pair, None)
-            self.discovered_pair_metadata.pop(pair, None)
+            self._cleanup_expired_pair_state(pair)
+        self._cleanup_orphaned_symbols()
 
         added_str = ", ".join([f"{p[0]}/{p[1]}" for p in added_pairs]) if added_pairs else "none"
         expired_str = ", ".join([f"{p[0]}/{p[1]}" for p in expired_pairs]) if expired_pairs else "none"

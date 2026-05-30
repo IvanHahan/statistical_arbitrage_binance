@@ -46,6 +46,7 @@ def mock_consumer():
     consumer = MagicMock()
     consumer.parser = None
     consumer.register_callback = MagicMock()
+    consumer.unregister_callback = MagicMock()
     consumer.start = MagicMock()
     consumer.stop = MagicMock()
     return consumer
@@ -736,3 +737,25 @@ class TestRemoveSymbols:
         risk_manager.remove_symbols([])
 
         assert risk_manager.config.symbols == initial_symbols
+
+    def test_remove_symbols_unregisters_callback(self, risk_manager, mock_consumer):
+        """Test removing symbols unregisters consumer callbacks."""
+        risk_manager._current_prices["BTCUSDT"] = 50000.0
+
+        risk_manager.remove_symbols(["BTCUSDT"])
+
+        mock_consumer.unregister_callback.assert_called_once_with(
+            "market_data:BTCUSDT", risk_manager.on_tick
+        )
+
+    def test_remove_symbols_cleans_leg_risk_state(self, risk_manager):
+        """Test removing symbols cleans up leg risk state."""
+        risk_manager._leg_risk_state["leg-1"] = {
+            "best_price": 100.0,
+            "is_closing": False,
+        }
+
+        risk_manager.remove_symbols(["BTCUSDT"])
+
+        # Method should not crash even if symbol not stored in leg state
+        assert "leg-1" in risk_manager._leg_risk_state

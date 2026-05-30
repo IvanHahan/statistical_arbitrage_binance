@@ -44,6 +44,24 @@ class BaseConsumer(ABC, Generic[T]):
         self._callbacks[stream_key].append(callback)
         logger.debug(f"Registered callback: {callback.__name__}")
 
+    def unregister_callback(
+        self, stream_key: str, callback: Callable[[Dict[str, Any]], None]
+    ) -> None:
+        """Remove a previously registered callback for a stream.
+
+        Args:
+            stream_key: Stream key to remove callback from
+            callback: Callback function to remove
+        """
+        if stream_key in self._callbacks:
+            try:
+                self._callbacks[stream_key].remove(callback)
+                logger.debug(f"Unregistered callback: {callback.__name__} from {stream_key}")
+                if not self._callbacks[stream_key]:
+                    del self._callbacks[stream_key]
+            except ValueError:
+                logger.debug(f"Callback {callback.__name__} not found for {stream_key}")
+
     def start(self) -> None:
         """Start consuming from streams."""
         raise NotImplementedError("start method must be implemented by subclasses")
@@ -105,6 +123,16 @@ class RedisStreamConsumer(BaseConsumer):
         """
         self.stream_keys[stream_key] = ">"  # Start from new messages in consumer group
         super().register_callback(stream_key, callback)
+
+    def unregister_callback(
+        self, stream_key: str, callback: Callable[[Dict[str, Any]], None]
+    ) -> None:
+        """Remove a previously registered callback and clean up stream key if empty."""
+        super().unregister_callback(stream_key, callback)
+        # Only remove stream key if no callbacks remain for this stream
+        if stream_key not in self._callbacks and stream_key in self.stream_keys:
+            del self.stream_keys[stream_key]
+            logger.info(f"Removed stream key from consumption: {stream_key}")
 
     def ensure_stream_registered(self, stream_key: str) -> None:
         """Ensure a stream key is registered for consumption.

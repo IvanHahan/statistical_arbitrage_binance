@@ -62,11 +62,13 @@ strategies:
     max_positions: 3             # Maximum concurrent positions
 
   pairs_strategy:
-    pairs:
-      - [BTCUSDT, ETHUSDT]
-      - [SOLUSDT, XRPUSDT]
-      - [SOLUSDT, ETHUSDT]
-      - [BNBUSDT, SOLUSDT]
+    pair_source:
+      type: discovered
+      auto_select: true
+      universe: top100
+      max_auto_pairs: 10
+      lookback_days: 30
+      expiry_factor: 0.3
     price_tracker:
       tick_accumulation_sec: 60
       lookback_period: 1000

@@ -156,9 +156,20 @@ class RiskManager:
             return
 
         for symbol in obsolete:
+            # Unregister consumer callback to stop receiving ticks for this symbol
+            stream_key = f"{self.config.stream_prefix}:{symbol}"
+            if self.consumer:
+                self.consumer.unregister_callback(stream_key, self.on_tick)
             self._subscribed_symbols.discard(symbol)
             self.price_trackers.pop(symbol, None)
             self._current_prices.pop(symbol, None)
+            # Clean up risk state for any legs of this symbol
+            legs_to_remove = [
+                leg_id for leg_id, state in self._leg_risk_state.items()
+                if state.get("symbol") == symbol
+            ]
+            for leg_id in legs_to_remove:
+                self._leg_risk_state.pop(leg_id, None)
             logger.info(f"RiskManager removed symbol subscription: {symbol}")
 
         self.config.symbols = [s for s in self.config.symbols if s not in obsolete]
