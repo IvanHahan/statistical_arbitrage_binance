@@ -13,6 +13,8 @@ from src.strategies.price_tracker import PriceTracker
 @pytest.fixture
 def risk_manager_config():
     """Standard config for risk manager tests."""
+    from src.strategies.price_tracker import PriceTrackerConfig
+
     return RiskManagerConfig(
         stop_loss_pct=0.02,
         trailing_stop_pct=0.01,
@@ -25,7 +27,7 @@ def risk_manager_config():
         symbols=["BTCUSDT", "ETHUSDT"],
         lookback_period=100,
         ema_period=1,
-        tick_accumulation_sec=1.0,
+        price_tracker=PriceTrackerConfig(tick_accumulation_sec=1.0),
     )
 
 

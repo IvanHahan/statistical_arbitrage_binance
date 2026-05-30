@@ -42,7 +42,6 @@ class RiskManagerConfig(BaseModel):
     # Price tracking configuration
     lookback_period: int = 100  # Historical price points for trackers
     ema_period: int = 1  # EMA period for price smoothing
-    tick_accumulation_sec: float = 1.0  # Seconds to accumulate ticks before risk check
     price_tracker: PriceTrackerConfig = PriceTrackerConfig()
 
 
@@ -94,7 +93,7 @@ class RiskManager:
         logger.info(
             f"RiskManager initialized: stop_loss={config.stop_loss_pct}%, "
             f"mode={config.stop_loss_mode}, enabled={config.enabled}, "
-            f"tick_accumulation={config.tick_accumulation_sec}s"
+            f"tick_accumulation={config.price_tracker.tick_accumulation_sec}s"
         )
         logger.debug(
             f"RiskManager holding timeout: {config.max_holding_period}s, "
