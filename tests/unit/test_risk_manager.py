@@ -663,10 +663,10 @@ class TestAddSymbols:
         # Verify 2 new callbacks registered (baseline + 2)
         assert mock_consumer.register_callback.call_count == baseline + 2
         mock_consumer.register_callback.assert_any_call(
-            "market_data:XRPUSDT", risk_manager.on_tick
+            "market_data:XRPUSDT", risk_manager._on_tick_raw
         )
         mock_consumer.register_callback.assert_any_call(
-            "market_data:DOTUSDT", risk_manager.on_tick
+            "market_data:DOTUSDT", risk_manager._on_tick_raw
         )
 
     def test_add_symbols_existing_ignored(self, risk_manager, mock_consumer):
@@ -745,7 +745,7 @@ class TestRemoveSymbols:
         risk_manager.remove_symbols(["BTCUSDT"])
 
         mock_consumer.unregister_callback.assert_called_once_with(
-            "market_data:BTCUSDT", risk_manager.on_tick
+            "market_data:BTCUSDT", risk_manager._on_tick_raw
         )
 
     def test_remove_symbols_cleans_leg_risk_state(self, risk_manager):

@@ -171,12 +171,11 @@ class PairsStrategy(BaseStrategy):
                 all_symbols.add(pair[0])
                 all_symbols.add(pair[1])
 
-        # Configure consumer if provided
+        # Configure consumer if provided — each callback parses its own data
         if self.consumer:
-            consumer.parser = lambda data: TickData(**json.loads(data["data"]))
             for symbol in all_symbols:
                 self.consumer.register_callback(
-                    f"{config.stream_prefix}:{symbol}", self.on_tick
+                    f"{config.stream_prefix}:{symbol}", self._on_tick_raw
                 )
 
         # Price trackers for each unique symbol
@@ -293,7 +292,7 @@ class PairsStrategy(BaseStrategy):
         self.price_trackers[symbol] = PriceTracker(self.config.price_tracker)
         if self.consumer:
             stream_key = f"{self.config.stream_prefix}:{symbol}"
-            self.consumer.register_callback(stream_key, self.on_tick)
+            self.consumer.register_callback(stream_key, self._on_tick_raw)
             if hasattr(self.consumer, "ensure_stream_registered"):
                 self.consumer.ensure_stream_registered(stream_key)
         logger.info(f"Added new price tracker and consumer for {symbol}")
@@ -323,8 +322,39 @@ class PairsStrategy(BaseStrategy):
             self.price_trackers.pop(symbol, None)
             if self.consumer:
                 stream_key = f"{self.config.stream_prefix}:{symbol}"
-                self.consumer.unregister_callback(stream_key, self.on_tick)
+                self.consumer.unregister_callback(stream_key, self._on_tick_raw)
             logger.info(f"Removed orphaned price tracker and consumer for {symbol}")
+
+    # ------------------------------------------------------------------
+    # SymbolRegistry listener interface
+    # ------------------------------------------------------------------
+
+    async def on_symbols_added(self, event) -> None:
+        """Handle symbols entering the canonical set (SymbolRegistry event).
+
+        Registers price trackers and consumer callbacks for new symbols.
+
+        Args:
+            event: SymbolsAdded dataclass with a ``symbols`` set.
+        """
+        for symbol in event.symbols:
+            self._register_symbol(symbol)
+
+    async def on_symbols_removed(self, event) -> None:
+        """Handle symbols leaving the canonical set (SymbolRegistry event).
+
+        Removes price trackers and unregisters consumer callbacks.
+
+        Args:
+            event: SymbolsRemoved dataclass with a ``symbols`` set.
+        """
+        for symbol in event.symbols:
+            if symbol in self.price_trackers:
+                self.price_trackers.pop(symbol, None)
+            if self.consumer:
+                stream_key = f"{self.config.stream_prefix}:{symbol}"
+                self.consumer.unregister_callback(stream_key, self._on_tick_raw)
+            logger.info(f"Removed price tracker and consumer for {symbol}")
 
     # ------------------------------------------------------------------
     # Public pair update API
@@ -366,6 +396,11 @@ class PairsStrategy(BaseStrategy):
             f"Updated pairs: {len(self.pairs)} active. "
             f"New: [{added_str}], Expired: [{expired_str}], Retained (open pos): [{retained_str}]"
         )
+
+    async def _on_tick_raw(self, data: dict) -> None:
+        """Parse raw stream data into TickData and delegate to on_tick."""
+        tick = TickData(**json.loads(data["data"]))
+        await self.on_tick(tick)
 
     async def on_tick(self, tick: TickData) -> None:
         """Handle incoming tick data and react immediately."""

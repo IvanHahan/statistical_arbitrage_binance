@@ -1,7 +1,7 @@
 import asyncio
 import json
 import time
-from typing import Dict, List
+from typing import Any, Dict, List, Optional
 
 from loguru import logger
 from pydantic import BaseModel
@@ -49,12 +49,14 @@ class TradeManager:
         publisher: BasePublisher,
         position_manager: BasePositionManager,
         execution_engine: BaseExecutionEngine,
+        symbol_registry: Optional[Any] = None,
     ):
         """Initialize trade manager.
 
         Args:
             execution_engine: Execution engine instance
             position_manager: Position manager instance
+            symbol_registry: Optional SymbolRegistry for notifying symbol changes
         """
         self.config = config
         self.total_trades = 0
@@ -62,6 +64,7 @@ class TradeManager:
         self.position_manager = position_manager
         self.consumer = consumer
         self.publisher = publisher
+        self.symbol_registry = symbol_registry
         self._close_failures: Dict[str, CloseFailureRecord] = {}
         if self.consumer:
             self.consumer.parser = lambda data: Signal(**json.loads(data["data"]))
@@ -151,6 +154,14 @@ class TradeManager:
             if position:
                 position.metadata = signal.metadata
                 await self.publisher.publish(TRADES_STREAM, {"data": position.model_dump_json()})
+
+                # Notify SymbolRegistry of symbol changes
+                if self.symbol_registry:
+                    symbols = [leg.symbol for leg in position.legs]
+                    if signal.signal_type == "OPEN":
+                        await self.symbol_registry.on_position_opened(symbols)
+                    elif signal.signal_type in ("CLOSE", "FORCE_CLOSE"):
+                        await self.symbol_registry.on_position_closed(symbols)
 
         except Exception as e:
             logger.error(f"Error processing signal from stream: {e}")
@@ -323,6 +334,7 @@ def init_trade_manager(
     publisher: BasePublisher,
     position_manager: BasePositionManager,
     execution_engine: BaseExecutionEngine,
+    symbol_registry: Optional[Any] = None,
 ) -> TradeManager:
     """Initialize singleton TradeManager instance.
 
@@ -331,6 +343,7 @@ def init_trade_manager(
         consumer: Stream consumer instance
         position_manager: Position manager instance
         execution_engine: Execution engine instance
+        symbol_registry: Optional SymbolRegistry for notifying symbol changes
 
     Returns:
         Initialized TradeManager instance
@@ -343,5 +356,6 @@ def init_trade_manager(
             position_manager=position_manager,
             publisher=publisher,
             execution_engine=execution_engine,
+            symbol_registry=symbol_registry,
         )
     return _trade_manager
