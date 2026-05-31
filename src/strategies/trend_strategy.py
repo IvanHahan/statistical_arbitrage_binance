@@ -189,7 +189,7 @@ class TrendStrategy(BaseStrategy):
 
         Registers price trackers and consumer callbacks for new symbols.
         """
-        for symbol in event.symbols:
+        for symbol in event.get("symbols", []):
             if symbol in self.price_trackers:
                 continue
             self.price_trackers[symbol] = PriceTracker(self.config.price_tracker)
@@ -203,7 +203,7 @@ class TrendStrategy(BaseStrategy):
 
         Removes price trackers and unregisters consumer callbacks.
         """
-        for symbol in event.symbols:
+        for symbol in event.get("symbols", []):
             if symbol in self.price_trackers:
                 self.price_trackers.pop(symbol, None)
             if self.consumer:

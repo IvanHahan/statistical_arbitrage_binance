@@ -327,7 +327,7 @@ class PairsStrategy(BaseStrategy):
         Args:
             event: SymbolsAdded dataclass with a ``symbols`` set.
         """
-        for symbol in event.symbols:
+        for symbol in event.get("symbols", []):
             self._register_symbol(symbol)
 
     async def on_symbols_removed(self, event) -> None:
@@ -338,7 +338,7 @@ class PairsStrategy(BaseStrategy):
         Args:
             event: SymbolsRemoved dataclass with a ``symbols`` set.
         """
-        for symbol in event.symbols:
+        for symbol in event.get("symbols", []):
             if symbol in self.price_trackers:
                 self.price_trackers.pop(symbol, None)
             if self.consumer:
