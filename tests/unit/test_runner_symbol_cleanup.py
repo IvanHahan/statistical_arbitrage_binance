@@ -60,8 +60,6 @@ def mock_runner():
         rm_config.symbols = ["BTCUSDT", "ETHUSDT"]
         rm_config.stream_prefix = "market_data"
         runner.risk_manager.config = rm_config
-        runner.risk_manager.set_tick_subscriber = MagicMock()
-        runner.risk_manager.tick_subscriber = None
 
         # Mock config
         runner.config = MagicMock()
@@ -142,7 +140,7 @@ def test_register_all_callbacks_registers_on_market_collector(mock_runner):
 
 
 def test_register_all_callbacks_registers_on_risk_manager(mock_runner):
-    """_register_all_callbacks should register symbol events and inject subscriber."""
+    """_register_all_callbacks should register symbol events on risk manager consumer."""
     from src.runner import Runner
 
     Runner._register_all_callbacks(mock_runner)
@@ -153,9 +151,6 @@ def test_register_all_callbacks_registers_on_risk_manager(mock_runner):
     stream_keys = {call[0][0] for call in calls}
     assert "symbols:added" in stream_keys
     assert "symbols:removed" in stream_keys
-
-    # TickSubscriber injected
-    mock_runner.risk_manager.set_tick_subscriber.assert_called_once()
 
 
 def test_register_all_callbacks_registers_trade_manager(mock_runner):
@@ -170,14 +165,15 @@ def test_register_all_callbacks_registers_trade_manager(mock_runner):
 
 
 def test_register_all_callbacks_registers_symbol_registry(mock_runner):
-    """_register_all_callbacks should register symbol_registry on executed_trades and discovery:completed."""
+    """_register_all_callbacks should register symbol_registry on positions:opened, positions:closed and discovery:completed."""
     from src.runner import Runner
 
     Runner._register_all_callbacks(mock_runner)
 
     calls = mock_runner.symbol_registry._consumer.register_callback.call_args_list
     stream_keys = {call[0][0] for call in calls}
-    assert "executed_trades" in stream_keys
+    assert "positions:opened" in stream_keys
+    assert "positions:closed" in stream_keys
     assert "discovery:completed" in stream_keys
 
 

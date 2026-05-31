@@ -22,14 +22,12 @@ from src.strategies.base_strategy import BaseStrategy
 from src.strategies.multivariant_strategy import MultivariantStrategy
 from src.streams.consumer import RedisStreamConsumer
 from src.streams.listeners import (
-    DiscoveryCompletedSubscriber,
-    ExecutedTradesSubscriber,
     PairDiscoveryListener,
-    PairDiscoverySubscriber,
     PositionCloseListener,
-    PositionCloseSubscriber,
-    TickSubscriber,
-    TradeSignalSubscriber,
+    StreamKey,
+    parse_json_data,
+    parse_position,
+    parse_signal,
     parse_symbol_event,
 )
 from src.streams.publisher import RedisPublisher
@@ -154,32 +152,45 @@ class Runner:
     def _register_all_callbacks(self):
         """Register ALL callbacks on each component's consumer.
 
-        Uses subscriber helpers so every stream subscription follows the
-        same pattern: subscriber = XSubscriber(consumer, listener); subscriber.subscribe().
+        Every stream subscription is a direct ``register_callback`` call with
+        a shared parser.  No wrapper abstractions.
         """
 
         # --- TradeManager — trade_on_demand signals ---
-        TradeSignalSubscriber(
-            self.trade_manager.consumer, self.trade_manager
-        ).subscribe()
+        self.trade_manager.consumer.register_callback(
+            StreamKey.TRADE_ON_DEMAND,
+            self.trade_manager.on_trade_signal,
+            parser=parse_signal,
+        )
 
-        # --- SymbolRegistry — executed_trades + discovery:completed ---
+        # --- SymbolRegistry — positions:opened + positions:closed + discovery:completed ---
         sr_consumer = self.symbol_registry._consumer
         if sr_consumer:
-            ExecutedTradesSubscriber(sr_consumer, self.symbol_registry).subscribe()
-            DiscoveryCompletedSubscriber(sr_consumer, self.symbol_registry).subscribe()
+            sr_consumer.register_callback(
+                StreamKey.POSITIONS_OPENED,
+                self.symbol_registry.on_position_opened,
+                parser=parse_position,
+            )
+            sr_consumer.register_callback(
+                StreamKey.POSITIONS_CLOSED,
+                self.symbol_registry.on_position_closed,
+                parser=parse_position,
+            )
+            sr_consumer.register_callback(
+                StreamKey.DISCOVERY_COMPLETED,
+                self.symbol_registry.on_discovery_completed,
+                parser=parse_json_data,
+            )
 
-        # --- RiskManager — tick subscriber + symbol events ---
+        # --- RiskManager — symbol events ---
         rm_consumer = self.risk_manager.consumer
-        rm_subscriber = TickSubscriber(rm_consumer, self.risk_manager)
-        self.risk_manager.set_tick_subscriber(rm_subscriber)
         rm_consumer.register_callback(
-            "symbols:added",
+            StreamKey.SYMBOLS_ADDED,
             self.risk_manager.on_symbols_added,
             parser=parse_symbol_event,
         )
         rm_consumer.register_callback(
-            "symbols:removed",
+            StreamKey.SYMBOLS_REMOVED,
             self.risk_manager.on_symbols_removed,
             parser=parse_symbol_event,
         )
@@ -188,17 +199,17 @@ class Runner:
         mc_consumer = self.market_collector.symbol_consumer
         if mc_consumer:
             mc_consumer.register_callback(
-                "symbols:added",
+                StreamKey.SYMBOLS_ADDED,
                 self.market_collector.on_symbols_added,
                 parser=parse_symbol_event,
             )
             mc_consumer.register_callback(
-                "symbols:removed",
+                StreamKey.SYMBOLS_REMOVED,
                 self.market_collector.on_symbols_removed,
                 parser=parse_symbol_event,
             )
 
-        # --- Strategies — tick subscriber + symbol events + extra streams ---
+        # --- Strategies — symbol events + extra streams ---
         for name, strategy in self.strategies.items():
             sc = getattr(strategy, "symbol_consumer", None) or getattr(
                 strategy, "consumer", None
@@ -206,29 +217,33 @@ class Runner:
             if not sc:
                 continue
 
-            # Tick subscriber
-            subscriber = TickSubscriber(sc, strategy)
-            strategy.set_tick_subscriber(subscriber)
-
             # Symbol events
             sc.register_callback(
-                "symbols:added",
+                StreamKey.SYMBOLS_ADDED,
                 strategy.on_symbols_added,
                 parser=parse_symbol_event,
             )
             sc.register_callback(
-                "symbols:removed",
+                StreamKey.SYMBOLS_REMOVED,
                 strategy.on_symbols_removed,
                 parser=parse_symbol_event,
             )
 
             # Pair discovery updates (PairsStrategy only)
             if isinstance(strategy, PairDiscoveryListener):
-                PairDiscoverySubscriber(sc, strategy).subscribe()
+                sc.register_callback(
+                    StreamKey.PAIRS_UPDATED,
+                    strategy.on_discovered_pairs,
+                    parser=parse_json_data,
+                )
 
             # Position close events (PairsStrategy only)
             if isinstance(strategy, PositionCloseListener):
-                PositionCloseSubscriber(sc, strategy).subscribe()
+                sc.register_callback(
+                    StreamKey.positions_closed(strategy.strategy_name),
+                    strategy.on_position_closed,
+                    parser=parse_position,
+                )
 
     # ------------------------------------------------------------------
     # _bootstrap: build registry, init symbols, start collector

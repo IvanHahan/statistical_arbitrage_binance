@@ -24,6 +24,7 @@ from src.position_manager import BasePositionManager
 from src.strategies.base_strategy import BaseStrategy
 from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig
 from src.streams.consumer import BaseConsumer
+from src.streams.listeners import StreamKey, parse_tick_data
 from src.streams.publisher import BasePublisher
 from src.utils.logging import logger
 
@@ -161,8 +162,6 @@ class MultivariantStrategy(BaseStrategy):
             "exit_eval": 0,
             "entry_eval": 0,
         }
-        self.tick_subscriber: Optional[Any] = None
-
         logger.info(
             f"MultivariantStrategy initialized with config: "
             f"pca_stats_id={self.pca_stats_id}, "
@@ -176,10 +175,6 @@ class MultivariantStrategy(BaseStrategy):
     def subscribed_symbols(self) -> Set[str]:
         """Return PCA basket assets with price trackers."""
         return set(self.price_trackers.keys())
-
-    def set_tick_subscriber(self, subscriber) -> None:
-        """Inject the TickSubscriber helper."""
-        self.tick_subscriber = subscriber
 
     # ========================================================================
     # Lifecycle
@@ -270,8 +265,12 @@ class MultivariantStrategy(BaseStrategy):
                     tick_accumulation_sec=self.config.tick_accumulation_period,
                 )
             )
-            if self.tick_subscriber:
-                self.tick_subscriber.subscribe(asset)
+            if self.consumer:
+                self.consumer.register_callback(
+                    StreamKey.market_data(asset),
+                    self.on_tick,
+                    parser=parse_tick_data,
+                )
 
         logger.info(
             f"Loaded PCA statistics: {self.n_assets} assets, "

@@ -202,10 +202,13 @@ class TradeManager(TradeSignalListener):
                 position = await self.position_manager.create_position(
                     signal, execution_result
                 )
+                payload = {"data": position.model_dump_json()}
+                # Strategy-specific lifecycle event
                 await self.publisher.publish(
-                    f"{POSITIONS_OPENED_STREAM}:{position.strategy_type}",
-                    {"data": position.model_dump_json()},
+                    f"{POSITIONS_OPENED_STREAM}:{position.strategy_type}", payload
                 )
+                # Generic lifecycle event for SymbolRegistry
+                await self.publisher.publish(POSITIONS_OPENED_STREAM, payload)
             elif signal.signal_type in ("CLOSE", "FORCE_CLOSE"):
                 exit_prices = {
                     o.client_order_id: o.avg_price for o in execution_result.orders
@@ -223,10 +226,13 @@ class TradeManager(TradeSignalListener):
                     reason=signal.metadata.get("reason", None),
                 )
                 self.total_trades += 1
+                payload = {"data": position.model_dump_json()}
+                # Strategy-specific lifecycle event
                 await self.publisher.publish(
-                    f"{POSITIONS_CLOSED_STREAM}:{position.strategy_type}",
-                    {"data": position.model_dump_json()},
+                    f"{POSITIONS_CLOSED_STREAM}:{position.strategy_type}", payload
                 )
+                # Generic lifecycle event for SymbolRegistry
+                await self.publisher.publish(POSITIONS_CLOSED_STREAM, payload)
             logger.info(f"Synchronized position {position.id} to database.")
             return position
         else:

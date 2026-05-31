@@ -11,7 +11,12 @@ from src.monitoring.metrics import risk_force_close_signals
 from src.position_manager.base import BasePositionManager
 from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig
 from src.streams.consumer import BaseConsumer
-from src.streams.listeners import SymbolEventListener, TickListener
+from src.streams.listeners import (
+    StreamKey,
+    SymbolEventListener,
+    TickListener,
+    parse_tick_data,
+)
 from src.streams.publisher import BasePublisher
 from src.utils.logging import logger
 
@@ -61,7 +66,6 @@ class RiskManager(TickListener, SymbolEventListener):
         self._last_tick_per_symbol: Dict[str, datetime] = {}
         self.is_listening = False
         self._sync_task: Optional[asyncio.Task] = None
-        self.tick_subscriber: Optional[Any] = None
 
         logger.info(
             f"RiskManager initialized: stop_loss={config.stop_loss_pct}%, "
@@ -72,10 +76,6 @@ class RiskManager(TickListener, SymbolEventListener):
     def subscribed_symbols(self) -> Set[str]:
         """Return symbols with active price trackers."""
         return set(self.price_trackers.keys())
-
-    def set_tick_subscriber(self, subscriber) -> None:
-        """Inject the TickSubscriber helper."""
-        self.tick_subscriber = subscriber
 
     def start_listening(self) -> None:
         """Start listening for market data and monitoring positions."""
@@ -91,7 +91,7 @@ class RiskManager(TickListener, SymbolEventListener):
         logger.info("RiskManager started listening")
 
     def add_symbols(self, symbols: List[str]) -> None:
-        """Add symbols — creates price trackers and subscribes via tick_subscriber."""
+        """Add symbols — creates price trackers and registers tick callbacks."""
         new_symbols = [s for s in symbols if s not in self.config.symbols]
         if not new_symbols:
             return
@@ -99,22 +99,26 @@ class RiskManager(TickListener, SymbolEventListener):
         for symbol in new_symbols:
             if symbol not in self.price_trackers:
                 self.price_trackers[symbol] = PriceTracker(self.config.price_tracker)
-            if self.tick_subscriber:
-                self.tick_subscriber.subscribe(symbol)
+            self.consumer.register_callback(
+                StreamKey.market_data(symbol),
+                self.on_tick,
+                parser=parse_tick_data,
+            )
             self._subscribed_symbols.add(symbol)
             logger.info(f"RiskManager added symbol: {symbol}")
 
         self.config.symbols = list(set(self.config.symbols) | set(new_symbols))
 
     def remove_symbols(self, symbols: List[str]) -> None:
-        """Remove symbols — cleans up state and unsubscribes via tick_subscriber."""
+        """Remove symbols — cleans up state and unregisters tick callbacks."""
         obsolete = [s for s in symbols if s in self.config.symbols]
         if not obsolete:
             return
 
         for symbol in obsolete:
-            if self.tick_subscriber:
-                self.tick_subscriber.unsubscribe(symbol)
+            self.consumer.unregister_callback(
+                StreamKey.market_data(symbol), self.on_tick
+            )
             self._subscribed_symbols.discard(symbol)
             self.price_trackers.pop(symbol, None)
             self._current_prices.pop(symbol, None)

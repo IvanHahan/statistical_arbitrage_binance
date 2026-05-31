@@ -23,6 +23,7 @@ from src.position_manager import BasePositionManager
 from src.strategies.base_strategy import BaseStrategy
 from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig, TrendAnalysis
 from src.streams.consumer import BaseConsumer
+from src.streams.listeners import StreamKey, parse_tick_data
 from src.streams.publisher import BasePublisher
 from src.utils.logging import logger
 
@@ -196,28 +197,34 @@ class TrendStrategy(BaseStrategy):
     async def on_symbols_added(self, symbols: Set[str]) -> None:
         """Handle symbols entering the canonical set.
 
-        Creates price trackers and subscribes to tick streams via the
-        injected :class:`TickSubscriber`.
+        Creates price trackers and registers tick callbacks directly on the
+        consumer.
         """
         for symbol in symbols:
             if symbol in self.price_trackers:
                 continue
             self.price_trackers[symbol] = PriceTracker(self.config.price_tracker)
-            if self.tick_subscriber:
-                self.tick_subscriber.subscribe(symbol)
-            logger.info(f"TrendStrategy added price tracker and subscriber for {symbol}")
+            if self.consumer:
+                self.consumer.register_callback(
+                    StreamKey.market_data(symbol),
+                    self.on_tick,
+                    parser=parse_tick_data,
+                )
+            logger.info(f"TrendStrategy added price tracker and tick callback for {symbol}")
 
     async def on_symbols_removed(self, symbols: Set[str]) -> None:
         """Handle symbols leaving the canonical set.
 
-        Removes price trackers and unsubscribes from tick streams.
+        Removes price trackers and unregisters tick callbacks.
         """
         for symbol in symbols:
             if symbol in self.price_trackers:
                 self.price_trackers.pop(symbol, None)
-            if self.tick_subscriber:
-                self.tick_subscriber.unsubscribe(symbol)
-            logger.info(f"TrendStrategy removed price tracker and subscriber for {symbol}")
+            if self.consumer:
+                self.consumer.unregister_callback(
+                    StreamKey.market_data(symbol), self.on_tick
+                )
+            logger.info(f"TrendStrategy removed price tracker and tick callback for {symbol}")
 
     def load_historical_data(self, ticks_histories: Dict[str, Candlestick]) -> None:
 

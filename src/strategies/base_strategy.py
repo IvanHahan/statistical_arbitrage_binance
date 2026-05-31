@@ -12,16 +12,7 @@ class BaseStrategy(TickListener, SymbolEventListener):
     strategy_name: str
 
     def __init__(self):
-        self.tick_subscriber: Optional[Any] = None
-
-    def set_tick_subscriber(self, subscriber) -> None:
-        """Inject the TickSubscriber helper.
-
-        Called by ListenerRegistry after registration. Strategies use
-        ``self.tick_subscriber.subscribe(symbol)`` / ``unsubscribe(symbol)``
-        inside ``on_symbols_added`` / ``on_symbols_removed``.
-        """
-        self.tick_subscriber = subscriber
+        pass
 
     @abstractmethod
     async def process(self) -> Optional[Signal]:

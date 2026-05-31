@@ -47,11 +47,13 @@ class SymbolRegistry(ExecutedTradesListener, DiscoveryCompletedListener):
     def get_symbols(self) -> Set[str]:
         return self._current_set.copy()
 
-    async def on_position_opened(self, symbols: list[str]) -> None:
+    async def on_position_opened(self, position: Position) -> None:
+        symbols = [leg.symbol for leg in position.legs]
         logger.debug(f"Position opened with symbols: {symbols}")
         await self._recompute_and_emit()
 
-    async def on_position_closed(self, symbols: list[str]) -> None:
+    async def on_position_closed(self, position: Position) -> None:
+        symbols = [leg.symbol for leg in position.legs]
         logger.debug(f"Position closed with symbols: {symbols}")
         await self._recompute_and_emit()
 
