@@ -5,7 +5,7 @@ import warnings
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
 import numpy as np
@@ -118,6 +118,7 @@ class MultivariantStrategy(BaseStrategy):
         position_manager: BasePositionManager,
         publisher: Optional[BasePublisher] = None,
         consumer: Optional[BaseConsumer] = None,
+        db_pool: Optional[Any] = None,
     ):
         super().__init__()
 
@@ -260,12 +261,11 @@ class MultivariantStrategy(BaseStrategy):
                 )
             )
 
-        # Configure consumer to listen to all assets
+        # Configure consumer to listen to all assets — each callback parses its own data
         if self.consumer:
-            self.consumer.parser = lambda data: TickData(**json.loads(data["data"]))
             for asset in self.assets:
                 self.consumer.register_callback(
-                    f"{self.config.stream_prefix}:{asset}", self.on_tick
+                    f"{self.config.stream_prefix}:{asset}", self._on_tick_raw
                 )
 
         logger.info(
@@ -339,6 +339,11 @@ class MultivariantStrategy(BaseStrategy):
     # ========================================================================
     # Tick Processing
     # ========================================================================
+
+    async def _on_tick_raw(self, data: dict) -> None:
+        """Parse raw stream data into TickData and delegate to on_tick."""
+        tick = TickData(**json.loads(data["data"]))
+        await self.on_tick(tick)
 
     async def on_tick(self, tick: TickData) -> None:
         """Handle incoming tick data and react immediately."""

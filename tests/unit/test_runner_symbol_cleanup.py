@@ -1,248 +1,194 @@
-"""Unit tests for Runner._remove_obsolete_symbols.
+"""Unit tests for Runner SymbolRegistry integration.
 
-Tests that the runner correctly cleans up symbols from the market collector
-and risk manager when pairs are updated and old symbols are no longer needed.
+Tests that the Runner correctly:
+- Calls symbol_registry.build() at startup
+- Calls component handlers directly for bootstrap
+- Uses _setup / _bootstrap / _schedule lifecycle
 """
 
-from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from src.domain import Position, PositionLeg
-from src.pair_discovery.models import DiscoveredPair
-from src.strategies.pair_strategy import PairsStrategy, PairsStrategyConfig
-from src.strategies.price_tracker import PriceTrackerConfig
-
-
-def create_discovered_pair(pair: tuple[str, str]) -> DiscoveredPair:
-    """Create a DiscoveredPair for testing."""
-    now = datetime.now(timezone.utc)
-    return DiscoveredPair(
-        pair=pair,
-        correlation=0.85,
-        adf_pvalue=0.02,
-        half_life_hours=5.0,
-        current_zscore=2.5,
-        hedge_ratio=16.67,
-        avg_spread=100.0,
-        discovered_at=now,
-        expires_at=now + timedelta(days=15),
-        lookback_days=30,
-    )
+from src.symbol_registry.registry import SymbolRegistry
 
 
 @pytest.fixture
 def mock_runner():
-    """Create a mock Runner with minimal setup for symbol cleanup tests."""
+    """Create a mock Runner with SymbolRegistry for tests."""
     with patch("src.runner.Runner.__init__", lambda self, config: None):
         from src.runner import Runner
 
         runner = Runner(MagicMock())
 
+        # Mock symbol registry
+        runner.symbol_registry = AsyncMock()
+        runner.symbol_registry.build = AsyncMock()
+        runner.symbol_registry.get_symbols = MagicMock(return_value=set())
+        runner.symbol_registry._on_discovery_completed = AsyncMock()
+
         # Mock market collector
-        runner.market_collector = MagicMock()
-        runner.market_collector.add_symbols = MagicMock()
-        runner.market_collector.remove_symbols = MagicMock()
+        runner.market_collector = AsyncMock()
+        runner.market_collector.on_symbols_added = AsyncMock()
+        runner.market_collector.on_symbols_removed = AsyncMock()
+        runner.market_collector.symbol_consumer = MagicMock()
+        runner.market_collector.symbol_consumer.register_callback = MagicMock()
 
         # Mock risk manager
-        runner.risk_manager = MagicMock()
-        runner.risk_manager.add_symbols = MagicMock()
-        runner.risk_manager.remove_symbols = MagicMock()
+        runner.risk_manager = AsyncMock()
+        runner.risk_manager.on_symbols_added = AsyncMock()
+        runner.risk_manager.on_symbols_removed = AsyncMock()
+        runner.risk_manager.consumer = MagicMock()
+        runner.risk_manager.consumer.register_callback = MagicMock()
 
-        # Mock position manager
-        runner.position_manager = AsyncMock()
-
-        # Mock discovered pair CRUD
-        runner.discovered_pair_crud = AsyncMock()
-
-        # Config with initial symbols
-        runner.config = MagicMock()
-        runner.config.market_collector = MagicMock()
-        runner.config.market_collector.symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
-
-        # Mock strategy with pairs
+        # Mock strategies
         runner.strategies = {}
+
+        # Mock trade manager
+        runner.trade_manager = MagicMock()
+        runner.trade_manager.start_listening = MagicMock()
+        runner.trade_manager.consumer = MagicMock()
+        runner.trade_manager.consumer.register_callback = MagicMock()
+        runner.trade_manager._on_signal = AsyncMock()
+
+        # Mock symbol registry consumer
+        runner.symbol_registry._consumer = MagicMock()
+        runner.symbol_registry._consumer.register_callback = MagicMock()
+        runner.symbol_registry._on_position_update = AsyncMock()
+
+        # Mock risk manager config
+        rm_config = MagicMock()
+        rm_config.symbols = ["BTCUSDT", "ETHUSDT"]
+        rm_config.stream_prefix = "market_data"
+        runner.risk_manager.config = rm_config
+        runner.risk_manager._on_tick_raw = AsyncMock()
+
+        # Mock config
+        runner.config = MagicMock()
+        pt_config = MagicMock()
+        pt_config.tick_accumulation_sec = 60
+        pt_config.lookback_period = 50
+        str_config = MagicMock()
+        str_config.price_tracker = pt_config
+        runner.config.strategies = {"pairs_strategy": str_config}
 
         return runner
 
 
-@pytest.fixture
-def mock_pairs_strategy():
-    """Create a mock PairsStrategy with pair support."""
-    strategy = MagicMock(spec=PairsStrategy)
-    strategy.pairs = []
-    return strategy
-
-
 # ============================================================================
-# Test: _remove_obsolete_symbols
+# Lifecycle: _setup, _bootstrap, _schedule
 # ============================================================================
 
 
 @pytest.mark.asyncio
-async def test_remove_obsolete_symbols_removes_unused(mock_runner):
-    """Symbols not needed by any strategy or open position are removed."""
-    mock_runner.strategies["pairs_strategy"] = mock_pairs_strategy
-    mock_runner.strategies["pairs_strategy"].pairs = [("BTCUSDT", "ETHUSDT")]
-    mock_runner.position_manager.get_all_active_positions = AsyncMock(return_value=[])
+async def test_setup_calls_symbol_registry_build(mock_runner):
+    """Runner._bootstrap() should call symbol_registry.build()."""
+    with patch.object(mock_runner, "_setup", AsyncMock()):
+        with patch.object(mock_runner, "_schedule", AsyncMock()):
+            await mock_runner._bootstrap()
 
-    await mock_runner._remove_obsolete_symbols()
-
-    mock_runner.market_collector.remove_symbols.assert_called_once()
-    removed = mock_runner.market_collector.remove_symbols.call_args[0][0]
-    assert "SOLUSDT" in removed
-    assert "BTCUSDT" not in removed
-    assert "ETHUSDT" not in removed
-
-    mock_runner.risk_manager.remove_symbols.assert_called_once_with(removed)
-    assert set(mock_runner.config.market_collector.symbols) == {"BTCUSDT", "ETHUSDT"}
+    mock_runner.symbol_registry.build.assert_called_once()
 
 
 @pytest.mark.asyncio
-async def test_remove_obsolete_symbols_keeps_open_position_symbols(mock_runner):
-    """Symbols from open positions are preserved even if not in strategy pairs."""
-    mock_runner.strategies["pairs_strategy"] = mock_pairs_strategy
-    mock_runner.strategies["pairs_strategy"].pairs = [("BTCUSDT", "ETHUSDT")]
+async def test_bootstrap_calls_handlers_directly(mock_runner):
+    """Runner._bootstrap() should call component handlers directly with initial set."""
+    mock_runner.symbol_registry.get_symbols.return_value = {"BTCUSDT", "ETHUSDT"}
 
-    # Open position on SOL/USDT — symbol must be kept even though pair is gone
-    open_position = Position(
-        id="pos-1",
-        strategy_type="pairs_strategy",
-        status="OPEN",
-        legs=[
-            PositionLeg(
-                id="leg1", symbol="SOLUSDT", side="LONG",
-                entry_price=100.0, expected_entry_price=100.0, quantity=1.0,
-            ),
-        ],
-    )
-    mock_runner.position_manager.get_all_active_positions = AsyncMock(
-        return_value=[open_position]
-    )
+    with patch.object(mock_runner, "_setup", AsyncMock()):
+        with patch.object(mock_runner, "_schedule", AsyncMock()):
+            with patch.object(mock_runner.market_collector, "start", AsyncMock()):
+                await mock_runner._bootstrap()
 
-    await mock_runner._remove_obsolete_symbols()
+    mock_runner.market_collector.on_symbols_added.assert_called_once()
+    event = mock_runner.market_collector.on_symbols_added.call_args[0][0]
+    assert event["symbols"] == {"BTCUSDT", "ETHUSDT"}
 
-    # SOLUSDT must be kept because of open position
-    mock_runner.market_collector.remove_symbols.assert_not_called()
-    mock_runner.risk_manager.remove_symbols.assert_not_called()
-    assert "SOLUSDT" in mock_runner.config.market_collector.symbols
+    mock_runner.risk_manager.on_symbols_added.assert_called_once()
+    event = mock_runner.risk_manager.on_symbols_added.call_args[0][0]
+    assert event["symbols"] == {"BTCUSDT", "ETHUSDT"}
 
 
 @pytest.mark.asyncio
-async def test_remove_obsolete_symbols_no_strategies(mock_runner):
-    """When no strategies have pairs, all symbols from open positions are kept."""
-    mock_runner.strategies = {}  # No strategies
+async def test_bootstrap_no_handlers_when_empty(mock_runner):
+    """When symbol set is empty, no handler calls should be made."""
+    mock_runner.symbol_registry.get_symbols.return_value = set()
 
-    open_position = Position(
-        id="pos-1",
-        strategy_type="pairs_strategy",
-        status="OPEN",
-        legs=[
-            PositionLeg(
-                id="leg1", symbol="BTCUSDT", side="LONG",
-                entry_price=50000.0, expected_entry_price=50000.0, quantity=0.1,
-            ),
-        ],
-    )
-    mock_runner.position_manager.get_all_active_positions = AsyncMock(
-        return_value=[open_position]
-    )
+    with patch.object(mock_runner, "_setup", AsyncMock()):
+        with patch.object(mock_runner, "_schedule", AsyncMock()):
+            with patch.object(mock_runner.market_collector, "start", AsyncMock()):
+                await mock_runner._bootstrap()
 
-    await mock_runner._remove_obsolete_symbols()
-
-    # ETH and SOL should be removed, BTC kept for position
-    removed = mock_runner.market_collector.remove_symbols.call_args[0][0]
-    assert "ETHUSDT" in removed
-    assert "SOLUSDT" in removed
-    assert "BTCUSDT" not in removed
+    mock_runner.market_collector.on_symbols_added.assert_not_called()
+    mock_runner.risk_manager.on_symbols_added.assert_not_called()
 
 
-@pytest.mark.asyncio
-async def test_remove_obsolete_symbols_multiple_strategies(mock_runner):
-    """Symbols needed by ANY strategy are kept."""
-    strategy_a = MagicMock(spec=PairsStrategy)
-    strategy_a.pairs = [("BTCUSDT", "ETHUSDT")]
-
-    strategy_b = MagicMock(spec=PairsStrategy)
-    strategy_b.pairs = [("ETHUSDT", "ADAUSDT")]
-
-    mock_runner.strategies = {"strategy_a": strategy_a, "strategy_b": strategy_b}
-    mock_runner.position_manager.get_all_active_positions = AsyncMock(return_value=[])
-
-    await mock_runner._remove_obsolete_symbols()
-
-    removed = mock_runner.market_collector.remove_symbols.call_args[0][0]
-    assert "SOLUSDT" in removed  # Only SOL is not needed
-    assert "BTCUSDT" not in removed
-    assert "ETHUSDT" not in removed
-    assert "ADAUSDT" not in removed
+# ============================================================================
+# Callback registrations in _setup
+# ============================================================================
 
 
-@pytest.mark.asyncio
-async def test_remove_obsolete_symbols_position_query_failure(mock_runner):
-    """If position query fails, no symbols are removed (safe fallback)."""
-    mock_runner.strategies["pairs_strategy"] = mock_pairs_strategy
-    mock_runner.strategies["pairs_strategy"].pairs = [("BTCUSDT", "ETHUSDT")]
-    mock_runner.position_manager.get_all_active_positions = AsyncMock(
-        side_effect=Exception("DB error")
-    )
+def test_register_all_callbacks_registers_on_market_collector(mock_runner):
+    """_register_all_callbacks should register on market_collector's symbol_consumer."""
+    from src.runner import Runner
 
-    await mock_runner._remove_obsolete_symbols()
+    Runner._register_all_callbacks(mock_runner)
 
-    # No removal should happen when we can't verify open positions
-    mock_runner.market_collector.remove_symbols.assert_not_called()
-    mock_runner.risk_manager.remove_symbols.assert_not_called()
-    # Config unchanged
-    assert mock_runner.config.market_collector.symbols == ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
+    mock_runner.market_collector.symbol_consumer.register_callback.assert_called()
+    calls = mock_runner.market_collector.symbol_consumer.register_callback.call_args_list
+    stream_keys = {call[0][0] for call in calls}
+    assert "symbols:added" in stream_keys
+    assert "symbols:removed" in stream_keys
 
 
-@pytest.mark.asyncio
-async def test_remove_obsolete_symbols_no_obsolete(mock_runner):
-    """When all symbols are still needed, nothing is removed."""
-    mock_runner.strategies["pairs_strategy"] = mock_pairs_strategy
-    mock_runner.strategies["pairs_strategy"].pairs = [
-        ("BTCUSDT", "ETHUSDT"),
-        ("ETHUSDT", "SOLUSDT"),
-    ]
-    mock_runner.position_manager.get_all_active_positions = AsyncMock(return_value=[])
+def test_register_all_callbacks_registers_on_risk_manager(mock_runner):
+    """_register_all_callbacks should register on risk_manager's consumer."""
+    from src.runner import Runner
 
-    await mock_runner._remove_obsolete_symbols()
+    Runner._register_all_callbacks(mock_runner)
 
-    mock_runner.market_collector.remove_symbols.assert_not_called()
-    mock_runner.risk_manager.remove_symbols.assert_not_called()
+    mock_runner.risk_manager.consumer.register_callback.assert_called()
+    calls = mock_runner.risk_manager.consumer.register_callback.call_args_list
+    stream_keys = {call[0][0] for call in calls}
+    assert "symbols:added" in stream_keys
+    assert "symbols:removed" in stream_keys
+    assert "market_data:BTCUSDT" in stream_keys
+    assert "market_data:ETHUSDT" in stream_keys
 
 
-@pytest.mark.asyncio
-async def test_remove_obsolete_symbols_retained_pair_symbols(mock_runner):
-    """Symbols from retained pairs (open positions) are kept alongside new pairs."""
-    mock_runner.strategies["pairs_strategy"] = mock_pairs_strategy
-    # New pairs don't include SOL, but SOL is retained due to open position
-    mock_runner.strategies["pairs_strategy"].pairs = [
-        ("BTCUSDT", "ETHUSDT"),   # new pair
-        ("SOLUSDT", "ADAUSDT"),   # retained pair (has open position)
-    ]
+def test_register_all_callbacks_registers_trade_manager(mock_runner):
+    """_register_all_callbacks should register trade_manager on-demand stream."""
+    from src.runner import Runner
 
-    open_position = Position(
-        id="pos-1",
-        strategy_type="pairs_strategy",
-        status="OPEN",
-        legs=[
-            PositionLeg(
-                id="leg1", symbol="SOLUSDT", side="LONG",
-                entry_price=100.0, expected_entry_price=100.0, quantity=1.0,
-            ),
-            PositionLeg(
-                id="leg2", symbol="ADAUSDT", side="SHORT",
-                entry_price=0.5, expected_entry_price=0.5, quantity=100.0,
-            ),
-        ],
-    )
-    mock_runner.position_manager.get_all_active_positions = AsyncMock(
-        return_value=[open_position]
-    )
+    Runner._register_all_callbacks(mock_runner)
 
-    await mock_runner._remove_obsolete_symbols()
+    mock_runner.trade_manager.consumer.register_callback.assert_called_once()
+    call = mock_runner.trade_manager.consumer.register_callback.call_args
+    assert call[0][0] == "trade_on_demand"
 
-    # Nothing to remove — all symbols are needed
-    mock_runner.market_collector.remove_symbols.assert_not_called()
+
+def test_register_all_callbacks_registers_symbol_registry(mock_runner):
+    """_register_all_callbacks should register symbol_registry on executed_trades and discovery:completed."""
+    from src.runner import Runner
+
+    Runner._register_all_callbacks(mock_runner)
+
+    calls = mock_runner.symbol_registry._consumer.register_callback.call_args_list
+    stream_keys = {call[0][0] for call in calls}
+    assert "executed_trades" in stream_keys
+    assert "discovery:completed" in stream_keys
+
+
+# ============================================================================
+# Old methods removed
+# ============================================================================
+
+
+def test_old_methods_removed():
+    """Old methods should not exist on Runner."""
+    from src.runner import Runner
+
+    assert not hasattr(Runner, "_sync_symbols_from_open_positions")
+    assert not hasattr(Runner, "_remove_obsolete_symbols")
+    assert not hasattr(Runner, "update_strategy_pairs")
+    assert not hasattr(Runner, "discover_pairs")

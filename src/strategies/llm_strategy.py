@@ -43,8 +43,9 @@ class LLMStrategy(TrendStrategy):
         openai_client: OpenAIClient | None = None,
         publisher=None,
         consumer=None,
+        db_pool=None,
     ):
-        super().__init__(config, position_manager, publisher, consumer)
+        super().__init__(config, position_manager, publisher, consumer, db_pool)
         self.openai_client = openai_client or OpenAIClient()
 
     async def _manage_entries(

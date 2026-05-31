@@ -1,7 +1,11 @@
 """FastAPI application entry point with health check endpoint."""
 
 import asyncio
+import json
+from concurrent.futures import ProcessPoolExecutor
 from typing import Any, Dict, Optional
+
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from src.data_operations.discovered_pairs import DiscoveredPairCRUD
 from src.execution import create_execution_engine
@@ -9,8 +13,7 @@ from src.infra.db import init_db
 from src.infra.exchange import BinanceClient, BinanceWebSocketClientOff
 from src.infra.redis_client import init_redis
 from src.market_collector import MarketDataCollector
-from src.pair_discovery import DiscoveryConfig, PairDiscoveryEngine
-from src.pair_discovery.auto_scheduler import AutoDiscoveryScheduler
+from src.pair_discovery.job import PairDiscoveryJob
 from src.pair_discovery.models import DiscoveredPair
 from src.portfolio_manager import PortfolioManager
 from src.position_manager import init_position_manager
@@ -20,7 +23,8 @@ from src.strategies.base_strategy import BaseStrategy
 from src.strategies.multivariant_strategy import MultivariantStrategy
 from src.streams.consumer import RedisStreamConsumer
 from src.streams.publisher import RedisPublisher
-from src.trade_manager import init_trade_manager
+from src.symbol_registry import SymbolRegistry
+from src.trade_manager import TRADE_MANAGER_STREAM, init_trade_manager
 from src.utils.config import Settings
 from src.utils.logging import logger
 
@@ -30,233 +34,308 @@ class Runner:
         self.config = config
         self._base_db_name = config.database.name
 
-        # Core resources
+        # Core resources (external dependencies)
         self.db = init_db(config.database)
         self.redis = init_redis(config.redis)
         self.exchange_client = BinanceClient(config.binance_rest)
         self.exchange_ws_client = BinanceWebSocketClientOff(config.binance)
 
-        # Managers
-        self.position_manager = init_position_manager(
-            config.position_manager, db_pool=self.db, redis_client=self.redis
-        )
-        self.market_collector = self._create_market_collector()
-        self.strategies = self._create_strategies()
-        self.trade_manager = self._create_trade_manager()
-        self.risk_manager = self._create_risk_manager()
-        self.portfolio_manager = self._create_portfolio_manager()
-        self.auto_scheduler: Optional[AutoDiscoveryScheduler] = None
-        self.discovered_pair_crud = DiscoveredPairCRUD(self.db)
+        # Components (created in _setup)
+        self.position_manager = None
+        self.market_collector = None
+        self.strategies: Dict[str, BaseStrategy] = {}
+        self.risk_manager = None
+        self.symbol_registry = None
+        self.trade_manager = None
+        self.portfolio_manager = None
+        self.discovered_pair_crud = None
+        self.publisher = None
+
+        # Scheduler and process pool
+        self.scheduler = AsyncIOScheduler()
+        self.process_pool = ProcessPoolExecutor(max_workers=2)
 
     # ------------------------------------------------------------------
-    # Initialization
+    # Public lifecycle
     # ------------------------------------------------------------------
 
-    async def initialize(self):
+    async def start(self):
+        """Start everything EXCEPT strategies."""
         await self.db.initialize()
         await self.redis.connect()
+        await self._setup()
+        await self._bootstrap()
+        await self._schedule()
 
     # ------------------------------------------------------------------
-    # Construction helpers
+    # _setup: construct components, wire ALL callbacks
     # ------------------------------------------------------------------
 
-    def _create_portfolio_manager(self) -> PortfolioManager:
-        return PortfolioManager(
-            client=self.exchange_client,
-            position_manager=self.position_manager,
+    async def _setup(self):
+        """Instantiate all components and register callbacks."""
+        # Position manager
+        self.position_manager = init_position_manager(
+            self.config.position_manager, db_pool=self.db, redis_client=self.redis
         )
 
-    def _create_market_collector(self):
-        return MarketDataCollector(
+        # Market data collection
+        self.market_collector = MarketDataCollector(
             self.config.market_collector,
             self.exchange_ws_client,
             RedisPublisher(self.redis),
         )
 
-    def _create_strategies(self) -> Dict[str, BaseStrategy]:
-        """Do NOT start them here — only construct instances."""
-        return {
+        # Strategies
+        self.strategies = {
             name: get_strategy_class(name)(
                 config=str_cfg,
                 consumer=RedisStreamConsumer(self.redis),
                 publisher=RedisPublisher(self.redis),
                 position_manager=self.position_manager,
+                db_pool=self.db,
             )
             for name, str_cfg in self.config.strategies.items()
         }
 
-    def _create_trade_manager(self):
-        engine = create_execution_engine(
-            config=self.config.execution,
-            client=self.exchange_client,
-        )
-
-        tm = init_trade_manager(
-            config=self.config.trade_manager,
-            consumer=RedisStreamConsumer(self.redis, process_latest_only=False),
-            publisher=RedisPublisher(self.redis),
-            position_manager=self.position_manager,
-            execution_engine=engine,
-        )
-
-        tm.register_strategies(list(self.strategies.keys()))
-        return tm
-
-    def _create_risk_manager(self):
-        self.config.risk_manager.symbols = self.config.market_collector.symbols
-        return RiskManager(
+        # Risk manager
+        self.risk_manager = RiskManager(
             config=self.config.risk_manager,
             position_manager=self.position_manager,
             consumer=RedisStreamConsumer(self.redis),
             publisher=RedisPublisher(self.redis),
         )
 
-    # ------------------------------------------------------------------
-    # Services (without strategies)
-    # ------------------------------------------------------------------
+        # Symbol registry
+        self.symbol_registry = SymbolRegistry(
+            db_pool=self.db,
+            publisher=RedisPublisher(self.redis),
+            consumer=RedisStreamConsumer(self.redis, process_latest_only=False),
+        )
 
-    async def start(self):
+        # Trade manager
+        engine = create_execution_engine(
+            config=self.config.execution,
+            client=self.exchange_client,
+        )
+        self.trade_manager = init_trade_manager(
+            config=self.config.trade_manager,
+            consumer=RedisStreamConsumer(self.redis, process_latest_only=False),
+            publisher=RedisPublisher(self.redis),
+            position_manager=self.position_manager,
+            execution_engine=engine,
+        )
+        self.trade_manager.register_strategies(list(self.strategies.keys()))
+
+        # Portfolio manager
+        self.portfolio_manager = PortfolioManager(
+            client=self.exchange_client,
+            position_manager=self.position_manager,
+        )
+
+        # Publisher (shared)
+        self.publisher = RedisPublisher(self.redis)
+
+        # Discovered pairs CRUD
+        self.discovered_pair_crud = DiscoveredPairCRUD(self.db)
+
+        # --- ALL callback registrations happen HERE at the end ---
+        self._register_all_callbacks()
+
+    def _register_all_callbacks(self):
+        """Register ALL callbacks on each component's consumer.
+
+        Centralizes callback wiring so component __init__ methods stay
+        decoupled from stream registration. Each callback parses raw dicts.
         """
-        Start everything EXCEPT strategies.
-        Runner startup should NOT auto-start strategies.
-        """
-        await self.initialize()
 
-        # Ensure we subscribe to symbols from open positions
-        await self._sync_symbols_from_open_positions()
+        # Shared parser for symbol registry events (symbols:added / symbols:removed)
+        def _parse_symbol_event(data: dict) -> dict:
+            payload = json.loads(data["data"])
+            return {"symbols": set(payload["symbols"])}
 
+        # TradeManager — on-demand trades
+        self.trade_manager.consumer.register_callback(
+            TRADE_MANAGER_STREAM, self.trade_manager._on_signal
+        )
+
+        # SymbolRegistry — position updates from executed_trades
+        sr_consumer = self.symbol_registry._consumer
+        if sr_consumer:
+            from src.domain import Position
+
+            sr_consumer.register_callback(
+                "executed_trades",
+                self.symbol_registry._on_position_update,
+                parser=lambda data: Position(**json.loads(data["data"])),
+            )
+
+        # RiskManager — market data ticks + symbol registry events
+        rm_consumer = self.risk_manager.consumer
+        for symbol in self.risk_manager.config.symbols:
+            rm_consumer.register_callback(
+                f"{self.risk_manager.config.stream_prefix}:{symbol}",
+                self.risk_manager._on_tick_raw,
+            )
+        rm_consumer.register_callback(
+            "symbols:added",
+            self.risk_manager.on_symbols_added,
+            parser=_parse_symbol_event,
+        )
+        rm_consumer.register_callback(
+            "symbols:removed",
+            self.risk_manager.on_symbols_removed,
+            parser=_parse_symbol_event,
+        )
+
+        # MarketCollector — symbol registry events
+        mc_consumer = self.market_collector.symbol_consumer
+        if mc_consumer:
+            mc_consumer.register_callback(
+                "symbols:added",
+                self.market_collector.on_symbols_added,
+                parser=_parse_symbol_event,
+            )
+            mc_consumer.register_callback(
+                "symbols:removed",
+                self.market_collector.on_symbols_removed,
+                parser=_parse_symbol_event,
+            )
+
+        # Strategies — market data ticks + symbol registry events
+        for name, strategy in self.strategies.items():
+            sc = getattr(strategy, "symbol_consumer", None) or getattr(
+                strategy, "consumer", None
+            )
+            if not sc:
+                continue
+
+            # Symbol registry events
+            sc.register_callback(
+                "symbols:added",
+                strategy.on_symbols_added,
+                parser=_parse_symbol_event,
+            )
+            sc.register_callback(
+                "symbols:removed",
+                strategy.on_symbols_removed,
+                parser=_parse_symbol_event,
+            )
+
+            # Market data ticks (strategy-specific)
+            if hasattr(strategy, "symbols"):
+                # TrendStrategy
+                for symbol in strategy.symbols:
+                    sc.register_callback(
+                        f"{strategy.config.stream_prefix}:{symbol}",
+                        strategy._on_tick_raw,
+                    )
+            elif hasattr(strategy, "pairs"):
+                # PairsStrategy
+                all_symbols = set()
+                for pair in strategy.pairs:
+                    all_symbols.add(pair[0])
+                    all_symbols.add(pair[1])
+                for symbol in all_symbols:
+                    sc.register_callback(
+                        f"{strategy.config.stream_prefix}:{symbol}",
+                        strategy._on_tick_raw,
+                    )
+
+                # Pair update events from discovery job
+                sc.register_callback(
+                    "pairs:updated",
+                    strategy.on_pairs_updated,
+                    parser=lambda data: json.loads(data["data"]),
+                )
+
+                # Position close events — clean up obsolete pairs with no open positions
+                if hasattr(strategy, "on_closed_position"):
+                    sc.register_callback(
+                        f"positions:closed:{name}",
+                        strategy.on_closed_position,
+                        parser=lambda data: json.loads(data["data"]),
+                    )
+
+        # SymbolRegistry — discovery completed events
+        if sr_consumer:
+            sr_consumer.register_callback(
+                "discovery:completed",
+                self.symbol_registry._on_discovery_completed,
+            )
+
+    # ------------------------------------------------------------------
+    # _bootstrap: build registry, init symbols, start collector
+    # ------------------------------------------------------------------
+
+    async def _bootstrap(self):
+        """Build symbol registry, call initial handlers, start market collector."""
+        await self.symbol_registry.build()
+
+        # Bootstrap: call handlers directly with initial set
+        initial_symbols = self.symbol_registry.get_symbols()
+        if initial_symbols:
+            event = {"symbols": initial_symbols}
+            await self.market_collector.on_symbols_added(event)
+            await self.risk_manager.on_symbols_added(event)
+            for strategy in self.strategies.values():
+                await strategy.on_symbols_added(event)
+
+        # Start market data collection
         await self.market_collector.start()
-
-        # Load persisted discovered pairs for strategies in discovery mode
-        await self._load_persisted_pairs()
-
         self.trade_manager.start_listening()
         self.risk_manager.start_listening()
+        self.symbol_registry.start_listening()
 
-        # Start auto-discovery scheduler if needed
+    # ------------------------------------------------------------------
+    # _schedule: start listeners, schedulers
+    # ------------------------------------------------------------------
+
+    async def _schedule(self):
+        """Start trade manager, risk manager, symbol registry, and scheduled jobs."""
+
+        # Schedule pair discovery jobs for auto-select strategies
         for name, strategy in self.strategies.items():
             if (
                 hasattr(strategy, "config")
                 and hasattr(strategy.config, "pair_source")
                 and strategy.config.pair_source.auto_select
             ):
-                if self.auto_scheduler is None:
-                    self.auto_scheduler = AutoDiscoveryScheduler(self)
-                logger.info(f"Auto-discovery enabled for strategy '{name}'")
+                interval = getattr(
+                    strategy.config.pair_source, "check_interval_sec", 900.0
+                )
+                job = PairDiscoveryJob(
+                    strategy_name=name,
+                    strategy=strategy,
+                    exchange_client=self.exchange_client,
+                    publisher=self.publisher,
+                    db_pool=self.db,
+                    process_pool=self.process_pool,
+                    fallback_symbols=self.config.market_collector.symbols,
+                )
+                self.scheduler.add_job(
+                    job.run,
+                    trigger="interval",
+                    seconds=interval,
+                    id=f"discovery:{name}",
+                    replace_existing=True,
+                )
+                logger.info(
+                    f"Scheduled PairDiscoveryJob for '{name}' every {interval}s"
+                )
 
-        if self.auto_scheduler:
-            self.auto_scheduler.start()
-
+        self.scheduler.start()
         logger.info("Core services started (no strategies).")
 
-    async def _sync_symbols_from_open_positions(self) -> None:
-        """Subscribe market collector and risk manager to symbols with open positions.
-
-        On restart, open positions from previously-discovered pairs must still
-        receive price ticks. This queries the database for all OPEN position
-        legs and ensures their symbols are in the subscription list.
-        """
-        try:
-            active_symbols = await self.position_manager.get_active_symbols()
-            if not active_symbols:
-                return
-
-            config_symbols = set(self.config.market_collector.symbols)
-            missing_symbols = [s for s in active_symbols if s not in config_symbols]
-
-            if missing_symbols:
-                logger.info(
-                    f"Adding {len(missing_symbols)} symbol(s) from open positions: {missing_symbols}"
-                )
-                self.market_collector.add_symbols(missing_symbols)
-                self.config.market_collector.symbols = list(
-                    config_symbols | set(missing_symbols)
-                )
-                self.risk_manager.add_symbols(missing_symbols)
-        except Exception as e:
-            logger.warning(f"Failed to sync symbols from open positions: {e}")
-
-    async def _remove_obsolete_symbols(self) -> None:
-        """Remove symbols no longer needed by any strategy pair or open position.
-
-        Collects all symbols required by:
-        1. All strategies' current pairs (including retained pairs with open positions)
-        2. All open positions across all strategies
-
-        Any symbol in the market collector not in this set is removed from
-        both the market collector and the risk manager.
-        """
-        # Collect symbols needed by all strategies
-        needed_symbols = set()
-        for strategy in self.strategies.values():
-            if hasattr(strategy, "pairs"):
-                for pair in strategy.pairs:
-                    needed_symbols.add(pair[0])
-                    needed_symbols.add(pair[1])
-
-        # Collect symbols from all open positions
-        try:
-            active_positions = await self.position_manager.get_all_active_positions()
-            for position in active_positions:
-                for leg in position.legs:
-                    needed_symbols.add(leg.symbol)
-        except Exception as e:
-            logger.warning(f"Failed to query active positions for symbol cleanup: {e}")
-            return  # Don't remove anything if we can't verify open positions
-
-        # Compute obsolete symbols
-        current_symbols = set(self.config.market_collector.symbols)
-        obsolete = list(current_symbols - needed_symbols)
-
-        if not obsolete:
-            return
-
-        logger.info(
-            f"Removing obsolete symbols: {obsolete}. "
-            f"Needed: {sorted(needed_symbols)}"
-        )
-
-        self.market_collector.remove_symbols(obsolete)
-        self.risk_manager.remove_symbols(obsolete)
-        self.config.market_collector.symbols = list(current_symbols - set(obsolete))
-
-    async def _load_persisted_pairs(self) -> None:
-        """Load non-expired discovered pairs from DB for discovery-mode strategies.
-
-        On restart, strategies configured with pair_source.type='discovered'
-        need their pairs restored so they can continue monitoring for entry
-        signals. Open positions are handled separately via symbol sync.
-        """
-        for name, strategy in self.strategies.items():
-            if not (
-                hasattr(strategy, "config")
-                and hasattr(strategy.config, "pair_source")
-                and strategy.config.pair_source.type == "discovered"
-            ):
-                continue
-
-            if not hasattr(strategy, "update_pairs"):
-                continue
-
-            try:
-                persisted = await self.discovered_pair_crud.get_active_pairs(
-                    strategy_type=name
-                )
-                if not persisted:
-                    continue
-
-                logger.info(
-                    f"Loading {len(persisted)} persisted pair(s) for strategy '{name}'"
-                )
-                await self.update_strategy_pairs(name, persisted)
-            except Exception as e:
-                logger.warning(f"Failed to load persisted pairs for '{name}': {e}")
+    # ------------------------------------------------------------------
+    # Services stop
+    # ------------------------------------------------------------------
 
     async def stop_services(self):
         """Stop the non-strategy parts of the system."""
         self.market_collector.stop()
         self.risk_manager.stop_listening()
         self.trade_manager.stop_listening()
+        self.symbol_registry.stop_listening()
         logger.info("Core services stopped.")
 
     # ------------------------------------------------------------------
@@ -330,110 +409,12 @@ class Runner:
             s.stop_listening()
 
     # ------------------------------------------------------------------
-    # Pair discovery
-    # ------------------------------------------------------------------
-
-    async def discover_pairs(
-        self,
-        universe: list[str],
-        lookback_days: int,
-        **filters: Any,
-    ) -> list[DiscoveredPair]:
-        """Run pair discovery on a universe of symbols.
-
-        Creates a PairDiscoveryEngine with the runner's exchange_client,
-        runs discovery, and returns ranked DiscoveredPair list.
-        """
-        config = DiscoveryConfig()
-        engine = PairDiscoveryEngine(client=self.exchange_client, config=config)
-        results = await engine.discover(
-            universe=universe,
-            lookback_days=lookback_days,
-            **filters,
-        )
-        return results
-
-    async def update_strategy_pairs(
-        self,
-        strategy_name: str,
-        discovered_pairs: list[DiscoveredPair],
-        notify: bool = False,
-    ) -> None:
-        """Update a strategy with discovered pairs.
-
-        Extracts all symbols from discovered pairs, adds any new symbols
-        to the market collector, preloads OHLCV for new symbols, then
-        updates the strategy's pairs. After update, removes obsolete
-        symbols that are no longer needed by any strategy or open position.
-        """
-        strategy = self.strategies.get(strategy_name)
-        if not strategy:
-            logger.error(f"Strategy '{strategy_name}' not found")
-            return
-
-        if not hasattr(strategy, 'update_pairs'):
-            logger.error(f"Strategy '{strategy_name}' does not support pair updates")
-            return
-
-        # Extract all symbols from discovered pairs
-        all_symbols = set()
-        for dp in discovered_pairs:
-            all_symbols.add(dp.pair[0])
-            all_symbols.add(dp.pair[1])
-
-        # Add new symbols to market collector and risk manager
-        existing_symbols = set(self.config.market_collector.symbols)
-        new_symbols = list(all_symbols - existing_symbols)
-        if new_symbols:
-            logger.info(f"Adding new symbols to market collector: {new_symbols}")
-            self.market_collector.add_symbols(new_symbols)
-            self.risk_manager.add_symbols(new_symbols)
-            # Update config so symbols persist
-            self.config.market_collector.symbols = list(existing_symbols | all_symbols)
-
-        # Preload OHLCV for all symbols
-        ticks = await self._preload_ohlcv(
-            self.config.strategies[strategy_name].price_tracker.tick_accumulation_sec,
-            self.config.strategies[strategy_name].price_tracker.lookback_period,
-        )
-
-        # Update strategy pairs
-        await strategy.update_pairs(discovered_pairs)
-
-        # Load historical data for new symbols
-        strategy.load_historical_data(ticks)
-
-        # Remove obsolete symbols no longer needed by any strategy or open position
-        await self._remove_obsolete_symbols()
-
-        # Persist discovered pairs to database
-        try:
-            await self.discovered_pair_crud.save_pairs(
-                strategy_name, discovered_pairs
-            )
-        except Exception as e:
-            logger.warning(f"Failed to persist discovered pairs: {e}")
-
-        # Log confirmation
-        pairs_str = ", ".join([f"{dp.pair[0]}/{dp.pair[1]}" for dp in discovered_pairs])
-        logger.info(f"Strategy '{strategy_name}' updated with pairs: {pairs_str}")
-
-        # Send Telegram notification if requested
-        if notify and hasattr(self, '_telegram_bot'):
-            from src.telegram_bot.bot import trading_bot
-            msg = f"Strategy '{strategy_name}' updated with {len(discovered_pairs)} pairs: {pairs_str}"
-            await trading_bot.bot.send_message(
-                chat_id=trading_bot.config.chat_id,
-                text=msg,
-            )
-
-    # ------------------------------------------------------------------
     # Full system control
     # ------------------------------------------------------------------
 
     async def stop(self):
-        if self.auto_scheduler:
-            self.auto_scheduler.stop()
+        self.scheduler.shutdown(wait=False)
+        self.process_pool.shutdown(wait=True)
         await self.pause_all_strategies()
         await self.stop_services()
 
@@ -442,17 +423,7 @@ class Runner:
         logger.info("Runner fully stopped.")
 
     async def switch_mode(self, testnet: bool) -> bool:
-        """Switch between testnet and live trading modes.
-
-        Performs a full system restart with separate database and Redis
-        connections for complete data isolation between environments.
-
-        Args:
-            testnet: True for testnet mode, False for live mode.
-
-        Returns:
-            True if switch succeeded, False if blocked by open positions.
-        """
+        """Switch between testnet and live trading modes."""
         if self.config.binance.testnet == testnet:
             return True
 
@@ -473,27 +444,32 @@ class Runner:
         self.config.binance.testnet = testnet
         self.config.binance_rest.testnet = testnet
 
+        # Reset component references so _setup() recreates them
+        self.position_manager = None
+        self.market_collector = None
+        self.strategies = {}
+        self.risk_manager = None
+        self.symbol_registry = None
+        self.trade_manager = None
+        self.portfolio_manager = None
+        self.discovered_pair_crud = None
+        self.scheduler = AsyncIOScheduler()
+        self.process_pool = ProcessPoolExecutor(max_workers=2)
+
+        # Re-init core resources
         self.db = init_db(self.config.database)
         self.redis = init_redis(self.config.redis)
         self.exchange_client = BinanceClient(self.config.binance_rest)
         self.exchange_ws_client = BinanceWebSocketClientOff(self.config.binance)
-        self.position_manager = init_position_manager(
-            self.config.position_manager, db_pool=self.db, redis_client=self.redis
-        )
-        self.market_collector = self._create_market_collector()
-        self.strategies = self._create_strategies()
-        self.trade_manager = self._create_trade_manager()
-        self.risk_manager = self._create_risk_manager()
-        self.portfolio_manager = self._create_portfolio_manager()
-        self.discovered_pair_crud = DiscoveredPairCRUD(self.db)
-        self.auto_scheduler = None
 
         await self.start()
 
         for name in running:
             await self.start_strategy(name)
 
-        logger.info(f"Switched to {env} mode (DB={self.config.database.name}, Redis DB={self.config.redis.db})")
+        logger.info(
+            f"Switched to {env} mode (DB={self.config.database.name}, Redis DB={self.config.redis.db})"
+        )
         return True
 
 
@@ -501,20 +477,12 @@ _runner: Optional[Runner] = None
 
 
 def get_runner() -> Optional[Runner]:
-    """Get the global Runner instance.
-
-    Returns:
-        Runner instance if initialized, None otherwise
-    """
+    """Get the global Runner instance."""
     return _runner
 
 
 def init_runner(config: Settings) -> None:
-    """Initialize the global Runner instance.
-
-    Args:
-        config: Application settings
-    """
+    """Initialize the global Runner instance."""
     global _runner
     if _runner is None:
         _runner = Runner(config)

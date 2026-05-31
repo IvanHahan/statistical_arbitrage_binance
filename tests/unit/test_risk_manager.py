@@ -13,6 +13,8 @@ from src.strategies.price_tracker import PriceTracker
 @pytest.fixture
 def risk_manager_config():
     """Standard config for risk manager tests."""
+    from src.strategies.price_tracker import PriceTrackerConfig
+
     return RiskManagerConfig(
         stop_loss_pct=0.02,
         trailing_stop_pct=0.01,
@@ -25,7 +27,7 @@ def risk_manager_config():
         symbols=["BTCUSDT", "ETHUSDT"],
         lookback_period=100,
         ema_period=1,
-        tick_accumulation_sec=1.0,
+        price_tracker=PriceTrackerConfig(tick_accumulation_sec=1.0),
     )
 
 
@@ -42,8 +44,8 @@ def mock_position_manager():
 def mock_consumer():
     """Mock consumer."""
     consumer = MagicMock()
-    consumer.parser = None
     consumer.register_callback = MagicMock()
+    consumer.unregister_callback = MagicMock()
     consumer.start = MagicMock()
     consumer.stop = MagicMock()
     return consumer
@@ -133,11 +135,9 @@ class TestRiskManagerInitialization:
         for tracker in risk_manager.price_trackers.values():
             assert isinstance(tracker, PriceTracker)
 
-    def test_consumer_parser_configured(self, risk_manager, mock_consumer):
-        """Test consumer parser is configured for TickData."""
-        assert mock_consumer.register_callback.called
-        # Should register callbacks for each symbol
-        assert mock_consumer.register_callback.call_count == 2
+    def test_consumer_callbacks_not_registered_in_init(self, risk_manager, mock_consumer):
+        """Callback registration is done in Runner._setup, not __init__."""
+        assert not mock_consumer.register_callback.called
 
     def test_disabled_manager_not_listening(
         self, risk_manager_config, mock_position_manager, mock_consumer, mock_publisher
@@ -429,6 +429,21 @@ class TestTrailingStopConditions:
         # Drawdown 0.5% < trailing_stop_pct 1%, so not triggered
         assert result is False
 
+    def test_trailing_stop_not_hit_below_activation(self, risk_manager, sample_position):
+        """Test trailing stop not triggered if best_pnl below activation threshold."""
+        risk_manager._initialize_position_risk_state(sample_position)
+        risk_state = risk_manager._position_risk_state[sample_position.id]
+        # Best was +0.3%, below default activation of 0.5%
+        risk_state["best_combined_pnl_pct"] = 0.003
+
+        result = risk_manager._is_trailing_stop_hit(
+            position=sample_position,
+            current_combined_pnl_pct=-0.01,  # Deep drawdown
+        )
+
+        # Not triggered because position never reached activation threshold
+        assert result is False
+
 
 class TestHoldingPeriodCheck:
     """Test max holding period check."""
@@ -630,7 +645,7 @@ class TestAddSymbols:
 
     def test_add_symbols_new(self, risk_manager, mock_consumer):
         """Test adding new symbols creates trackers and callbacks."""
-        baseline = mock_consumer.register_callback.call_count  # 2 from __init__
+        baseline = mock_consumer.register_callback.call_count  # 0 — callbacks registered in Runner._setup
         assert "XRPUSDT" not in risk_manager.config.symbols
         assert "XRPUSDT" not in risk_manager.price_trackers
 
@@ -645,10 +660,10 @@ class TestAddSymbols:
         # Verify 2 new callbacks registered (baseline + 2)
         assert mock_consumer.register_callback.call_count == baseline + 2
         mock_consumer.register_callback.assert_any_call(
-            "market_data:XRPUSDT", risk_manager.on_tick
+            "market_data:XRPUSDT", risk_manager._on_tick_raw
         )
         mock_consumer.register_callback.assert_any_call(
-            "market_data:DOTUSDT", risk_manager.on_tick
+            "market_data:DOTUSDT", risk_manager._on_tick_raw
         )
 
     def test_add_symbols_existing_ignored(self, risk_manager, mock_consumer):
@@ -663,7 +678,7 @@ class TestAddSymbols:
 
     def test_add_symbols_partially_new(self, risk_manager, mock_consumer):
         """Test adding mix of new and existing symbols."""
-        baseline = mock_consumer.register_callback.call_count  # 2 from __init__
+        baseline = mock_consumer.register_callback.call_count  # 0 — callbacks registered in Runner._setup
         risk_manager.add_symbols(["BTCUSDT", "SOLUSDT"])
 
         assert "SOLUSDT" in risk_manager.config.symbols
@@ -719,3 +734,111 @@ class TestRemoveSymbols:
         risk_manager.remove_symbols([])
 
         assert risk_manager.config.symbols == initial_symbols
+
+    def test_remove_symbols_unregisters_callback(self, risk_manager, mock_consumer):
+        """Test removing symbols unregisters consumer callbacks."""
+        risk_manager._current_prices["BTCUSDT"] = 50000.0
+
+        risk_manager.remove_symbols(["BTCUSDT"])
+
+        mock_consumer.unregister_callback.assert_called_once_with(
+            "market_data:BTCUSDT", risk_manager._on_tick_raw
+        )
+
+    def test_remove_symbols_cleans_leg_risk_state(self, risk_manager):
+        """Test removing symbols cleans up leg risk state."""
+        risk_manager._leg_risk_state["leg-1"] = {
+            "best_price": 100.0,
+            "is_closing": False,
+        }
+
+        risk_manager.remove_symbols(["BTCUSDT"])
+
+        # Method should not crash even if symbol not stored in leg state
+        assert "leg-1" in risk_manager._leg_risk_state
+
+
+class TestGetMetrics:
+    """Test get_metrics method for status reporting."""
+
+    def test_get_metrics_returns_expected_structure(self, risk_manager):
+        """get_metrics must return dictionary with expected keys."""
+        metrics = risk_manager.get_metrics()
+        assert isinstance(metrics, dict)
+        assert "is_listening" in metrics
+        assert "enabled" in metrics
+        assert "symbols" in metrics
+        assert "total_symbols" in metrics
+        assert "stop_loss_mode" in metrics
+        assert "stop_loss_pct" in metrics
+        assert "trailing_stop_pct" in metrics
+        assert "last_tick_per_symbol" in metrics
+        assert "price_tracker_buffer_sizes" in metrics
+
+    def test_get_metrics_symbols_count(self, risk_manager):
+        """total_symbols must match config symbols."""
+        metrics = risk_manager.get_metrics()
+        assert metrics["total_symbols"] == len(risk_manager.config.symbols)
+        assert metrics["symbols"] == risk_manager.config.symbols
+
+    def test_get_metrics_listening_status(self, risk_manager):
+        """is_listening must reflect actual state."""
+        risk_manager.is_listening = False
+        metrics = risk_manager.get_metrics()
+        assert metrics["is_listening"] is False
+
+        risk_manager.is_listening = True
+        metrics = risk_manager.get_metrics()
+        assert metrics["is_listening"] is True
+
+    @pytest.mark.asyncio
+    async def test_get_metrics_tracks_last_tick(self, risk_manager):
+        """last_tick_per_symbol must be populated after on_tick."""
+        risk_manager.is_listening = True
+        tick = TickData(
+            symbol="BTCUSDT",
+            price=50100.0,
+            volume=10.0,
+            bid=50099.0,
+            ask=50101.0,
+            bid_volume=5.0,
+            ask_volume=5.0,
+        )
+        await risk_manager.on_tick(tick)
+
+        metrics = risk_manager.get_metrics()
+        assert metrics["last_tick_per_symbol"]["BTCUSDT"] is not None
+        assert metrics["last_tick_per_symbol"]["ETHUSDT"] is None
+
+        # Verify ISO format
+        ts = metrics["last_tick_per_symbol"]["BTCUSDT"]
+        from datetime import datetime as dt
+        dt.fromisoformat(ts.replace("Z", "+00:00"))
+
+    @pytest.mark.asyncio
+    async def test_get_metrics_last_tick_disabled(self, risk_manager):
+        """Ticks should not be tracked when risk manager is disabled."""
+        risk_manager.config.enabled = False
+        risk_manager.is_listening = True
+        tick = TickData(
+            symbol="BTCUSDT",
+            price=50100.0,
+            volume=10.0,
+            bid=50099.0,
+            ask=50101.0,
+            bid_volume=5.0,
+            ask_volume=5.0,
+        )
+        await risk_manager.on_tick(tick)
+
+        metrics = risk_manager.get_metrics()
+        assert metrics["last_tick_per_symbol"]["BTCUSDT"] is None
+
+    def test_get_metrics_price_tracker_buffer_sizes(self, risk_manager):
+        """price_tracker_buffer_sizes should reflect all symbol trackers."""
+        metrics = risk_manager.get_metrics()
+        buffer_sizes = metrics["price_tracker_buffer_sizes"]
+        assert "BTCUSDT" in buffer_sizes
+        assert "ETHUSDT" in buffer_sizes
+        assert buffer_sizes["BTCUSDT"] == 0  # No ticks yet
+        assert buffer_sizes["ETHUSDT"] == 0

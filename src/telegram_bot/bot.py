@@ -37,6 +37,10 @@ from .handlers import (
     handle_start_all_button,
     handle_start_strategy,
     handle_statistics_button,
+    handle_status_button,
+    handle_status_collector_button,
+    handle_status_risk_button,
+    handle_status_strategy_button,
     handle_strategies_button,
     handle_switch_mode,
     handler_per_strategy_stats_button,
@@ -54,6 +58,10 @@ from .keyboards import (
     BTN_POSITIONS,
     BTN_START_ALL,
     BTN_STATISTICS,
+    BTN_STATUS,
+    BTN_STATUS_COLLECTOR,
+    BTN_STATUS_RISK,
+    BTN_STATUS_STRATEGY,
     BTN_STRATEGIES,
     get_main_keyboard,
 )
@@ -132,6 +140,18 @@ class TelegramBot:
             handle_discover_pairs_button
         )
 
+        # Status submenu button handlers
+        self.bot.on_message(filters.regex(f"^{BTN_STATUS}$"))(handle_status_button)
+        self.bot.on_message(filters.regex(f"^{BTN_STATUS_COLLECTOR}$"))(
+            handle_status_collector_button
+        )
+        self.bot.on_message(filters.regex(f"^{BTN_STATUS_STRATEGY}$"))(
+            handle_status_strategy_button
+        )
+        self.bot.on_message(filters.regex(f"^{BTN_STATUS_RISK}$"))(
+            handle_status_risk_button
+        )
+
     async def on_position_update(self, position: Position) -> None:
         """Handle position updates from the trades stream."""
         message = format_position_message(position)
@@ -154,8 +174,11 @@ class TelegramBot:
     def _setup_consumer(self) -> None:
         """Initialize and configure the Redis stream consumer."""
         self.consumer = RedisStreamConsumer(redis_client=get_redis_client())
-        self.consumer.parser = lambda data: Position(**json.loads(data["data"]))
-        self.consumer.register_callback(TRADES_STREAM, self.on_position_update)
+        self.consumer.register_callback(
+            TRADES_STREAM,
+            self.on_position_update,
+            parser=lambda data: Position(**json.loads(data["data"])),
+        )
 
     async def startup(self) -> None:
         """Initialize bot components and send startup notification."""

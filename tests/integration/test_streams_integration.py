@@ -69,13 +69,8 @@ class RedisStreamBackend(StreamTestBackend):
 
         self.publisher = RedisPublisher(redis_client=self.redis_client)
 
-        # Simple parser that returns the data dict
-        def parser(data: Dict[str, str]):
-            return data
-
         self.consumer = RedisStreamConsumer(
             redis_client=self.redis_client,
-            parser=parser,
             consumer_group="test-group",
             consumer_name=f"test-consumer-{id(self)}",
         )
@@ -421,9 +416,6 @@ class TestRedisStreamBackendSpecific:
             events_group2.append(data)
             stop_event2.set()
 
-        def parser(data: Dict[str, str]):
-            return data
-
         redis_client = RedisClient(RedisConfig(host="localhost", port=6379, db=0, decode_responses=True))
         await redis_client.connect()
         await redis_client.client.delete(stream_name)
@@ -431,13 +423,11 @@ class TestRedisStreamBackendSpecific:
 
         consumer1 = RedisStreamConsumer(
             redis_client=redis_client,
-            parser=parser,
             consumer_group=group1_name,
             consumer_name="consumer1",
         )
         consumer2 = RedisStreamConsumer(
             redis_client=redis_client,
-            parser=parser,
             consumer_group=group2_name,
             consumer_name="consumer2",
         )
@@ -482,12 +472,8 @@ class TestRedisStreamBackendSpecific:
             received_events.append(data)
             stop_event.set()
 
-        def parser(data: Dict[str, str]):
-            return data
-
         consumer = RedisStreamConsumer(
             redis_client=redis_backend.redis_client,
-            parser=parser,
             consumer_group="runtime-test-group",
             consumer_name="runtime-consumer",
         )

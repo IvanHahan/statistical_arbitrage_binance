@@ -1,7 +1,7 @@
 import asyncio
 import json
 import time
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from loguru import logger
 from pydantic import BaseModel
@@ -37,6 +37,8 @@ class TradeManagerConfig(BaseModel):
 
 TRADE_MANAGER_STREAM = "trade_on_demand"
 TRADES_STREAM = "executed_trades"
+POSITIONS_OPENED_STREAM = "positions:opened"
+POSITIONS_CLOSED_STREAM = "positions:closed"
 
 
 class TradeManager:
@@ -63,9 +65,6 @@ class TradeManager:
         self.consumer = consumer
         self.publisher = publisher
         self._close_failures: Dict[str, CloseFailureRecord] = {}
-        if self.consumer:
-            self.consumer.parser = lambda data: Signal(**json.loads(data["data"]))
-        self.consumer.register_callback(TRADE_MANAGER_STREAM, self._on_signal)
 
     def register_strategies(self, strategies: List[str]) -> None:
         """Register strategy streams to listen for signals.
@@ -77,8 +76,11 @@ class TradeManager:
             logger.error("Consumer not configured; cannot register strategies.")
             return
 
+        _parser = lambda data: Signal(**json.loads(data["data"]))
         for strategy in strategies:
-            self.consumer.register_callback(f"signals:{strategy}", self._on_signal)
+            self.consumer.register_callback(
+                f"signals:{strategy}", self._on_signal, parser=_parser
+            )
             logger.info(f"Registered strategy stream: {strategy}")
 
     async def _on_signal(self, signal: Signal) -> None:
@@ -182,6 +184,10 @@ class TradeManager:
     async def sync_position(self, signal: Signal, execution_result: ExecutionResult):
         """Sync position to database after successful execution.
 
+        Also publishes lifecycle events to ``positions:opened`` and
+        ``positions:closed`` so that strategies can react to position
+        transitions without polling.
+
         Args:
             signal: Signal that was executed
             execution_result: Result of the execution
@@ -194,6 +200,10 @@ class TradeManager:
             if signal.signal_type == "OPEN":
                 position = await self.position_manager.create_position(
                     signal, execution_result
+                )
+                await self.publisher.publish(
+                    f"{POSITIONS_OPENED_STREAM}:{position.strategy_type}",
+                    {"data": position.model_dump_json()},
                 )
             elif signal.signal_type in ("CLOSE", "FORCE_CLOSE"):
                 exit_prices = {
@@ -212,6 +222,10 @@ class TradeManager:
                     reason=signal.metadata.get("reason", None),
                 )
                 self.total_trades += 1
+                await self.publisher.publish(
+                    f"{POSITIONS_CLOSED_STREAM}:{position.strategy_type}",
+                    {"data": position.model_dump_json()},
+                )
             logger.info(f"Synchronized position {position.id} to database.")
             return position
         else:

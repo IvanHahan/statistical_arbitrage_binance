@@ -1,15 +1,7 @@
-"""Market Data Collector for real-time WebSocket price feed ingestion.
-
-Handles:
-- Real-time WebSocket connections for crypto pairs
-- Data validation and anomaly detection
-- Time-series database storage (TimescaleDB)
-- Event publishing via Redis Streams
-- Graceful reconnection and error recovery
-"""
+"""Market Data Collector for real-time WebSocket price feed ingestion."""
 
 import asyncio
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Awaitable, Callable, Dict, List, Optional
 
 from pydantic import BaseModel
@@ -17,6 +9,7 @@ from pydantic import BaseModel
 from src.domain import TickData
 from src.infra.exchange import BinanceWebSocketClientOff
 from src.monitoring.metrics import market_data_ticks_received
+from src.streams.consumer import BaseConsumer
 from src.streams.publisher import BasePublisher
 from src.utils.logging import logger
 
@@ -51,18 +44,11 @@ class MarketDataCollector:
         config: MarketCollectorConfig,
         exchange_client: BinanceWebSocketClientOff,
         publisher: Optional[BasePublisher] = None,
+        symbol_consumer: Optional[BaseConsumer] = None,
     ):
-        """Initialize market data collector.
-
-        Args:
-            symbols: List of symbols to collect (e.g., ['BTCUSDT', 'ETHUSDT'])
-            exchange_client: WebsocketExchangeClient instance for WebSocket connections
-            validator: DataValidator instance (created if not provided)
-            redis_client: RedisClient instance for publishing to streams
-            stream_prefix: Prefix for Redis stream keys (default: "market_data")
-        """
         self.exchange_client = exchange_client
         self.publisher = publisher
+        self.symbol_consumer = symbol_consumer
         self._on_data_callbacks: List[Callable[[TickData], None]] = []
         self.config = config
 
@@ -71,14 +57,26 @@ class MarketDataCollector:
         self.metrics = CollectorMetrics()
         self._ws_task: asyncio.Task | None = None
 
+        # Per-symbol last tick tracking
+        self._last_tick_per_symbol: Dict[str, datetime] = {}
+
         logger.info(f"MarketDataCollector initialized for symbols: {config.symbols}")
 
-    def register_callback(self, callback: Callable[[TickData], Awaitable[None]]) -> None:
-        """Register a callback to be invoked on each tick.
+    def register_symbol_callback(
+        self, event: str, callback: Callable[[Dict], Awaitable[None]]
+    ) -> None:
+        """Register a callback for symbol registry events.
 
         Args:
-            callback: Async callback function accepting TickData
+            event: Stream key — ``symbols:added`` or ``symbols:removed``.
+            callback: Async callable accepting event data dict.
         """
+        if self.symbol_consumer:
+            self.symbol_consumer.register_callback(event, callback)
+            logger.debug(f"Registered symbol callback for {event}")
+
+    def register_callback(self, callback: Callable[[TickData], Awaitable[None]]) -> None:
+        """Register a callback to be invoked on each tick."""
         self._on_data_callbacks.append(callback)
         logger.debug(f"Registered callback: {callback.__name__}")
 
@@ -116,14 +114,7 @@ class MarketDataCollector:
             self._ws_task = None
 
     async def update_symbols(self, symbols: list[str]) -> None:
-        """Update the symbol list and restart the WebSocket connection.
-
-        Stops the current connection gracefully, updates the config with the
-        new symbol list, then restarts collection.
-
-        Args:
-            symbols: New list of symbols to collect.
-        """
+        """Update the symbol list and restart the WebSocket connection."""
         if self.is_running:
             await self.stop()
             await asyncio.sleep(0.5)
@@ -133,37 +124,41 @@ class MarketDataCollector:
         await self.start()
 
     def add_symbols(self, symbols: list[str]) -> None:
-        """Add symbols to the current subscription list.
-
-        Deduplicates against existing symbols and restarts the connection.
-
-        Args:
-            symbols: Symbols to add.
-        """
+        """Add symbols to the current subscription list."""
         new_symbols = list(set(self.config.symbols + symbols))
         asyncio.create_task(self.update_symbols(new_symbols))
 
     def remove_symbols(self, symbols: list[str]) -> None:
-        """Remove symbols from the current subscription list.
-
-        Filters out the given symbols and restarts the connection.
-
-        Args:
-            symbols: Symbols to remove.
-        """
+        """Remove symbols from the current subscription list."""
         remaining = [s for s in self.config.symbols if s not in symbols]
         asyncio.create_task(self.update_symbols(remaining))
 
+    # ------------------------------------------------------------------
+    # SymbolRegistry handlers
+    # ------------------------------------------------------------------
+
+    async def on_symbols_added(self, event: dict) -> None:
+        """Handle symbols entering the canonical set."""
+        symbols = list(event.get("symbols", set()))
+        if symbols:
+            self.add_symbols(symbols)
+
+    async def on_symbols_removed(self, event: dict) -> None:
+        """Handle symbols leaving the canonical set."""
+        symbols = list(event.get("symbols", set()))
+        if symbols:
+            self.remove_symbols(symbols)
+
     async def _on_ticker_update(self, symbol: str, ticker: Dict) -> None:
         try:
-            # Convert ticker to TickData
             tick = self._parse_ticker(symbol, ticker)
             self.metrics.total_ticks_received += 1
-            self.metrics.last_update_timestamp = datetime.utcnow()
+            now = datetime.now(timezone.utc)
+            self.metrics.last_update_timestamp = now
+            self._last_tick_per_symbol[symbol] = now
             if self.is_running:
                 self.metrics.connection_state = "connected"
 
-            # Emit Prometheus metric for tick received
             try:
                 market_data_ticks_received.labels(symbol=symbol).inc()
             except Exception as e:
@@ -184,7 +179,6 @@ class MarketDataCollector:
             logger.error(f"Error processing ticker update: {str(e)}", exc_info=True)
 
     def _parse_ticker(self, symbol: str, ticker: Dict) -> TickData:
-
         tick = TickData(
             symbol=ticker["s"],
             best_bid=float(ticker["b"]),
@@ -197,27 +191,27 @@ class MarketDataCollector:
             bid=float(ticker["b"]),
             ask=float(ticker["a"]),
         )
-
         return tick
 
     def get_metrics(self) -> Dict:
-        """Get collector metrics and health status.
-
-        Returns:
-            Dictionary with collector metrics
-        """
-        # Calculate data completeness (ticks stored / ticks received)
+        """Get collector metrics and health status."""
         if self.metrics.total_ticks_received > 0:
             completeness = (
                 self.metrics.total_ticks_stored / self.metrics.total_ticks_received
             )
             self.metrics.data_completeness_percent = completeness * 100
 
-        # Calculate last update latency
         if self.metrics.last_update_timestamp:
-            now = datetime.utcnow()
+            now = datetime.now(timezone.utc)
             delta = now - self.metrics.last_update_timestamp
             self.metrics.last_update_ms = int(delta.total_seconds() * 1000)
+
+        last_tick_per_symbol = {
+            sym: self._last_tick_per_symbol[sym].isoformat()
+            if sym in self._last_tick_per_symbol
+            else None
+            for sym in self.config.symbols
+        }
 
         return {
             "running": self.is_running,
@@ -229,4 +223,5 @@ class MarketDataCollector:
             "connection_state": self.metrics.connection_state,
             "uptime_seconds": self.metrics.uptime_seconds,
             "last_update_ms": self.metrics.last_update_ms,
+            "last_tick_per_symbol": last_tick_per_symbol,
         }

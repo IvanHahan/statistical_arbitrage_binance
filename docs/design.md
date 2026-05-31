@@ -1,8 +1,8 @@
 # System Design Document
 
 **Project:** Statistical Arbitrage Trading Bot (Binance)  
-**Version:** 2.1  
-**Last Updated:** 2026-05-24
+**Version:** 2.2  
+**Last Updated:** 2026-05-31
 
 ---
 
@@ -228,9 +228,9 @@ Base strategy interface with async processing. Strategies consume market data an
   4. Ranking by composite score: `correlation * (1 - adf_pvalue) / half_life`
 - **Discovery Modes:**
   - Manual: Triggered via Telegram bot (`/discover_pairs`), user selects pairs from ranked list
-  - Auto: `AutoDiscoveryScheduler` monitors expiry, re-runs discovery automatically
+  - Auto: `PairDiscoveryJob` scheduled by APScheduler's `AsyncIOScheduler`, runs on `ProcessPoolExecutor` for CPU-bound analysis
 - **Pair Expiry:** Pairs expire after `lookback_hours * expiry_factor` (default factor=0.5). After expiry, new entries blocked but existing positions continue to exit normally.
-- **Integration:** Runner orchestrates discovery → market collector symbol update → OHLCV preload → strategy pair update
+- **Integration:** Runner schedules PairDiscoveryJob → job fetches data → submits analysis to ProcessPoolExecutor → publishes `pairs:updated` + `discovery:completed` events → PairsStrategy and SymbolRegistry consume events
 
 **TrendStrategy (Trend Following):**
 - Follows market trends using momentum indicators on a single asset
@@ -382,6 +382,8 @@ Single source of truth for positions with in-memory cache and PostgreSQL persist
 | Messaging | Redis Streams | Low-latency event bus with persistence |
 | Database | PostgreSQL 15 | ACID, complex queries, time-series |
 | Cache | Redis | Real-time PnL, position state, stream buffer |
+| Scheduling | APScheduler (AsyncIOScheduler) | Periodic task scheduling for discovery jobs |
+| Process Pool | concurrent.futures.ProcessPoolExecutor | CPU-bound pair analysis |
 | Exchange | python-binance AsyncClient | Native async, plain dicts, built-in rate limiting |
 | Web | FastAPI | Async, health checks, monitoring endpoints |
 | Testing | pytest + pytest-asyncio | Native async support |
@@ -411,6 +413,23 @@ Single source of truth for positions with in-memory cache and PostgreSQL persist
   "confidence": 0.85,
   "metadata": {"z_score": 2.7, "correlation": 0.92},
   "timestamp": 1705001234567
+}
+```
+
+**Pair Update** (`pairs:updated`):
+```json
+{
+  "strategy_name": "pairs_strategy",
+  "pairs": [
+    {"pair": ["BTCUSDT", "ETHUSDT"], "correlation": 0.92, "adf_pvalue": 0.01, "half_life_hours": 8.5}
+  ]
+}
+```
+
+**Discovery Completed** (`discovery:completed`):
+```json
+{
+  "strategy_names": ["pairs_strategy"]
 }
 ```
 
@@ -1254,6 +1273,16 @@ statistical_arbitrage_binance/
 │   │
 │   ├── trade_manager.py        # Orchestrates signal → execution → position sync
 │   │
+│   ├── pair_discovery/         # Pair discovery engine + scheduled job
+│   │   ├── __init__.py
+│   │   ├── engine.py           # PairDiscoveryEngine + pure analysis functions
+│   │   ├── models.py           # DiscoveredPair, DiscoveryConfig
+│   │   └── job.py              # PairDiscoveryJob: full discovery flow
+│   │
+│   ├── symbol_registry/        # Canonical symbol set + delta publishing
+│   │   ├── __init__.py
+│   │   └── registry.py         # SymbolRegistry: publishes symbols:added/removed
+│   │
 │   ├── portfolio_manager.py    # Portfolio statistics (PnL per strategy/symbol)
 │   │
 │   ├── risk_manager/           # Risk monitoring and FORCE_CLOSE signals
@@ -1330,12 +1359,14 @@ statistical_arbitrage_binance/
 | Module | Responsibility | Stateful? |
 |--------|---------------|-----------|
 | `main.py` | FastAPI app, health/metrics endpoints, startup/shutdown | No |
-| `runner.py` | Orchestrates all services, strategy lifecycle, OHLCV preload | No |
+| `runner.py` | Orchestrates all services, strategy lifecycle, APScheduler + ProcessPoolExecutor | No |
 | `domain.py` | Core domain models (Pydantic), shared across all layers | No |
 | `market_collector/` | WebSocket ingestion, tick parsing, publishing to Redis | No |
 | `strategies/*` | Signal generation (pairs, multivariate, trend, LLM) | No |
 | `execution/` | Atomic multi-leg order execution (exchange + paper) | No |
 | `trade_manager.py` | Signal validation, execution routing, position sync | No |
+| `pair_discovery/` | Pair discovery engine + scheduled PairDiscoveryJob | No |
+| `symbol_registry/` | Canonical symbol set, delta publishing | Yes |
 | `risk_manager/` | Stop-loss, trailing stop, take-profit, timeout monitoring | Yes |
 | `portfolio_manager.py` | PnL aggregation per strategy and symbol | No |
 | `position_manager/` | Position lifecycle, P&L tracking (hybrid Redis+PG) | Yes |

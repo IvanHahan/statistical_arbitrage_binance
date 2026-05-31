@@ -119,6 +119,19 @@ class DiscoveredPairCRUD:
 
         return pairs
 
+    async def get_active_symbols(self) -> List[str]:
+        """Retrieve unique symbols from all active (non-expired) discovered pairs.
+
+        Returns:
+            List of unique symbol strings from active discovered pairs.
+        """
+        active_pairs = await self.get_active_pairs()
+        symbols = set()
+        for dp in active_pairs:
+            symbols.add(dp.pair[0])
+            symbols.add(dp.pair[1])
+        return sorted(symbols)
+
     async def delete_expired_pairs(self) -> int:
         """Delete all expired discovered pairs.
 

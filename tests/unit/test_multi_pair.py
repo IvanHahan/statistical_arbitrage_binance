@@ -21,12 +21,12 @@ import pytest_asyncio
 from src.domain import Candlestick, Position, PositionLeg, TickData
 from src.position_manager import BasePositionManager
 from src.strategies.pair_strategy import (
+    PairStatus,
     PairsStrategy,
     PairsStrategyConfig,
-    ProfitAnalysis,
     SpreadAnalysis,
 )
-from src.strategies.price_tracker import PriceTrackerConfig
+from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig
 from src.streams.publisher import BasePublisher
 
 # ============================================================================
@@ -38,13 +38,11 @@ from src.streams.publisher import BasePublisher
 def single_pair_config() -> PairsStrategyConfig:
     """Config with single pair for backward compatibility testing."""
     return PairsStrategyConfig(
-        pairs=[("BTCUSDT", "ETHUSDT")],
+        pair_source={"type": "discovered", "auto_select": True},
         price_tracker=PriceTrackerConfig(lookback_period=10),
         zscore_entry=2.0,
         zscore_exit=0.5,
         min_correlation=0.7,
-        commission_rate=0.0005,
-        min_profit_margin_pct=0.0,  # Lowered for test to ensure signal
     )
 
 
@@ -52,17 +50,11 @@ def single_pair_config() -> PairsStrategyConfig:
 def multi_pair_config() -> PairsStrategyConfig:
     """Config with multiple pairs."""
     return PairsStrategyConfig(
-        pairs=[
-            ("BTCUSDT", "ETHUSDT"),
-            ("BTCUSDT", "BNBUSDT"),
-            ("ETHUSDT", "BNBUSDT"),
-        ],
+        pair_source={"type": "discovered", "auto_select": True},
         price_tracker=PriceTrackerConfig(lookback_period=10),
         zscore_entry=2.0,
         zscore_exit=0.5,
         min_correlation=0.7,
-        commission_rate=0.0005,
-        min_profit_margin_pct=0.001,
     )
 
 
@@ -82,16 +74,31 @@ def mock_publisher() -> BasePublisher:
     return publisher
 
 
+def _setup_pairs(strategy: PairsStrategy, pairs: list[tuple[str, str]]) -> None:
+    """Helper to populate pairs and price trackers for tests."""
+    from src.strategies.pair_strategy import _default_expiry
+
+    for pair in pairs:
+        strategy._add_pair(pair, status=PairStatus.ACTIVE, expires_at=_default_expiry())
+        for symbol in pair:
+            if symbol not in strategy.price_trackers:
+                strategy.price_trackers[symbol] = PriceTracker(
+                    strategy.config.price_tracker
+                )
+
+
 @pytest_asyncio.fixture
 async def single_pair_strategy(
     single_pair_config, mock_position_manager, mock_publisher
 ) -> PairsStrategy:
     """Strategy with single pair."""
-    return PairsStrategy(
+    strategy = PairsStrategy(
         config=single_pair_config,
         position_manager=mock_position_manager,
         publisher=mock_publisher,
     )
+    _setup_pairs(strategy, [("BTCUSDT", "ETHUSDT")])
+    return strategy
 
 
 @pytest_asyncio.fixture
@@ -99,11 +106,20 @@ async def multi_pair_strategy(
     multi_pair_config, mock_position_manager, mock_publisher
 ) -> PairsStrategy:
     """Strategy with multiple pairs."""
-    return PairsStrategy(
+    strategy = PairsStrategy(
         config=multi_pair_config,
         position_manager=mock_position_manager,
         publisher=mock_publisher,
     )
+    _setup_pairs(
+        strategy,
+        [
+            ("BTCUSDT", "ETHUSDT"),
+            ("BTCUSDT", "BNBUSDT"),
+            ("ETHUSDT", "BNBUSDT"),
+        ],
+    )
+    return strategy
 
 
 # ============================================================================
@@ -295,27 +311,6 @@ async def test_spread_analysis_validation(single_pair_strategy):
 
 
 @pytest.mark.asyncio
-async def test_calculate_expected_profit(single_pair_strategy):
-    """Test expected profit calculation."""
-    z_score = 2.5
-    std_spread = 100.0
-    price1 = 50000.0
-    price2 = 3000.0
-    ratio = 16.67
-
-    profit = single_pair_strategy._calculate_expected_profit(
-        z_score, std_spread, price1, price2, ratio
-    )
-
-    assert isinstance(profit, ProfitAnalysis)
-    assert profit.expected_profit_pct > 0
-    assert profit.total_commission_pct > 0
-    assert profit.is_profitable == (
-        profit.expected_profit_pct > profit.min_required_pct
-    )
-
-
-@pytest.mark.asyncio
 async def test_should_open_position_zscore_threshold(single_pair_strategy):
     """Test entry requires z-score above threshold."""
     analysis = SpreadAnalysis(
@@ -381,7 +376,7 @@ async def test_should_open_position_negative_zscore(single_pair_strategy):
 @pytest.mark.asyncio
 async def test_should_open_position_max_positions(single_pair_strategy):
     """Test entry blocked when max positions reached."""
-    single_pair_strategy.max_positions = 1
+    single_pair_strategy.max_positions_per_pair = 1
 
     analysis = SpreadAnalysis(
         ratio=16.67,
@@ -606,6 +601,101 @@ async def test_get_metrics(multi_pair_strategy):
     assert len(metrics["pairs"]) == 3
     assert "buffer_sizes" in metrics
     assert "ema_initialized" in metrics
+
+
+# ============================================================================
+# Test: Pair Update Cleanup
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_update_pairs_marks_undiscovered_obsolete(multi_pair_strategy, mock_position_manager):
+    """Undiscovered pairs become OBSOLETE; timing state is preserved for exits."""
+    # Fixture starts with 3 pairs: BTC/ETH, BTC/BNB, ETH/BNB
+    mock_position_manager.get_active_positions = AsyncMock(return_value=[])
+
+    from src.pair_discovery.models import DiscoveredPair
+    from datetime import datetime, timezone, timedelta
+
+    now = datetime.now(timezone.utc)
+    # New discovered set only includes BTC/ETH — BTC/BNB and ETH/BNB become obsolete
+    discovered = [
+        DiscoveredPair(
+            pair=("BTCUSDT", "ETHUSDT"),
+            correlation=0.85, adf_pvalue=0.02, half_life_hours=5.0,
+            current_zscore=2.5, hedge_ratio=16.67, avg_spread=100.0,
+            discovered_at=now, expires_at=now + timedelta(days=15),
+            lookback_days=30,
+        ),
+    ]
+
+    await multi_pair_strategy.update_pairs(discovered)
+
+    # All 3 pairs still tracked; only BTC/ETH is ACTIVE
+    assert ("BTCUSDT", "ETHUSDT") in multi_pair_strategy.pairs
+    assert multi_pair_strategy._pairs[("BTCUSDT", "ETHUSDT")].status == PairStatus.ACTIVE
+    assert ("BTCUSDT", "BNBUSDT") in multi_pair_strategy.pairs
+    assert multi_pair_strategy._pairs[("BTCUSDT", "BNBUSDT")].status == PairStatus.OBSOLETE
+    assert ("ETHUSDT", "BNBUSDT") in multi_pair_strategy.pairs
+    assert multi_pair_strategy._pairs[("ETHUSDT", "BNBUSDT")].status == PairStatus.OBSOLETE
+    # Timing state preserved for obsolete pairs (still needed for exit processing)
+    assert ("BTCUSDT", "BNBUSDT") in multi_pair_strategy._last_entry_time
+    assert ("ETHUSDT", "BNBUSDT") in multi_pair_strategy.last_log_time
+
+
+@pytest.mark.asyncio
+async def test_update_pairs_retains_open_position_pairs(
+    multi_pair_strategy, mock_position_manager
+):
+    """Obsolete pairs with open positions stay tracked for exits."""
+    _setup_pairs(
+        multi_pair_strategy,
+        [
+            ("BTCUSDT", "ETHUSDT"),
+            ("BTCUSDT", "BNBUSDT"),
+        ],
+    )
+
+    # Mock an open position for BTC/BNB
+    from src.domain import Position, PositionLeg
+    from datetime import datetime, timezone
+
+    open_pos = Position(
+        id="pos-1",
+        strategy_type="pairs_strategy",
+        status="OPEN",
+        legs=[
+            PositionLeg(
+                id="leg1", symbol="BTCUSDT", side="LONG",
+                entry_price=50000.0, expected_entry_price=50000.0, quantity=0.1,
+            ),
+            PositionLeg(
+                id="leg2", symbol="BNBUSDT", side="SHORT",
+                entry_price=500.0, expected_entry_price=500.0, quantity=1.0,
+            ),
+        ],
+    )
+    mock_position_manager.get_active_positions = AsyncMock(return_value=[open_pos])
+
+    from src.pair_discovery.models import DiscoveredPair
+    from datetime import timedelta
+
+    now = datetime.now(timezone.utc)
+    discovered = [
+        DiscoveredPair(
+            pair=("BTCUSDT", "ETHUSDT"),
+            correlation=0.85, adf_pvalue=0.02, half_life_hours=5.0,
+            current_zscore=2.5, hedge_ratio=16.67, avg_spread=100.0,
+            discovered_at=now, expires_at=now + timedelta(days=15),
+            lookback_days=30,
+        ),
+    ]
+
+    await multi_pair_strategy.update_pairs(discovered)
+
+    # BTC/BNB is still tracked (obsolete, exit-only)
+    assert ("BTCUSDT", "BNBUSDT") in multi_pair_strategy.pairs
+    assert multi_pair_strategy._pairs[("BTCUSDT", "BNBUSDT")].status == PairStatus.OBSOLETE
 
 
 if __name__ == "__main__":

@@ -1,5 +1,7 @@
 """Message and callback handlers for Telegram bot."""
 
+from datetime import datetime, timezone
+
 from loguru import logger
 from pyrogram import Client
 from pyrogram.types import CallbackQuery, Message
@@ -14,6 +16,7 @@ from .keyboards import (
     _get_mode_label,
     get_main_keyboard,
     get_positions_keyboard,
+    get_status_keyboard,
     get_strategies_keyboard,
 )
 
@@ -65,6 +68,35 @@ def format_position_message(position: Position) -> str:
             f"Reason: {position.metadata.get('reason', 'N/A')}\n"
             f"Legs:\n{legs_info}"
         )
+
+
+def _time_ago(iso_timestamp: str | None) -> str:
+    """Format a timestamp as human-readable 'X ago' string.
+
+    Args:
+        iso_timestamp: ISO format timestamp string, or None.
+
+    Returns:
+        Human-readable string like '1.2s ago' or 'never'.
+    """
+    if iso_timestamp is None:
+        return "never"
+    try:
+        dt = datetime.fromisoformat(iso_timestamp.replace("Z", "+00:00"))
+        delta = datetime.now(timezone.utc) - dt
+        seconds = delta.total_seconds()
+        if seconds < 1:
+            return "just now"
+        elif seconds < 60:
+            return f"{seconds:.1f}s ago"
+        elif seconds < 3600:
+            return f"{seconds / 60:.1f}m ago"
+        elif seconds < 86400:
+            return f"{seconds / 3600:.1f}h ago"
+        else:
+            return f"{seconds / 86400:.1f}d ago"
+    except Exception:
+        return "unknown"
 
 
 # =============================================================================
@@ -331,6 +363,174 @@ async def handle_statistics_button(client: Client, message: Message) -> None:
     await message.reply_text(
         "📈 Statistics Menu\n\nSelect an option:",
         reply_markup=get_statistics_keyboard(),
+    )
+
+
+async def handle_status_button(client: Client, message: Message) -> None:
+    """Handle Status button — show status submenu."""
+    await message.reply_text(
+        "📡 Status Menu\n\nSelect a component:",
+        reply_markup=get_status_keyboard(),
+    )
+
+
+async def handle_status_collector_button(client: Client, message: Message) -> None:
+    """Handle Collector status button — show market collector metrics."""
+    runner = get_runner()
+    if not runner or not getattr(runner, "market_collector", None):
+        await message.reply_text(
+            "⚠️ Market collector not available.",
+            reply_markup=get_status_keyboard(),
+        )
+        return
+
+    metrics = runner.market_collector.get_metrics()
+
+    running = metrics.get("running", False)
+    connection = metrics.get("connection_state", "unknown")
+    status_emoji = "🟢" if running else "🔴"
+    conn_emoji = "🟢" if connection == "connected" else "🟡" if connection == "connecting" else "🔴"
+
+    lines = [
+        "📡 Market Collector Status",
+        f"{status_emoji} {'Running' if running else 'Stopped'} | {conn_emoji} {connection.title()}",
+        f"Symbols: {len(metrics.get('symbols', []))}",
+        f"Total ticks received: {metrics.get('total_ticks_received', 0)}",
+    ]
+
+    last_update_ms = metrics.get("last_update_ms")
+    if last_update_ms is not None:
+        lines.append(f"Last update: {last_update_ms}ms ago")
+
+    # Per-symbol last tick times
+    last_ticks = metrics.get("last_tick_per_symbol", {})
+    if last_ticks:
+        lines.append("")
+        lines.append("Per-symbol last tick:")
+        for sym, ts in sorted(last_ticks.items()):
+            lines.append(f"  • {sym} — {_time_ago(ts)}")
+
+    await message.reply_text(
+        "\n".join(lines),
+        reply_markup=get_status_keyboard(),
+    )
+
+
+async def handle_status_strategy_button(client: Client, message: Message) -> None:
+    """Handle Strategy status button — show pair strategy metrics."""
+    runner = get_runner()
+    if not runner or not getattr(runner, "strategies", None):
+        await message.reply_text(
+            "⚠️ No strategies available.",
+            reply_markup=get_status_keyboard(),
+        )
+        return
+
+    lines = ["📊 Strategy Status"]
+
+    for name, strategy in runner.strategies.items():
+        is_listening = getattr(strategy, "is_listening", False)
+        status_emoji = "🟢" if is_listening else "🔴"
+
+        lines.append("")
+        lines.append(f"{status_emoji} {name}")
+
+        # Try to get metrics from the strategy
+        if hasattr(strategy, "get_metrics"):
+            metrics = strategy.get_metrics()
+            total_pairs = metrics.get("total_pairs", 0)
+            pairs = metrics.get("pairs", [])
+            active_pairs = metrics.get("active_pairs", [])
+            expired_pairs = metrics.get("expired_pairs", [])
+
+            lines.append(f"  Listening: {'yes' if is_listening else 'no'}")
+            lines.append(f"  Pairs: {total_pairs}")
+
+            if pairs:
+                lines.append("  ")
+                lines.append("  Pairs:")
+                for pair in pairs:
+                    pair_str = f"{pair[0]}/{pair[1]}"
+                    if pair in active_pairs:
+                        # Check if it has expiry
+                        pair_expiry = metrics.get("pair_expiry", {})
+                        expiry_str = pair_expiry.get(pair_str, "")
+                        if expiry_str:
+                            try:
+                                expiry_dt = datetime.fromisoformat(expiry_str.replace("Z", "+00:00"))
+                                remaining = expiry_dt - datetime.now(timezone.utc)
+                                if remaining.total_seconds() > 0:
+                                    hours = remaining.total_seconds() / 3600
+                                    lines.append(f"    • {pair_str} — active (expires in {hours:.1f}h)")
+                                else:
+                                    lines.append(f"    • {pair_str} — expired (exit only)")
+                            except Exception:
+                                lines.append(f"    • {pair_str} — active")
+                        else:
+                            lines.append(f"    • {pair_str} — active (no expiry)")
+                    else:
+                        lines.append(f"    • {pair_str} — expired (exit only)")
+
+            # Per-symbol last tick times
+            last_ticks = metrics.get("last_tick_per_symbol", {})
+            if last_ticks:
+                lines.append("  ")
+                lines.append("  Per-symbol last tick:")
+                for sym, ts in sorted(last_ticks.items()):
+                    lines.append(f"    • {sym} — {_time_ago(ts)}")
+        else:
+            # Fallback if no get_metrics
+            extra_info = None
+            if hasattr(strategy, "pair"):
+                extra_info = f"pair={getattr(strategy, 'pair')}"
+            elif hasattr(strategy, "assets"):
+                extra_info = f"assets={getattr(strategy, 'assets')}"
+            lines.append(f"  Status: {'Active' if is_listening else 'Paused'}")
+            if extra_info:
+                lines.append(f"  {extra_info}")
+
+    await message.reply_text(
+        "\n".join(lines),
+        reply_markup=get_status_keyboard(),
+    )
+
+
+async def handle_status_risk_button(client: Client, message: Message) -> None:
+    """Handle Risk Manager status button — show risk manager metrics."""
+    runner = get_runner()
+    if not runner or not getattr(runner, "risk_manager", None):
+        await message.reply_text(
+            "⚠️ Risk manager not available.",
+            reply_markup=get_status_keyboard(),
+        )
+        return
+
+    risk_mgr = runner.risk_manager
+    metrics = risk_mgr.get_metrics()
+
+    is_listening = metrics.get("is_listening", False)
+    enabled = metrics.get("enabled", False)
+    status_emoji = "🟢" if is_listening else "🔴"
+
+    lines = [
+        "🛡 Risk Manager Status",
+        f"{status_emoji} {'Listening' if is_listening else 'Stopped'}",
+        f"Enabled: {'yes' if enabled else 'no'}",
+        f"Stop-loss mode: {metrics.get('stop_loss_mode', 'unknown')}",
+        f"Symbols: {metrics.get('total_symbols', 0)}",
+    ]
+
+    # Per-symbol last tick times
+    last_ticks = metrics.get("last_tick_per_symbol", {})
+    if last_ticks:
+        lines.append("")
+        lines.append("Per-symbol last tick:")
+        for sym, ts in sorted(last_ticks.items()):
+            lines.append(f"  • {sym} — {_time_ago(ts)}")
+
+    await message.reply_text(
+        "\n".join(lines),
+        reply_markup=get_status_keyboard(),
     )
 
 

@@ -91,9 +91,6 @@ class BasePositionManager(ABC):
                 expected_exit_price - leg.expected_entry_price
             ) * leg.quantity * multiplier - expected_commission
             leg.expected_exit_price = expected_exit_price
-        else:
-            leg.expected_pnl = 0.0
-            leg.expected_exit_price = 0
 
     def _create_position_from_signal(
         self,
@@ -108,14 +105,8 @@ class BasePositionManager(ABC):
         # Convert orders to position legs
         legs = []
         for leg, order in zip(signal.legs, execution_result.orders):
-            multiplier = 1 if order.side == "BUY" else -1
-            # Initial expected_pnl represents entry slippage
-            expected_pnl = 0.0
-            if leg.price:
-                expected_pnl = (
-                    (order.avg_price - leg.price) * order.filled_qty * multiplier
-                )
-
+            # expected_pnl starts at 0; it becomes a live projection
+            # (current_price vs expected_entry_price) during periodic updates
             legs.append(
                 PositionLeg(
                     id=leg.id,
@@ -124,7 +115,7 @@ class BasePositionManager(ABC):
                     expected_entry_price=leg.price or order.avg_price,
                     entry_price=order.avg_price,
                     quantity=order.filled_qty,
-                    expected_pnl=expected_pnl,
+                    expected_pnl=0.0,
                 )
             )
 
