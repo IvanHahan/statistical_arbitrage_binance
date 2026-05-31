@@ -1,7 +1,7 @@
 """Market Data Collector for real-time WebSocket price feed ingestion."""
 
 import asyncio
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Awaitable, Callable, Dict, List, Optional
 
 from pydantic import BaseModel
@@ -153,7 +153,7 @@ class MarketDataCollector:
         try:
             tick = self._parse_ticker(symbol, ticker)
             self.metrics.total_ticks_received += 1
-            now = datetime.utcnow()
+            now = datetime.now(timezone.utc)
             self.metrics.last_update_timestamp = now
             self._last_tick_per_symbol[symbol] = now
             if self.is_running:
@@ -202,7 +202,7 @@ class MarketDataCollector:
             self.metrics.data_completeness_percent = completeness * 100
 
         if self.metrics.last_update_timestamp:
-            now = datetime.utcnow()
+            now = datetime.now(timezone.utc)
             delta = now - self.metrics.last_update_timestamp
             self.metrics.last_update_ms = int(delta.total_seconds() * 1000)
 
