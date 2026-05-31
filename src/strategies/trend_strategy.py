@@ -12,7 +12,7 @@ import asyncio
 import json
 import time
 import warnings
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
 import numpy as np
@@ -91,6 +91,7 @@ class TrendStrategy(BaseStrategy):
         position_manager: BasePositionManager,
         publisher: Optional[BasePublisher] = None,
         consumer: Optional[BaseConsumer] = None,
+        db_pool: Optional[Any] = None,
     ):
         super().__init__()
 
