@@ -121,18 +121,14 @@ class PairDiscoveryJob:
     # ------------------------------------------------------------------
 
     def _should_run(self) -> bool:
-        """Check if discovery should run based on pair expiry."""
-        if not hasattr(self.strategy, "pairs") or not self.strategy.pairs:
+        """Check if discovery should run based on pair status."""
+        if not hasattr(self.strategy, "_pairs") or not self.strategy._pairs:
             return True
 
-        now = datetime.now(timezone.utc)
-        for pair in self.strategy.pairs:
-            if pair not in self.strategy.pair_expiry:
-                return False  # Static pair
-            if now <= self.strategy.pair_expiry[pair]:
-                return False  # Still active
-
-        return True
+        # Run only when there are no ACTIVE pairs (all are obsolete or empty)
+        return not any(
+            state.status == "active" for state in self.strategy._pairs.values()
+        )
 
     # ------------------------------------------------------------------
     # Universe resolution

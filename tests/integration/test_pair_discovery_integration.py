@@ -109,7 +109,6 @@ def mock_publisher():
 def pair_strategy_with_discovery(mock_position_manager, mock_publisher):
     """Strategy configured for discovery mode (no initial pairs)."""
     config = PairsStrategyConfig(
-        pairs=[],
         pair_source={
             "type": "discovered",
             "universe": ["BTCUSDT", "ETHUSDT", "SOLUSDT"],
@@ -252,8 +251,8 @@ async def test_strategy_update_pairs(pair_strategy_with_discovery):
     assert ("BTCUSDT", "ETHUSDT") in pair_strategy_with_discovery.pairs
     assert ("ETHUSDT", "SOLUSDT") in pair_strategy_with_discovery.pairs
 
-    assert ("BTCUSDT", "ETHUSDT") in pair_strategy_with_discovery.pair_expiry
-    assert ("ETHUSDT", "SOLUSDT") in pair_strategy_with_discovery.pair_expiry
+    assert pair_strategy_with_discovery._pairs[("BTCUSDT", "ETHUSDT")].expires_at is not None
+    assert pair_strategy_with_discovery._pairs[("ETHUSDT", "SOLUSDT")].expires_at is not None
 
     assert pair_strategy_with_discovery.price_trackers["BTCUSDT"] is not None
     assert pair_strategy_with_discovery.price_trackers["ETHUSDT"] is not None
@@ -261,7 +260,7 @@ async def test_strategy_update_pairs(pair_strategy_with_discovery):
 
     metrics = pair_strategy_with_discovery.get_metrics()
     assert len(metrics["active_pairs"]) == 2
-    assert len(metrics["expired_pairs"]) == 0
+    assert len(metrics["obsolete_pairs"]) == 0
 
 
 @pytest.mark.asyncio
@@ -398,9 +397,13 @@ async def test_strategy_update_replaces_old_pairs(pair_strategy_with_discovery):
     ]
     await pair_strategy_with_discovery.update_pairs(second)
 
-    assert pair_strategy_with_discovery.pairs == [("ETHUSDT", "SOLUSDT")]
-    assert ("BTCUSDT", "ETHUSDT") not in pair_strategy_with_discovery._last_entry_time
-    assert ("BTCUSDT", "ETHUSDT") not in pair_strategy_with_discovery.pair_expiry
+    # BTC/ETH becomes OBSOLETE (still tracked), ETH/SOL is ACTIVE
+    assert ("ETHUSDT", "SOLUSDT") in pair_strategy_with_discovery.pairs
+    assert pair_strategy_with_discovery._pairs[("ETHUSDT", "SOLUSDT")].status == "active"
+    assert ("BTCUSDT", "ETHUSDT") in pair_strategy_with_discovery.pairs
+    assert pair_strategy_with_discovery._pairs[("BTCUSDT", "ETHUSDT")].status == "obsolete"
+    # Timing state preserved for obsolete pairs
+    assert ("BTCUSDT", "ETHUSDT") in pair_strategy_with_discovery._last_entry_time
 
 
 # ============================================================================
@@ -530,13 +533,13 @@ async def test_end_to_end_discovery_and_update(
     assert len(pair_strategy_with_discovery.pairs) == len(results)
     for dp in results:
         assert dp.pair in pair_strategy_with_discovery.pairs
-        assert dp.pair in pair_strategy_with_discovery.pair_expiry
-        assert dp.pair in pair_strategy_with_discovery.discovered_pair_metadata
+        assert pair_strategy_with_discovery._pairs[dp.pair].expires_at is not None
+        assert pair_strategy_with_discovery._pairs[dp.pair].metadata is not None
 
     # Step 4: Verify metrics
     metrics = pair_strategy_with_discovery.get_metrics()
     assert len(metrics["active_pairs"]) == len(results)
-    assert len(metrics["expired_pairs"]) == 0
+    assert len(metrics["obsolete_pairs"]) == 0
     assert len(metrics["pair_expiry"]) == len(results)
 
 

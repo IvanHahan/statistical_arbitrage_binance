@@ -92,6 +92,7 @@ class Runner:
                 consumer=RedisStreamConsumer(self.redis),
                 publisher=RedisPublisher(self.redis),
                 position_manager=self.position_manager,
+                db_pool=self.db,
             )
             for name, str_cfg in self.config.strategies.items()
         }
@@ -246,6 +247,14 @@ class Runner:
                     strategy.on_pairs_updated,
                     parser=lambda data: json.loads(data["data"]),
                 )
+
+                # Position close events — clean up obsolete pairs with no open positions
+                if hasattr(strategy, "on_closed_position"):
+                    sc.register_callback(
+                        f"positions:closed:{name}",
+                        strategy.on_closed_position,
+                        parser=lambda data: json.loads(data["data"]),
+                    )
 
         # SymbolRegistry — discovery completed events
         if sr_consumer:

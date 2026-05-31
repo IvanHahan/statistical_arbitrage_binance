@@ -37,6 +37,8 @@ class TradeManagerConfig(BaseModel):
 
 TRADE_MANAGER_STREAM = "trade_on_demand"
 TRADES_STREAM = "executed_trades"
+POSITIONS_OPENED_STREAM = "positions:opened"
+POSITIONS_CLOSED_STREAM = "positions:closed"
 
 
 class TradeManager:
@@ -182,6 +184,10 @@ class TradeManager:
     async def sync_position(self, signal: Signal, execution_result: ExecutionResult):
         """Sync position to database after successful execution.
 
+        Also publishes lifecycle events to ``positions:opened`` and
+        ``positions:closed`` so that strategies can react to position
+        transitions without polling.
+
         Args:
             signal: Signal that was executed
             execution_result: Result of the execution
@@ -194,6 +200,10 @@ class TradeManager:
             if signal.signal_type == "OPEN":
                 position = await self.position_manager.create_position(
                     signal, execution_result
+                )
+                await self.publisher.publish(
+                    f"{POSITIONS_OPENED_STREAM}:{position.strategy_type}",
+                    {"data": position.model_dump_json()},
                 )
             elif signal.signal_type in ("CLOSE", "FORCE_CLOSE"):
                 exit_prices = {
@@ -212,6 +222,10 @@ class TradeManager:
                     reason=signal.metadata.get("reason", None),
                 )
                 self.total_trades += 1
+                await self.publisher.publish(
+                    f"{POSITIONS_CLOSED_STREAM}:{position.strategy_type}",
+                    {"data": position.model_dump_json()},
+                )
             logger.info(f"Synchronized position {position.id} to database.")
             return position
         else:

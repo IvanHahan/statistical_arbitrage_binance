@@ -467,7 +467,7 @@ async def handle_status_strategy_button(client: Client, message: Message) -> Non
                             except Exception:
                                 lines.append(f"    • {pair_str} — active")
                         else:
-                            lines.append(f"    • {pair_str} — active")
+                            lines.append(f"    • {pair_str} — active (no expiry)")
                     else:
                         lines.append(f"    • {pair_str} — expired (exit only)")
 
