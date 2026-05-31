@@ -10,6 +10,7 @@ from src.domain import ExecutionResult, Signal, TradeLeg
 from src.execution import BaseExecutionEngine
 from src.position_manager import BasePositionManager
 from src.streams.consumer import BaseConsumer
+from src.streams.listeners import TradeSignalListener
 from src.streams.publisher import BasePublisher
 
 
@@ -41,7 +42,7 @@ POSITIONS_OPENED_STREAM = "positions:opened"
 POSITIONS_CLOSED_STREAM = "positions:closed"
 
 
-class TradeManager:
+class TradeManager(TradeSignalListener):
     """Trade manager that integrates with execution engine and position manager."""
 
     def __init__(
@@ -79,11 +80,11 @@ class TradeManager:
         _parser = lambda data: Signal(**json.loads(data["data"]))
         for strategy in strategies:
             self.consumer.register_callback(
-                f"signals:{strategy}", self._on_signal, parser=_parser
+                f"signals:{strategy}", self.on_trade_signal, parser=_parser
             )
             logger.info(f"Registered strategy stream: {strategy}")
 
-    async def _on_signal(self, signal: Signal) -> None:
+    async def on_trade_signal(self, signal: Signal) -> None:
         """Process incoming signal from stream.
 
         Args:

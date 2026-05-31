@@ -1,14 +1,27 @@
 """Base strategy interface and common data structures."""
 
-from abc import ABC, abstractmethod
-from typing import Any, Callable, Dict, Optional
+from abc import abstractmethod
+from typing import Any, Callable, Dict, Optional, Set
 
 from src.domain import Candlestick, Signal, TickData
+from src.streams.listeners import SymbolEventListener, TickListener
 
 
-class BaseStrategy(ABC):
+class BaseStrategy(TickListener, SymbolEventListener):
 
     strategy_name: str
+
+    def __init__(self):
+        self.tick_subscriber: Optional[Any] = None
+
+    def set_tick_subscriber(self, subscriber) -> None:
+        """Inject the TickSubscriber helper.
+
+        Called by ListenerRegistry after registration. Strategies use
+        ``self.tick_subscriber.subscribe(symbol)`` / ``unsubscribe(symbol)``
+        inside ``on_symbols_added`` / ``on_symbols_removed``.
+        """
+        self.tick_subscriber = subscriber
 
     @abstractmethod
     async def process(self) -> Optional[Signal]:
@@ -31,10 +44,10 @@ class BaseStrategy(ABC):
         pass
 
     # SymbolRegistry handlers (override if needed)
-    async def on_symbols_added(self, event: dict) -> None:
+    async def on_symbols_added(self, symbols: Set[str]) -> None:
         """Handle symbols entering the canonical set."""
         pass
 
-    async def on_symbols_removed(self, event: dict) -> None:
+    async def on_symbols_removed(self, symbols: Set[str]) -> None:
         """Handle symbols leaving the canonical set."""
         pass

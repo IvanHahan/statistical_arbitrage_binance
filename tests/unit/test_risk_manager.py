@@ -644,8 +644,10 @@ class TestAddSymbols:
     """Test dynamic symbol addition to risk manager."""
 
     def test_add_symbols_new(self, risk_manager, mock_consumer):
-        """Test adding new symbols creates trackers and callbacks."""
-        baseline = mock_consumer.register_callback.call_count  # 0 — callbacks registered in Runner._setup
+        """Test adding new symbols creates trackers and delegates to subscriber."""
+        mock_sub = MagicMock()
+        risk_manager.tick_subscriber = mock_sub
+
         assert "XRPUSDT" not in risk_manager.config.symbols
         assert "XRPUSDT" not in risk_manager.price_trackers
 
@@ -657,42 +659,41 @@ class TestAddSymbols:
         assert "DOTUSDT" in risk_manager.price_trackers
         assert "XRPUSDT" in risk_manager._subscribed_symbols
 
-        # Verify 2 new callbacks registered (baseline + 2)
-        assert mock_consumer.register_callback.call_count == baseline + 2
-        mock_consumer.register_callback.assert_any_call(
-            "market_data:XRPUSDT", risk_manager._on_tick_raw
-        )
-        mock_consumer.register_callback.assert_any_call(
-            "market_data:DOTUSDT", risk_manager._on_tick_raw
-        )
+        # Verify subscriber was called for each new symbol
+        mock_sub.subscribe.assert_any_call("XRPUSDT")
+        mock_sub.subscribe.assert_any_call("DOTUSDT")
 
-    def test_add_symbols_existing_ignored(self, risk_manager, mock_consumer):
+    def test_add_symbols_existing_ignored(self, risk_manager):
         """Test adding already-subscribed symbols is a no-op."""
         initial_symbols = list(risk_manager.config.symbols)
-        initial_call_count = mock_consumer.register_callback.call_count
+        mock_sub = MagicMock()
+        risk_manager.tick_subscriber = mock_sub
 
         risk_manager.add_symbols(["BTCUSDT"])
 
         assert risk_manager.config.symbols == initial_symbols
-        assert mock_consumer.register_callback.call_count == initial_call_count
+        mock_sub.subscribe.assert_not_called()
 
-    def test_add_symbols_partially_new(self, risk_manager, mock_consumer):
+    def test_add_symbols_partially_new(self, risk_manager):
         """Test adding mix of new and existing symbols."""
-        baseline = mock_consumer.register_callback.call_count  # 0 — callbacks registered in Runner._setup
+        mock_sub = MagicMock()
+        risk_manager.tick_subscriber = mock_sub
+
         risk_manager.add_symbols(["BTCUSDT", "SOLUSDT"])
 
         assert "SOLUSDT" in risk_manager.config.symbols
         assert "BTCUSDT" in risk_manager.config.symbols
-        # Only one new callback registered (baseline + 1)
-        assert mock_consumer.register_callback.call_count == baseline + 1
+        # Only one new symbol subscribed
+        mock_sub.subscribe.assert_called_once_with("SOLUSDT")
 
-    def test_add_symbols_empty_list(self, risk_manager, mock_consumer):
+    def test_add_symbols_empty_list(self, risk_manager):
         """Test adding empty symbol list is a no-op."""
-        initial_call_count = mock_consumer.register_callback.call_count
+        mock_sub = MagicMock()
+        risk_manager.tick_subscriber = mock_sub
 
         risk_manager.add_symbols([])
 
-        assert mock_consumer.register_callback.call_count == initial_call_count
+        mock_sub.subscribe.assert_not_called()
 
 
 class TestRemoveSymbols:
@@ -735,15 +736,15 @@ class TestRemoveSymbols:
 
         assert risk_manager.config.symbols == initial_symbols
 
-    def test_remove_symbols_unregisters_callback(self, risk_manager, mock_consumer):
-        """Test removing symbols unregisters consumer callbacks."""
+    def test_remove_symbols_unregisters_callback(self, risk_manager):
+        """Test removing symbols unsubscribes via tick_subscriber."""
+        mock_sub = MagicMock()
+        risk_manager.tick_subscriber = mock_sub
         risk_manager._current_prices["BTCUSDT"] = 50000.0
 
         risk_manager.remove_symbols(["BTCUSDT"])
 
-        mock_consumer.unregister_callback.assert_called_once_with(
-            "market_data:BTCUSDT", risk_manager._on_tick_raw
-        )
+        mock_sub.unsubscribe.assert_called_once_with("BTCUSDT")
 
     def test_remove_symbols_cleans_leg_risk_state(self, risk_manager):
         """Test removing symbols cleans up leg risk state."""

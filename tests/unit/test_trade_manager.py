@@ -174,7 +174,7 @@ async def test_failed_open_does_not_crash(
     mock_execution_engine.execute = AsyncMock(return_value=failed_execution_result)
 
     # Should not raise AttributeError
-    await trade_manager._on_signal(sample_open_signal)
+    await trade_manager.on_trade_signal(sample_open_signal)
 
     mock_execution_engine.execute.assert_called_once()
 
@@ -211,7 +211,7 @@ async def test_failed_close_does_not_crash(
     mock_execution_engine.execute = AsyncMock(return_value=failed_execution_result)
 
     # Should not raise AttributeError
-    await trade_manager._on_signal(sample_close_signal)
+    await trade_manager.on_trade_signal(sample_close_signal)
 
     mock_execution_engine.execute.assert_called_once()
 
@@ -246,9 +246,14 @@ async def test_successful_open_publishes_to_trades_stream(
     )
     mock_position_manager.create_position = AsyncMock(return_value=created_position)
 
-    await trade_manager._on_signal(sample_open_signal)
+    await trade_manager.on_trade_signal(sample_open_signal)
 
-    mock_publisher.publish.assert_called_once_with(TRADES_STREAM, ANY)
+    # sync_position publishes to positions:opened, then on_trade_signal publishes to TRADES_STREAM
+    trades_calls = [
+        c for c in mock_publisher.publish.call_args_list
+        if c[0][0] == TRADES_STREAM
+    ]
+    assert len(trades_calls) == 1
 
 
 # ============================================================================
@@ -282,7 +287,7 @@ async def test_close_failure_tracked(
     )
     mock_execution_engine.execute = AsyncMock(return_value=failed_execution_result)
 
-    await trade_manager._on_signal(sample_close_signal)
+    await trade_manager.on_trade_signal(sample_close_signal)
 
     record = trade_manager._close_failures.get("test-position-id")
     assert record is not None
@@ -333,7 +338,7 @@ async def test_close_success_clears_failure_record(
     )
     mock_position_manager.close_position = AsyncMock(return_value=closed_position)
 
-    await trade_manager._on_signal(sample_close_signal)
+    await trade_manager.on_trade_signal(sample_close_signal)
 
     assert "test-position-id" not in trade_manager._close_failures
 
@@ -366,13 +371,13 @@ async def test_close_cooldown_blocks_repeated_attempts(
 
     # First 3 attempts should execute
     for _ in range(3):
-        await trade_manager._on_signal(sample_close_signal)
+        await trade_manager.on_trade_signal(sample_close_signal)
 
     assert trade_manager._close_failures["test-position-id"].count == 3
     assert mock_execution_engine.execute.call_count == 3
 
     # 4th attempt should be skipped due to cooldown
-    await trade_manager._on_signal(sample_close_signal)
+    await trade_manager.on_trade_signal(sample_close_signal)
 
     # execute should NOT be called again
     assert mock_execution_engine.execute.call_count == 3
@@ -414,7 +419,7 @@ async def test_close_cooldown_allows_after_timeout(
     )
 
     # Should allow execution because cooldown has expired
-    await trade_manager._on_signal(sample_close_signal)
+    await trade_manager.on_trade_signal(sample_close_signal)
 
     assert mock_execution_engine.execute.call_count == 1
     # Count resets/increments from the new attempt
@@ -490,6 +495,6 @@ async def test_open_skipped_when_max_positions_reached(
         ]
     )
 
-    await trade_manager._on_signal(sample_open_signal)
+    await trade_manager.on_trade_signal(sample_open_signal)
 
     mock_execution_engine.execute.assert_not_called()

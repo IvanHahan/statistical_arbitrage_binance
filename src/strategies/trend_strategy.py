@@ -9,10 +9,9 @@ This module implements a trend-following strategy that:
 """
 
 import asyncio
-import json
 import time
 import warnings
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 from uuid import uuid4
 
 import numpy as np
@@ -161,6 +160,15 @@ class TrendStrategy(BaseStrategy):
         )
 
     # ========================================================================
+    # TickListener interface
+    # ========================================================================
+
+    @property
+    def subscribed_symbols(self) -> Set[str]:
+        """Return symbols with active price trackers."""
+        return set(self.price_trackers.keys())
+
+    # ========================================================================
     # Public API
     # ========================================================================
 
@@ -185,32 +193,31 @@ class TrendStrategy(BaseStrategy):
     # SymbolRegistry listener interface
     # ------------------------------------------------------------------
 
-    async def on_symbols_added(self, event) -> None:
-        """Handle symbols entering the canonical set (SymbolRegistry event).
+    async def on_symbols_added(self, symbols: Set[str]) -> None:
+        """Handle symbols entering the canonical set.
 
-        Registers price trackers and consumer callbacks for new symbols.
+        Creates price trackers and subscribes to tick streams via the
+        injected :class:`TickSubscriber`.
         """
-        for symbol in event.get("symbols", []):
+        for symbol in symbols:
             if symbol in self.price_trackers:
                 continue
             self.price_trackers[symbol] = PriceTracker(self.config.price_tracker)
-            if self.consumer:
-                stream_key = f"{self.config.stream_prefix}:{symbol}"
-                self.consumer.register_callback(stream_key, self._on_tick_raw)
-            logger.info(f"TrendStrategy added price tracker and consumer for {symbol}")
+            if self.tick_subscriber:
+                self.tick_subscriber.subscribe(symbol)
+            logger.info(f"TrendStrategy added price tracker and subscriber for {symbol}")
 
-    async def on_symbols_removed(self, event) -> None:
-        """Handle symbols leaving the canonical set (SymbolRegistry event).
+    async def on_symbols_removed(self, symbols: Set[str]) -> None:
+        """Handle symbols leaving the canonical set.
 
-        Removes price trackers and unregisters consumer callbacks.
+        Removes price trackers and unsubscribes from tick streams.
         """
-        for symbol in event.get("symbols", []):
+        for symbol in symbols:
             if symbol in self.price_trackers:
                 self.price_trackers.pop(symbol, None)
-            if self.consumer:
-                stream_key = f"{self.config.stream_prefix}:{symbol}"
-                self.consumer.unregister_callback(stream_key, self._on_tick_raw)
-            logger.info(f"TrendStrategy removed price tracker and consumer for {symbol}")
+            if self.tick_subscriber:
+                self.tick_subscriber.unsubscribe(symbol)
+            logger.info(f"TrendStrategy removed price tracker and subscriber for {symbol}")
 
     def load_historical_data(self, ticks_histories: Dict[str, Candlestick]) -> None:
 
@@ -228,11 +235,6 @@ class TrendStrategy(BaseStrategy):
             logger.info(
                 f"Loaded {len(historical_data)} historical data points for {symbol}"
             )
-
-    async def _on_tick_raw(self, data: dict) -> None:
-        """Parse raw stream data into TickData and delegate to on_tick."""
-        tick = TickData(**json.loads(data["data"]))
-        await self.on_tick(tick)
 
     async def on_tick(self, tick: TickData) -> None:
         """Handle incoming tick data and react immediately."""

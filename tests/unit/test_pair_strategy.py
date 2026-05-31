@@ -962,7 +962,7 @@ async def test_update_pairs_marks_undiscovered_obsolete(
 
 
 @pytest.mark.asyncio
-async def test_on_closed_position_removes_obsolete_pair(
+async def test_on_position_closed_removes_obsolete_pair(
     single_pair_config, mock_position_manager, mock_publisher
 ):
     """When the last position on an obsolete pair closes, the pair is removed."""
@@ -983,7 +983,7 @@ async def test_on_closed_position_removes_obsolete_pair(
 
     # Simulate a position close event for this pair
     closed_position = create_test_position("pairs_strategy", old_pair, 2.5)
-    await strategy.on_closed_position(closed_position.model_dump())
+    await strategy.on_position_closed(closed_position)
 
     # Pair physically removed since no open positions remain
     assert old_pair not in strategy.pairs

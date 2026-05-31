@@ -25,7 +25,7 @@ def mock_runner():
         runner.symbol_registry = AsyncMock()
         runner.symbol_registry.build = AsyncMock()
         runner.symbol_registry.get_symbols = MagicMock(return_value=set())
-        runner.symbol_registry._on_discovery_completed = AsyncMock()
+        runner.symbol_registry.on_discovery_completed = AsyncMock()
 
         # Mock market collector
         runner.market_collector = AsyncMock()
@@ -49,19 +49,19 @@ def mock_runner():
         runner.trade_manager.start_listening = MagicMock()
         runner.trade_manager.consumer = MagicMock()
         runner.trade_manager.consumer.register_callback = MagicMock()
-        runner.trade_manager._on_signal = AsyncMock()
+        runner.trade_manager.on_trade_signal = AsyncMock()
 
         # Mock symbol registry consumer
         runner.symbol_registry._consumer = MagicMock()
         runner.symbol_registry._consumer.register_callback = MagicMock()
-        runner.symbol_registry._on_position_update = AsyncMock()
 
         # Mock risk manager config
         rm_config = MagicMock()
         rm_config.symbols = ["BTCUSDT", "ETHUSDT"]
         rm_config.stream_prefix = "market_data"
         runner.risk_manager.config = rm_config
-        runner.risk_manager._on_tick_raw = AsyncMock()
+        runner.risk_manager.set_tick_subscriber = MagicMock()
+        runner.risk_manager.tick_subscriber = None
 
         # Mock config
         runner.config = MagicMock()
@@ -101,12 +101,12 @@ async def test_bootstrap_calls_handlers_directly(mock_runner):
                 await mock_runner._bootstrap()
 
     mock_runner.market_collector.on_symbols_added.assert_called_once()
-    event = mock_runner.market_collector.on_symbols_added.call_args[0][0]
-    assert event["symbols"] == {"BTCUSDT", "ETHUSDT"}
+    symbols = mock_runner.market_collector.on_symbols_added.call_args[0][0]
+    assert symbols == {"BTCUSDT", "ETHUSDT"}
 
     mock_runner.risk_manager.on_symbols_added.assert_called_once()
-    event = mock_runner.risk_manager.on_symbols_added.call_args[0][0]
-    assert event["symbols"] == {"BTCUSDT", "ETHUSDT"}
+    symbols = mock_runner.risk_manager.on_symbols_added.call_args[0][0]
+    assert symbols == {"BTCUSDT", "ETHUSDT"}
 
 
 @pytest.mark.asyncio
@@ -142,18 +142,20 @@ def test_register_all_callbacks_registers_on_market_collector(mock_runner):
 
 
 def test_register_all_callbacks_registers_on_risk_manager(mock_runner):
-    """_register_all_callbacks should register on risk_manager's consumer."""
+    """_register_all_callbacks should register symbol events and inject subscriber."""
     from src.runner import Runner
 
     Runner._register_all_callbacks(mock_runner)
 
+    # Symbol events are registered
     mock_runner.risk_manager.consumer.register_callback.assert_called()
     calls = mock_runner.risk_manager.consumer.register_callback.call_args_list
     stream_keys = {call[0][0] for call in calls}
     assert "symbols:added" in stream_keys
     assert "symbols:removed" in stream_keys
-    assert "market_data:BTCUSDT" in stream_keys
-    assert "market_data:ETHUSDT" in stream_keys
+
+    # TickSubscriber injected
+    mock_runner.risk_manager.set_tick_subscriber.assert_called_once()
 
 
 def test_register_all_callbacks_registers_trade_manager(mock_runner):

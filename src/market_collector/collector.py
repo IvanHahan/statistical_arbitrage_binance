@@ -2,7 +2,7 @@
 
 import asyncio
 from datetime import datetime, timezone
-from typing import Awaitable, Callable, Dict, List, Optional
+from typing import Awaitable, Callable, Dict, List, Optional, Set
 
 from pydantic import BaseModel
 
@@ -10,6 +10,7 @@ from src.domain import TickData
 from src.infra.exchange import BinanceWebSocketClientOff
 from src.monitoring.metrics import market_data_ticks_received
 from src.streams.consumer import BaseConsumer
+from src.streams.listeners import SymbolEventListener
 from src.streams.publisher import BasePublisher
 from src.utils.logging import logger
 
@@ -36,7 +37,7 @@ class MarketCollectorConfig(BaseModel):
         return new_config
 
 
-class MarketDataCollector:
+class MarketDataCollector(SymbolEventListener):
     """Collects real-time market data from exchange WebSocket and publishes to Redis Streams."""
 
     def __init__(
@@ -137,17 +138,15 @@ class MarketDataCollector:
     # SymbolRegistry handlers
     # ------------------------------------------------------------------
 
-    async def on_symbols_added(self, event: dict) -> None:
+    async def on_symbols_added(self, symbols: Set[str]) -> None:
         """Handle symbols entering the canonical set."""
-        symbols = list(event.get("symbols", set()))
         if symbols:
-            self.add_symbols(symbols)
+            self.add_symbols(list(symbols))
 
-    async def on_symbols_removed(self, event: dict) -> None:
+    async def on_symbols_removed(self, symbols: Set[str]) -> None:
         """Handle symbols leaving the canonical set."""
-        symbols = list(event.get("symbols", set()))
         if symbols:
-            self.remove_symbols(symbols)
+            self.remove_symbols(list(symbols))
 
     async def _on_ticker_update(self, symbol: str, ticker: Dict) -> None:
         try:
