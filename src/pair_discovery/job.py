@@ -114,7 +114,7 @@ class PairDiscoveryJob:
         for dp_dict in raw_results[:self.max_pairs]:
             dp_dict["auto_selected"] = True
 
-        await self._publish_results(raw_results[:self.max_pairs])
+        await self.publish_results(raw_results[:self.max_pairs])
 
     # ------------------------------------------------------------------
     # Policy
@@ -157,8 +157,12 @@ class PairDiscoveryJob:
     # Result publishing
     # ------------------------------------------------------------------
 
-    async def _publish_results(self, selected: List[Dict]) -> None:
-        """Publish pair update and discovery completion events."""
+    async def publish_results(self, selected: List[Dict]) -> None:
+        """Publish pair update and discovery completion events.
+
+        Used by both the scheduled auto-discovery flow and manual
+        selection flows (e.g. Telegram ``/discover_pairs``).
+        """
         crud = DiscoveredPairCRUD(self.db_pool)
         try:
             discovered_pairs = [DiscoveredPair(**dp) for dp in selected]
@@ -173,16 +177,37 @@ class PairDiscoveryJob:
                     {
                         "strategy_name": self.strategy_name,
                         "pairs": selected,
-                    }
+                    },
+                    default=str,
                 )
             },
         )
         await self.publisher.publish(
             "discovery:completed",
             {
-                "data": json.dumps({"strategy_names": [self.strategy_name]})
+                "data": json.dumps(
+                    {"strategy_names": [self.strategy_name]},
+                    default=str,
+                )
             },
         )
 
         pairs_str = ", ".join([f"{dp['pair'][0]}/{dp['pair'][1]}" for dp in selected])
         logger.info(f"Strategy '{self.strategy_name}' updated with pairs: {pairs_str}")
+
+        # Notify Telegram bot
+        try:
+            from src.telegram_bot.bot import trading_bot
+
+            msg = (
+                f"🔍 Pair Discovery Completed\n\n"
+                f"Strategy: {self.strategy_name}\n"
+                f"Pairs found: {len(selected)}\n"
+                f"{pairs_str}"
+            )
+            await trading_bot.bot.send_message(
+                chat_id=trading_bot.config.chat_id,
+                text=msg,
+            )
+        except Exception:
+            logger.debug("Failed to send Telegram notification for discovery completion")

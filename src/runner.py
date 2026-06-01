@@ -2,7 +2,7 @@
 
 import asyncio
 from concurrent.futures import ProcessPoolExecutor
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
@@ -12,6 +12,7 @@ from src.infra.db import init_db
 from src.infra.exchange import BinanceClient, BinanceWebSocketClientOff
 from src.infra.redis_client import init_redis
 from src.market_collector import MarketDataCollector
+from src.pair_discovery.engine import DiscoveryConfig, PairDiscoveryEngine
 from src.pair_discovery.job import PairDiscoveryJob
 from src.pair_discovery.models import DiscoveredPair
 from src.portfolio_manager import PortfolioManager
@@ -62,6 +63,9 @@ class Runner:
         # Scheduler and process pool
         self.scheduler = AsyncIOScheduler()
         self.process_pool = ProcessPoolExecutor(max_workers=2)
+
+        # Discovery jobs keyed by strategy name
+        self._discovery_jobs: Dict[str, PairDiscoveryJob] = {}
 
     # ------------------------------------------------------------------
     # Public lifecycle
@@ -273,39 +277,34 @@ class Runner:
 
     async def _schedule(self):
         """Start trade manager, risk manager, symbol registry, and scheduled jobs."""
-
-        # Schedule pair discovery jobs for auto-select strategies
-        for name, strategy in self.strategies.items():
-            if (
-                hasattr(strategy, "config")
-                and hasattr(strategy.config, "pair_source")
-                and strategy.config.pair_source.auto_select
-            ):
-                interval = getattr(
-                    strategy.config.pair_source, "check_interval_sec", 900.0
-                )
-                job = PairDiscoveryJob(
-                    strategy_name=name,
-                    strategy=strategy,
-                    exchange_client=self.exchange_client,
-                    publisher=self.publisher,
-                    db_pool=self.db,
-                    process_pool=self.process_pool,
-                    fallback_symbols=self.config.market_collector.symbols,
-                )
-                self.scheduler.add_job(
-                    job.run,
-                    trigger="interval",
-                    seconds=interval,
-                    id=f"discovery:{name}",
-                    replace_existing=True,
-                )
-                logger.info(
-                    f"Scheduled PairDiscoveryJob for '{name}' every {interval}s"
-                )
-
         self.scheduler.start()
         logger.info("Core services started (no strategies).")
+
+    def _schedule_discovery_job(self, name: str, strategy) -> PairDiscoveryJob:
+        """Create and schedule a PairDiscoveryJob for an active strategy."""
+        interval = getattr(
+            strategy.config.pair_source, "check_interval_sec", 900.0
+        )
+        job = PairDiscoveryJob(
+            strategy_name=name,
+            strategy=strategy,
+            exchange_client=self.exchange_client,
+            publisher=self.publisher,
+            db_pool=self.db,
+            process_pool=self.process_pool,
+            fallback_symbols=self.config.market_collector.symbols,
+        )
+        self.scheduler.add_job(
+            job.run,
+            trigger="interval",
+            seconds=interval,
+            id=f"discovery:{name}",
+            replace_existing=True,
+        )
+        logger.info(
+            f"Scheduled PairDiscoveryJob for '{name}' every {interval}s"
+        )
+        return job
 
     # ------------------------------------------------------------------
     # Services stop
@@ -346,6 +345,29 @@ class Runner:
             await asyncio.sleep(0.1)
         return ticks
 
+    async def _maybe_start_discovery_job(self, name: str, strategy) -> None:
+        """Schedule discovery job and trigger immediate run if no stored pairs."""
+        if (
+            not hasattr(strategy, "config")
+            or not hasattr(strategy.config, "pair_source")
+            or not strategy.config.pair_source.auto_select
+        ):
+            return
+
+        job = self._schedule_discovery_job(name, strategy)
+        self._discovery_jobs[name] = job
+
+        crud = DiscoveredPairCRUD(self.db)
+        try:
+            active_pairs = await crud.get_active_pairs(strategy_type=name)
+            if not active_pairs:
+                logger.info(
+                    f"No active pairs for '{name}'; triggering immediate discovery"
+                )
+                asyncio.create_task(job.run())
+        except Exception as e:
+            logger.warning(f"Failed to check active pairs for '{name}': {e}")
+
     async def start_strategy(self, name: str):
         strategy = self.strategies.get(name)
         if not strategy:
@@ -362,6 +384,7 @@ class Runner:
         if isinstance(strategy, MultivariantStrategy):
             await strategy.load_pca_statistics()
 
+        await self._maybe_start_discovery_job(name, strategy)
         logger.info(f"Strategy '{name}' started.")
 
     async def start_all_strategies(self):
@@ -378,6 +401,7 @@ class Runner:
             if isinstance(strategy, MultivariantStrategy):
                 await strategy.load_pca_statistics()
 
+            await self._maybe_start_discovery_job(name, strategy)
             logger.info(f"Strategy '{name}' started.")
 
     async def pause_strategy(self, name: str):
@@ -385,9 +409,50 @@ class Runner:
         if strategy:
             strategy.stop_listening()
 
+        # Remove scheduled discovery job if present
+        if name in self._discovery_jobs:
+            try:
+                self.scheduler.remove_job(f"discovery:{name}")
+                logger.info(f"Removed PairDiscoveryJob for '{name}'")
+            except Exception:
+                pass
+            self._discovery_jobs.pop(name, None)
+
     async def pause_all_strategies(self):
         for s in self.strategies.values():
             s.stop_listening()
+
+        # Remove all scheduled discovery jobs
+        for name in list(self._discovery_jobs.keys()):
+            try:
+                self.scheduler.remove_job(f"discovery:{name}")
+            except Exception:
+                pass
+        self._discovery_jobs.clear()
+
+    # ------------------------------------------------------------------
+    # Manual pair discovery
+    # ------------------------------------------------------------------
+
+    async def discover_pairs(
+        self,
+        universe: List[str],
+        lookback_days: int,
+        **filters: Any,
+    ) -> List[DiscoveredPair]:
+        """Run pair discovery on a universe of symbols.
+
+        Creates a PairDiscoveryEngine with the runner's exchange_client,
+        runs discovery, and returns ranked DiscoveredPair list.
+        """
+        config = DiscoveryConfig()
+        engine = PairDiscoveryEngine(client=self.exchange_client, config=config)
+        results = await engine.discover(
+            universe=universe,
+            lookback_days=lookback_days,
+            **filters,
+        )
+        return results
 
     # ------------------------------------------------------------------
     # Full system control

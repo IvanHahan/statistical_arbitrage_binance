@@ -27,10 +27,6 @@ binance:
 market_collector:
   symbols:
     - BTCUSDT
-    - ETHUSDT
-    - XRPUSDT
-    - SOLUSDT
-    - BNBUSDT
 
 execution:
   execution_mode: exchange

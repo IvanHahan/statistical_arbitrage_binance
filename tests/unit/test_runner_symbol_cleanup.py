@@ -189,4 +189,3 @@ def test_old_methods_removed():
     assert not hasattr(Runner, "_sync_symbols_from_open_positions")
     assert not hasattr(Runner, "_remove_obsolete_symbols")
     assert not hasattr(Runner, "update_strategy_pairs")
-    assert not hasattr(Runner, "discover_pairs")
