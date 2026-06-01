@@ -65,6 +65,11 @@ class PairDiscoveryJob:
             return
 
         logger.info(f"PairDiscoveryJob starting for '{self.strategy_name}'")
+        await self._notify_telegram(
+            f"🔍 Pair Discovery Started\n\n"
+            f"Strategy: {self.strategy_name}\n"
+            f"Scanning universe for cointegrated pairs..."
+        )
 
         universe = await self._resolve_universe()
         if len(universe) < 2:
@@ -195,19 +200,25 @@ class PairDiscoveryJob:
         pairs_str = ", ".join([f"{dp['pair'][0]}/{dp['pair'][1]}" for dp in selected])
         logger.info(f"Strategy '{self.strategy_name}' updated with pairs: {pairs_str}")
 
-        # Notify Telegram bot
+        await self._notify_telegram(
+            f"🔍 Pair Discovery Completed\n\n"
+            f"Strategy: {self.strategy_name}\n"
+            f"Pairs found: {len(selected)}\n"
+            f"{pairs_str}"
+        )
+
+    # ------------------------------------------------------------------
+    # Helpers
+    # ------------------------------------------------------------------
+
+    async def _notify_telegram(self, msg: str) -> None:
+        """Send a message via the Telegram bot, swallowing errors gracefully."""
         try:
             from src.telegram_bot.bot import trading_bot
 
-            msg = (
-                f"🔍 Pair Discovery Completed\n\n"
-                f"Strategy: {self.strategy_name}\n"
-                f"Pairs found: {len(selected)}\n"
-                f"{pairs_str}"
-            )
             await trading_bot.bot.send_message(
                 chat_id=trading_bot.config.chat_id,
                 text=msg,
             )
         except Exception:
-            logger.debug("Failed to send Telegram notification for discovery completion")
+            logger.debug("Failed to send Telegram notification")
