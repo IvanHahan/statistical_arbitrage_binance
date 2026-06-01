@@ -55,22 +55,42 @@ class PairDiscoveryJob:
         self.lookback_days = self.pair_source.lookback_days
         self.max_pairs = self.pair_source.max_auto_pairs
 
+        self._lock = asyncio.Lock()
+
     # ------------------------------------------------------------------
     # Public entry point
     # ------------------------------------------------------------------
 
     async def run(self) -> None:
-        """Execute the full discovery job."""
+        """Execute the full discovery job.
+
+        Skips if another run is already in progress or the policy says no.
+        """
+        if self._lock.locked():
+            logger.info(
+                f"PairDiscoveryJob for '{self.strategy_name}' already running; skipping"
+            )
+            return
+
         if not self._should_run():
             return
 
-        logger.info(f"PairDiscoveryJob starting for '{self.strategy_name}'")
-        await self._notify_telegram(
-            f"🔍 Pair Discovery Started\n\n"
-            f"Strategy: {self.strategy_name}\n"
-            f"Scanning universe for cointegrated pairs..."
-        )
+        async with self._lock:
+            logger.info(f"PairDiscoveryJob starting for '{self.strategy_name}'")
+            await self._notify_telegram(
+                f"🔍 Pair Discovery Started\n\n"
+                f"Strategy: {self.strategy_name}\n"
+                f"Scanning universe for cointegrated pairs..."
+            )
 
+            await self._run_discovery()
+
+    # ------------------------------------------------------------------
+    # Core discovery flow
+    # ------------------------------------------------------------------
+
+    async def _run_discovery(self) -> None:
+        """Fetch data, analyze, and publish results."""
         universe = await self._resolve_universe()
         if len(universe) < 2:
             logger.warning(f"Universe too small for '{self.strategy_name}'")
