@@ -114,6 +114,28 @@ class MarketDataCollector(SymbolEventListener):
                 pass
             self._ws_task = None
 
+    def start_listening(self) -> None:
+        """Start the symbol-registry consumer.
+
+        No-op if no ``symbol_consumer`` was wired in (back-compat with tests
+        that instantiate the collector without a stream consumer).
+        """
+        if not self.symbol_consumer:
+            logger.warning(
+                "MarketDataCollector has no symbol_consumer; not listening for "
+                "symbols:added / symbols:removed."
+            )
+            return
+        self.symbol_consumer.start()
+        logger.info("MarketDataCollector started listening for symbol events.")
+
+    def stop_listening(self) -> None:
+        """Stop the symbol-registry consumer."""
+        if not self.symbol_consumer:
+            return
+        self.symbol_consumer.stop()
+        logger.info("MarketDataCollector stopped listening for symbol events.")
+
     async def update_symbols(self, symbols: list[str]) -> None:
         """Update the symbol list and restart the WebSocket connection."""
         if self.is_running:

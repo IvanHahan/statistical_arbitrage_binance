@@ -95,6 +95,7 @@ class Runner:
             self.config.market_collector,
             self.exchange_ws_client,
             RedisPublisher(self.redis),
+            symbol_consumer=RedisStreamConsumer(self.redis),
         )
 
         # Strategies
@@ -277,6 +278,7 @@ class Runner:
 
         # Start market data collection
         await self.market_collector.start()
+        self.market_collector.start_listening()
         self.trade_manager.start_listening()
         self.risk_manager.start_listening()
         self.symbol_registry.start_listening()
@@ -297,6 +299,7 @@ class Runner:
     async def stop_services(self):
         """Stop the non-strategy parts of the system."""
         self.market_collector.stop()
+        self.market_collector.stop_listening()
         self.risk_manager.stop_listening()
         self.trade_manager.stop_listening()
         self.symbol_registry.stop_listening()
