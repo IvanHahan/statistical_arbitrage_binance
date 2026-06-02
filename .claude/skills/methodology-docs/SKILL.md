@@ -29,7 +29,7 @@ Read the template before writing. Each one carries instructions, conventions, an
 
 **scope.md** — Living doc. Update the changelog table on every material change. Out-of-scope items are as important as in-scope items — list both.
 
-**design.md** — Living doc. Architectural decisions go in the ADR log (§8 of the template) as numbered `ADR-XXX` entries. ADRs are immutable once accepted; supersede them with a new ADR rather than editing.
+**design.md** — Living doc. Architectural decisions go in the ADR log (§8 of the template) as numbered `ADR-XXX` entries. For decisions that need more than an inline entry, create a dedicated file at `docs/adrs/adr-NNN-<slug>.md` and reference it from §8. ADRs are immutable once accepted; supersede them with a new ADR rather than editing.
 
 ## Workflow notes
 

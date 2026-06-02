@@ -742,6 +742,16 @@ HTTP/1.1 429 Too Many Requests
 - ADR-003: Authentication approach
 - ADR-004: [Your next major decision]
 
+**For decisions that need more space than an inline entry:** create a dedicated file at `docs/adrs/adr-NNN-<slug>.md` (3-digit zero-padded number, kebab-case slug — see `docs/adrs/` for the existing convention) and reference it from this section:
+
+```markdown
+### 8.X ADR-XXX: [Decision Title]
+**File:** [docs/adrs/adr-XXX-<slug>.md](docs/adrs/adr-XXX-<slug>.md)
+**Status:** Accepted
+```
+
+The dedicated file should include: Status, Date, Context, Decision, Consequences, Alternatives Considered. ADRs are immutable once accepted; to change a decision, write a new ADR that explicitly supersedes the old one (see methodology.md §14).
+
 ---
 
 ## 9. Coding Standards

@@ -33,6 +33,7 @@ The single source of truth for how work is done on this project is `methodology.
 | 11  | Error recovery & blockers   | Ambiguity, blockers, parallel work                                |
 | 12  | Templates                   | Exact Opening Brief and Closing Report shapes                     |
 | 13  | Versioning & governance     | Changing the methodology itself                                   |
+| 14  | ADRs & Decision Records     | When documenting a binding architectural decision                |
 
 Bold rows are the ones most commonly violated in practice — when in doubt, re-read those first.
 
@@ -48,6 +49,7 @@ These are the rules most easily missed mid-session. They are paraphrased; the SS
 - **Secrets (§8)** — never commit. `.env` local only, `.env.example` redacted. On leak: rotate, scrub if needed, log incident in `handoff.md` → Risks.
 - **Slice size (§2, §3)** — ≤1 day per slice. If a task can't fit, split it before starting work.
 - **Process changes (§13)** — happen in `methodology.md` first, then are referenced elsewhere. Never edit a downstream doc to back-rationalize a process change.
+- **ADRs (§14)** — binding decisions get their own file at `docs/adrs/adr-NNN-<slug>.md` when they need more than an inline entry in `design.md` §8. ADRs are immutable once accepted; supersede with a new ADR that references the old one.
 
 ## How to cite the SSOT
 
@@ -60,4 +62,5 @@ When applying a rule, reference the section explicitly so the user can audit: "p
 - Skipping the Closing Report at session end because "the changes were small".
 - Copying gates or checklists from `methodology.md` into another doc — link instead, so the SSOT stays singular.
 - Editing `methodology.md` without bumping the version and changelog (§13).
+- Editing an accepted ADR instead of writing a new one that supersedes it (§14).
 - Treating this SKILL.md as authoritative; it isn't. The file next to it is.

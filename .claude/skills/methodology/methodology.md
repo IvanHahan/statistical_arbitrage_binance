@@ -1,7 +1,11 @@
 # AI-Assisted Implementation Methodology (SSOT)
-**Version:** 1.1  
-**Last updated:** 2025-10-20  
+**Version:** 1.2  
+**Last updated:** 2026-06-02  
 **Status:** Single Source of Truth (SSOT). If any other doc conflicts with this, this file wins.
+
+**Changelog**
+- v1.2 — Added §14 (ADRs & Decision Records) for dedicated `docs/adrs/adr-NNN-<slug>.md` files.
+- v1.1 — Initial SSOT.
 
 ## 1. Purpose
 Establish a deterministic, document-driven way to run multi-session, AI-assisted development with preserved context, explicit gates, and reproducible outputs.
@@ -111,3 +115,11 @@ Failures must be copied into the session and summarized in `handoff.md`.
 ## 13. Versioning & governance
 - This file is the **SSOT**. Other docs (prompts, runbooks) must point here.  
 - Any process change occurs **here first**, then is referenced elsewhere.
+
+## 14. ADRs & Decision Records
+
+For binding architectural decisions that need more than a one-line inline entry, create a dedicated file at `docs/adrs/adr-NNN-<slug>.md` (3-digit zero-padded number, kebab-case slug; see `docs/adrs/` for the existing convention). Reference the file from `design.md` §8 (Decision Log) as `ADR-NNN: [title] — see docs/adrs/adr-NNN-<slug>.md`.
+
+A full ADR file must include: **Status** (Proposed | Accepted | Deprecated | Superseded by ADR-YYY), **Date**, **Context** (problem, forces, constraints), **Decision**, **Consequences** (pros and cons), and **Alternatives Considered**.
+
+ADRs are **immutable once accepted**. To change a decision, write a new ADR that explicitly supersedes the old one — set the old file's Status to `Superseded by ADR-YYY` and reference the old ADR in the new file's Context. Never edit an accepted ADR to back-rationalize a code change.
