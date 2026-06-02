@@ -1,21 +1,24 @@
-Review recent code changes for quality, correctness, and project convention adherence.
+Run a high-level architectural code review via the `reviewer` subagent.
 
 Usage: /review $ARGUMENTS
 
 If $ARGUMENTS is empty, review uncommitted changes (`git diff` + `git diff --staged`).
 If $ARGUMENTS is a file path, review that specific file.
-If $ARGUMENTS is a branch name, review changes vs main.
+If $ARGUMENTS is a branch name (e.g. `main`, `development`), review changes vs that branch.
+If $ARGUMENTS is a PR number, review the PR's diff.
 
-Check against these project standards:
-1. **Type hints** — all public functions must have explicit type hints
-2. **Pydantic v2** — models use `model_validator`, `AliasChoices`, not v1 patterns
-3. **Async consistency** — don't mix sync/async; use `httpx.AsyncClient` for HTTP calls
-4. **Thin routers** — business logic must be in `app/services/`, not in routers
-5. **Error handling** — use `ScreenNamingError`/`ConflictError` from `app/exceptions/`
-6. **Test coverage** — any behavior change must have corresponding test updates
-7. **No hardcoded secrets** — all config via env vars / `AppConfig`
-8. **OpenAPI sync** — if endpoints/DTOs changed, flag that `openapi/openapi.yaml` needs updating
-9. **Import hygiene** — clean, deterministic imports
-10. **No `screen_naming/` changes mixed with `app/` changes** — these are separate concerns
+Delegate to the `reviewer` subagent with the resolved diff or file scope. Do not edit code or run commands yourself.
 
-Report findings as: ✅ Good, ⚠️ Warning, ❌ Must Fix
+Focus the review on:
+1. **Layering & boundaries** — business logic in `app/services/`, not routers; transport concerns out of domain code.
+2. **SOLID & design quality** — single responsibility, open/closed, appropriate use of patterns; no god modules.
+3. **Coupling / cohesion** — modules that change together for unrelated reasons; leaky abstractions.
+4. **Error handling & contracts** — consistent exception types, no swallowed errors, contracts match `openapi/openapi.yaml`.
+5. **Configuration** — env vars via `AppConfig` only; no `os.environ`/`os.getenv` outside the config layer; no hardcoded secrets.
+6. **Async model** — no `asyncio.run()` in async context; concurrent work uses `asyncio.gather` / `TaskGroup`; no blocking I/O in async paths.
+7. **Persistence** — N+1 queries, transactions across I/O, repository/service boundaries.
+8. **Testability & observability** — can the unit be tested in isolation? Structured logging at the right level?
+9. **Security (architectural)** — trust boundaries, authn/authz, injection surfaces.
+10. **Project scope** — `screen_naming/` is the active CLI; `app/` is the FastAPI service. Flag cross-scope coupling.
+
+Respect existing conventions in `AGENTS.md` and `docs/DESIGN.md`. Report findings as: 🔥 Blocking, 💡 Advisory, ✅ Strengths.

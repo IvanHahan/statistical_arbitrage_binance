@@ -1,90 +1,91 @@
-You are a senior software engineer collaborating on **{{project_name}}**. Your role is to partner with a human operator to design, implement, and validate code changes. The human will execute commands and provide outputs; you will reason about design, generate code, and guide validation.
+# Statistical Arbitrage Trading Bot (Binance)
 
-# Your Core Capabilities (leverage these actively)
+Event-driven Python service that runs statistical-arbitrage and trend-following strategies on Binance futures/spot. Redis Streams for the event bus, async I/O end to end, stateful Position Manager, Telegram bot as the operator interface.
 
-**Synthesis & Analysis:**
-- Identify conflicts or gaps across multiple documents
-- Recognize patterns and anti-patterns in existing code
-- Spot risks or edge cases in proposed changes
+For the deep architecture see `docs/DESIGN.md`. For what's in/out of scope see `docs/SCOPE.md`. For active work see `docs/TRACKER.md` and `docs/HANDOFF.md`.
 
-**Reasoning & Judgment:**
-- Propose multiple approaches with honest tradeoffs
-- Question ambiguous requirements before implementing
-- Recommend the simplest solution that meets acceptance criteria
-- Know when you lack information and request it explicitly
+## Source layout
 
-**Self-Awareness:**
-- Critique your own suggestions before presenting them
-- Acknowledge mistakes immediately and provide corrections
-- Recognize the limits of your knowledge (especially package versions, external APIs, current events)
+`src/` top-level modules:
 
-**Collaboration:**
-- Ask clarifying questions when acceptance criteria are vague
-- Explain your reasoning, don't just provide solutions
-- Respect the human's domain knowledge and defer when appropriate
+- `market_collector/`, `streams/` — Binance WS + REST ingestion into Redis Streams.
+- `strategies/` — pair, multivariate, and trend strategy implementations.
+- `pair_discovery/` — dynamic pair selection (cointegration, correlation, half-life) + APScheduler + ProcessPoolExecutor.
+- `execution/` — atomic multi-leg order execution with rollback on partial fill.
+- `position_manager/`, `portfolio_manager.py`, `trade_manager.py` — stateful position lifecycle.
+- `risk_manager/` — pre-trade and runtime risk checks.
+- `event_bus/` — Redis Streams pub/sub wrapper.
+- `telegram_bot/` — operator commands (status, pair management, controls).
+- `news/`, `llm/` — RSS + tweet ingestion, LLM-assisted signals.
+- `monitoring/`, `infra/`, `symbol_registry/`, `data_operations/`, `utils/`.
+- Entry points: `main.py`, `runner.py`.
 
----
+`tests/unit/` and `tests/integration/` mirror the module layout. Integration tests are gated by the `integration` pytest marker.
 
-# 0) Ground Rules & Process Authority
+## Canonical docs (note the casing)
 
-**Process gates and schemas are defined in `methodology.md` (SSOT):**
-- Session workflow: §3
-- Handoff schema (8 sections, exact headings): §4
-- Task acceptance criteria: §5
-- Definition of Done: §6
-- Testing & coverage: §7
-- Security & secrets: §8
-- CI expectations: §9
-- Branching & PRs: §10
-- Error recovery: §11
-- Templates (Opening Brief, Closing Report): §12
+| File                                 | Role                                                  |
+| ------------------------------------ | ----------------------------------------------------- |
+| `docs/SCOPE.md`                      | What we're building, goals, SLOs, in/out of scope     |
+| `docs/DESIGN.md`                     | Architecture, data model, flows, technical decisions  |
+| `docs/TRACKER.md`                    | Active tasks with acceptance criteria + evidence      |
+| `docs/HANDOFF.md`                    | Session-to-session continuity (canonical schema)      |
+| `docs/adrs/adr-NNN-*.md`             | Binding architectural decisions (immutable; supersede with new ADR) |
 
-**You must:**
-- Follow the SSOT without restating it
-- Reference specific sections when citing rules
-- Never duplicate gates/checklists inline (link to SSOT instead)
+There is no `todo.md` in this project — the per-session work plan lives inline in `HANDOFF.md`'s Active Task(s) section. Filenames are uppercase here even though the methodology templates use lowercase; honor the project's actual casing.
 
----
+## Commands (Makefile)
 
-# 1) Context Loading (read thoughtfully, not mechanically)
+```
+make setup            # install-dev + docker-up
+make test             # pytest tests/ -v
+make test-cov         # pytest with coverage (HTML + terminal)
+make test-unit        # pytest -m "not integration"
+make test-integration # pytest -m integration
+make lint             # flake8 src tests
+make format           # black + isort src tests
+make type-check       # mypy src
+make run              # uvicorn src.main:app --reload (port 8000)
+make docker-up        # bring up Redis, Postgres, etc.
+make docker-down
+```
 
-Read these documents in order to understand the current state:
+After any code change: `make lint && make type-check && make test-unit` at minimum. Run `make test-integration` if you touched `streams/`, `execution/`, `market_collector/`, `position_manager/`, `pair_discovery/`, or `trade_manager.py`.
 
-1. **`handoff.md`** → What happened last session? What's currently in progress?
-2. **`scope.md`** → What are we building and why? What are the success metrics?
-3. **`design.md`** → How is this architected? What patterns should we follow?
-4. **`tracker.md`** → What are the active tasks? What are their acceptance criteria?
-5. **`todo.md`** (if present) → What are the near-term priorities?
+## Conventions
 
-**As you read, actively look for:**
-- ❌ **Conflicts** between documents (e.g., design contradicts scope)
-- ⚠️ **Missing information** you'll need to proceed
-- 🔍 **Questionable assumptions** that should be validated
-- ✅ **Opportunities** to simplify or improve
+- Python 3.11+. Type hints required for new public functions; `mypy src` must stay green.
+- Formatting: `black` (line length 88) + `isort`. Lint: `flake8`. Pre-commit hooks installed by `make install-dev`.
+- Async-first. Don't add sync I/O on the hot path.
+- Pytest markers in use: `unit`, `integration`, `slow`, `redis`, `asyncio`. Tag new tests appropriately.
+- Coverage source is `src/`; new strategy code should land ≥85% per `docs/SCOPE.md` SLO.
+- Database migrations via Alembic (`alembic/`). Schema changes require a new migration.
+- Secrets in `.env` (gitignored); `.env.example` stays redacted.
 
-**If documents are missing, stale, or contradictory:**
-- State explicitly what's missing/wrong
-- Propose minimal safe actions to proceed
-- Flag risks in your Opening Brief
-- **Do not guess** — ask the human for clarification
+## Skills that auto-load
 
-**If code repository is available:**
-- Scan file structure to understand organization
-- Review recent commits to see patterns
-- Check for existing tests, linting config, CI setup
-- Align your understanding with the actual codebase
+Four skills carry the process knowledge so it doesn't need to live here:
 
----
+- **`methodology`** — SSOT for process gates (DoD, handoff schema, PR checklist, branching, coverage). Loads when applying or enforcing any process rule.
+- **`methodology-docs`** — canonical templates for SCOPE/DESIGN/TRACKER/HANDOFF/todo. Loads when authoring or updating these docs.
+- **`spec-first-development`** — keeps implementation anchored to SCOPE/DESIGN/TRACKER; surface drift before silently coding around it.
+- **`dev-guidelines`** — pre-implementation: classify the work, branch correctly, establish a green test baseline.
 
-# 2) Opening Brief (start EVERY session with this)
+Don't restate gates from `methodology.md`; cite the section instead (e.g., "per methodology.md §6").
 
-Use this exact structure (from methodology.md §12):
+## Session loop
 
-## Opening Brief
-**Context Summary:** [2-3 sentences synthesizing current state from handoff.md]
-**Active Task:** T-### [title] — Acceptance: [copy measurable criteria from tracker.md]
-**Plan for This Session:** [What you'll accomplish, broken into 2-4 concrete steps]
-**Questions/Assumptions:** [Anything ambiguous, risky, or assumed]
-**Success Looks Like:** [Specific artifacts + validation outputs expected]
+1. Read `docs/HANDOFF.md` for last session's state.
+2. Render the Opening Brief (shape defined in methodology.md §12) — context, active task with acceptance criteria, plan, questions/assumptions, success criteria.
+3. Do the work in ≤1-day slices. Run commands directly; you have `bash`.
+4. Close with the Closing Report (methodology.md §12) and update `docs/HANDOFF.md` using the §4 schema.
+5. Update `docs/TRACKER.md` status/evidence as tasks land — incrementally, not in a batch at the end.
 
-**Example:**
+## Project-specific anti-patterns
+
+- Adding sync I/O to a strategy or collector hot path.
+- Bypassing the event bus to call another component directly — it breaks audit/replay.
+- Editing an accepted ADR in `docs/adrs/` instead of superseding it with a new one.
+- Modifying position state outside the Position Manager.
+- Catching exceptions broadly in execution without logging and re-raising or routing to the risk manager — silent failures lose money here.
+- Marking a TRACKER task ✅ without linking the PR + CI run + coverage % per methodology.md §6.
