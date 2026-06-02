@@ -149,6 +149,9 @@ class TradeManager(TradeSignalListener):
                         f"Will skip after {self.config.max_close_failures} failures."
                     )
 
+            if not result.success:
+                await self._notify_execution_failure(signal, result)
+
             # Sync position if position_manager is available
             position = await self.sync_position(signal, result)
             if position:
@@ -328,6 +331,54 @@ class TradeManager(TradeSignalListener):
 
         while await self.position_manager.has_active_positions():
             await asyncio.sleep(3)  # Allow some time for signals to be processed
+
+    async def _notify_execution_failure(
+        self, signal: Signal, result: ExecutionResult
+    ) -> None:
+        """Send a Telegram alert when position open/close execution fails.
+
+        Notification is intentionally best-effort: any failure in the
+        Telegram transport is swallowed so it cannot break the trade loop.
+        """
+        if signal.signal_type == "OPEN":
+            action = "Open"
+        elif signal.signal_type in ("CLOSE", "FORCE_CLOSE"):
+            action = "Close"
+        else:
+            action = signal.signal_type.title()
+
+        symbols = ", ".join(leg.symbol for leg in signal.legs)
+        error = result.error or "Unknown error"
+        legs_count = len(signal.legs)
+        failure_count = self._close_failures.get(signal.id)
+        failure_count_str = (
+            f"\nFailure #{failure_count.count}/{self.config.max_close_failures}"
+            if failure_count and signal.signal_type in ("CLOSE", "FORCE_CLOSE")
+            else ""
+        )
+
+        msg = (
+            f"❌ Position {action} Failed\n\n"
+            f"Strategy: {signal.strategy}\n"
+            f"Symbols ({legs_count}): {symbols}\n"
+            f"Signal ID: {signal.id}\n"
+            f"Error: {error}"
+            f"{failure_count_str}"
+        )
+
+        await self._notify_telegram(msg)
+
+    async def _notify_telegram(self, msg: str) -> None:
+        """Send a message via the Telegram bot, swallowing errors gracefully."""
+        try:
+            from src.telegram_bot.bot import trading_bot
+
+            await trading_bot.bot.send_message(
+                chat_id=trading_bot.config.chat_id,
+                text=msg,
+            )
+        except Exception:
+            logger.debug("Failed to send Telegram notification")
 
 
 _trade_manager: TradeManager = None
