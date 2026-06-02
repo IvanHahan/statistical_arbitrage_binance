@@ -1,11 +1,16 @@
 ---
 name: methodology
-description: Use whenever applying or enforcing the project's process gates — Definition of Done (DoD), handoff schema, PR checklist, branching rules, coverage thresholds, session workflow, Opening Brief, Closing Report, acceptance criteria, ADRs, or "is this ready to merge". Trigger at every session start (to plan the slice), every session end (to render the Closing Report and update handoff.md), before opening or marking a PR mergeable, and any time the model is tempted to invent a process rule. Use ONLY for process/gate questions; for authoring the project docs themselves use methodology-docs, and for following project-level specs while coding use spec-first-development.
+description: Use whenever the project is touching its methodology — applying process gates (Definition of Done, handoff schema, PR checklist, branching, coverage thresholds, session workflow, Opening Brief, Closing Report, acceptance criteria, ADRs, "is this ready to merge") OR authoring the methodology documents themselves (scope.md, design.md, tracker.md, todo.md, handoff.md — templates bundled). Trigger at every session start/end, before opening or merging a PR, and on phrases like "write handoff", "update tracker", "add a task", "create scope.md", "document the design", "ADR", "closing report", "definition of done", or "ready to merge". Use ONLY for methodology concerns; for pre-flight git/baseline use dev-guidelines, for git mechanics use git-workflow, and for following project specs while coding use spec-first-development.
 ---
 
-# Methodology (SSOT)
+# Methodology (SSOT + templates)
 
-The single source of truth for how work is done on this project is `methodology.md`, sitting next to this file. **Read it before applying any gate.** This SKILL.md is an index, not a replacement — if anything here conflicts with `methodology.md`, the SSOT wins.
+Two things live in this skill:
+
+1. **The single source of truth for how work is done** — `methodology.md`, sitting next to this file. Read it before applying any gate. If anything here conflicts with `methodology.md`, the SSOT wins.
+2. **Templates for the project's methodology documents** — in `templates/`, one per doc type (scope, design, tracker, todo, handoff). Each carries the conventions, headings, and examples that are tedious to reconstruct.
+
+This SKILL.md is the index, not the replacement. Don't paraphrase or duplicate the SSOT — link to specific sections instead.
 
 ## When to load and re-read methodology.md
 
@@ -16,7 +21,7 @@ The single source of truth for how work is done on this project is `methodology.
 - **When blocked or ambiguous** — apply §11 (mark ⚠️, pick parallel work, document in handoff).
 - **When the model is about to invent a process rule** — stop, re-read the relevant section, link to it instead.
 
-## Section index
+## Section index (methodology.md)
 
 | §   | Topic                       | When you need it                                                  |
 | --- | --------------------------- | ----------------------------------------------------------------- |
@@ -36,6 +41,40 @@ The single source of truth for how work is done on this project is `methodology.
 | 14  | ADRs & Decision Records     | When documenting a binding architectural decision                |
 
 Bold rows are the ones most commonly violated in practice — when in doubt, re-read those first.
+
+## Authoring the project docs
+
+When writing or updating a methodology document, read the matching template before starting. Templates carry the conventions, headings, and examples that are tedious to reconstruct.
+
+| You're writing / updating       | Read                                  | Output path     |
+| ------------------------------- | ------------------------------------- | --------------- |
+| Project scope, goals, SLOs      | `templates/scope_template.md`         | `docs/scope.md` |
+| Architecture, ADRs, conventions | `templates/design_template.md`        | `docs/design.md` |
+| Task list, acceptance, status   | `templates/tracker_template.md`       | `docs/tracker.md` |
+| Per-session work plan           | `templates/todo_template.md`          | `docs/todo.md` |
+| Session close / continuity      | `templates/handoff_template.md`       | `docs/handoff.md` |
+
+### Hard rules per doc
+
+**handoff.md** — Must use the 8 exact headings from methodology.md §4 (Context Snapshot, Active Task(s), Decisions Made, Changes Since Last Session, Validation & Evidence, Risks & Unknowns, Next Steps, Status Summary). No custom sections, no reordering. Status Summary uses one glyph: ⚪ / 🔵 / ✅ / ⚠️ plus a percent.
+
+**tracker.md** — Every task has: ID (`T-###`), owner, status glyph + %, dates, scope link, design link, objective acceptance criteria, evidence, dependencies. Task numbers are sequential and never reused. Acceptance criteria must be testable (no "improve performance" — use "P95 latency <200ms on benchmark X").
+
+**todo.md** — Per-session only. Maximum 3 tasks (1 is best). Subset of tracker.md, not a replacement. Create fresh each session; after the session, progress flows back into tracker.md and a new todo.md is built for next time.
+
+**scope.md** — Living doc. Update the changelog table on every material change. Out-of-scope items are as important as in-scope items — list both.
+
+**design.md** — Living doc. Architectural decisions go in the ADR log (§8 of the template) as numbered `ADR-XXX` entries. For decisions that need more than an inline entry, create a dedicated file at `docs/adrs/adr-NNN-<slug>.md` and reference it from §8. ADRs are immutable once accepted; supersede them with a new ADR rather than editing.
+
+### Cross-doc consistency
+
+- Active tasks in handoff.md must exist in tracker.md with the same ID and acceptance criteria.
+- Tracker task `Scope:` and `Design:` links must resolve to real sections in scope.md / design.md. If they don't, fix the link or the referenced doc — don't leave a dangling pointer.
+- A change that lands in code without a tracker task is a methodology violation; either backfill the task or surface it to the user before continuing.
+
+### When the user is ambiguous
+
+If the user says "update the docs" without naming which one, ask. The five documents have different cadences and audiences — guessing wrong wastes the session. Likewise, if a requested change would alter the handoff schema, the tracker task format, or any other gate, refuse and point at methodology.md — process changes happen in the SSOT first.
 
 ## Binding hard rules (surfaced for fast recall)
 
@@ -63,4 +102,6 @@ When applying a rule, reference the section explicitly so the user can audit: "p
 - Copying gates or checklists from `methodology.md` into another doc — link instead, so the SSOT stays singular.
 - Editing `methodology.md` without bumping the version and changelog (§13).
 - Editing an accepted ADR instead of writing a new one that supersedes it (§14).
+- Editing scope.md or design.md to retroactively justify code that drifted from them — write an ADR or update the spec deliberately, with the user's sign-off.
+- Overloading todo.md with more than 3 tasks "just in case".
 - Treating this SKILL.md as authoritative; it isn't. The file next to it is.

@@ -16,10 +16,10 @@ No arguments. Always runs against the current working tree. This is the "read" p
 
 Skills that auto-load on demand (do not invoke manually; just be aware they exist):
 
-- `methodology` — process gates, DoD, handoff schema, PR checklist.
-- `methodology-docs` — templates for SCOPE/DESIGN/TRACKER/HANDOFF/todo files.
+- `methodology` — process gates (DoD, handoff schema, PR checklist) AND templates for SCOPE/DESIGN/TRACKER/HANDOFF/todo files.
 - `spec-first-development` — keeps work anchored to SCOPE/DESIGN/TRACKER.
 - `dev-guidelines` — pre-implementation: classify, branch, green test baseline.
+- `git-workflow` — git mechanics: branches, worktrees, parallel subagent fan-out, commits, rebase/merge, force-push safety, cleanup, tags. Always confirm with the user before committing, pushing, or merging.
 
 Use only `read` / `glob` / `grep` / `list`. Do not run `git`, do not modify anything, do not delegate to subagents.
 

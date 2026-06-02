@@ -66,10 +66,10 @@ After any code change: `make lint && make type-check && make test-unit` at minim
 
 Four skills carry the process knowledge so it doesn't need to live here:
 
-- **`methodology`** — SSOT for process gates (DoD, handoff schema, PR checklist, branching, coverage). Loads when applying or enforcing any process rule.
-- **`methodology-docs`** — canonical templates for SCOPE/DESIGN/TRACKER/HANDOFF/todo. Loads when authoring or updating these docs.
+- **`methodology`** — SSOT for process gates (DoD, handoff schema, PR checklist, branching, coverage) AND the canonical templates for SCOPE/DESIGN/TRACKER/HANDOFF/todo. Loads for both applying process rules and authoring these docs.
 - **`spec-first-development`** — keeps implementation anchored to SCOPE/DESIGN/TRACKER; surface drift before silently coding around it.
 - **`dev-guidelines`** — pre-implementation: classify the work, branch correctly, establish a green test baseline.
+- **`git-workflow`** — git mechanics: branches, worktrees, parallel subagent fan-out, commits, rebase/merge, force-push safety, branch cleanup, tags. Always confirm with the user before committing, pushing, or merging.
 
 Don't restate gates from `methodology.md`; cite the section instead (e.g., "per methodology.md §6").
 
