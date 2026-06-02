@@ -26,6 +26,7 @@ from src.streams.listeners import (
     PairDiscoveryListener,
     PositionCloseListener,
     StreamKey,
+    parse_discovered_pairs_event,
     parse_json_data,
     parse_position,
     parse_signal,
@@ -249,7 +250,7 @@ class Runner:
                 sc.register_callback(
                     StreamKey.PAIRS_UPDATED,
                     strategy.on_discovered_pairs,
-                    parser=parse_json_data,
+                    parser=parse_discovered_pairs_event,
                 )
 
             # Position close events (PairsStrategy only)

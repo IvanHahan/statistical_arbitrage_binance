@@ -30,7 +30,7 @@ Example::
 
 import json
 from abc import ABC, abstractmethod
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, cast
 
 from src.domain import Position, Signal, TickData
 
@@ -64,6 +64,24 @@ def parse_signal(raw: dict) -> Signal:
 def parse_json_data(raw: dict) -> dict:
     """Parse raw stream payload as plain JSON dict."""
     return json.loads(raw["data"])
+
+
+def parse_discovered_pairs_event(raw: dict) -> dict:
+    """Parse ``pairs:updated`` payload, restoring tuple type for ``pair``.
+
+    The publisher serializes the ``pair`` field of each entry as a JSON
+    array (see design.md §6 Pair Update). JSON arrays round-trip as
+    Python lists, but ``DiscoveredPair.pair`` is typed as
+    ``tuple[str, str]`` and is used as a ``set``/``dict`` key downstream.
+    This parser converts the list back to a tuple so the strategy
+    callback can use it directly.
+    """
+    payload = json.loads(raw["data"])
+    for dp in payload.get("pairs", []):
+        pair = dp.get("pair")
+        if isinstance(pair, list):
+            dp["pair"] = tuple(pair)
+    return cast(dict, payload)
 
 
 # ---------------------------------------------------------------------------

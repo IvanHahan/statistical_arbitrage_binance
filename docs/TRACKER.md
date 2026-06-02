@@ -25,6 +25,26 @@ This document tracks all tasks for pair discovery and dynamic pair management. I
 
 ---
 
+## T-012 — [bugfix] `pairs:updated` consumer crash: `unhashable type: 'list'`
+- Owner: Dev
+- Status: ✅ 100% | Dates: started 2026-06-02, completed 2026-06-02
+- Scope: `src/streams/listeners.py`, `src/runner.py`, `tests/unit/test_listeners.py`
+- Design: design.md §6 Pair Update (documents `pair` as a JSON array; type must be restored on the consumer side)
+- Acceptance criteria:
+  - Root cause: `DiscoveredPair.pair` is typed as `tuple[str, str]` but JSON round-trips it as `list`; `update_pairs` then fails at `discovered_set.add(pair)` (src/strategies/pair_strategy.py:505) ✅
+  - Add a dedicated parser `parse_discovered_pairs_event` in `src/streams/listeners.py` that converts the `pair` list back to a tuple ✅
+  - Wire the new parser in `src/runner.py` for the `pairs:updated` stream ✅
+  - Unit tests for the new parser covering: list→tuple conversion, tuple pass-through, multiple pairs, missing `pairs` key, missing `pair` field, non-list value, hashability invariant ✅
+- Evidence:
+  - `src/streams/listeners.py:64-83` — new parser
+  - `src/runner.py:29, 249-256` — wiring
+  - `tests/unit/test_listeners.py` — 7/7 tests passing
+- Dependencies: None
+- Notes:
+  - Follow-up (deferred): `expires_at` / `discovered_at` are also serialized as ISO strings via `default=str` in `job.py:201` and not re-parsed on the consumer side. Same parser or a follow-up ADR should restore `datetime` types. Not the cause of this crash.
+
+---
+
 ## T-009 — [docs] ADR-003: Auto-Discovery vs Manual Discovery
 - Owner: Dev
 - Status: ✅ 100% | Dates: started 2026-05-24, completed 2026-05-24
@@ -233,8 +253,8 @@ This document tracks all tasks for pair discovery and dynamic pair management. I
 
 ## Task Numbering
 
-**Current highest number:** T-011
-**Next task:** T-012
+**Current highest number:** T-012
+**Next task:** T-013
 
 ---
 
@@ -245,6 +265,7 @@ This document tracks all tasks for pair discovery and dynamic pair management. I
 | 2026-05-24 | Initial tracker created          | Dev    |
 | 2026-05-24 | T-001 through T-009 completed    | Dev    |
 | 2026-05-24 | T-011 integration tests passing  | Dev    |
+| 2026-06-02 | T-012 pairs:updated unhashable fix | Dev  |
 |            |                                  |        |
 
 ---
