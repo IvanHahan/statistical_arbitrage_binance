@@ -123,7 +123,7 @@ class PairsStrategyConfig(BaseModel):
 
     # Position management
     max_positions_per_pair: int = 1  # Maximum concurrent positions per pair
-    min_spread_pct: float = 0.001  # Minimum expected spread profit as % of position value (0.1%)
+    min_spread_pct: float = 0.003  # Min spread profit % of position value (0.3%); must exceed 4× commission_rate (0.2%) + safety margin
 
     # Data processing
     stream_prefix: str = "market_data"

@@ -5,7 +5,7 @@
 environment: simulation
 
 global_config:
-  commission_rate: 0.0002
+  commission_rate: 0.0005
   backoff_entry_sec: 300
 
 risk_manager:
@@ -32,7 +32,7 @@ execution:
   execution_mode: exchange
   client_type: futures
   leverage_ratio: 3
-  margin_mode: ISOLATED
+  margin_mode: CROSSED
 
 position_manager:
   mode: hybrid
@@ -66,7 +66,7 @@ strategies:
       lookback_days: 30
       expiry_factor: 0.3
     price_tracker:
-      tick_accumulation_sec: 60
+      tick_accumulation_sec: 30
       lookback_period: 1000
     zscore_entry: 2.0
     zscore_exit: 0.5
@@ -74,7 +74,7 @@ strategies:
     backoff_entry_sec: 300
     symmetric_exit: false
     max_positions_per_pair: 2
-    min_spread_pct: 0.001
+    min_spread_pct: 0.003
 
 trade_manager:
   max_positions: 12

@@ -340,7 +340,7 @@ async def test_should_open_position_positive_zscore(single_pair_strategy):
         current_spread=250,
         mean_spread=0,
         std_spread=100,
-        z_score=3.0,  # High enough to be profitable with corrected commission
+        z_score=4.0,  # Above entry threshold (2.0) and clear of min_spread_pct (0.3%)
         correlation=0.9,
     )
 
@@ -361,7 +361,7 @@ async def test_should_open_position_negative_zscore(single_pair_strategy):
         current_spread=-300,
         mean_spread=0,
         std_spread=100,
-        z_score=-3.0,  # High enough to be profitable with corrected commission
+        z_score=-4.0,  # Below -entry threshold and clear of min_spread_pct (0.3%)
         correlation=0.9,
     )
 
