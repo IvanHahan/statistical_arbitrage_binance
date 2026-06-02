@@ -33,7 +33,7 @@ class ExecutionConfig(BaseModel):
     order_timeout_seconds: int = 30
     max_retries: int = 3
     leverage_ratio: int | None = None
-    margin_mode: Literal["ISOLATED", "CROSS"] | None = None
+    margin_mode: Literal["ISOLATED", "CROSSED"] | None = None
     poll_interval_ms: int = 500  # Interval between order status polls
     max_positions: int = 1  # Max concurrent open positions
     # Paper trading settings
