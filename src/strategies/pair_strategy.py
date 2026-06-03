@@ -1059,7 +1059,11 @@ class PairsStrategy(BaseStrategy, PositionCloseListener, PairDiscoveryListener):
                 if state.status == PairStatus.OBSOLETE
             ],
             "pair_expiry": {
-                f"{pair[0]}/{pair[1]}": state.expires_at.isoformat()
+                f"{pair[0]}/{pair[1]}": (
+                    state.expires_at.isoformat()
+                    if hasattr(state.expires_at, "isoformat")
+                    else str(state.expires_at)
+                )
                 for pair, state in self._pairs.items()
                 if state.expires_at is not None
             },

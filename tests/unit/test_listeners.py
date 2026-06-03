@@ -1,6 +1,7 @@
 """Unit tests for shared stream parsers in ``src/streams/listeners.py``."""
 
 import json
+from datetime import datetime, timezone
 
 from src.streams.listeners import parse_discovered_pairs_event
 
@@ -112,8 +113,112 @@ class TestParseDiscoveredPairsEvent:
         }
 
         result = parse_discovered_pairs_event(raw)
+
         pair = result["pairs"][0]["pair"]
 
         assert hash(pair) is not None
         assert {pair} == {("BTCUSDT", "ETHUSDT")}
         assert {(pair): 1}[pair] == 1
+
+    def test_iso_string_expires_at_is_rehydrated_to_datetime(self):
+        """ISO strings in ``expires_at`` are parsed back to ``datetime``.
+
+        Publisher emits ``default=str`` in ``pair_discovery/job.py`` which
+        serializes ``datetime`` fields to ISO strings. Without rehydration
+        the consumer crashes at ``get_metrics()`` when calling
+        ``.isoformat()`` on the string.
+        """
+        raw = {
+            "data": json.dumps(
+                {
+                    "strategy_name": "pairs_strategy",
+                    "pairs": [
+                        {
+                            "pair": ["BTCUSDT", "ETHUSDT"],
+                            "expires_at": "2026-06-15T12:00:00+00:00",
+                        }
+                    ],
+                }
+            )
+        }
+
+        result = parse_discovered_pairs_event(raw)
+
+        expires_at = result["pairs"][0]["expires_at"]
+        assert isinstance(expires_at, datetime)
+        assert expires_at == datetime(2026, 6, 15, 12, 0, 0, tzinfo=timezone.utc)
+
+    def test_iso_string_discovered_at_is_rehydrated_to_datetime(self):
+        raw = {
+            "data": json.dumps(
+                {
+                    "strategy_name": "pairs_strategy",
+                    "pairs": [
+                        {
+                            "pair": ["BTCUSDT", "ETHUSDT"],
+                            "discovered_at": "2026-06-01T08:30:00+00:00",
+                        }
+                    ],
+                }
+            )
+        }
+
+        result = parse_discovered_pairs_event(raw)
+
+        discovered_at = result["pairs"][0]["discovered_at"]
+        assert isinstance(discovered_at, datetime)
+        assert discovered_at == datetime(2026, 6, 1, 8, 30, 0, tzinfo=timezone.utc)
+
+    def test_datetime_value_is_left_alone(self):
+        """If a datetime is already a datetime (e.g. synthetic test payload), pass through."""
+        dt = datetime(2026, 6, 15, 12, 0, 0, tzinfo=timezone.utc)
+        raw = {
+            "data": json.dumps(
+                {
+                    "strategy_name": "pairs_strategy",
+                    "pairs": [{"pair": ["BTCUSDT", "ETHUSDT"], "expires_at": dt}],
+                },
+                default=str,
+            )
+        }
+
+        result = parse_discovered_pairs_event(raw)
+
+        # JSON round-trip turned it into an ISO string, which is what we want
+        # to rehydrate. Verify the rehydration works the same way.
+        assert isinstance(result["pairs"][0]["expires_at"], datetime)
+
+    def test_unparseable_datetime_string_is_left_alone(self):
+        """Unparseable strings are returned as-is to keep the event usable."""
+        raw = {
+            "data": json.dumps(
+                {
+                    "strategy_name": "pairs_strategy",
+                    "pairs": [
+                        {
+                            "pair": ["BTCUSDT", "ETHUSDT"],
+                            "expires_at": "not-a-date",
+                        }
+                    ],
+                }
+            )
+        }
+
+        result = parse_discovered_pairs_event(raw)
+
+        assert result["pairs"][0]["expires_at"] == "not-a-date"
+
+    def test_missing_datetime_fields_are_ignored(self):
+        raw = {
+            "data": json.dumps(
+                {
+                    "strategy_name": "pairs_strategy",
+                    "pairs": [{"pair": ["BTCUSDT", "ETHUSDT"]}],
+                }
+            )
+        }
+
+        result = parse_discovered_pairs_event(raw)
+
+        assert "expires_at" not in result["pairs"][0]
+        assert "discovered_at" not in result["pairs"][0]
