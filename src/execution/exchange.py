@@ -2,7 +2,7 @@
 
 import asyncio
 import time
-from typing import TYPE_CHECKING, List
+from typing import TYPE_CHECKING, List, Optional
 
 from src.domain import Order, TradeLeg
 from src.execution.base import BaseExecutionEngine, ConfigurationError, ExecutionConfig
@@ -85,7 +85,7 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
             client_order_id=leg.id,
         )
 
-        order = await self._calibrate_order(order)
+        order = await self._calibrate_order(order, expected_price=leg.price)
 
         pos_info = await self.client.get_position_info(symbol=leg.symbol)
         if pos_info and pos_info.leverage != self.config.leverage_ratio:
@@ -194,18 +194,27 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
         symbol_info = await self.client.get_symbol_info(symbol=symbol)
         self._symbol_info_cache[symbol] = symbol_info
 
-    async def _calibrate_order(self, order: Order) -> Order:
+    async def _calibrate_order(
+        self,
+        order: Order,
+        expected_price: Optional[float] = None,
+    ) -> Order:
         """Calibrate order to meet Binance precision requirements.
 
-        Adjusts qty to LOT_SIZE step_size and price to quote precision.
+        Adjusts qty to LOT_SIZE step_size, price to quote precision, and
+        bumps qty for market orders to satisfy MIN_NOTIONAL when needed.
 
         Args:
             order: Order with qty and price to calibrate
+            expected_price: Reference price for notional checks. Required
+                when the exchange's MIN_NOTIONAL filter would otherwise be
+                violated. The trade leg's expected price is the natural
+                source.
 
         Returns:
             Order with calibrated qty and price
         """
-        from decimal import ROUND_DOWN, Decimal
+        from decimal import ROUND_DOWN, ROUND_UP, Decimal
 
         # Get symbol info
         symbol_info: SymbolInfo = self._symbol_info_cache.get(order.symbol)
@@ -223,11 +232,44 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
             decimal_step = Decimal(str(lot_size.step_size))
 
             # Round down to step_size
-            calibrated_qty = float((decimal_qty // decimal_step) * decimal_step)
+            calibrated_qty_dec = (decimal_qty // decimal_step) * decimal_step
+
+            # Enforce MIN_NOTIONAL for market orders: bump qty up so that
+            # qty * price >= min_notional. Testnet minimum is 5 USDT; live
+            # may differ. min_notional == 0 means "not set" → skip the check.
+            notional_filter = symbol_info.notional_filter
+            if (
+                notional_filter is not None
+                and notional_filter.min_notional > 0
+                and notional_filter.apply_to_market
+                and order.order_type == "market"
+                and expected_price is not None
+                and expected_price > 0
+            ):
+                decimal_price = Decimal(str(expected_price))
+                decimal_min_notional = Decimal(str(notional_filter.min_notional))
+                current_notional = calibrated_qty_dec * decimal_price
+                if current_notional < decimal_min_notional:
+                    bumped = (
+                        (decimal_min_notional / decimal_price / decimal_step)
+                        .quantize(Decimal("1"), rounding=ROUND_UP)
+                        * decimal_step
+                    )
+                    bumped_float = float(bumped)
+                    if bumped_float > lot_size.max_qty:
+                        logger.warning(
+                            f"{order.symbol}: MIN_NOTIONAL bump would "
+                            f"require qty={bumped_float} which exceeds "
+                            f"max_qty={lot_size.max_qty}; clamping"
+                        )
+                        calibrated_qty_dec = Decimal(str(lot_size.max_qty))
+                    else:
+                        calibrated_qty_dec = bumped
 
             # Clamp to min/max bounds
             calibrated_qty = max(
-                lot_size.min_qty, min(calibrated_qty, lot_size.max_qty)
+                lot_size.min_qty,
+                min(float(calibrated_qty_dec), lot_size.max_qty),
             )
             order.qty = calibrated_qty
 

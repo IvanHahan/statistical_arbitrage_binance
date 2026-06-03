@@ -31,6 +31,7 @@ from src.domain import (
     FundingRateEntry,
     LeverageResult,
     LotSizeFilter,
+    NotionalFilter,
     Order,
     OrderBook,
     PositionInfo,
@@ -135,6 +136,54 @@ def _precision_from_step(step: str) -> int:
     """Count decimal places in a step size string (e.g. '0.001' -> 3)."""
     d = Decimal(str(step))
     return abs(d.as_tuple().exponent)
+
+
+def _parse_notional_filter(filters: List[Dict[str, Any]]) -> Optional[NotionalFilter]:
+    """Extract the MIN_NOTIONAL / NOTIONAL filter from exchange info.
+
+    Binance returns either the legacy ``MIN_NOTIONAL`` filter (with
+    ``minNotional`` / ``applyToMarket`` / ``avgPriceMins``) or the newer
+    ``NOTIONAL`` filter (with ``notional``). Returns ``None`` when no
+    notional filter is present so calibration can skip the check.
+    """
+    min_notional_filter = next(
+        (f for f in filters if f.get("filter_type") == "MIN_NOTIONAL"), None
+    )
+    if min_notional_filter is not None:
+        try:
+            min_notional = float(min_notional_filter.get("min_notional", 0))
+        except (TypeError, ValueError):
+            min_notional = 0.0
+        return NotionalFilter(
+            min_notional=min_notional,
+            apply_to_market=bool(
+                min_notional_filter.get("apply_to_market", True)
+            ),
+            avg_price_mins=int(
+                min_notional_filter.get("avg_price_mins", 0) or 0
+            ),
+        )
+
+    notional_filter = next(
+        (f for f in filters if f.get("filter_type") == "NOTIONAL"), None
+    )
+    if notional_filter is None:
+        return None
+
+    raw = notional_filter.get("notional")
+    try:
+        min_notional = float(raw) if raw is not None else 0.0
+    except (TypeError, ValueError):
+        min_notional = 0.0
+    apply_to_market = bool(
+        notional_filter.get("apply_min_to_market", True)
+        or notional_filter.get("apply_to_market", True)
+    )
+    return NotionalFilter(
+        min_notional=min_notional,
+        apply_to_market=apply_to_market,
+        avg_price_mins=int(notional_filter.get("avg_price_mins", 0) or 0),
+    )
 
 
 class BinanceClient:
@@ -578,6 +627,8 @@ class BinanceClient:
         qty_precision = _precision_from_step(lot_size["step_size"])
         price_precision = _precision_from_step(price_filter["tick_size"])
 
+        notional_filter = _parse_notional_filter(filters)
+
         return SymbolInfo(
             symbol=symbol_info["symbol"],
             base_asset_precision=symbol_info.get("base_asset_precision", 0),
@@ -594,6 +645,7 @@ class BinanceClient:
                 max_price=float(price_filter["max_price"]),
                 tick_size=float(price_filter["tick_size"]),
             ),
+            notional_filter=notional_filter,
         )
 
     async def set_leverage(self, symbol: str, leverage: int) -> LeverageResult:
