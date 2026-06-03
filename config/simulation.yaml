@@ -73,9 +73,9 @@ strategies:
     min_correlation: 0.5
     backoff_entry_sec: 300
     symmetric_exit: false
-    max_positions_per_pair: 2
+    max_positions_per_pair: 4
     min_spread_pct: 0.003
 
 trade_manager:
   max_positions: 12
-  position_budget_usd: 1000.0
+  position_budget_usd: 300.0
