@@ -1122,3 +1122,102 @@ class TestSetLeverageIdempotency:
         )
 
         assert calibrated.qty == 1.0
+
+    @pytest.mark.asyncio
+    async def test_bump_respects_max_qty_and_logs_warning(
+        self, mock_client, futures_config, mocker
+    ):
+        """When the MIN_NOTIONAL bump would exceed max_qty, clamp and warn."""
+        tight_chr = SymbolInfo(
+            symbol="CHRUSDT",
+            base_asset_precision=0,
+            quantity_precision=0,
+            quote_precision=8,
+            price_precision=5,
+            lot_size_filter=LotSizeFilter(
+                min_qty=1.0, max_qty=10.0, step_size=1.0
+            ),
+            price_filter=PriceFilter(
+                min_price=0.00001,
+                max_price=1000.0,
+                tick_size=0.00001,
+            ),
+            notional_filter=NotionalFilter(
+                min_notional=5.0,
+                apply_to_market=True,
+                avg_price_mins=0,
+            ),
+        )
+
+        async def get_symbol_info(symbol):
+            if symbol == "CHRUSDT":
+                return tight_chr
+            return None
+
+        mock_client.get_symbol_info.side_effect = get_symbol_info
+        mock_logger = mocker.patch("src.execution.exchange.logger")
+
+        engine = ExecutionEngine(client=mock_client, config=futures_config)
+
+        order = Order(
+            symbol="CHRUSDT",
+            side="BUY",
+            qty=1.0,
+            order_type="market",
+            market="futures",
+        )
+
+        calibrated = await engine._calibrate_order(
+            order, expected_price=0.02
+        )
+
+        # ceil(5 / 0.02 / 1) * 1 = 250, but max_qty = 10 → clamped.
+        assert calibrated.qty == 10.0
+        mock_logger.warning.assert_called_once()
+        call_args = str(mock_logger.warning.call_args)
+        assert "MIN_NOTIONAL bump would require qty=" in call_args
+        assert "clamping" in call_args
+
+    @pytest.mark.asyncio
+    async def test_missing_notional_filter_no_change(
+        self, mock_client, futures_config
+    ):
+        """When notional_filter is None, calibration skips MIN_NOTIONAL check."""
+        async def get_symbol_info(symbol):
+            if symbol == "CHRUSDT":
+                return SymbolInfo(
+                    symbol="CHRUSDT",
+                    base_asset_precision=0,
+                    quantity_precision=0,
+                    quote_precision=8,
+                    price_precision=5,
+                    lot_size_filter=LotSizeFilter(
+                        min_qty=1.0, max_qty=1_000_000.0, step_size=1.0
+                    ),
+                    price_filter=PriceFilter(
+                        min_price=0.00001,
+                        max_price=1000.0,
+                        tick_size=0.00001,
+                    ),
+                    notional_filter=None,
+                )
+            return None
+
+        mock_client.get_symbol_info.side_effect = get_symbol_info
+
+        engine = ExecutionEngine(client=mock_client, config=futures_config)
+
+        order = Order(
+            symbol="CHRUSDT",
+            side="BUY",
+            qty=1.0,
+            order_type="market",
+            market="futures",
+        )
+
+        calibrated = await engine._calibrate_order(
+            order, expected_price=0.02
+        )
+
+        # No notional filter → qty stays at 1.0 despite being below 5 USDT.
+        assert calibrated.qty == 1.0

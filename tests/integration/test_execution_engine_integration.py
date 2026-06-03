@@ -1,10 +1,19 @@
 """Integration tests for ExecutionEngine with real testnet BinanceClient."""
 
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
 
-from src.domain import Signal, TradeLeg
+from src.domain import (
+    LotSizeFilter,
+    NotionalFilter,
+    Order,
+    PriceFilter,
+    Signal,
+    SymbolInfo,
+    TradeLeg,
+)
 from src.execution import ExecutionConfig, ExecutionEngine
 
 
@@ -443,3 +452,175 @@ class TestExecutionEngineRobustness:
         assert close_result.success is True
         close_order = close_result.orders[0]
         print(f"✓ Position closed with details accuracy verified")
+
+
+
+# ============================================================================
+# T-014 / T-015 Integration Tests
+# ============================================================================
+
+
+@pytest.mark.asyncio
+class TestExecutionEngineLeverageAndMarginUnconditionally:
+    """T-014: leverage/margin mode must be set unconditionally on first trade."""
+
+    async def test_first_trade_on_symbol_sets_leverage(
+        self, testnet_binance_futures_client
+    ):
+        """On a symbol with no existing position, the engine must still
+        apply the configured leverage and margin mode so the order does
+        not fail with -2019.
+        """
+        config = ExecutionConfig(
+            client_type="futures",
+            order_timeout_seconds=30,
+            max_retries=3,
+            leverage_ratio=2,
+            margin_mode="ISOLATED",
+        )
+        engine = ExecutionEngine(
+            client=testnet_binance_futures_client, config=config
+        )
+
+        signal = Signal(
+            id=str(uuid4()),
+            strategy="test",
+            signal_type="OPEN",
+            legs=[
+                TradeLeg(
+                    symbol="BTCUSDT",
+                    side="BUY",
+                    price=50000,
+                    ratio=1,
+                    quantity=0.001,
+                )
+            ],
+            confidence=0.95,
+        )
+
+        result = await engine.execute(signal)
+
+        assert result.success is True, f"Execution failed: {result.error}"
+        order = result.orders[0]
+        assert order.filled_qty > 0
+        print(
+            f"✓ First-trade leverage set: {order.side} {order.filled_qty} "
+            f"{order.symbol} @ {order.avg_price}"
+        )
+
+        # Clean up: close the position
+        close_signal = Signal(
+            id=str(uuid4()),
+            strategy="test",
+            signal_type="CLOSE",
+            legs=[
+                TradeLeg(
+                    symbol="BTCUSDT",
+                    side="SELL",
+                    price=50000,
+                    ratio=1,
+                    quantity=0.001,
+                )
+            ],
+            confidence=0.95,
+        )
+        close_result = await engine.execute(close_signal)
+        assert close_result.success is True
+
+
+@pytest.mark.asyncio
+class TestExecutionEngineMinNotionalCalibration:
+    """T-015: _calibrate_order must enforce MIN_NOTIONAL for market orders."""
+
+    async def test_market_order_bumps_qty_to_meet_min_notional(self):
+        """End-to-end: a low-price symbol with a synthetic MIN_NOTIONAL
+        filter gets its qty bumped so the order clears the floor.
+        """
+        real_client = AsyncMock()
+        real_client.place_order = AsyncMock(
+            return_value=Order(
+                symbol="CHRUSDT",
+                side="BUY",
+                qty=250.0,
+                order_type="market",
+                status="FILLED",
+                order_id="1",
+                filled_qty=250.0,
+                avg_price=0.02,
+                market="futures",
+            )
+        )
+        real_client.fetch_order = AsyncMock(
+            return_value=Order(
+                symbol="CHRUSDT",
+                side="BUY",
+                qty=250.0,
+                order_type="market",
+                status="FILLED",
+                order_id="1",
+                filled_qty=250.0,
+                avg_price=0.02,
+                market="futures",
+            )
+        )
+        real_client.get_position_info = AsyncMock(return_value=None)
+        real_client.set_leverage = AsyncMock()
+        real_client.set_margin_type = AsyncMock()
+
+        chr_info = SymbolInfo(
+            symbol="CHRUSDT",
+            base_asset_precision=0,
+            quantity_precision=0,
+            quote_precision=8,
+            price_precision=5,
+            lot_size_filter=LotSizeFilter(
+                min_qty=1.0, max_qty=1_000_000.0, step_size=1.0
+            ),
+            price_filter=PriceFilter(
+                min_price=0.00001, max_price=1000.0, tick_size=0.00001
+            ),
+            notional_filter=NotionalFilter(
+                min_notional=5.0, apply_to_market=True, avg_price_mins=0
+            ),
+        )
+
+        async def get_symbol_info(symbol):
+            if symbol == "CHRUSDT":
+                return chr_info
+            return None
+
+        real_client.get_symbol_info = AsyncMock(side_effect=get_symbol_info)
+
+        config = ExecutionConfig(
+            client_type="futures",
+            order_timeout_seconds=30,
+            max_retries=3,
+            leverage_ratio=3,
+            margin_mode="ISOLATED",
+        )
+        engine = ExecutionEngine(client=real_client, config=config)
+
+        signal = Signal(
+            id=str(uuid4()),
+            strategy="test",
+            signal_type="OPEN",
+            legs=[
+                TradeLeg(
+                    symbol="CHRUSDT",
+                    side="BUY",
+                    price=0.02,
+                    ratio=1,
+                    quantity=10.0,
+                )
+            ],
+            confidence=0.95,
+        )
+
+        result = await engine.execute(signal)
+
+        assert result.success is True, f"Execution failed: {result.error}"
+        placed = real_client.place_order.call_args[0][0]
+        # 10 CHR @ $0.02 = $0.20 < $5 → bumped to 250.
+        assert placed.qty == 250.0
+        assert placed.qty * 0.02 >= 5.0
+        print(f"✓ MIN_NOTIONAL bump applied: qty {placed.qty}")
