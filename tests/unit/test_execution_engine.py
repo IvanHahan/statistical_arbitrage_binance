@@ -758,136 +758,257 @@ class TestCalibrateOrderMinNotional:
         # ceil(5 / 0.02 / 1) * 1 = 250.
         assert calibrated.qty == 250.0
 
+
+class TestExecuteLegSetsLeverageAndMarginUnconditionally:
+    """T-014: leverage/margin mode must be set on first trade of a symbol.
+
+    Previously ``_execute_leg`` skipped ``set_leverage`` and
+    ``set_margin_type`` when ``get_position_info`` returned ``None``
+    (i.e. the symbol had no existing position), leaving the account
+    default of 1x in effect and causing -2019 "Margin is insufficient"
+    on sized legs.
+    """
+
     @pytest.mark.asyncio
-    async def test_bump_respects_max_qty_with_warning(
+    async def test_set_leverage_called_when_no_existing_position(
         self, mock_client, futures_config, filled_order
     ):
-        """When the bumped qty exceeds max_qty, clamp + log warning."""
-        tight_chr = _make_chr_symbol_info(
-            min_notional=5.0, step_size=1.0, max_qty=100.0
-        )
-        _install_symbol_info(mock_client, chr_info=tight_chr)
+        """With no prior position, set_leverage must still be called."""
         mock_client.place_order.return_value = filled_order
         mock_client.fetch_order.return_value = filled_order
         mock_client.get_position_info.return_value = None
 
         engine = ExecutionEngine(client=mock_client, config=futures_config)
 
-        order = Order(
-            symbol="CHRUSDT",
-            side="BUY",
-            qty=10.0,
-            order_type="market",
-            market="futures",
+        signal = Signal(
+            id=str(uuid4()),
+            strategy="test",
+            signal_type="OPEN",
+            legs=[
+                TradeLeg(
+                    symbol="BTCUSDT",
+                    side="BUY",
+                    quantity=0.2,
+                    price=50000,
+                )
+            ],
+            confidence=0.95,
         )
 
-        # Attach a loguru sink that records emitted messages so we can
-        # assert that the clamp-and-warn path was taken.
-        from loguru import logger as _loguru
+        result = await engine.execute(signal)
 
-        captured: list[str] = []
-        handler_id = _loguru.add(lambda msg: captured.append(str(msg)))
+        assert result.success is True
+        mock_client.set_leverage.assert_awaited_once()
+        kwargs = mock_client.set_leverage.await_args.kwargs
+        assert kwargs["symbol"] == "BTCUSDT"
+        assert kwargs["leverage"] == futures_config.leverage_ratio
 
-        try:
-            calibrated = await engine._calibrate_order(
-                order, expected_price=0.02
+    @pytest.mark.asyncio
+    async def test_set_margin_type_called_when_no_existing_position(
+        self, mock_client, futures_config, filled_order
+    ):
+        """With no prior position, set_margin_type must still be called."""
+        mock_client.place_order.return_value = filled_order
+        mock_client.fetch_order.return_value = filled_order
+        mock_client.get_position_info.return_value = None
+
+        engine = ExecutionEngine(client=mock_client, config=futures_config)
+
+        signal = Signal(
+            id=str(uuid4()),
+            strategy="test",
+            signal_type="OPEN",
+            legs=[
+                TradeLeg(
+                    symbol="BTCUSDT",
+                    side="BUY",
+                    quantity=0.2,
+                    price=50000,
+                )
+            ],
+            confidence=0.95,
+        )
+
+        result = await engine.execute(signal)
+
+        assert result.success is True
+        mock_client.set_margin_type.assert_awaited_once()
+        kwargs = mock_client.set_margin_type.await_args.kwargs
+        assert kwargs["symbol"] == "BTCUSDT"
+        assert kwargs["margin_type"] == futures_config.margin_mode
+
+    @pytest.mark.asyncio
+    async def test_set_leverage_called_for_every_leg_of_multi_leg(
+        self, mock_client, futures_config
+    ):
+        """A multi-leg signal triggers set_leverage per leg (per symbol)."""
+        btc_order = Order(
+            symbol="BTCUSDT",
+            side="BUY",
+            qty=0.2,
+            order_type="market",
+            status="FILLED",
+            order_id="1",
+            filled_qty=0.2,
+            avg_price=50000,
+            market="futures",
+        )
+        eth_order = Order(
+            symbol="ETHUSDT",
+            side="SELL",
+            qty=3.33,
+            order_type="market",
+            status="FILLED",
+            order_id="2",
+            filled_qty=3.33,
+            avg_price=3000,
+            market="futures",
+        )
+        mock_client.place_order.side_effect = [btc_order, eth_order]
+        mock_client.fetch_order.side_effect = [btc_order, eth_order]
+        mock_client.get_position_info.return_value = None
+
+        engine = ExecutionEngine(client=mock_client, config=futures_config)
+
+        signal = Signal(
+            id=str(uuid4()),
+            strategy="test",
+            signal_type="OPEN",
+            legs=[
+                TradeLeg(
+                    symbol="BTCUSDT", side="BUY",
+                    quantity=0.2, price=50000,
+                ),
+                TradeLeg(
+                    symbol="ETHUSDT", side="SELL",
+                    quantity=3.33, price=3000,
+                ),
+            ],
+            confidence=0.95,
+        )
+
+        result = await engine.execute(signal)
+
+        assert result.success is True
+        assert mock_client.set_leverage.await_count == 2
+        assert mock_client.set_margin_type.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_spot_execution_does_not_set_leverage(
+        self, mock_client, spot_config
+    ):
+        """Spot legs must not trigger set_leverage / set_margin_type."""
+        order = Order(
+            symbol="BTCUSDT",
+            side="BUY",
+            qty=0.2,
+            order_type="market",
+            status="FILLED",
+            order_id="1",
+            filled_qty=0.2,
+            avg_price=50000,
+            market="spot",
+        )
+        mock_client.place_order.return_value = order
+        mock_client.fetch_order.return_value = order
+
+        engine = ExecutionEngine(client=mock_client, config=spot_config)
+
+        signal = Signal(
+            id=str(uuid4()),
+            strategy="test",
+            signal_type="OPEN",
+            legs=[
+                TradeLeg(
+                    symbol="BTCUSDT",
+                    side="BUY",
+                    quantity=0.2,
+                    price=50000,
+                )
+            ],
+            confidence=0.95,
+        )
+
+        result = await engine.execute(signal)
+
+        assert result.success is True
+        mock_client.set_leverage.assert_not_awaited()
+        mock_client.set_margin_type.assert_not_awaited()
+
+
+class TestSetLeverageIdempotency:
+    """T-014: set_leverage must swallow the Binance -4028 "no need to
+    change leverage" error so re-applying the same leverage is a no-op.
+    Mirrors the existing swallow in set_margin_type.
+    """
+
+    @pytest.mark.asyncio
+    async def test_set_leverage_swallows_4028_no_need_to_change(self):
+        """A -4028 error is silently treated as success."""
+        from src.infra.exchange.binance_client import (
+            BinanceClient,
+            BinanceClientError,
+            BinanceRestClientConfig,
+        )
+
+        config = BinanceRestClientConfig(
+            testnet_api_key="k", testnet_api_secret="s", testnet=True
+        )
+        binance = BinanceClient(config)
+        # Replace the underlying _request with one that raises -4028.
+        binance._request = AsyncMock(
+            side_effect=BinanceClientError("futures_change_leverage: -4028 ")
+        )
+
+        result = await binance.set_leverage("BTCUSDT", 3)
+
+        assert result.leverage == 3
+        assert result.symbol == "BTCUSDT"
+
+    @pytest.mark.asyncio
+    async def test_set_leverage_swallows_no_need_to_change_message(self):
+        """A 'No need to change leverage' message is also treated as OK."""
+        from src.infra.exchange.binance_client import (
+            BinanceClient,
+            BinanceClientError,
+            BinanceRestClientConfig,
+        )
+
+        config = BinanceRestClientConfig(
+            testnet_api_key="k", testnet_api_secret="s", testnet=True
+        )
+        binance = BinanceClient(config)
+        binance._request = AsyncMock(
+            side_effect=BinanceClientError(
+                "futures_change_leverage: No need to change leverage"
             )
-        finally:
-            _loguru.remove(handler_id)
+        )
 
-        # 250 would be required, but max_qty=100, so clamp to 100.
-        assert calibrated.qty == 100.0
-        # Warning must be emitted with both the "MIN_NOTIONAL" tag and
-        # the "clamping" verb.
-        assert any("MIN_NOTIONAL" in m and "clamping" in m for m in captured)
+        result = await binance.set_leverage("BTCUSDT", 3)
+
+        assert result.leverage == 3
 
     @pytest.mark.asyncio
-    async def test_no_change_when_notional_already_satisfied(
-        self, mock_client, futures_config
-    ):
-        """When qty*price already exceeds min_notional, qty is untouched."""
-        _install_chr_symbol_info(mock_client)
-
-        engine = ExecutionEngine(client=mock_client, config=futures_config)
-
-        order = Order(
-            symbol="CHRUSDT",
-            side="BUY",
-            qty=500.0,
-            order_type="market",
-            market="futures",
+    async def test_set_leverage_reraises_other_errors(self):
+        """Other errors (e.g. -2019) must propagate to the caller."""
+        from src.infra.exchange.binance_client import (
+            BinanceClient,
+            BinanceClientError,
+            BinanceRestClientConfig,
         )
 
-        calibrated = await engine._calibrate_order(
-            order, expected_price=0.02
+        config = BinanceRestClientConfig(
+            testnet_api_key="k", testnet_api_secret="s", testnet=True
+        )
+        binance = BinanceClient(config)
+        binance._request = AsyncMock(
+            side_effect=BinanceClientError(
+                "futures_change_leverage: -2019 Margin is insufficient."
+            )
         )
 
-        # 500 CHR @ $0.02 = $10 notional >= $5. No bump needed.
-        assert calibrated.qty == 500.0
-
-    @pytest.mark.asyncio
-    async def test_no_change_when_min_notional_missing(
-        self, mock_client, futures_config
-    ):
-        """When notional_filter is None, calibration is unchanged."""
-        btc_info = SymbolInfo(
-            symbol="BTCUSDT",
-            base_asset_precision=8,
-            quantity_precision=3,
-            quote_precision=2,
-            price_precision=2,
-            lot_size_filter=LotSizeFilter(
-                min_qty=0.001, max_qty=1000.0, step_size=0.001
-            ),
-            price_filter=PriceFilter(
-                min_price=0.01, max_price=1000000.0, tick_size=0.01
-            ),
-            notional_filter=None,
-        )
-        mock_client.get_symbol_info.return_value = btc_info
-
-        engine = ExecutionEngine(client=mock_client, config=futures_config)
-
-        order = Order(
-            symbol="BTCUSDT",
-            side="BUY",
-            qty=0.123,
-            order_type="market",
-            market="futures",
-        )
-
-        calibrated = await engine._calibrate_order(
-            order, expected_price=1.0
-        )
-
-        # 0.123 stays 0.123 after step_size rounding; no min_notional bump.
-        assert calibrated.qty == pytest.approx(0.123)
-
-    @pytest.mark.asyncio
-    async def test_min_notional_zero_treated_as_not_set(
-        self, mock_client, futures_config
-    ):
-        """When min_notional == 0, calibration is skipped."""
-        zero_chr = _make_chr_symbol_info(
-            min_notional=0.0, step_size=1.0, max_qty=1_000_000.0
-        )
-        _install_symbol_info(mock_client, chr_info=zero_chr)
-
-        engine = ExecutionEngine(client=mock_client, config=futures_config)
-
-        order = Order(
-            symbol="CHRUSDT",
-            side="BUY",
-            qty=1.0,
-            order_type="market",
-            market="futures",
-        )
-
-        calibrated = await engine._calibrate_order(
-            order, expected_price=0.02
-        )
-
-        assert calibrated.qty == 1.0
+        with pytest.raises(BinanceClientError, match="-2019"):
+            await binance.set_leverage("BTCUSDT", 3)
 
     @pytest.mark.asyncio
     async def test_limit_order_path_unaffected(

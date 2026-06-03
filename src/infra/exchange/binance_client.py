@@ -649,20 +649,36 @@ class BinanceClient:
         )
 
     async def set_leverage(self, symbol: str, leverage: int) -> LeverageResult:
-        """Set leverage for a futures symbol."""
-        data = await self._request(
-            "futures_change_leverage",
-            lambda: self._get_client().futures_change_leverage(
-                symbol=symbol, leverage=leverage
-            ),
-            weight=1,
-        )
-        logger.info(f"Set leverage for {symbol} to {leverage}x")
-        return LeverageResult(
-            leverage=int(data["leverage"]),
-            max_notional_value=str(data.get("max_notional_value", "")),
-            symbol=data.get("symbol", symbol),
-        )
+        """Set leverage for a futures symbol.
+
+        Silently succeeds if leverage is already set (Binance error -4028).
+        """
+        try:
+            data = await self._request(
+                "futures_change_leverage",
+                lambda: self._get_client().futures_change_leverage(
+                    symbol=symbol, leverage=leverage
+                ),
+                weight=1,
+            )
+            logger.info(f"Set leverage for {symbol} to {leverage}x")
+            return LeverageResult(
+                leverage=int(data["leverage"]),
+                max_notional_value=str(data.get("max_notional_value", "")),
+                symbol=data.get("symbol", symbol),
+            )
+        except BinanceClientError as e:
+            err_str = str(e)
+            if "-4028" in err_str or "no need to change" in err_str.lower():
+                logger.debug(
+                    f"Leverage for {symbol} already {leverage}x"
+                )
+                return LeverageResult(
+                    leverage=leverage,
+                    max_notional_value="",
+                    symbol=symbol,
+                )
+            raise
 
     async def set_margin_type(self, symbol: str, margin_type: str) -> None:
         """Set margin type (ISOLATED or CROSSED) for a futures symbol.
