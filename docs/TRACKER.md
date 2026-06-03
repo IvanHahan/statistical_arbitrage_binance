@@ -1,6 +1,6 @@
 # tracker.md
 
-**Version:** 1.2
+**Version:** 1.3
 **Last updated:** 2026-06-03
 **Status:** Active task tracking — single source of truth for work items
 
@@ -31,6 +31,79 @@ continuously throughout implementation.
 ---
 
 ## Backlog (Not Started)
+
+---
+
+## T-014 — [bugfix] Set leverage/margin mode unconditionally on first trade of a symbol
+- Owner: Dev
+- Status: ⚪ 0% | Dates: planned start TBD
+- Scope: docs/SCOPE.md § In Scope (execution engine / atomic multi-leg)
+- Design: docs/DESIGN.md § 2.3 Execution Engine
+- Root cause: `ExchangeExecutionEngine._execute_leg` at `src/execution/exchange.py:91-100` only
+  calls `set_leverage` / `set_margin_type` when `pos_info` is non-`None`. On a fresh symbol
+  `get_position_info` returns `None`, so the symbol keeps the testnet default of `1x` and a
+  "150 USD" leg needs 150 USD of initial margin. The user-visible failure is
+  `APIError(code=-2019): Margin is insufficient.` after 3 retries.
+- Acceptance criteria:
+  - [ ] `_execute_leg` calls `set_leverage` and `set_margin_type` unconditionally for futures
+  - [ ] Idempotency preserved: re-setting the same value is a no-op (Binance `-4046` already
+        swallowed by `set_margin_type`; add the same swallow to `set_leverage` if needed)
+  - [ ] Unit test: `_execute_leg` against an account with no existing position still applies the
+        configured `leverage_ratio` and `margin_mode` for that leg
+  - [ ] `scripts/diag_pairs_margin.py` re-run: CHR first-order proceeds at the configured
+        leverage (no longer at the account default)
+- Evidence: TBD
+- Dependencies: none
+- Notes: Diagnostic evidence in `scripts/diag_pairs_margin.py` (testnet run 2026-06-03). See
+  HANDOFF.md Risks for the testnet-specific per-symbol position cap that may still cap CHR.
+
+## T-015 — [bugfix] Honour `MIN_NOTIONAL` in `_calibrate_order`
+- Owner: Dev
+- Status: ⚪ 0% | Dates: planned start TBD
+- Scope: docs/SCOPE.md § In Scope (execution engine / atomic multi-leg)
+- Design: docs/DESIGN.md § 2.3 Execution Engine
+- Root cause: `ExchangeExecutionEngine._calibrate_order` at `src/execution/exchange.py:197-247`
+  only applies `LOT_SIZE.step_size` and `PRICE_FILTER.tick_size`. It never reads
+  `MIN_NOTIONAL` / `NOTIONAL` filters, so a calibrated qty can fall under the exchange's
+  5 USDT minimum (CHR ≈ $0.02, ONE ≈ $0.0018). The order is rejected with `-4164`, which is
+  not in `_NON_RETRYABLE_CLIENT_CODES`, so it retries 3× before bubbling up as a generic
+  "futures_create_order failed" — and the Telegram alert only shows the human message.
+- Acceptance criteria:
+  - [ ] `SymbolInfo` (or a sibling model) carries `min_notional`, `apply_to_market`,
+        `avg_price_mins` parsed from the `MIN_NOTIONAL` / `NOTIONAL` filter
+  - [ ] `BinanceClient.get_symbol_info` populates the new fields from exchange info
+  - [ ] `_calibrate_order` enforces `qty * price >= min_notional` for market orders by bumping
+        `qty` to `ceil(min_notional / price / step_size) * step_size`, re-clamped to `max_qty`
+  - [ ] Unit tests: bump respects `step_size`, bump respects `max_qty` (clamp + log warning),
+        `MIN_NOTIONAL` missing → no change, limit-order path unaffected, leg-budget sized
+        CHR/ONE order no longer returns `-4164`
+  - [ ] Diagnostic re-run: production-sized CHR/ONE legs no longer hit `-4164`
+- Evidence: TBD
+- Dependencies: none
+- Notes: For testnet the minimum is 5 USDT; live may differ. Treat `min_notional = 0` as "not
+  set" and skip the check.
+
+## T-016 — [bugfix] Surface Binance error code in Telegram open/close failure alert
+- Owner: Dev
+- Status: ⚪ 0% | Dates: planned start TBD
+- Scope: docs/SCOPE.md § In Scope (operator UI via Telegram bot)
+- Design: docs/DESIGN.md § 8 Error Handling
+- Root cause: `_notify_execution_failure` at `src/trade_manager.py:335-369` puts the raw
+  exception string into the Telegram message but drops the numeric `code=` that distinguishes
+  `-2019` (margin) from `-4164` (min notional) from `-2027` (per-symbol cap) from `-1111`
+  (precision). The current alert is `Error: Margin is insufficient.` — the user has no way
+  to tell which family of bug they just hit.
+- Acceptance criteria:
+  - [ ] `_notify_execution_failure` extracts the `code=-XXXX` token from `result.error` and
+        appends it to the message (e.g. `Error: Margin is insufficient. [code=-2019]`)
+  - [ ] Regex handles `APIError(code=-2019)`, plain `-2019`, and missing code (no suffix, no
+        crash)
+  - [ ] Final message length stays under Telegram's 4096 char limit (assert in test)
+  - [ ] All existing `_notify_execution_failure` tests still pass
+  - [ ] Snapshot test for the full alert body for at least the three codes above
+- Evidence: TBD
+- Dependencies: none
+- Notes: Pure UX/observability; smallest of the three fixes. Safe to ship independently.
 
 ---
 
@@ -161,8 +234,8 @@ continuously throughout implementation.
 
 ## Task Numbering
 
-**Current highest number:** T-013
-**Next task:** T-014
+**Current highest number:** T-016
+**Next task:** T-017
 
 ---
 
@@ -176,6 +249,7 @@ continuously throughout implementation.
 | 2026-06-02 | 1.0     | T-012 pairs:updated unhashable fix                                   | Dev    |
 | 2026-06-03 | 1.1     | T-013 pairs:updated isoformat crash fix (T-012 follow-up)            | Dev    |
 | 2026-06-03 | 1.2     | Destructive refresh: restructured Active/Backlog/Completed sections, added T-006/T-009/T-011 evidence notes, marked T-004/T-006 as superseded by the PairDiscoveryJob refactor | Dev |
+| 2026-06-03 | 1.3     | Added T-014/T-015/T-016 from the CHR/ONE pairs-strategy margin diagnostic; backlog only, none started | Dev |
 
 ---
 
