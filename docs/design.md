@@ -1,8 +1,8 @@
 # System Design Document
 
-**Project:** Statistical Arbitrage Trading Bot (Binance)  
-**Version:** 2.2  
-**Last Updated:** 2026-05-31
+**Project:** Statistical Arbitrage Trading Bot (Binance)
+**Version:** 2.3
+**Last Updated:** 2026-06-03
 
 ---
 
@@ -395,12 +395,30 @@ Single source of truth for positions with in-memory cache and PostgreSQL persist
 
 ### Redis Streams
 
-**Market Data** (`market:tickers`):
+> Stream key constants live in `src/streams/listeners.py::StreamKey`. The table below
+> reflects what is actually published and consumed by the live code (see
+> `src/streams/listeners.py:121-141`). Conventions for restoring typed payloads on the
+> consumer side are documented at the end of this section.
+
+| Stream key | Producer | Consumers | Payload shape |
+|---|---|---|---|
+| `market_data:{symbol}` | `MarketDataCollector` | Strategies, `RiskManager` | `TickData` (see `src/domain.py`) |
+| `signals:{strategy}` | Strategies | `TradeManager` | `Signal` |
+| `trade_on_demand` | Telegram bot | `TradeManager` | `Signal` (manual request) |
+| `executed_trades` | `TradeManager` | `SymbolRegistry` | `ExecutionResult` |
+| `positions:opened` | `TradeManager` | `SymbolRegistry`, strategies | `Position` |
+| `positions:closed` | `TradeManager` | `SymbolRegistry`, strategies | `Position` |
+| `positions:closed:{strategy}` | `TradeManager` | Per-strategy listeners (e.g. PairsStrategy) | `Position` |
+| `pairs:updated` | `PairDiscoveryJob` | `PairsStrategy` | `{strategy_name, pairs: [DiscoveredPair]}` |
+| `discovery:completed` | `PairDiscoveryJob` | `SymbolRegistry` | `{strategy_names: [str]}` |
+| `symbols:added` / `symbols:removed` | `SymbolRegistry` | `MarketDataCollector`, strategies | `{symbols: [str]}` |
+
+**Market Data** (`market_data:{symbol}`):
 ```json
 {"symbol": "BTCUSDT", "bid": 43250.5, "ask": 43251.0, "last": 43250.75, "volume": 1234.5, "timestamp": 1705001234567}
 ```
 
-**Signal** (`signals:pair_arbitrage`):
+**Signal** (`signals:{strategy}`, e.g. `signals:pair_arbitrage`):
 ```json
 {
   "id": "uuid",
@@ -421,7 +439,9 @@ Single source of truth for positions with in-memory cache and PostgreSQL persist
 {
   "strategy_name": "pairs_strategy",
   "pairs": [
-    {"pair": ["BTCUSDT", "ETHUSDT"], "correlation": 0.92, "adf_pvalue": 0.01, "half_life_hours": 8.5}
+    {"pair": ["BTCUSDT", "ETHUSDT"], "correlation": 0.92, "adf_pvalue": 0.01,
+     "half_life_hours": 8.5, "discovered_at": "2026-06-01T08:30:00+00:00",
+     "expires_at": "2026-06-15T12:00:00+00:00"}
   ]
 }
 ```
@@ -433,7 +453,7 @@ Single source of truth for positions with in-memory cache and PostgreSQL persist
 }
 ```
 
-**Execution Result** (`execution:results`):
+**Execution Result** (published to `executed_trades` and as the body of `positions:opened`):
 ```json
 {
   "id": "uuid",
@@ -447,6 +467,16 @@ Single source of truth for positions with in-memory cache and PostgreSQL persist
   "timestamp": 1705001235080
 }
 ```
+
+**Consumer-side type restoration (parser convention):** `json.dumps` with `default=str`
+(see `src/pair_discovery/job.py:201`) serialises `datetime` fields as ISO strings and
+`tuple` fields as JSON arrays. Consumers must therefore rehydrate typed payloads before
+passing them to domain code. The shared parsers in `src/streams/listeners.py` do this:
+
+- `parse_discovered_pairs_event` converts `pair` lists back to `tuple[str, str]` and
+  rehydrates `discovered_at` / `expires_at` ISO strings back to `datetime` (TRACKER T-012, T-013).
+- New event payloads that carry datetimes or tuples MUST add a corresponding parser in the
+  same module rather than letting `default=str` slip silently through to typed domain code.
 
 ### Domain Models
 
@@ -1223,87 +1253,89 @@ config/
 
 ## 11. Project Structure
 
+> Reflects the live tree as of 2026-06-03. Drift between this section and the filesystem
+> is a process bug — file a tracker task to fix it on the next destructive refresh.
+
 ```
 statistical_arbitrage_binance/
+├── AGENTS.md, CLAUDE.md        # CLAUDE.md is a deprecated shim — see AGENTS.md
 ├── README.md, pyproject.toml, requirements.txt, Dockerfile, docker-compose.yml
-├── config/                     # YAML configs (trading, database, backtest, risk, prometheus)
-│   ├── backtest.yaml           # Backtest parameters
-│   ├── trading.yaml            # Trading configuration
-│   ├── database.yaml           # DB connection settings
-│   ├── risk.yaml               # Risk thresholds
-│   ├── prometheus.yml          # Metrics config
-│   ├── pca_stats.json          # Pre-computed PCA statistics (NEW)
+├── alembic/                    # Database migrations (env.py, script.py.mako, versions/)
+├── config/                     # YAML configs and monitoring
+│   ├── prometheus.yml          # Metrics scrape config
+│   ├── simulation.yaml         # Simulation / paper-trading config (pair strategy)
+│   ├── simulation_multivariant.yaml  # Multivariate strategy config
 │   └── grafana/                # Dashboards & provisioning
-├── alembic/                    # Database migrations
-├── docs/                       # Documentation
+├── docs/                       # SCOPE / DESIGN / TRACKER / HANDOFF / adrs/
 ├── logs/                       # Application logs
-├── scripts/                    # Helper scripts (DB init, backtesting)
+├── scripts/                    # Helper scripts
 │   ├── reset_database.py       # Reset DB and run migrations
-│   ├── example_position_crud.py # CRUD operation examples
-│   ├── compute_pca_statistics.py    # Offline PCA statistics computation (NEW)
-│   ├── validate_pca_statistics.py   # Validate PCA statistics quality (NEW)
-│   ├── compare_pca_statistics.py    # Compare old vs new statistics (NEW)
-│   └── run_backtest.py         # Backtesting script
+│   ├── example_position_crud.py
+│   ├── compute_pca_statistics.py    # Offline PCA statistics computation
+│   ├── debug_discovery.py
+│   ├── run_simulation.py
+│   ├── init_db.sql
+│   ├── delete_pos.sql, delete_pos_legs.sql
+│   └── show_positions.sql, show_position_legs.sql
 ├── src/
-│   ├── main.py                 # FastAPI entry point
-│   ├── runner.py               # Runner orchestrates all services
-│   ├── domain.py               # Domain models (Signal, Position, Order, TickData, etc.)
+│   ├── main.py                 # FastAPI entry point (port 8000)
+│   ├── runner.py               # Orchestrator: APScheduler + ProcessPoolExecutor + lifecycle
+│   ├── domain.py               # Domain models (Signal, Position, Order, TickData, …)
+│   ├── trade_manager.py        # Signal → execution → position sync
+│   ├── portfolio_manager.py    # PnL aggregation per strategy/symbol
 │   │
 │   ├── market_collector/       # Stateless: WebSocket market data ingestion
-│   │   ├── __init__.py
-│   │   ├── collector.py        # Main collector with callback registration
-│   │   ├── data_model.py       # TickData and CollectorMetrics
+│   │   ├── collector.py
+│   │   ├── data_model.py       # TickData, CollectorMetrics
 │   │   └── data_validator.py   # Anomaly detection
 │   │
-│   ├── strategies/             # Stateless: Signal generation
-│   │   ├── __init__.py         # Strategy factory
-│   │   ├── base_strategy.py    # Abstract base strategy interface
-│   │   ├── pair_strategy.py    # Pair arbitrage strategy
-│   │   ├── multivariant_strategy.py    # Multivariate PCA arbitrage
+│   ├── strategies/             # Stateless: signal generation
+│   │   ├── base_strategy.py    # Abstract base
+│   │   ├── pair_strategy.py    # Pair arbitrage (with runtime pair updates)
+│   │   ├── multivariant_strategy.py  # Multivariate PCA arbitrage
 │   │   ├── trend_strategy.py   # Trend-following (EMA, RSI, ADX)
 │   │   ├── llm_strategy.py     # LLM-assisted analysis
 │   │   ├── price_tracker.py    # EMA-smoothed price tracking
-│   │   └── base_strategy.py    # Abstract base strategy interface
+│   │   └── __init__.py         # Strategy factory
 │   │
-│   ├── execution/              # Stateless: Atomic multi-leg order execution
-│   │   ├── __init__.py         # Execution engine factory
+│   ├── execution/              # Stateless: atomic multi-leg order execution
 │   │   ├── base.py             # BaseExecutionEngine abstract class
 │   │   ├── exchange.py         # ExchangeExecutionEngine (real trading)
-│   │   └── paper.py            # PaperExecutionEngine (simulation)
-│   │
-│   ├── trade_manager.py        # Orchestrates signal → execution → position sync
+│   │   ├── paper.py            # PaperExecutionEngine (simulation)
+│   │   └── __init__.py         # Execution engine factory
 │   │
 │   ├── pair_discovery/         # Pair discovery engine + scheduled job
-│   │   ├── __init__.py
 │   │   ├── engine.py           # PairDiscoveryEngine + pure analysis functions
 │   │   ├── models.py           # DiscoveredPair, DiscoveryConfig
-│   │   └── job.py              # PairDiscoveryJob: full discovery flow
+│   │   ├── job.py              # PairDiscoveryJob: full discovery flow
+│   │   └── scheduler.py        # APScheduler wiring for auto-discovery
 │   │
-│   ├── symbol_registry/        # Canonical symbol set + delta publishing
-│   │   ├── __init__.py
-│   │   └── registry.py         # SymbolRegistry: publishes symbols:added/removed
+│   ├── streams/                # Redis Streams abstractions + shared parsers
+│   │   ├── publisher.py        # BasePublisher, RedisPublisher
+│   │   ├── consumer.py         # BaseConsumer, RedisStreamConsumer
+│   │   ├── listeners.py        # StreamKey, parse_* helpers, listener mixins
+│   │   └── __init__.py
 │   │
-│   ├── portfolio_manager.py    # Portfolio statistics (PnL per strategy/symbol)
+│   ├── symbol_registry/        # Stateful: canonical symbol set + delta publishing
+│   │   └── registry.py
 │   │
-│   ├── risk_manager/           # Risk monitoring and FORCE_CLOSE signals
-│   │   ├── __init__.py
-│   │   └── manager.py          # Stop-loss, trailing stop, take-profit, timeout
+│   ├── risk_manager/           # Stateful: stop-loss / trailing / take-profit / timeout
+│   │   └── manager.py
 │   │
-│   ├── position_manager/       # Stateful: Position tracking and P&L calculation
-│   │   ├── __init__.py         # Position manager factory
+│   ├── position_manager/       # Stateful: hybrid Redis-live + PostgreSQL-persist
 │   │   ├── base.py             # BasePositionManager abstract class
-│   │   ├── hybrid.py           # Hybrid (Redis live + PostgreSQL persist)
-│   │   └── in_memory.py        # In-memory only (backtesting)
+│   │   ├── hybrid.py           # Two-layer (Redis live + PG persist)
+│   │   ├── in_memory.py        # In-memory only (backtesting)
+│   │   └── __init__.py
 │   │
 │   ├── infra/                  # External integrations
-│   │   ├── __init__.py
 │   │   ├── db.py               # PostgreSQL connection pool (asyncpg)
 │   │   ├── redis_client.py     # Redis connection & stream operations
-│   │   └── exchange/           # Exchange clients
-│   │       ├── __init__.py     # Global client instances
-│   │       ├── binance_client.py      # Binance REST client (python-binance)
+│   │   └── exchange/
+│   │       ├── binance_client.py        # Binance REST client (python-binance)
 │   │       ├── binance_ws_client_off.py # Binance WebSocket client
-│   │       └── utils.py        # RateLimiter, CircuitBreaker, RetryConfig
+│   │       ├── utils.py        # RateLimiter, CircuitBreaker, RetryConfig
+│   │       └── __init__.py     # Global client instances
 │   │
 │   ├── llm/                    # LLM integration
 │   │   ├── data_model.py
@@ -1314,23 +1346,24 @@ statistical_arbitrage_binance/
 │   │   ├── rss.py
 │   │   └── tweets.py
 │   │
-│   ├── data_operations/        # Database CRUD operations
+│   ├── data_operations/        # Database CRUD
+│   │   ├── discovered_pairs.py # Discovered pairs CRUD
 │   │   └── positions.py        # Position CRUD
 │   │
-│   ├── streams/                # Event bus abstraction
-│   │   ├── publisher.py        # BasePublisher, RedisPublisher
-│   │   ├── consumer.py         # BaseConsumer, RedisStreamConsumer
+│   ├── monitoring/             # Observability
+│   │   ├── metrics.py          # Prometheus counter/histogram definitions
 │   │   └── __init__.py
 │   │
-│   ├── monitoring/             # Observability
-│   │   ├── __init__.py
-│   │   └── metrics.py          # Prometheus counter/histogram definitions
-│   │
-│   ├── telegram_bot/           # Telegram bot for manual trading
-│   │   ├── __init__.py
+│   ├── telegram_bot/           # Operator UI
 │   │   ├── bot.py              # Bot initialization and lifecycle
-│   │   ├── handlers.py         # Command handlers (/buy, /sell, /status)
-│   │   └── keyboards.py        # Inline keyboards
+│   │   ├── handlers.py         # Command handlers (/buy, /sell, /status, discovery flow)
+│   │   ├── discovery_handlers.py   # Pair-discovery flow handlers
+│   │   ├── discovery_state.py  # Per-chat DiscoveryState machine
+│   │   ├── keyboards.py        # Inline keyboards
+│   │   └── __init__.py
+│   │
+│   ├── event_bus/              # LEGACY in-process bus (currently dead code)
+│   │   └── __init__.py         # Imports `from .bus import EventBus` — bus.py is missing
 │   │
 │   └── utils/                  # Utilities
 │       ├── config.py           # Settings & YAML loading
@@ -1340,22 +1373,45 @@ statistical_arbitrage_binance/
 │
 └── tests/
     ├── conftest.py             # Pytest fixtures (mocks, test data)
-    ├── unit/                   # Unit tests
+    ├── unit/                   # Per-module unit tests
+    │   ├── test_consumer.py
+    │   ├── test_discovered_pairs_crud.py
     │   ├── test_execution_engine.py
+    │   ├── test_hybrid_position_manager.py
+    │   ├── test_listeners.py
+    │   ├── test_multi_pair.py
+    │   ├── test_multivariant_strategy.py
+    │   ├── test_pair_discovery.py
+    │   ├── test_pair_strategy.py
     │   ├── test_position_crud.py
-    │   └── ...
-    └── integration/            # Integration tests
+    │   ├── test_price_tracker.py
+    │   ├── test_risk_manager.py
+    │   ├── test_runner_market_collector_wiring.py
+    │   ├── test_runner_symbol_cleanup.py
+    │   ├── test_symbol_registry.py
+    │   ├── test_telegram_status.py
+    │   ├── test_trade_manager.py
+    │   ├── test_trend_strategy.py
+    │   └── test_trend_strategy_multi_symbol.py
+    └── integration/            # Full-flow integration tests (gated by `integration` marker)
+        ├── test_binance_client_errors.py
         ├── test_binance_futures_client_integration.py
+        ├── test_binance_ws_client_integration.py
+        ├── test_collector_pair_strategy_engine.py
+        ├── test_collector_restart_strategy_ticks.py
+        ├── test_execution_engine_integration.py
         ├── test_market_collector_integration.py
-        └── ...
+        ├── test_pair_discovery_integration.py
+        ├── test_position_manager_integration.py
+        ├── test_runner_restart.py
+        ├── test_streams_integration.py
+        └── test_trade_manager_integration.py
 ```
 
 ---
 
 ## 12. Module Responsibilities
 
-| Module | Responsibility | Stateful? |
-|--------|---------------|-----------|
 | Module | Responsibility | Stateful? |
 |--------|---------------|-----------|
 | `main.py` | FastAPI app, health/metrics endpoints, startup/shutdown | No |
@@ -1373,7 +1429,7 @@ statistical_arbitrage_binance/
 | `infra/exchange/` | Binance REST/WebSocket clients, rate limiting | No |
 | `infra/db.py` | PostgreSQL connection pool (asyncpg) | No |
 | `infra/redis_client.py` | Redis connection, KV, Streams operations | No |
-| `streams/` | Redis Streams publisher/consumer abstractions | No |
+| `streams/` | Redis Streams publisher/consumer abstractions, shared parsers | No |
 | `telegram_bot/` | Manual trading commands, position monitoring | No |
 | `monitoring/metrics.py` | Prometheus metrics definitions | No |
 | `utils/config.py` | YAML config loading, Settings model | No |
@@ -1382,6 +1438,10 @@ statistical_arbitrage_binance/
 ---
 
 ## 2.5 Exchange Client Architecture
+
+> Renumbered from its previous position at the end of the document. The original ordering
+> was a numbering bug — this section logically belongs alongside the other component
+> descriptions in § 2.
 
 **Technology**: `python-binance` `AsyncClient` (native async, no thread pool)
 
@@ -1437,3 +1497,18 @@ Error handling: raises `BinanceClientError` on persistent failure. Callers use t
 - Performance (async WebSocket multiplexing, database indexing optimization)
 - Risk (dynamic position sizing, VaR calculations, portfolio-level hedging)
 - Ops (web dashboard for monitoring, Telegram/email alerts, performance analytics)
+
+---
+
+## Changelog
+
+| Date       | Version | Changes                                                                                       | Author |
+|------------|---------|-----------------------------------------------------------------------------------------------|--------|
+| 2026-05-31 | 2.2     | Last refresh prior to the destructive pass                                                     | Dev    |
+| 2026-06-03 | 2.3     | § 6 stream keys corrected to match `StreamKey` constants and live code; § 6 documents the `pairs:updated` parser convention (TRACKER T-012/T-013); § 11 file tree refreshed to match the live tree (added `pair_discovery/scheduler.py`, `data_operations/discovered_pairs.py`, `telegram_bot/discovery_*.py`; removed non-existent `data_operations/positions.py`-only listing and stale config files); § 12 duplicate header row fixed; § 2.5 renumbered; added Changelog | Dev |
+
+> **Known follow-up:** § 6.5 and § 6.6 still contain large blocks of multivariate / trend
+> strategy pseudocode that has drifted in details from the live `multivariant_strategy.py`
+> and `trend_strategy.py` implementations. The current intent is captured correctly;
+> specific formulas and thresholds should be re-verified before they are treated as
+> authoritative.

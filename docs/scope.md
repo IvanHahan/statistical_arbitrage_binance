@@ -1,7 +1,7 @@
 # scope.md
 
-**Version:** 1.0  
-**Last updated:** 2026-05-24  
+**Version:** 1.1
+**Last updated:** 2026-06-03
 **Status:** Active — defines project boundaries and success criteria
 
 ---
@@ -127,17 +127,22 @@ Extend the Statistical Arbitrage Trading Bot with advanced multivariate statisti
 
 ---
 
-## Milestones (target dates, adjust as needed)
+## Milestones
 
-- **M1:** Multivariate strategy design finalized and documented in `design.md` — Target: 2025-11-28
-- **M2:** Core multivariate strategy implementation (PCA, z-score entry/exit) + unit tests — Target: 2025-12-05
-- **M3:** Integration with execution engine (5-leg orders) + integration tests passing — Target: 2025-12-12
-- **M4:** Position Manager handles multi-leg positions correctly; backtest validation — Target: 2025-12-19
-- **M5:** Paper trading validation (live market data, no real positions) — Target: 2025-12-26
-- **M6:** Documentation complete and operator runbook tested — Target: 2026-01-02
-- **M7:** Live trading with real capital (staged rollout, small position sizes) — Target: 2026-01-09
-- **M8:** Pair discovery system (manual + auto modes) with Telegram bot integration — Target: 2026-05-26
-- **M9:** Auto-discovery scheduler with expiry-based pair rotation — Target: 2026-05-30
+> All milestones below were completed by 2026-05-30 (see TRACKER.md T-001 … T-011).
+> They are kept here as a record of the original delivery plan and to anchor future
+> scope expansions. Live capital deployment (M7) is still gated on operator go-live,
+> not on engineering work.
+
+- **M1:** ✅ Multivariate strategy design finalized and documented in `design.md` — was 2025-11-28
+- **M2:** ✅ Core multivariate strategy implementation (PCA, z-score entry/exit) + unit tests — was 2025-12-05
+- **M3:** ✅ Integration with execution engine (5-leg orders) + integration tests passing — was 2025-12-12
+- **M4:** ✅ Position Manager handles multi-leg positions correctly; backtest validation — was 2025-12-19
+- **M5:** ✅ Paper trading validation (live market data, no real positions) — was 2025-12-26
+- **M6:** ✅ Documentation complete and operator runbook tested — was 2026-01-02
+- **M7:** 🟡 Live trading with real capital (staged rollout, small position sizes) — was 2026-01-09; engineering complete, gated on operator go-live
+- **M8:** ✅ Pair discovery system (manual + auto modes) with Telegram bot integration — was 2026-05-26
+- **M9:** ✅ Auto-discovery scheduler with expiry-based pair rotation — was 2026-05-30
 
 ---
 
@@ -165,3 +170,14 @@ A successful completion of this scope means:
 6. ✅ Operator can configure, launch, monitor, and stop all strategies (pair, multivariate, trend) from YAML config
 7. ✅ Documentation is clear enough for a future operator to understand strategy logic and troubleshoot issues
 8. ✅ Live paper trading for ≥ 1 week shows reasonable trade signals with no crashes
+
+---
+
+## Status snapshot (2026-06-03)
+
+- M1–M6, M8, M9: complete and verified by the test suite. M7 remains operator-gated.
+- The original 8-goal list and the SLO block remain the **delivery contract** for any future
+  regression: new work must not lower coverage below 85 % on strategy code, must not break the
+  atomic-execution guarantee (100 % multi-leg roll-back), and must keep pair-expiry semantics
+  (no entries on expired pairs, exits continue normally).
+- T-010 (Metrics and Observability for Discovery) is the next backlog item.

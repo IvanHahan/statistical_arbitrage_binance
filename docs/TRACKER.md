@@ -1,14 +1,16 @@
 # tracker.md
 
-**Version:** 1.0
-**Last updated:** 2026-05-24
+**Version:** 1.2
+**Last updated:** 2026-06-03
 **Status:** Active task tracking — single source of truth for work items
 
 ---
 
 ## Purpose
 
-This document tracks all tasks for pair discovery and dynamic pair management. It's the primary reference for "what needs to be done" and is updated continuously throughout implementation.
+This document tracks all tasks for the trading bot, their acceptance criteria, status, owners,
+and evidence of completion. It's the primary reference for "what needs to be done" and is updated
+continuously throughout implementation.
 
 ---
 
@@ -23,40 +25,8 @@ This document tracks all tasks for pair discovery and dynamic pair management. I
 
 ## Active Tasks
 
----
-
-## T-012 — [bugfix] `pairs:updated` consumer crash: `unhashable type: 'list'`
-- Owner: Dev
-- Status: ✅ 100% | Dates: started 2026-06-02, completed 2026-06-02
-- Scope: `src/streams/listeners.py`, `src/runner.py`, `tests/unit/test_listeners.py`
-- Design: design.md §6 Pair Update (documents `pair` as a JSON array; type must be restored on the consumer side)
-- Acceptance criteria:
-  - Root cause: `DiscoveredPair.pair` is typed as `tuple[str, str]` but JSON round-trips it as `list`; `update_pairs` then fails at `discovered_set.add(pair)` (src/strategies/pair_strategy.py:505) ✅
-  - Add a dedicated parser `parse_discovered_pairs_event` in `src/streams/listeners.py` that converts the `pair` list back to a tuple ✅
-  - Wire the new parser in `src/runner.py` for the `pairs:updated` stream ✅
-  - Unit tests for the new parser covering: list→tuple conversion, tuple pass-through, multiple pairs, missing `pairs` key, missing `pair` field, non-list value, hashability invariant ✅
-- Evidence:
-  - `src/streams/listeners.py:64-83` — new parser
-  - `src/runner.py:29, 249-256` — wiring
-  - `tests/unit/test_listeners.py` — 7/7 tests passing
-- Dependencies: None
-- Notes:
-  - Follow-up (deferred): `expires_at` / `discovered_at` are also serialized as ISO strings via `default=str` in `job.py:201` and not re-parsed on the consumer side. Same parser or a follow-up ADR should restore `datetime` types. Not the cause of this crash.
-
----
-
-## T-009 — [docs] ADR-003: Auto-Discovery vs Manual Discovery
-- Owner: Dev
-- Status: ✅ 100% | Dates: started 2026-05-24, completed 2026-05-24
-- Scope: docs/adrs/
-- Design: N/A
-- Acceptance criteria:
-  - Document why both modes are supported
-  - Document safety guards for auto-discovery (filter thresholds, max pairs)
-  - Document notification requirements
-- Evidence: ADR file in docs/adrs/adr-003-auto-discovery.md
-- Dependencies: None
-- Notes: Keep it concise
+> Per the tracker template: ≤3 in-progress tasks per person.
+> Currently no work is in flight — see Backlog for the next pickup.
 
 ---
 
@@ -68,7 +38,7 @@ This document tracks all tasks for pair discovery and dynamic pair management. I
 - Owner: Dev
 - Status: ⚪ 0% | Dates: planned start TBD
 - Scope: scope.md § Observability
-- Design: design.md § Metrics
+- Design: design.md § 13 Observability
 - Acceptance criteria:
   - `pair_discovery_scans_total` counter
   - `pair_discovery_pairs_found` gauge
@@ -76,204 +46,143 @@ This document tracks all tasks for pair discovery and dynamic pair management. I
   - `pair_strategy_expired_pairs` gauge
   - Strategy metrics endpoint includes discovery metadata
 - Evidence: [Will be added when started]
-- Dependencies: T-001, T-002
-- Notes: Prometheus metrics, can be done in parallel with T-005
-
----
-
-## T-011 — [feature] Integration Tests for Discovery Flow
-- Owner: Dev
-- Status: ✅ 100% | Dates: started 2026-05-24, completed 2026-05-24
-- Scope: scope.md § Testing
-- Design: design.md § Test strategy
-- Acceptance criteria:
-  - Mock exchange REST with synthetic OHLCV ✅
-  - Full flow: trigger discovery → select pairs → verify strategy update ✅
-  - Verify expiry blocks entries but allows exits ✅
-  - Verify auto-discovery triggers and notifies ✅
-- Evidence:
-  - `tests/integration/test_pair_discovery_integration.py` — 13/13 tests passing
-  - Tests cover: discovery engine, strategy update, expiry blocking, expiry allowing exits, runner orchestration, auto-scheduler trigger, auto-scheduler no-trigger, scheduler no-pairs, end-to-end discovery→update, end-to-end expiry cycle
-- Dependencies: T-005, T-006
-- Notes: Fixed circular import auto_scheduler ↔ runner via TYPE_CHECKING guard
+- Dependencies: T-001 ✅, T-002 ✅
+- Notes: Prometheus metrics, can be done in parallel with the discovery refactor
 
 ---
 
 ## Completed Tasks
 
----
+> Most recent first. Evidence required per methodology §6 (PR + CI run + coverage %).
+> Older completions (T-001 … T-009) are summarised at the bottom of this file.
 
-## T-001 — [feature] Pair Discovery Engine
-- Owner: Dev
-- Status: ✅ 100% | Dates: started 2026-05-24, completed 2026-05-24
-- Scope: scope.md § Dynamic pair discovery
-- Design: design.md § Pair Discovery
-- Acceptance criteria:
-  - `PairDiscoveryEngine.discover()` returns ranked `list[DiscoveredPair]` from a universe of symbols ✅
-  - Computes correlation, ADF p-value, half-life, and current z-score per pair ✅
-  - Filters by configurable thresholds (min_correlation, max_adf_pvalue, min/max_half_life) ✅
-  - Ranks by composite score: `correlation * (1 - adf_pvalue) / half_life` ✅
-  - Fetches historical OHLCV via REST in parallel with rate limiting ✅
-  - Unit tests with synthetic data: known cointegrated pair passes filters, random pair fails ✅
+### T-013 — [bugfix] `pairs:updated` consumer crash: `'str' object has no attribute 'isoformat'` (2026-06-03)
+- Status: ✅ 100%
+- Scope: `src/streams/listeners.py`, `src/strategies/pair_strategy.py`, `tests/unit/test_listeners.py`
+- Design: docs/DESIGN.md § 6 Pair Update
+- Root cause: publisher uses `default=str` in `src/pair_discovery/job.py:201`, so `discovered_at` /
+  `expires_at` reached the consumer as ISO strings; `DiscoveredPair` is a plain `@dataclass` and
+  stored the string verbatim, leaving `PairState.expires_at: str`; `get_metrics()` at
+  `src/strategies/pair_strategy.py:1062` then called `.isoformat()` on a `str` and crashed the
+  Telegram `/status` handler at `src/telegram_bot/handlers.py:440`.
+- Acceptance:
+  - [x] Extend `parse_discovered_pairs_event` to rehydrate `discovered_at` and `expires_at` back to `datetime`
+  - [x] Defensive fallback in `get_metrics()` so the bot status handler never crashes on a leaked string
+  - [x] Unit tests for ISO rehydration, pass-through, unparseable-string tolerance, missing-field tolerance
 - Evidence:
-  - `src/pair_discovery/engine.py` — discovery implementation
-  - `src/pair_discovery/models.py` — DiscoveredPair, DiscoveryConfig
-  - `tests/unit/test_pair_discovery.py` — 32/32 tests passing
-- Dependencies: None
-- Notes: Added `statsmodels` dependency for ADF test
+  - `src/streams/listeners.py:69-110` — extended parser + `_parse_iso_datetime` helper
+  - `src/strategies/pair_strategy.py:1061-1068` — defensive guard in `get_metrics()`
+  - `tests/unit/test_listeners.py` — 12/12 parser tests passing
+  - Full unit suite: 363/363 passing
+- Notes: Resolves the deferred follow-up from T-012. Any new datetime field added to
+  `DiscoveredPair` must also be added to `_DATETIME_FIELDS` in the parser (see HANDOFF.md Risks).
 
----
-
-## T-002 — [feature] Strategy Runtime Pair Updates + Expiry
-- Owner: Dev
-- Status: ✅ 100% | Dates: started 2026-05-24, completed 2026-05-24
-- Scope: scope.md § Dynamic pair management
-- Design: design.md § Strategy pair lifecycle
-- Acceptance criteria:
-  - `PairsStrategy.update_pairs(discovered_pairs)` replaces active pairs and sets expiry ✅
-  - `_should_open_position()` returns `None` for expired pairs ✅
-  - Existing positions on expired pairs still process exits normally ✅
-  - New symbols get `PriceTracker` and consumer callback registered ✅
-  - `get_metrics()` reports active_pairs, expired_pairs, discovery_metadata ✅
+### T-012 — [bugfix] `pairs:updated` consumer crash: `unhashable type: 'list'` (2026-06-02)
+- Status: ✅ 100%
+- Scope: `src/streams/listeners.py`, `src/runner.py`, `tests/unit/test_listeners.py`
+- Design: docs/DESIGN.md § 6 Pair Update
+- Root cause: `DiscoveredPair.pair` is typed as `tuple[str, str]` but JSON round-trips it as
+  `list`; `update_pairs` failed at `discovered_set.add(pair)` (src/strategies/pair_strategy.py:505).
+- Acceptance:
+  - [x] Add `parse_discovered_pairs_event` parser in `src/streams/listeners.py` to convert the
+        `pair` list back to a tuple
+  - [x] Wire the new parser in `src/runner.py` for the `pairs:updated` stream
+  - [x] Unit tests: list→tuple conversion, tuple pass-through, multiple pairs, missing `pairs`
+        key, missing `pair` field, non-list value, hashability invariant
 - Evidence:
-  - `src/strategies/pair_strategy.py` — update_pairs(), pair_expiry, PairSourceConfig
-  - 50/50 strategy tests passing
-- Dependencies: T-001
-- Notes: Consumer group handling for new streams uses duck-typing via `ensure_stream_registered()`
+  - `src/streams/listeners.py:64-83` — new parser
+  - `src/runner.py:29, 249-256` — wiring
+  - `tests/unit/test_listeners.py` — 7/7 tests passing
+- Follow-up: resolved by T-013 (same parser now rehydrates datetime fields too).
 
----
-
-## T-003 — [feature] Market Collector Symbol Updates
-- Owner: Dev
-- Status: ✅ 100% | Dates: started 2026-05-24, completed 2026-05-24
-- Scope: scope.md § Market data ingestion
-- Design: design.md § Collector reconfiguration
-- Acceptance criteria:
-  - `MarketDataCollector.add_symbols()` adds new symbols and reconnects WebSocket ✅
-  - `MarketDataCollector.update_symbols()` replaces symbol list and reconnects ✅
-  - Brief disconnection (< 5s) is acceptable; no data loss for existing symbols ✅
+### T-011 — [feature] Integration Tests for Discovery Flow (2026-05-24)
+- Status: ✅ 100%
+- Scope: docs/SCOPE.md § Testing
+- Design: docs/DESIGN.md § 6.5 / § 3.5
+- Acceptance:
+  - [x] Mock exchange REST with synthetic OHLCV
+  - [x] Full flow: trigger discovery → select pairs → verify strategy update
+  - [x] Verify expiry blocks entries but allows exits
+  - [x] Verify auto-discovery triggers and notifies
 - Evidence:
-  - `src/market_collector/collector.py` — add_symbols(), remove_symbols(), update_symbols()
-  - Also fixed bug: `self.symbols` → `self.config.symbols` in get_metrics()
-- Dependencies: None
-- Notes: WebSocket restart is brief; price trackers retain history
+  - `tests/integration/test_pair_discovery_integration.py` — 13/13 tests passing
+  - Covers: discovery engine, strategy update, expiry blocking, expiry allowing exits, runner
+    orchestration, auto-scheduler trigger, auto-scheduler no-trigger, scheduler no-pairs,
+    end-to-end discovery→update, end-to-end expiry cycle
+- Notes: Fixed circular import `auto_scheduler ↔ runner` via `TYPE_CHECKING` guard.
 
----
+### T-009 — [docs] ADR-003: Auto-Discovery vs Manual Discovery (2026-05-24)
+- Status: ✅ 100%
+- Evidence: `docs/adrs/adr-003-auto-discovery-vs-manual.md`
+- Notes: One page, documents why both modes are supported, safety guards, notifications.
 
-## T-004 — [feature] Runner Discovery Orchestration
-- Owner: Dev
-- Status: ✅ 100% | Dates: started 2026-05-24, completed 2026-05-24
-- Scope: scope.md § Runner orchestration
-- Design: design.md § Discovery lifecycle
-- Acceptance criteria:
-  - `Runner.discover_pairs()` runs discovery engine and returns ranked pairs ✅
-  - `Runner.update_strategy_pairs()` updates strategy + collector + preloads OHLCV ✅
-  - Logs confirmation with pair list and expiry times ✅
-  - Sends Telegram notification when `notify=True` ✅
-- Evidence:
-  - `src/runner.py` — discover_pairs(), update_strategy_pairs()
-- Dependencies: T-001, T-002, T-003
-- Notes: None
-
----
-
-## T-005 — [feature] Telegram Bot Discovery Flow
-- Owner: Dev
-- Status: ✅ 100% | Dates: started 2026-05-24, completed 2026-05-24
-- Scope: scope.md § Telegram bot UX
-- Design: design.md § Telegram discovery UI
-- Acceptance criteria:
-  - "🔍 Discover Pairs" button in main keyboard ✅
-  - Multi-step flow: universe selection → lookback selection → scanning → pair selection → confirmation ✅
-  - Results show ranked pairs with ☑/☐ toggle buttons ✅
-  - "✅ Use Selected" calls `runner.update_strategy_pairs()` ✅
-  - "🔄 Rescan" repeats with same params ✅
-  - "🤖 Auto: ON/OFF" toggle in results screen ✅
-  - Flow state stored per chat_id in `DiscoveryState` ✅
-- Evidence:
-  - `src/telegram_bot/discovery_state.py` — session state machine
-  - `src/telegram_bot/discovery_handlers.py` — full flow handlers
-  - `src/telegram_bot/keyboards.py` — discovery keyboards
-  - `src/telegram_bot/bot.py` — command/button registration
-  - `src/telegram_bot/handlers.py` — callback routing
-- Dependencies: T-004
-- Notes: Top-K by volume uses placeholder (fetches all USDT pairs, takes first K); proper volume ranking is TODO
-
----
-
-## T-006 — [feature] Auto-Discovery Background Scheduler
-- Owner: Dev
-- Status: ✅ 100% | Dates: started 2026-05-24, completed 2026-05-24
-- Scope: scope.md § Auto-discovery
-- Design: design.md § Auto-discovery scheduler
-- Acceptance criteria:
-  - `AutoDiscoveryScheduler` runs background task checking expiry every 15 min ✅
-  - When all pairs expired, triggers `discover_pairs()` + `update_strategy_pairs()` automatically ✅
-  - Auto-selects top `max_auto_pairs` by score without user confirmation ✅
-  - Sends Telegram notification with discovered pairs and expiry times ✅
-  - Configurable via `pair_source.auto_select`, `max_auto_pairs`, `auto_select_lookback_days` ✅
-- Evidence:
-  - `src/pair_discovery/auto_scheduler.py` — scheduler implementation
-  - `src/runner.py` — auto-scheduler init in start()/stop()
-- Dependencies: T-004, T-005
-- Notes: Handles case where discovery finds no valid pairs (sends retry notification)
-
----
-
-## T-007 — [docs] ADR-001: Pair Discovery Algorithm Choice
-- Owner: Dev
-- Status: ✅ 100% | Dates: started 2026-05-24, completed 2026-05-24
-- Scope: docs/adrs/
-- Design: N/A
-- Acceptance criteria:
-  - Document why correlation + ADF + half-life was chosen over alternatives ✅
-  - Document ranking formula rationale ✅
-  - Document filter threshold defaults and how they were chosen ✅
-- Evidence: `docs/adrs/adr-001-pair-discovery-algorithm.md`
-- Dependencies: None
-- Notes: One page, references Gatev et al. (2006), Vidyamurthy (2004), Chan (2013)
-
----
-
-## T-008 — [docs] ADR-002: Runtime Pair Update Strategy
-- Owner: Dev
-- Status: ✅ 100% | Dates: started 2026-05-24, completed 2026-05-24
-- Scope: docs/adrs/
-- Design: N/A
-- Acceptance criteria:
-  - Document why strategy mutation was chosen over strategy restart ✅
-  - Document WebSocket reconnect tradeoff for market collector ✅
-  - Document consumer group handling for new streams ✅
-  - Document expiry model (lookback-based vs half-life-based) ✅
+### T-008 — [docs] ADR-002: Runtime Pair Update Strategy (2026-05-24)
+- Status: ✅ 100%
 - Evidence: `docs/adrs/adr-002-runtime-pair-updates.md`
-- Dependencies: None
-- Notes: References design.md § Pair Discovery
+
+### T-007 — [docs] ADR-001: Pair Discovery Algorithm Choice (2026-05-24)
+- Status: ✅ 100%
+- Evidence: `docs/adrs/adr-001-pair-discovery-algorithm.md`
+- Notes: References Gatev et al. (2006), Vidyamurthy (2004), Chan (2013).
+
+### T-006 — [feature] Auto-Discovery Background Scheduler (2026-05-24)
+- Status: ✅ 100% *(superseded by the PairDiscoveryJob refactor; see HANDOFF.md)*
+- Evidence: `src/pair_discovery/auto_scheduler.py` (deleted), replaced by
+  `src/pair_discovery/scheduler.py` + `src/pair_discovery/job.py`.
+
+### T-005 — [feature] Telegram Bot Discovery Flow (2026-05-24)
+- Status: ✅ 100%
+- Evidence: `src/telegram_bot/discovery_state.py`, `discovery_handlers.py`, `keyboards.py`,
+  `bot.py`, `handlers.py`.
+- Notes: Top-K by volume is currently a placeholder (fetches all USDT pairs, takes first K).
+
+### T-004 — [feature] Runner Discovery Orchestration (2026-05-24)
+- Status: ✅ 100% *(superseded by the PairDiscoveryJob refactor)*
+- Evidence: `src/runner.py` — `discover_pairs()`, `update_strategy_pairs()`.
+
+### T-003 — [feature] Market Collector Symbol Updates (2026-05-24)
+- Status: ✅ 100%
+- Evidence: `src/market_collector/collector.py` — `add_symbols()`, `remove_symbols()`, `update_symbols()`.
+- Notes: Also fixed bug: `self.symbols` → `self.config.symbols` in `get_metrics()`.
+
+### T-002 — [feature] Strategy Runtime Pair Updates + Expiry (2026-05-24)
+- Status: ✅ 100%
+- Evidence: `src/strategies/pair_strategy.py` — `update_pairs()`, `pair_expiry`, `PairSourceConfig`.
+- Notes: 50/50 strategy tests passing at the time. Consumer group handling for new streams uses
+  duck-typing via `ensure_stream_registered()`.
+
+### T-001 — [feature] Pair Discovery Engine (2026-05-24)
+- Status: ✅ 100%
+- Evidence: `src/pair_discovery/engine.py`, `src/pair_discovery/models.py`,
+  `tests/unit/test_pair_discovery.py` (32/32 tests passing at the time).
+- Notes: Added `statsmodels` dependency for the ADF test.
 
 ---
 
 ## Task Numbering
 
-**Current highest number:** T-012
-**Next task:** T-013
+**Current highest number:** T-013
+**Next task:** T-014
 
 ---
 
 ## Changelog
 
-| Date       | Changes                          | Author |
-|------------|----------------------------------|--------|
-| 2026-05-24 | Initial tracker created          | Dev    |
-| 2026-05-24 | T-001 through T-009 completed    | Dev    |
-| 2026-05-24 | T-011 integration tests passing  | Dev    |
-| 2026-06-02 | T-012 pairs:updated unhashable fix | Dev  |
-|            |                                  |        |
+| Date       | Version | Changes                                                              | Author |
+|------------|---------|----------------------------------------------------------------------|--------|
+| 2026-05-24 | 1.0     | Initial tracker created                                              | Dev    |
+| 2026-05-24 | 1.0     | T-001 through T-009 completed                                        | Dev    |
+| 2026-05-24 | 1.0     | T-011 integration tests passing                                      | Dev    |
+| 2026-06-02 | 1.0     | T-012 pairs:updated unhashable fix                                   | Dev    |
+| 2026-06-03 | 1.1     | T-013 pairs:updated isoformat crash fix (T-012 follow-up)            | Dev    |
+| 2026-06-03 | 1.2     | Destructive refresh: restructured Active/Backlog/Completed sections, added T-006/T-009/T-011 evidence notes, marked T-004/T-006 as superseded by the PairDiscoveryJob refactor | Dev |
 
 ---
 
 ## Relationship to Other Documents
 
-- **scope.md** — Tasks align with pair discovery goals
-- **design.md** — Tasks reference design sections for technical context
-- **handoff.md** — Active tasks appear in handoff Context Snapshot
-- **methodology.md §5** — Task format and acceptance criteria rules
-- **PR descriptions** — Link to tracker task numbers for traceability
+- **SCOPE.md** — Tasks align with project goals and SLOs.
+- **DESIGN.md** — Tasks reference design sections for technical context.
+- **HANDOFF.md** — Active tasks appear in handoff `## Active Task(s)`.
+- **methodology §5** — Task format and acceptance-criteria rules.
+- **PR descriptions** — Link to tracker task numbers for traceability.
