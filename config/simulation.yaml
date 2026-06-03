@@ -31,7 +31,7 @@ market_collector:
 execution:
   execution_mode: exchange
   client_type: futures
-  leverage_ratio: 3
+  leverage_ratio: 10
   margin_mode: CROSSED
 
 position_manager:
