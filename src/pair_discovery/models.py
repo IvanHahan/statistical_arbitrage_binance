@@ -22,6 +22,22 @@ class DiscoveredPair:
     lookback_days: int
     auto_selected: bool = False
 
+    def to_dict(self) -> dict:
+        """Serialize to a JSON-friendly dict with ISO datetimes."""
+        return {
+            "pair": self.pair,
+            "correlation": self.correlation,
+            "adf_pvalue": self.adf_pvalue,
+            "half_life_hours": self.half_life_hours,
+            "current_zscore": self.current_zscore,
+            "hedge_ratio": self.hedge_ratio,
+            "avg_spread": self.avg_spread,
+            "discovered_at": self.discovered_at.isoformat(),
+            "expires_at": self.expires_at.isoformat(),
+            "lookback_days": self.lookback_days,
+            "auto_selected": self.auto_selected,
+        }
+
     @property
     def score(self) -> float:
         """Composite ranking score: higher is better."""
@@ -43,7 +59,7 @@ class DiscoveryConfig(BaseModel):
     batch_size: int = 1000
     semaphore_limit: int = Field(default=5, description="Max concurrent OHLCV fetches")
     universe_top_k: int = Field(
-        default=30,
+        default=100,
         description="Number of top-volume symbols to use when universe is 'top'",
         ge=2,
     )

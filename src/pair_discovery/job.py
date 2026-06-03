@@ -55,17 +55,42 @@ class PairDiscoveryJob:
         self.lookback_days = self.pair_source.lookback_days
         self.max_pairs = self.pair_source.max_auto_pairs
 
+        self._lock = asyncio.Lock()
+
     # ------------------------------------------------------------------
     # Public entry point
     # ------------------------------------------------------------------
 
     async def run(self) -> None:
-        """Execute the full discovery job."""
+        """Execute the full discovery job.
+
+        Skips if another run is already in progress or the policy says no.
+        """
+        if self._lock.locked():
+            logger.info(
+                f"PairDiscoveryJob for '{self.strategy_name}' already running; skipping"
+            )
+            return
+
         if not self._should_run():
             return
 
-        logger.info(f"PairDiscoveryJob starting for '{self.strategy_name}'")
+        async with self._lock:
+            logger.info(f"PairDiscoveryJob starting for '{self.strategy_name}'")
+            await self._notify_telegram(
+                f"🔍 Pair Discovery Started\n\n"
+                f"Strategy: {self.strategy_name}\n"
+                f"Scanning universe for cointegrated pairs..."
+            )
 
+            await self._run_discovery()
+
+    # ------------------------------------------------------------------
+    # Core discovery flow
+    # ------------------------------------------------------------------
+
+    async def _run_discovery(self) -> None:
+        """Fetch data, analyze, and publish results."""
         universe = await self._resolve_universe()
         if len(universe) < 2:
             logger.warning(f"Universe too small for '{self.strategy_name}'")
@@ -114,7 +139,7 @@ class PairDiscoveryJob:
         for dp_dict in raw_results[:self.max_pairs]:
             dp_dict["auto_selected"] = True
 
-        await self._publish_results(raw_results[:self.max_pairs])
+        await self.publish_results(raw_results[:self.max_pairs])
 
     # ------------------------------------------------------------------
     # Policy
@@ -157,8 +182,12 @@ class PairDiscoveryJob:
     # Result publishing
     # ------------------------------------------------------------------
 
-    async def _publish_results(self, selected: List[Dict]) -> None:
-        """Publish pair update and discovery completion events."""
+    async def publish_results(self, selected: List[Dict]) -> None:
+        """Publish pair update and discovery completion events.
+
+        Used by both the scheduled auto-discovery flow and manual
+        selection flows (e.g. Telegram ``/discover_pairs``).
+        """
         crud = DiscoveredPairCRUD(self.db_pool)
         try:
             discovered_pairs = [DiscoveredPair(**dp) for dp in selected]
@@ -173,16 +202,43 @@ class PairDiscoveryJob:
                     {
                         "strategy_name": self.strategy_name,
                         "pairs": selected,
-                    }
+                    },
+                    default=str,
                 )
             },
         )
         await self.publisher.publish(
             "discovery:completed",
             {
-                "data": json.dumps({"strategy_names": [self.strategy_name]})
+                "data": json.dumps(
+                    {"strategy_names": [self.strategy_name]},
+                    default=str,
+                )
             },
         )
 
         pairs_str = ", ".join([f"{dp['pair'][0]}/{dp['pair'][1]}" for dp in selected])
         logger.info(f"Strategy '{self.strategy_name}' updated with pairs: {pairs_str}")
+
+        await self._notify_telegram(
+            f"🔍 Pair Discovery Completed\n\n"
+            f"Strategy: {self.strategy_name}\n"
+            f"Pairs found: {len(selected)}\n"
+            f"{pairs_str}"
+        )
+
+    # ------------------------------------------------------------------
+    # Helpers
+    # ------------------------------------------------------------------
+
+    async def _notify_telegram(self, msg: str) -> None:
+        """Send a message via the Telegram bot, swallowing errors gracefully."""
+        try:
+            from src.telegram_bot.bot import trading_bot
+
+            await trading_bot.bot.send_message(
+                chat_id=trading_bot.config.chat_id,
+                text=msg,
+            )
+        except Exception:
+            logger.debug("Failed to send Telegram notification")

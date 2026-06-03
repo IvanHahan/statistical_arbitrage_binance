@@ -4,8 +4,11 @@ Tests cover:
 - Failed execution handling (NoneType regression)
 - Close failure cooldown to prevent death loops
 - Signal routing and position sync
+- Telegram notification on open/close execution failure
 """
 
+import sys
+import types
 from unittest.mock import ANY, AsyncMock
 from uuid import uuid4
 
@@ -174,7 +177,7 @@ async def test_failed_open_does_not_crash(
     mock_execution_engine.execute = AsyncMock(return_value=failed_execution_result)
 
     # Should not raise AttributeError
-    await trade_manager._on_signal(sample_open_signal)
+    await trade_manager.on_trade_signal(sample_open_signal)
 
     mock_execution_engine.execute.assert_called_once()
 
@@ -211,7 +214,7 @@ async def test_failed_close_does_not_crash(
     mock_execution_engine.execute = AsyncMock(return_value=failed_execution_result)
 
     # Should not raise AttributeError
-    await trade_manager._on_signal(sample_close_signal)
+    await trade_manager.on_trade_signal(sample_close_signal)
 
     mock_execution_engine.execute.assert_called_once()
 
@@ -246,9 +249,14 @@ async def test_successful_open_publishes_to_trades_stream(
     )
     mock_position_manager.create_position = AsyncMock(return_value=created_position)
 
-    await trade_manager._on_signal(sample_open_signal)
+    await trade_manager.on_trade_signal(sample_open_signal)
 
-    mock_publisher.publish.assert_called_once_with(TRADES_STREAM, ANY)
+    # sync_position publishes to positions:opened, then on_trade_signal publishes to TRADES_STREAM
+    trades_calls = [
+        c for c in mock_publisher.publish.call_args_list
+        if c[0][0] == TRADES_STREAM
+    ]
+    assert len(trades_calls) == 1
 
 
 # ============================================================================
@@ -282,7 +290,7 @@ async def test_close_failure_tracked(
     )
     mock_execution_engine.execute = AsyncMock(return_value=failed_execution_result)
 
-    await trade_manager._on_signal(sample_close_signal)
+    await trade_manager.on_trade_signal(sample_close_signal)
 
     record = trade_manager._close_failures.get("test-position-id")
     assert record is not None
@@ -333,7 +341,7 @@ async def test_close_success_clears_failure_record(
     )
     mock_position_manager.close_position = AsyncMock(return_value=closed_position)
 
-    await trade_manager._on_signal(sample_close_signal)
+    await trade_manager.on_trade_signal(sample_close_signal)
 
     assert "test-position-id" not in trade_manager._close_failures
 
@@ -366,13 +374,13 @@ async def test_close_cooldown_blocks_repeated_attempts(
 
     # First 3 attempts should execute
     for _ in range(3):
-        await trade_manager._on_signal(sample_close_signal)
+        await trade_manager.on_trade_signal(sample_close_signal)
 
     assert trade_manager._close_failures["test-position-id"].count == 3
     assert mock_execution_engine.execute.call_count == 3
 
     # 4th attempt should be skipped due to cooldown
-    await trade_manager._on_signal(sample_close_signal)
+    await trade_manager.on_trade_signal(sample_close_signal)
 
     # execute should NOT be called again
     assert mock_execution_engine.execute.call_count == 3
@@ -414,7 +422,7 @@ async def test_close_cooldown_allows_after_timeout(
     )
 
     # Should allow execution because cooldown has expired
-    await trade_manager._on_signal(sample_close_signal)
+    await trade_manager.on_trade_signal(sample_close_signal)
 
     assert mock_execution_engine.execute.call_count == 1
     # Count resets/increments from the new attempt
@@ -490,6 +498,183 @@ async def test_open_skipped_when_max_positions_reached(
         ]
     )
 
-    await trade_manager._on_signal(sample_open_signal)
+    await trade_manager.on_trade_signal(sample_open_signal)
 
     mock_execution_engine.execute.assert_not_called()
+
+
+# ============================================================================
+# Test: Telegram Notification on Execution Failure
+# ============================================================================
+
+
+@pytest.fixture
+def mock_telegram_bot():
+    """Install a fake `src.telegram_bot.bot` module with a mock `trading_bot`.
+
+    The trade manager imports `trading_bot` lazily inside `_notify_telegram`,
+    so we override `sys.modules` to point that import at our mock. Returns
+    the mock so tests can assert call counts and messages.
+    """
+    fake_bot = AsyncMock()
+    fake_module = types.ModuleType("src.telegram_bot.bot")
+    fake_module.trading_bot = fake_bot
+    return fake_bot, fake_module
+
+
+@pytest.mark.asyncio
+async def test_failed_open_sends_telegram_notification(
+    trade_manager,
+    sample_open_signal,
+    failed_execution_result,
+    mock_execution_engine,
+    monkeypatch,
+    mock_telegram_bot,
+):
+    """Failed OPEN execution must trigger a Telegram notification."""
+    fake_bot, fake_module = mock_telegram_bot
+    monkeypatch.setitem(sys.modules, "src.telegram_bot.bot", fake_module)
+    mock_execution_engine.execute = AsyncMock(return_value=failed_execution_result)
+
+    await trade_manager.on_trade_signal(sample_open_signal)
+
+    fake_bot.bot.send_message.assert_awaited_once()
+    kwargs = fake_bot.bot.send_message.await_args.kwargs
+    assert "Position Open Failed" in kwargs["text"]
+    assert sample_open_signal.strategy in kwargs["text"]
+    assert "BTCUSDT" in kwargs["text"]
+    assert "ETHUSDT" in kwargs["text"]
+    assert sample_open_signal.id in kwargs["text"]
+    assert "APIError" in kwargs["text"]
+
+
+@pytest.mark.asyncio
+async def test_failed_close_sends_telegram_notification(
+    trade_manager,
+    sample_close_signal,
+    failed_execution_result,
+    mock_execution_engine,
+    mock_position_manager,
+    monkeypatch,
+    mock_telegram_bot,
+):
+    """Failed CLOSE execution must trigger a Telegram notification."""
+    fake_bot, fake_module = mock_telegram_bot
+    monkeypatch.setitem(sys.modules, "src.telegram_bot.bot", fake_module)
+    mock_position_manager.get_all_active_positions = AsyncMock(
+        return_value=[
+            Position(
+                id="test-position-id",
+                strategy_type="pairs_strategy",
+                status="OPEN",
+                legs=[
+                    PositionLeg(
+                        id="leg1", symbol="BTCUSDT", side="LONG", quantity=0.2,
+                        entry_price=50000.0, expected_entry_price=50000.0,
+                    ),
+                    PositionLeg(
+                        id="leg2", symbol="ETHUSDT", side="SHORT", quantity=3.33,
+                        entry_price=3000.0, expected_entry_price=3000.0,
+                    ),
+                ],
+            )
+        ]
+    )
+    mock_execution_engine.execute = AsyncMock(return_value=failed_execution_result)
+
+    await trade_manager.on_trade_signal(sample_close_signal)
+
+    fake_bot.bot.send_message.assert_awaited_once()
+    kwargs = fake_bot.bot.send_message.await_args.kwargs
+    assert "Position Close Failed" in kwargs["text"]
+    assert "test-position-id" in kwargs["text"]
+    # failure #1/3 should appear in the message
+    assert "Failure #1/3" in kwargs["text"]
+
+
+@pytest.mark.asyncio
+async def test_successful_execution_does_not_notify_telegram(
+    trade_manager,
+    sample_open_signal,
+    filled_execution_result,
+    mock_execution_engine,
+    mock_position_manager,
+    monkeypatch,
+    mock_telegram_bot,
+):
+    """Successful execution must NOT trigger a Telegram failure notification."""
+    fake_bot, fake_module = mock_telegram_bot
+    monkeypatch.setitem(sys.modules, "src.telegram_bot.bot", fake_module)
+    mock_execution_engine.execute = AsyncMock(return_value=filled_execution_result)
+    mock_position_manager.create_position = AsyncMock(
+        return_value=Position(
+            id=sample_open_signal.id,
+            strategy_type="pairs_strategy",
+            status="OPEN",
+            legs=[],
+            metadata={},
+        )
+    )
+
+    await trade_manager.on_trade_signal(sample_open_signal)
+
+    fake_bot.bot.send_message.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_cooldown_skipped_signal_does_not_notify_telegram(
+    trade_manager,
+    sample_close_signal,
+    failed_execution_result,
+    mock_execution_engine,
+    mock_position_manager,
+    monkeypatch,
+    mock_telegram_bot,
+):
+    """Signals skipped by the close cooldown must NOT notify (no execution happened)."""
+    fake_bot, fake_module = mock_telegram_bot
+    monkeypatch.setitem(sys.modules, "src.telegram_bot.bot", fake_module)
+    mock_position_manager.get_all_active_positions = AsyncMock(
+        return_value=[
+            Position(
+                id="test-position-id",
+                strategy_type="pairs_strategy",
+                status="OPEN",
+                legs=[PositionLeg(
+                    id="leg1", symbol="BTCUSDT", side="LONG", quantity=0.2,
+                    entry_price=50000.0, expected_entry_price=50000.0,
+                )],
+            )
+        ]
+    )
+    mock_execution_engine.execute = AsyncMock(return_value=failed_execution_result)
+
+    # Drive 3 failures to enter cooldown
+    for _ in range(3):
+        await trade_manager.on_trade_signal(sample_close_signal)
+    assert fake_bot.bot.send_message.await_count == 3
+
+    # 4th attempt should be skipped (cooldown), no notification
+    await trade_manager.on_trade_signal(sample_close_signal)
+    assert fake_bot.bot.send_message.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_telegram_send_failure_does_not_crash_trade_manager(
+    trade_manager,
+    sample_open_signal,
+    failed_execution_result,
+    mock_execution_engine,
+    monkeypatch,
+    mock_telegram_bot,
+):
+    """Telegram transport errors must be swallowed and not break the trade loop."""
+    fake_bot, fake_module = mock_telegram_bot
+    monkeypatch.setitem(sys.modules, "src.telegram_bot.bot", fake_module)
+    fake_bot.bot.send_message.side_effect = RuntimeError("telegram offline")
+    mock_execution_engine.execute = AsyncMock(return_value=failed_execution_result)
+
+    # Must not raise
+    await trade_manager.on_trade_signal(sample_open_signal)
+
+    mock_execution_engine.execute.assert_called_once()

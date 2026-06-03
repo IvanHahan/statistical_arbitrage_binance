@@ -9,12 +9,11 @@ The strategy:
 """
 
 import asyncio
-import json
 import time
 import warnings
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Set
 from uuid import uuid4
 
 import numpy as np
@@ -26,6 +25,12 @@ from src.position_manager import BasePositionManager
 from src.strategies.base_strategy import BaseStrategy
 from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig
 from src.streams.consumer import BaseConsumer
+from src.streams.listeners import (
+    PairDiscoveryListener,
+    PositionCloseListener,
+    StreamKey,
+    parse_tick_data,
+)
 from src.streams.publisher import BasePublisher
 from src.utils.logging import logger
 
@@ -118,7 +123,7 @@ class PairsStrategyConfig(BaseModel):
 
     # Position management
     max_positions_per_pair: int = 1  # Maximum concurrent positions per pair
-    min_spread_pct: float = 0.001  # Minimum expected spread profit as % of position value (0.1%)
+    min_spread_pct: float = 0.003  # Min spread profit % of position value (0.3%); must exceed 4× commission_rate (0.2%) + safety margin
 
     # Data processing
     stream_prefix: str = "market_data"
@@ -139,7 +144,7 @@ class PairsStrategyConfig(BaseModel):
 # ============================================================================
 
 
-class PairsStrategy(BaseStrategy):
+class PairsStrategy(BaseStrategy, PositionCloseListener, PairDiscoveryListener):
     """Statistical arbitrage strategy for correlated asset pairs."""
 
     strategy_name = "pairs_strategy"
@@ -217,6 +222,14 @@ class PairsStrategy(BaseStrategy):
         """Return the current list of tracked pairs (order-preserving)."""
         return list(self._pairs.keys())
 
+    @property
+    def subscribed_symbols(self) -> Set[str]:
+        """Return all symbols present in tracked pairs."""
+        symbols = set()
+        for pair in self._pairs.keys():
+            symbols.add(pair[0])
+            symbols.add(pair[1])
+        return symbols
 
     # ========================================================================
     # Public API
@@ -370,15 +383,12 @@ class PairsStrategy(BaseStrategy):
             f"{self.strategy_name} loaded {len(self.pairs)} pair(s): {pairs_str}"
         )
 
-    async def on_closed_position(self, data: dict) -> None:
+    async def on_position_closed(self, position: Position) -> None:
         """Callback for ``positions:closed:<strategy_name>`` events.
 
         When the last open position for an obsolete pair closes, physically
         removes the pair so that exit logic no longer runs for it.
         """
-        from src.domain import Position
-
-        position = Position(**data)
         if len(position.legs) < 2:
             return
 
@@ -401,16 +411,17 @@ class PairsStrategy(BaseStrategy):
             logger.warning(f"Failed to clean up obsolete pair {pair}: {e}")
 
     def _register_symbol(self, symbol: str) -> None:
-        """Create PriceTracker and consumer callback for a new symbol."""
+        """Create PriceTracker and register tick callback for a new symbol."""
         if symbol in self.price_trackers:
             return
         self.price_trackers[symbol] = PriceTracker(self.config.price_tracker)
         if self.consumer:
-            stream_key = f"{self.config.stream_prefix}:{symbol}"
-            self.consumer.register_callback(stream_key, self._on_tick_raw)
-            if hasattr(self.consumer, "ensure_stream_registered"):
-                self.consumer.ensure_stream_registered(stream_key)
-        logger.info(f"Added new price tracker and consumer for {symbol}")
+            self.consumer.register_callback(
+                StreamKey.market_data(symbol),
+                self.on_tick,
+                parser=parse_tick_data,
+            )
+        logger.info(f"Added new price tracker and tick callback for {symbol}")
 
     def _init_pair_timing(self, pair: tuple[str, str]) -> None:
         """Initialize backoff/log timers for a newly added pair."""
@@ -426,34 +437,30 @@ class PairsStrategy(BaseStrategy):
     # SymbolRegistry listener interface
     # ------------------------------------------------------------------
 
-    async def on_symbols_added(self, event) -> None:
-        """Handle symbols entering the canonical set (SymbolRegistry event).
+    async def on_symbols_added(self, symbols: Set[str]) -> None:
+        """Handle symbols entering the canonical set.
 
-        Registers price trackers and consumer callbacks for new symbols.
-
-        Args:
-            event: SymbolsAdded dataclass with a ``symbols`` set.
+        Creates price trackers for new symbols. Stream registration is
+        handled by the ListenerRegistry.
         """
-        for symbol in event.get("symbols", []):
+        for symbol in symbols:
             self._register_symbol(symbol)
 
-    async def on_symbols_removed(self, event) -> None:
-        """Handle symbols leaving the canonical set (SymbolRegistry event).
+    async def on_symbols_removed(self, symbols: Set[str]) -> None:
+        """Handle symbols leaving the canonical set.
 
-        Removes price trackers and unregisters consumer callbacks.
-
-        Args:
-            event: SymbolsRemoved dataclass with a ``symbols`` set.
+        Removes price trackers and unregisters tick callbacks.
         """
-        for symbol in event.get("symbols", []):
+        for symbol in symbols:
             if symbol in self.price_trackers:
                 self.price_trackers.pop(symbol, None)
             if self.consumer:
-                stream_key = f"{self.config.stream_prefix}:{symbol}"
-                self.consumer.unregister_callback(stream_key, self._on_tick_raw)
-            logger.info(f"Removed price tracker and consumer for {symbol}")
+                self.consumer.unregister_callback(
+                    StreamKey.market_data(symbol), self.on_tick
+                )
+            logger.info(f"Removed price tracker and tick callback for {symbol}")
 
-    async def on_pairs_updated(self, event: dict) -> None:
+    async def on_discovered_pairs(self, event: dict) -> None:
         """Handle pair update events from PairDiscoveryJob.
 
         Args:
@@ -517,11 +524,6 @@ class PairsStrategy(BaseStrategy):
             f"Updated pairs: {active_count} active, {obsolete_count} obsolete, "
             f"{len(self._pairs)} total"
         )
-
-    async def _on_tick_raw(self, data: dict) -> None:
-        """Parse raw stream data into TickData and delegate to on_tick."""
-        tick = TickData(**json.loads(data["data"]))
-        await self.on_tick(tick)
 
     async def on_tick(self, tick: TickData) -> None:
         """Handle incoming tick data and react immediately."""
@@ -1057,7 +1059,11 @@ class PairsStrategy(BaseStrategy):
                 if state.status == PairStatus.OBSOLETE
             ],
             "pair_expiry": {
-                f"{pair[0]}/{pair[1]}": state.expires_at.isoformat()
+                f"{pair[0]}/{pair[1]}": (
+                    state.expires_at.isoformat()
+                    if hasattr(state.expires_at, "isoformat")
+                    else str(state.expires_at)
+                )
                 for pair, state in self._pairs.items()
                 if state.expires_at is not None
             },

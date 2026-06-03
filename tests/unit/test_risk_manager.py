@@ -644,8 +644,7 @@ class TestAddSymbols:
     """Test dynamic symbol addition to risk manager."""
 
     def test_add_symbols_new(self, risk_manager, mock_consumer):
-        """Test adding new symbols creates trackers and callbacks."""
-        baseline = mock_consumer.register_callback.call_count  # 0 — callbacks registered in Runner._setup
+        """Test adding new symbols creates trackers and registers tick callbacks."""
         assert "XRPUSDT" not in risk_manager.config.symbols
         assert "XRPUSDT" not in risk_manager.price_trackers
 
@@ -657,42 +656,42 @@ class TestAddSymbols:
         assert "DOTUSDT" in risk_manager.price_trackers
         assert "XRPUSDT" in risk_manager._subscribed_symbols
 
-        # Verify 2 new callbacks registered (baseline + 2)
-        assert mock_consumer.register_callback.call_count == baseline + 2
-        mock_consumer.register_callback.assert_any_call(
-            "market_data:XRPUSDT", risk_manager._on_tick_raw
-        )
-        mock_consumer.register_callback.assert_any_call(
-            "market_data:DOTUSDT", risk_manager._on_tick_raw
-        )
+        # Verify consumer.register_callback was called for each new symbol
+        calls = mock_consumer.register_callback.call_args_list
+        stream_keys = {c[0][0] for c in calls}
+        assert "market_data:XRPUSDT" in stream_keys
+        assert "market_data:DOTUSDT" in stream_keys
 
     def test_add_symbols_existing_ignored(self, risk_manager, mock_consumer):
         """Test adding already-subscribed symbols is a no-op."""
         initial_symbols = list(risk_manager.config.symbols)
-        initial_call_count = mock_consumer.register_callback.call_count
+        mock_consumer.register_callback.reset_mock()
 
         risk_manager.add_symbols(["BTCUSDT"])
 
         assert risk_manager.config.symbols == initial_symbols
-        assert mock_consumer.register_callback.call_count == initial_call_count
+        mock_consumer.register_callback.assert_not_called()
 
     def test_add_symbols_partially_new(self, risk_manager, mock_consumer):
         """Test adding mix of new and existing symbols."""
-        baseline = mock_consumer.register_callback.call_count  # 0 — callbacks registered in Runner._setup
+        mock_consumer.register_callback.reset_mock()
+
         risk_manager.add_symbols(["BTCUSDT", "SOLUSDT"])
 
         assert "SOLUSDT" in risk_manager.config.symbols
         assert "BTCUSDT" in risk_manager.config.symbols
-        # Only one new callback registered (baseline + 1)
-        assert mock_consumer.register_callback.call_count == baseline + 1
+        # Only one new symbol registered
+        calls = mock_consumer.register_callback.call_args_list
+        assert len(calls) == 1
+        assert calls[0][0][0] == "market_data:SOLUSDT"
 
     def test_add_symbols_empty_list(self, risk_manager, mock_consumer):
         """Test adding empty symbol list is a no-op."""
-        initial_call_count = mock_consumer.register_callback.call_count
+        mock_consumer.register_callback.reset_mock()
 
         risk_manager.add_symbols([])
 
-        assert mock_consumer.register_callback.call_count == initial_call_count
+        mock_consumer.register_callback.assert_not_called()
 
 
 class TestRemoveSymbols:
@@ -736,13 +735,13 @@ class TestRemoveSymbols:
         assert risk_manager.config.symbols == initial_symbols
 
     def test_remove_symbols_unregisters_callback(self, risk_manager, mock_consumer):
-        """Test removing symbols unregisters consumer callbacks."""
+        """Test removing symbols unregisters tick callback from consumer."""
         risk_manager._current_prices["BTCUSDT"] = 50000.0
 
         risk_manager.remove_symbols(["BTCUSDT"])
 
         mock_consumer.unregister_callback.assert_called_once_with(
-            "market_data:BTCUSDT", risk_manager._on_tick_raw
+            "market_data:BTCUSDT", risk_manager.on_tick
         )
 
     def test_remove_symbols_cleans_leg_risk_state(self, risk_manager):

@@ -16,12 +16,12 @@ from src.data_operations.positions import PositionCRUD
 from src.domain import Position
 from src.infra.db import DatabasePool
 from src.streams.consumer import BaseConsumer
+from src.streams.listeners import DiscoveryCompletedListener, ExecutedTradesListener
 from src.streams.publisher import BasePublisher
-from src.trade_manager import TRADES_STREAM
 from src.utils.logging import logger
 
 
-class SymbolRegistry:
+class SymbolRegistry(ExecutedTradesListener, DiscoveryCompletedListener):
     """Owns the canonical symbol set and publishes delta events to Redis Streams."""
 
     def __init__(
@@ -47,28 +47,17 @@ class SymbolRegistry:
     def get_symbols(self) -> Set[str]:
         return self._current_set.copy()
 
-    async def _on_position_update(self, position: Position) -> None:
-        """Handle position updates from TRADES_STREAM.
-
-        Routes to on_position_opened or on_position_closed based on status.
-        """
+    async def on_position_opened(self, position: Position) -> None:
         symbols = [leg.symbol for leg in position.legs]
-        if position.status in ("OPEN", "PARTIALLY_FILLED"):
-            logger.debug(f"Trade stream: position opened with symbols: {symbols}")
-            await self.on_position_opened(symbols)
-        elif position.status in ("CLOSED", "FAILED"):
-            logger.debug(f"Trade stream: position closed with symbols: {symbols}")
-            await self.on_position_closed(symbols)
-
-    async def on_position_opened(self, symbols: list[str]) -> None:
         logger.debug(f"Position opened with symbols: {symbols}")
         await self._recompute_and_emit()
 
-    async def on_position_closed(self, symbols: list[str]) -> None:
+    async def on_position_closed(self, position: Position) -> None:
+        symbols = [leg.symbol for leg in position.legs]
         logger.debug(f"Position closed with symbols: {symbols}")
         await self._recompute_and_emit()
 
-    async def _on_discovery_completed(self, event: dict) -> None:
+    async def on_discovery_completed(self, event: dict) -> None:
         """Handle discovery completion events."""
         logger.debug("Discovery completed, recomputing symbols")
         await self._recompute_and_emit()

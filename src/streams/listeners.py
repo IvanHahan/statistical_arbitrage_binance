@@ -1,0 +1,232 @@
+"""Declarative stream listener interfaces and shared helpers.
+
+Provides mixin classes that declare callback interfaces for components that
+consume typed stream data.  Components call ``consumer.register_callback``
+directly — no wrapper layer — and use the shared :class:`StreamKey` constants
+and ``parse_*`` helpers to stay consistent.
+
+Example::
+
+    class MyStrategy(BaseStrategy, TickListener, SymbolEventListener):
+        async def on_symbols_added(self, symbols: Set[str]) -> None:
+            for symbol in symbols:
+                self.price_trackers[symbol] = PriceTracker(...)
+                self.consumer.register_callback(
+                    StreamKey.market_data(symbol),
+                    self.on_tick,
+                    parser=parse_tick_data,
+                )
+
+        async def on_symbols_removed(self, symbols: Set[str]) -> None:
+            for symbol in symbols:
+                self.price_trackers.pop(symbol, None)
+                self.consumer.unregister_callback(
+                    StreamKey.market_data(symbol), self.on_tick
+                )
+
+        async def on_tick(self, tick: TickData) -> None:
+            ...
+"""
+
+import json
+from abc import ABC, abstractmethod
+from datetime import datetime
+from typing import Any, Dict, List, Optional, Set, cast
+
+from src.domain import Position, Signal, TickData
+
+
+# ---------------------------------------------------------------------------
+# Shared parsers
+# ---------------------------------------------------------------------------
+
+
+def parse_tick_data(raw: dict) -> TickData:
+    """Parse raw stream payload into TickData."""
+    return TickData(**json.loads(raw["data"]))
+
+
+def parse_symbol_event(raw: dict) -> Set[str]:
+    """Parse raw stream payload into a set of symbols."""
+    payload = json.loads(raw["data"])
+    return set(payload.get("symbols", []))
+
+
+def parse_position(raw: dict) -> Position:
+    """Parse raw stream payload into Position."""
+    return Position(**json.loads(raw["data"]))
+
+
+def parse_signal(raw: dict) -> Signal:
+    """Parse raw stream payload into Signal."""
+    return Signal(**json.loads(raw["data"]))
+
+
+def parse_json_data(raw: dict) -> dict:
+    """Parse raw stream payload as plain JSON dict."""
+    return json.loads(raw["data"])
+
+
+_DATETIME_FIELDS = ("discovered_at", "expires_at")
+
+
+def _parse_iso_datetime(value):
+    """Rehydrate a datetime from its JSON-serialized ISO string form.
+
+    Returns the value unchanged if it is not a string (already-parsed
+    datetime) or cannot be parsed (defensive: keeps the event usable).
+    """
+    if not isinstance(value, str):
+        return value
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return value
+
+
+def parse_discovered_pairs_event(raw: dict) -> dict:
+    """Parse ``pairs:updated`` payload, restoring tuple and datetime types.
+
+    The publisher serializes the ``pair`` field of each entry as a JSON
+    array (see design.md §6 Pair Update) and emits ``discovered_at`` /
+    ``expires_at`` as ISO strings via ``default=str`` in
+    ``src/pair_discovery/job.py:201``. JSON arrays round-trip as Python
+    lists, but ``DiscoveredPair.pair`` is typed as ``tuple[str, str]`` and
+    is used as a ``set``/``dict`` key downstream. The datetime fields
+    must be restored so downstream callers can call ``.isoformat()`` and
+    do date arithmetic without an ``AttributeError``.
+
+    This parser converts ``pair`` lists back to tuples and
+    ``discovered_at`` / ``expires_at`` strings back to ``datetime``
+    objects so the strategy callback can use the payload directly.
+    """
+    payload = json.loads(raw["data"])
+    for dp in payload.get("pairs", []):
+        pair = dp.get("pair")
+        if isinstance(pair, list):
+            dp["pair"] = tuple(pair)
+        for field in _DATETIME_FIELDS:
+            if field in dp:
+                dp[field] = _parse_iso_datetime(dp[field])
+    return cast(dict, payload)
+
+
+# ---------------------------------------------------------------------------
+# Stream key constants
+# ---------------------------------------------------------------------------
+
+
+class StreamKey:
+    """Centralized stream key patterns."""
+
+    MARKET_DATA = "market_data:{symbol}"
+    SYMBOLS_ADDED = "symbols:added"
+    SYMBOLS_REMOVED = "symbols:removed"
+    PAIRS_UPDATED = "pairs:updated"
+    DISCOVERY_COMPLETED = "discovery:completed"
+    EXECUTED_TRADES = "executed_trades"
+    TRADE_ON_DEMAND = "trade_on_demand"
+    POSITIONS_OPENED = "positions:opened"
+    POSITIONS_CLOSED = "positions:closed"
+    POSITIONS_CLOSED_STRATEGY = "positions:closed:{strategy}"
+    SIGNALS = "signals:{strategy}"
+
+    @classmethod
+    def market_data(cls, symbol: str) -> str:
+        return cls.MARKET_DATA.format(symbol=symbol)
+
+    @classmethod
+    def positions_closed(cls, strategy: str) -> str:
+        return cls.POSITIONS_CLOSED_STRATEGY.format(strategy=strategy)
+
+    @classmethod
+    def signals(cls, strategy: str) -> str:
+        return cls.SIGNALS.format(strategy=strategy)
+
+
+# ---------------------------------------------------------------------------
+# Listener mixins
+# ---------------------------------------------------------------------------
+
+
+class TickListener(ABC):
+    """Mixin for components that consume parsed TickData.
+
+    Subclasses must implement ``subscribed_symbols``.
+    The component is responsible for calling
+    ``consumer.register_callback(StreamKey.market_data(symbol), ...)``
+    when it wants tick data and ``consumer.unregister_callback(...)``
+    when it no longer needs it.
+    """
+
+    @property
+    @abstractmethod
+    def subscribed_symbols(self) -> Set[str]:
+        """Symbols this listener wants tick data for."""
+        ...
+
+    async def on_tick(self, tick: TickData) -> None:
+        """Called with a parsed TickData. Override to handle ticks."""
+        pass
+
+
+class SymbolEventListener(ABC):
+    """Mixin for components that react to symbol registry changes."""
+
+    async def on_symbols_added(self, symbols: Set[str]) -> None:
+        """Called when symbols enter the canonical set."""
+        pass
+
+    async def on_symbols_removed(self, symbols: Set[str]) -> None:
+        """Called when symbols leave the canonical set."""
+        pass
+
+
+class PositionCloseListener(ABC):
+    """Mixin for components that react to position close events."""
+
+    @property
+    @abstractmethod
+    def strategy_name(self) -> str:
+        """Strategy name used to build the stream key."""
+        ...
+
+    async def on_position_closed(self, position: Position) -> None:
+        """Called when a position is closed."""
+        pass
+
+
+class PairDiscoveryListener(ABC):
+    """Mixin for components that react to pair discovery updates."""
+
+    async def on_discovered_pairs(self, event: dict) -> None:
+        """Called when the pair discovery job publishes new pairs."""
+        pass
+
+
+class ExecutedTradesListener(ABC):
+    """Mixin for components that react to executed trade events."""
+
+    async def on_position_opened(self, position: Position) -> None:
+        """Called when a position is opened from the positions:opened stream."""
+        pass
+
+    async def on_position_closed(self, position: Position) -> None:
+        """Called when a position is closed from the positions:closed stream."""
+        pass
+
+
+class DiscoveryCompletedListener(ABC):
+    """Mixin for components that react to discovery completion events."""
+
+    async def on_discovery_completed(self, event: dict) -> None:
+        """Called when the pair discovery job completes a run."""
+        pass
+
+
+class TradeSignalListener(ABC):
+    """Mixin for components that react to trade-on-demand signals."""
+
+    async def on_trade_signal(self, signal: Signal) -> None:
+        """Called with a parsed Signal from the trade_on_demand stream."""
+        pass

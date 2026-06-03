@@ -4,6 +4,7 @@ from pyrogram import Client
 from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from src.pair_discovery import get_top_symbols_by_volume
+from src.pair_discovery.job import PairDiscoveryJob
 from src.runner import get_runner
 from src.utils.logging import logger
 
@@ -231,11 +232,21 @@ async def _handle_confirm_pairs(
     )
 
     try:
-        await runner.update_strategy_pairs(
+        strategy = runner.strategies.get(session.strategy_name)
+        if not strategy:
+            raise ValueError(f"Strategy '{session.strategy_name}' not found")
+
+        job = PairDiscoveryJob(
             strategy_name=session.strategy_name,
-            discovered_pairs=selected,
-            notify=False,
+            strategy=strategy,
+            exchange_client=runner.exchange_client,
+            publisher=runner.publisher,
+            db_pool=runner.db,
+            process_pool=runner.process_pool,
+            fallback_symbols=runner.config.market_collector.symbols,
         )
+        selected_dicts = [dp.to_dict() for dp in selected]
+        await job.publish_results(selected_dicts)
     except Exception as e:
         logger.error(f"Failed to update strategy pairs: {e}")
         await callback_query.edit_message_text(

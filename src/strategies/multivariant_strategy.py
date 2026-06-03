@@ -5,7 +5,7 @@ import warnings
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 from uuid import uuid4
 
 import numpy as np
@@ -24,6 +24,7 @@ from src.position_manager import BasePositionManager
 from src.strategies.base_strategy import BaseStrategy
 from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig
 from src.streams.consumer import BaseConsumer
+from src.streams.listeners import StreamKey, parse_tick_data
 from src.streams.publisher import BasePublisher
 from src.utils.logging import logger
 
@@ -161,7 +162,6 @@ class MultivariantStrategy(BaseStrategy):
             "exit_eval": 0,
             "entry_eval": 0,
         }
-
         logger.info(
             f"MultivariantStrategy initialized with config: "
             f"pca_stats_id={self.pca_stats_id}, "
@@ -170,6 +170,11 @@ class MultivariantStrategy(BaseStrategy):
             f"basket_capital={self.basket_capital_usd}USD, "
             f"max_positions={self.max_positions}"
         )
+
+    @property
+    def subscribed_symbols(self) -> Set[str]:
+        """Return PCA basket assets with price trackers."""
+        return set(self.price_trackers.keys())
 
     # ========================================================================
     # Lifecycle
@@ -260,12 +265,11 @@ class MultivariantStrategy(BaseStrategy):
                     tick_accumulation_sec=self.config.tick_accumulation_period,
                 )
             )
-
-        # Configure consumer to listen to all assets — each callback parses its own data
-        if self.consumer:
-            for asset in self.assets:
+            if self.consumer:
                 self.consumer.register_callback(
-                    f"{self.config.stream_prefix}:{asset}", self._on_tick_raw
+                    StreamKey.market_data(asset),
+                    self.on_tick,
+                    parser=parse_tick_data,
                 )
 
         logger.info(
@@ -339,11 +343,6 @@ class MultivariantStrategy(BaseStrategy):
     # ========================================================================
     # Tick Processing
     # ========================================================================
-
-    async def _on_tick_raw(self, data: dict) -> None:
-        """Parse raw stream data into TickData and delegate to on_tick."""
-        tick = TickData(**json.loads(data["data"]))
-        await self.on_tick(tick)
 
     async def on_tick(self, tick: TickData) -> None:
         """Handle incoming tick data and react immediately."""

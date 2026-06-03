@@ -5,7 +5,7 @@
 environment: simulation
 
 global_config:
-  commission_rate: 0.0002
+  commission_rate: 0.0005
   backoff_entry_sec: 300
 
 risk_manager:
@@ -27,16 +27,12 @@ binance:
 market_collector:
   symbols:
     - BTCUSDT
-    - ETHUSDT
-    - XRPUSDT
-    - SOLUSDT
-    - BNBUSDT
 
 execution:
   execution_mode: exchange
   client_type: futures
-  leverage_ratio: 3
-  margin_mode: ISOLATED
+  leverage_ratio: 10
+  margin_mode: CROSSED
 
 position_manager:
   mode: hybrid
@@ -70,16 +66,16 @@ strategies:
       lookback_days: 30
       expiry_factor: 0.3
     price_tracker:
-      tick_accumulation_sec: 60
+      tick_accumulation_sec: 30
       lookback_period: 1000
     zscore_entry: 2.0
     zscore_exit: 0.5
     min_correlation: 0.5
     backoff_entry_sec: 300
     symmetric_exit: false
-    max_positions_per_pair: 2
-    min_spread_pct: 0.001
+    max_positions_per_pair: 4
+    min_spread_pct: 0.003
 
 trade_manager:
   max_positions: 12
-  position_budget_usd: 1000.0
+  position_budget_usd: 300.0

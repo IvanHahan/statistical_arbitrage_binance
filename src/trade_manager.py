@@ -10,6 +10,7 @@ from src.domain import ExecutionResult, Signal, TradeLeg
 from src.execution import BaseExecutionEngine
 from src.position_manager import BasePositionManager
 from src.streams.consumer import BaseConsumer
+from src.streams.listeners import TradeSignalListener
 from src.streams.publisher import BasePublisher
 
 
@@ -41,7 +42,7 @@ POSITIONS_OPENED_STREAM = "positions:opened"
 POSITIONS_CLOSED_STREAM = "positions:closed"
 
 
-class TradeManager:
+class TradeManager(TradeSignalListener):
     """Trade manager that integrates with execution engine and position manager."""
 
     def __init__(
@@ -79,11 +80,11 @@ class TradeManager:
         _parser = lambda data: Signal(**json.loads(data["data"]))
         for strategy in strategies:
             self.consumer.register_callback(
-                f"signals:{strategy}", self._on_signal, parser=_parser
+                f"signals:{strategy}", self.on_trade_signal, parser=_parser
             )
             logger.info(f"Registered strategy stream: {strategy}")
 
-    async def _on_signal(self, signal: Signal) -> None:
+    async def on_trade_signal(self, signal: Signal) -> None:
         """Process incoming signal from stream.
 
         Args:
@@ -148,6 +149,9 @@ class TradeManager:
                         f"Will skip after {self.config.max_close_failures} failures."
                     )
 
+            if not result.success:
+                await self._notify_execution_failure(signal, result)
+
             # Sync position if position_manager is available
             position = await self.sync_position(signal, result)
             if position:
@@ -201,10 +205,13 @@ class TradeManager:
                 position = await self.position_manager.create_position(
                     signal, execution_result
                 )
+                payload = {"data": position.model_dump_json()}
+                # Strategy-specific lifecycle event
                 await self.publisher.publish(
-                    f"{POSITIONS_OPENED_STREAM}:{position.strategy_type}",
-                    {"data": position.model_dump_json()},
+                    f"{POSITIONS_OPENED_STREAM}:{position.strategy_type}", payload
                 )
+                # Generic lifecycle event for SymbolRegistry
+                await self.publisher.publish(POSITIONS_OPENED_STREAM, payload)
             elif signal.signal_type in ("CLOSE", "FORCE_CLOSE"):
                 exit_prices = {
                     o.client_order_id: o.avg_price for o in execution_result.orders
@@ -222,10 +229,13 @@ class TradeManager:
                     reason=signal.metadata.get("reason", None),
                 )
                 self.total_trades += 1
+                payload = {"data": position.model_dump_json()}
+                # Strategy-specific lifecycle event
                 await self.publisher.publish(
-                    f"{POSITIONS_CLOSED_STREAM}:{position.strategy_type}",
-                    {"data": position.model_dump_json()},
+                    f"{POSITIONS_CLOSED_STREAM}:{position.strategy_type}", payload
                 )
+                # Generic lifecycle event for SymbolRegistry
+                await self.publisher.publish(POSITIONS_CLOSED_STREAM, payload)
             logger.info(f"Synchronized position {position.id} to database.")
             return position
         else:
@@ -321,6 +331,54 @@ class TradeManager:
 
         while await self.position_manager.has_active_positions():
             await asyncio.sleep(3)  # Allow some time for signals to be processed
+
+    async def _notify_execution_failure(
+        self, signal: Signal, result: ExecutionResult
+    ) -> None:
+        """Send a Telegram alert when position open/close execution fails.
+
+        Notification is intentionally best-effort: any failure in the
+        Telegram transport is swallowed so it cannot break the trade loop.
+        """
+        if signal.signal_type == "OPEN":
+            action = "Open"
+        elif signal.signal_type in ("CLOSE", "FORCE_CLOSE"):
+            action = "Close"
+        else:
+            action = signal.signal_type.title()
+
+        symbols = ", ".join(leg.symbol for leg in signal.legs)
+        error = result.error or "Unknown error"
+        legs_count = len(signal.legs)
+        failure_count = self._close_failures.get(signal.id)
+        failure_count_str = (
+            f"\nFailure #{failure_count.count}/{self.config.max_close_failures}"
+            if failure_count and signal.signal_type in ("CLOSE", "FORCE_CLOSE")
+            else ""
+        )
+
+        msg = (
+            f"❌ Position {action} Failed\n\n"
+            f"Strategy: {signal.strategy}\n"
+            f"Symbols ({legs_count}): {symbols}\n"
+            f"Signal ID: {signal.id}\n"
+            f"Error: {error}"
+            f"{failure_count_str}"
+        )
+
+        await self._notify_telegram(msg)
+
+    async def _notify_telegram(self, msg: str) -> None:
+        """Send a message via the Telegram bot, swallowing errors gracefully."""
+        try:
+            from src.telegram_bot.bot import trading_bot
+
+            await trading_bot.bot.send_message(
+                chat_id=trading_bot.config.chat_id,
+                text=msg,
+            )
+        except Exception:
+            logger.debug("Failed to send Telegram notification")
 
 
 _trade_manager: TradeManager = None

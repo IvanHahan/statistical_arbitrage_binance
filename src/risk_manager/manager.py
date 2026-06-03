@@ -1,9 +1,8 @@
 """Risk Manager implementation with stop-loss monitoring."""
 
 import asyncio
-import json
 from datetime import datetime, timezone
-from typing import Dict, List, Literal, Optional, Set
+from typing import Any, Dict, List, Literal, Optional, Set
 
 from pydantic import BaseModel
 
@@ -12,6 +11,12 @@ from src.monitoring.metrics import risk_force_close_signals
 from src.position_manager.base import BasePositionManager
 from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig
 from src.streams.consumer import BaseConsumer
+from src.streams.listeners import (
+    StreamKey,
+    SymbolEventListener,
+    TickListener,
+    parse_tick_data,
+)
 from src.streams.publisher import BasePublisher
 from src.utils.logging import logger
 
@@ -34,7 +39,7 @@ class RiskManagerConfig(BaseModel):
     price_tracker: PriceTrackerConfig = PriceTrackerConfig()
 
 
-class RiskManager:
+class RiskManager(TickListener, SymbolEventListener):
 
     def __init__(
         self,
@@ -67,6 +72,11 @@ class RiskManager:
             f"mode={config.stop_loss_mode}, enabled={config.enabled}"
         )
 
+    @property
+    def subscribed_symbols(self) -> Set[str]:
+        """Return symbols with active price trackers."""
+        return set(self.price_trackers.keys())
+
     def start_listening(self) -> None:
         """Start listening for market data and monitoring positions."""
         if not self.config.enabled:
@@ -81,32 +91,34 @@ class RiskManager:
         logger.info("RiskManager started listening")
 
     def add_symbols(self, symbols: List[str]) -> None:
-        """Add symbols to risk manager subscriptions."""
+        """Add symbols — creates price trackers and registers tick callbacks."""
         new_symbols = [s for s in symbols if s not in self.config.symbols]
         if not new_symbols:
             return
 
         for symbol in new_symbols:
-            self.consumer.register_callback(
-                f"{self.config.stream_prefix}:{symbol}", self._on_tick_raw
-            )
             if symbol not in self.price_trackers:
                 self.price_trackers[symbol] = PriceTracker(self.config.price_tracker)
+            self.consumer.register_callback(
+                StreamKey.market_data(symbol),
+                self.on_tick,
+                parser=parse_tick_data,
+            )
             self._subscribed_symbols.add(symbol)
-            logger.info(f"RiskManager added symbol subscription: {symbol}")
+            logger.info(f"RiskManager added symbol: {symbol}")
 
         self.config.symbols = list(set(self.config.symbols) | set(new_symbols))
 
     def remove_symbols(self, symbols: List[str]) -> None:
-        """Remove symbols from risk manager subscriptions."""
+        """Remove symbols — cleans up state and unregisters tick callbacks."""
         obsolete = [s for s in symbols if s in self.config.symbols]
         if not obsolete:
             return
 
         for symbol in obsolete:
-            stream_key = f"{self.config.stream_prefix}:{symbol}"
-            if self.consumer:
-                self.consumer.unregister_callback(stream_key, self._on_tick_raw)
+            self.consumer.unregister_callback(
+                StreamKey.market_data(symbol), self.on_tick
+            )
             self._subscribed_symbols.discard(symbol)
             self.price_trackers.pop(symbol, None)
             self._current_prices.pop(symbol, None)
@@ -116,7 +128,7 @@ class RiskManager:
             ]
             for leg_id in legs_to_remove:
                 self._leg_risk_state.pop(leg_id, None)
-            logger.info(f"RiskManager removed symbol subscription: {symbol}")
+            logger.info(f"RiskManager removed symbol: {symbol}")
 
         self.config.symbols = [s for s in self.config.symbols if s not in obsolete]
 
@@ -131,22 +143,17 @@ class RiskManager:
     # SymbolRegistry handlers
     # ------------------------------------------------------------------
 
-    async def on_symbols_added(self, event: dict) -> None:
+    async def on_symbols_added(self, symbols: Set[str]) -> None:
         """Handle symbols entering the canonical set."""
-        self.add_symbols(list(event.get("symbols", set())))
+        self.add_symbols(list(symbols))
 
-    async def on_symbols_removed(self, event: dict) -> None:
+    async def on_symbols_removed(self, symbols: Set[str]) -> None:
         """Handle symbols leaving the canonical set."""
-        self.remove_symbols(list(event.get("symbols", set())))
+        self.remove_symbols(list(symbols))
 
     # ------------------------------------------------------------------
     # Market data handlers
     # ------------------------------------------------------------------
-
-    async def _on_tick_raw(self, data: dict) -> None:
-        """Parse raw stream data into TickData and delegate to on_tick."""
-        tick = TickData(**json.loads(data["data"]))
-        await self.on_tick(tick)
 
     async def on_tick(self, tick: TickData) -> None:
         """Handle incoming tick data."""

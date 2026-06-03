@@ -1,9 +1,8 @@
 """FastAPI application entry point with health check endpoint."""
 
 import asyncio
-import json
 from concurrent.futures import ProcessPoolExecutor
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
@@ -13,7 +12,8 @@ from src.infra.db import init_db
 from src.infra.exchange import BinanceClient, BinanceWebSocketClientOff
 from src.infra.redis_client import init_redis
 from src.market_collector import MarketDataCollector
-from src.pair_discovery.job import PairDiscoveryJob
+from src.pair_discovery.engine import DiscoveryConfig, PairDiscoveryEngine
+from src.pair_discovery.scheduler import DiscoveryScheduler
 from src.pair_discovery.models import DiscoveredPair
 from src.portfolio_manager import PortfolioManager
 from src.position_manager import init_position_manager
@@ -22,9 +22,19 @@ from src.strategies import get_strategy_class
 from src.strategies.base_strategy import BaseStrategy
 from src.strategies.multivariant_strategy import MultivariantStrategy
 from src.streams.consumer import RedisStreamConsumer
+from src.streams.listeners import (
+    PairDiscoveryListener,
+    PositionCloseListener,
+    StreamKey,
+    parse_discovered_pairs_event,
+    parse_json_data,
+    parse_position,
+    parse_signal,
+    parse_symbol_event,
+)
 from src.streams.publisher import RedisPublisher
 from src.symbol_registry import SymbolRegistry
-from src.trade_manager import TRADE_MANAGER_STREAM, init_trade_manager
+from src.trade_manager import init_trade_manager
 from src.utils.config import Settings
 from src.utils.logging import logger
 
@@ -55,6 +65,9 @@ class Runner:
         self.scheduler = AsyncIOScheduler()
         self.process_pool = ProcessPoolExecutor(max_workers=2)
 
+        # Discovery scheduler (created in _setup)
+        self.discovery_scheduler = None
+
     # ------------------------------------------------------------------
     # Public lifecycle
     # ------------------------------------------------------------------
@@ -83,6 +96,7 @@ class Runner:
             self.config.market_collector,
             self.exchange_ws_client,
             RedisPublisher(self.redis),
+            symbol_consumer=RedisStreamConsumer(self.redis),
         )
 
         # Strategies
@@ -138,70 +152,80 @@ class Runner:
         # Discovered pairs CRUD
         self.discovered_pair_crud = DiscoveredPairCRUD(self.db)
 
+        # Discovery scheduler
+        self.discovery_scheduler = DiscoveryScheduler(
+            scheduler=self.scheduler,
+            db_pool=self.db,
+            publisher=self.publisher,
+            exchange_client=self.exchange_client,
+            process_pool=self.process_pool,
+            fallback_symbols=self.config.market_collector.symbols,
+        )
+
         # --- ALL callback registrations happen HERE at the end ---
         self._register_all_callbacks()
 
     def _register_all_callbacks(self):
         """Register ALL callbacks on each component's consumer.
 
-        Centralizes callback wiring so component __init__ methods stay
-        decoupled from stream registration. Each callback parses raw dicts.
+        Every stream subscription is a direct ``register_callback`` call with
+        a shared parser.  No wrapper abstractions.
         """
 
-        # Shared parser for symbol registry events (symbols:added / symbols:removed)
-        def _parse_symbol_event(data: dict) -> dict:
-            payload = json.loads(data["data"])
-            return {"symbols": set(payload["symbols"])}
-
-        # TradeManager — on-demand trades
+        # --- TradeManager — trade_on_demand signals ---
         self.trade_manager.consumer.register_callback(
-            TRADE_MANAGER_STREAM, self.trade_manager._on_signal
+            StreamKey.TRADE_ON_DEMAND,
+            self.trade_manager.on_trade_signal,
+            parser=parse_signal,
         )
 
-        # SymbolRegistry — position updates from executed_trades
+        # --- SymbolRegistry — positions:opened + positions:closed + discovery:completed ---
         sr_consumer = self.symbol_registry._consumer
         if sr_consumer:
-            from src.domain import Position
-
             sr_consumer.register_callback(
-                "executed_trades",
-                self.symbol_registry._on_position_update,
-                parser=lambda data: Position(**json.loads(data["data"])),
+                StreamKey.POSITIONS_OPENED,
+                self.symbol_registry.on_position_opened,
+                parser=parse_position,
+            )
+            sr_consumer.register_callback(
+                StreamKey.POSITIONS_CLOSED,
+                self.symbol_registry.on_position_closed,
+                parser=parse_position,
+            )
+            sr_consumer.register_callback(
+                StreamKey.DISCOVERY_COMPLETED,
+                self.symbol_registry.on_discovery_completed,
+                parser=parse_json_data,
             )
 
-        # RiskManager — market data ticks + symbol registry events
+        # --- RiskManager — symbol events ---
         rm_consumer = self.risk_manager.consumer
-        for symbol in self.risk_manager.config.symbols:
-            rm_consumer.register_callback(
-                f"{self.risk_manager.config.stream_prefix}:{symbol}",
-                self.risk_manager._on_tick_raw,
-            )
         rm_consumer.register_callback(
-            "symbols:added",
+            StreamKey.SYMBOLS_ADDED,
             self.risk_manager.on_symbols_added,
-            parser=_parse_symbol_event,
+            parser=parse_symbol_event,
         )
         rm_consumer.register_callback(
-            "symbols:removed",
+            StreamKey.SYMBOLS_REMOVED,
             self.risk_manager.on_symbols_removed,
-            parser=_parse_symbol_event,
+            parser=parse_symbol_event,
         )
 
-        # MarketCollector — symbol registry events
+        # --- MarketCollector — symbol registry events ---
         mc_consumer = self.market_collector.symbol_consumer
         if mc_consumer:
             mc_consumer.register_callback(
-                "symbols:added",
+                StreamKey.SYMBOLS_ADDED,
                 self.market_collector.on_symbols_added,
-                parser=_parse_symbol_event,
+                parser=parse_symbol_event,
             )
             mc_consumer.register_callback(
-                "symbols:removed",
+                StreamKey.SYMBOLS_REMOVED,
                 self.market_collector.on_symbols_removed,
-                parser=_parse_symbol_event,
+                parser=parse_symbol_event,
             )
 
-        # Strategies — market data ticks + symbol registry events
+        # --- Strategies — symbol events + extra streams ---
         for name, strategy in self.strategies.items():
             sc = getattr(strategy, "symbol_consumer", None) or getattr(
                 strategy, "consumer", None
@@ -209,59 +233,33 @@ class Runner:
             if not sc:
                 continue
 
-            # Symbol registry events
+            # Symbol events
             sc.register_callback(
-                "symbols:added",
+                StreamKey.SYMBOLS_ADDED,
                 strategy.on_symbols_added,
-                parser=_parse_symbol_event,
+                parser=parse_symbol_event,
             )
             sc.register_callback(
-                "symbols:removed",
+                StreamKey.SYMBOLS_REMOVED,
                 strategy.on_symbols_removed,
-                parser=_parse_symbol_event,
+                parser=parse_symbol_event,
             )
 
-            # Market data ticks (strategy-specific)
-            if hasattr(strategy, "symbols"):
-                # TrendStrategy
-                for symbol in strategy.symbols:
-                    sc.register_callback(
-                        f"{strategy.config.stream_prefix}:{symbol}",
-                        strategy._on_tick_raw,
-                    )
-            elif hasattr(strategy, "pairs"):
-                # PairsStrategy
-                all_symbols = set()
-                for pair in strategy.pairs:
-                    all_symbols.add(pair[0])
-                    all_symbols.add(pair[1])
-                for symbol in all_symbols:
-                    sc.register_callback(
-                        f"{strategy.config.stream_prefix}:{symbol}",
-                        strategy._on_tick_raw,
-                    )
-
-                # Pair update events from discovery job
+            # Pair discovery updates (PairsStrategy only)
+            if isinstance(strategy, PairDiscoveryListener):
                 sc.register_callback(
-                    "pairs:updated",
-                    strategy.on_pairs_updated,
-                    parser=lambda data: json.loads(data["data"]),
+                    StreamKey.PAIRS_UPDATED,
+                    strategy.on_discovered_pairs,
+                    parser=parse_discovered_pairs_event,
                 )
 
-                # Position close events — clean up obsolete pairs with no open positions
-                if hasattr(strategy, "on_closed_position"):
-                    sc.register_callback(
-                        f"positions:closed:{name}",
-                        strategy.on_closed_position,
-                        parser=lambda data: json.loads(data["data"]),
-                    )
-
-        # SymbolRegistry — discovery completed events
-        if sr_consumer:
-            sr_consumer.register_callback(
-                "discovery:completed",
-                self.symbol_registry._on_discovery_completed,
-            )
+            # Position close events (PairsStrategy only)
+            if isinstance(strategy, PositionCloseListener):
+                sc.register_callback(
+                    StreamKey.positions_closed(strategy.strategy_name),
+                    strategy.on_position_closed,
+                    parser=parse_position,
+                )
 
     # ------------------------------------------------------------------
     # _bootstrap: build registry, init symbols, start collector
@@ -274,14 +272,14 @@ class Runner:
         # Bootstrap: call handlers directly with initial set
         initial_symbols = self.symbol_registry.get_symbols()
         if initial_symbols:
-            event = {"symbols": initial_symbols}
-            await self.market_collector.on_symbols_added(event)
-            await self.risk_manager.on_symbols_added(event)
+            await self.market_collector.on_symbols_added(initial_symbols)
+            await self.risk_manager.on_symbols_added(initial_symbols)
             for strategy in self.strategies.values():
-                await strategy.on_symbols_added(event)
+                await strategy.on_symbols_added(initial_symbols)
 
         # Start market data collection
         await self.market_collector.start()
+        self.market_collector.start_listening()
         self.trade_manager.start_listening()
         self.risk_manager.start_listening()
         self.symbol_registry.start_listening()
@@ -292,37 +290,6 @@ class Runner:
 
     async def _schedule(self):
         """Start trade manager, risk manager, symbol registry, and scheduled jobs."""
-
-        # Schedule pair discovery jobs for auto-select strategies
-        for name, strategy in self.strategies.items():
-            if (
-                hasattr(strategy, "config")
-                and hasattr(strategy.config, "pair_source")
-                and strategy.config.pair_source.auto_select
-            ):
-                interval = getattr(
-                    strategy.config.pair_source, "check_interval_sec", 900.0
-                )
-                job = PairDiscoveryJob(
-                    strategy_name=name,
-                    strategy=strategy,
-                    exchange_client=self.exchange_client,
-                    publisher=self.publisher,
-                    db_pool=self.db,
-                    process_pool=self.process_pool,
-                    fallback_symbols=self.config.market_collector.symbols,
-                )
-                self.scheduler.add_job(
-                    job.run,
-                    trigger="interval",
-                    seconds=interval,
-                    id=f"discovery:{name}",
-                    replace_existing=True,
-                )
-                logger.info(
-                    f"Scheduled PairDiscoveryJob for '{name}' every {interval}s"
-                )
-
         self.scheduler.start()
         logger.info("Core services started (no strategies).")
 
@@ -333,6 +300,7 @@ class Runner:
     async def stop_services(self):
         """Stop the non-strategy parts of the system."""
         self.market_collector.stop()
+        self.market_collector.stop_listening()
         self.risk_manager.stop_listening()
         self.trade_manager.stop_listening()
         self.symbol_registry.stop_listening()
@@ -381,6 +349,7 @@ class Runner:
         if isinstance(strategy, MultivariantStrategy):
             await strategy.load_pca_statistics()
 
+        await self.discovery_scheduler.start(name, strategy)
         logger.info(f"Strategy '{name}' started.")
 
     async def start_all_strategies(self):
@@ -397,6 +366,7 @@ class Runner:
             if isinstance(strategy, MultivariantStrategy):
                 await strategy.load_pca_statistics()
 
+            await self.discovery_scheduler.start(name, strategy)
             logger.info(f"Strategy '{name}' started.")
 
     async def pause_strategy(self, name: str):
@@ -404,9 +374,37 @@ class Runner:
         if strategy:
             strategy.stop_listening()
 
+        self.discovery_scheduler.stop(name)
+
     async def pause_all_strategies(self):
         for s in self.strategies.values():
             s.stop_listening()
+
+        self.discovery_scheduler.stop_all()
+
+    # ------------------------------------------------------------------
+    # Manual pair discovery
+    # ------------------------------------------------------------------
+
+    async def discover_pairs(
+        self,
+        universe: List[str],
+        lookback_days: int,
+        **filters: Any,
+    ) -> List[DiscoveredPair]:
+        """Run pair discovery on a universe of symbols.
+
+        Creates a PairDiscoveryEngine with the runner's exchange_client,
+        runs discovery, and returns ranked DiscoveredPair list.
+        """
+        config = DiscoveryConfig()
+        engine = PairDiscoveryEngine(client=self.exchange_client, config=config)
+        results = await engine.discover(
+            universe=universe,
+            lookback_days=lookback_days,
+            **filters,
+        )
+        return results
 
     # ------------------------------------------------------------------
     # Full system control
@@ -453,6 +451,7 @@ class Runner:
         self.trade_manager = None
         self.portfolio_manager = None
         self.discovered_pair_crud = None
+        self.discovery_scheduler = None
         self.scheduler = AsyncIOScheduler()
         self.process_pool = ProcessPoolExecutor(max_workers=2)
 
