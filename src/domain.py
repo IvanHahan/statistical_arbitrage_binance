@@ -108,6 +108,7 @@ class SymbolInfo(BaseModel):
     price_precision: int
     lot_size_filter: "LotSizeFilter"
     price_filter: "PriceFilter"
+    notional_filter: Optional["NotionalFilter"] = None
 
 
 class LotSizeFilter(BaseModel):
@@ -124,6 +125,25 @@ class PriceFilter(BaseModel):
     min_price: float
     max_price: float
     tick_size: float
+
+
+class NotionalFilter(BaseModel):
+    """Notional (MIN_NOTIONAL / NOTIONAL) filter for a trading symbol.
+
+    Captures the minimum notional value the exchange accepts for an order.
+    Testnet default is 5 USDT; live may differ. A value of 0 means the
+    filter is not set and the calibration should be skipped.
+
+    Attributes:
+        min_notional: Minimum notional in quote currency (e.g. 5.0 USDT).
+        apply_to_market: Whether the filter applies to market orders.
+        avg_price_mins: Number of minutes over which the average price is
+            computed when sizing the notional check.
+    """
+
+    min_notional: float = 0.0
+    apply_to_market: bool = True
+    avg_price_mins: int = 0
 
 
 class TickData(BaseModel):

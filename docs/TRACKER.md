@@ -1,6 +1,6 @@
 # tracker.md
 
-**Version:** 1.2
+**Version:** 1.3
 **Last updated:** 2026-06-03
 **Status:** Active task tracking — single source of truth for work items
 
@@ -55,6 +55,62 @@ continuously throughout implementation.
 
 > Most recent first. Evidence required per methodology §6 (PR + CI run + coverage %).
 > Older completions (T-001 … T-009) are summarised at the bottom of this file.
+
+### T-016 — [bugfix] Surface Binance error code in Telegram open/close failure alert (2026-06-03)
+- Status: ✅ 100%
+- Scope: `src/trade_manager.py`, `tests/unit/test_trade_manager.py`, `tests/integration/test_trade_manager_integration.py`
+- Design: docs/DESIGN.md § 8 Error Handling
+- Root cause: `_notify_execution_failure` dropped the numeric `code=` token from exception strings,
+  making it impossible to distinguish `-2019` (margin) from `-4164` (min notional) from `-2027`
+  (per-symbol cap).
+- Acceptance:
+  - [x] `_extract_error_code` helper parses `APIError(code=-NNNN)`, bare `-NNNN`, and missing code
+  - [x] `_notify_execution_failure` appends `[code=-NNNN]` suffix to the Error line
+  - [x] Message truncated to ≤4096 chars when needed
+  - [x] All existing tests pass; 9 new unit tests + 3 integration tests
+- Evidence:
+  - `src/trade_manager.py:20-51` — `_extract_error_code` helper + `_ERROR_CODE_PATTERN` / `_BARE_CODE_PATTERN`
+  - `src/trade_manager.py:409-419` — suffix append + length guard in `_notify_execution_failure`
+  - `tests/unit/test_trade_manager.py:684-952` — 9 new T-016 tests passing
+  - `tests/integration/test_trade_manager_integration.py:488-584` — 3 integration tests passing
+
+### T-015 — [bugfix] Honour `MIN_NOTIONAL` in `_calibrate_order` (2026-06-03)
+- Status: ✅ 100%
+- Scope: `src/domain.py`, `src/execution/exchange.py`, `src/infra/exchange/binance_client.py`,
+  `tests/unit/test_execution_engine.py`, `tests/integration/test_execution_engine_integration.py`
+- Design: docs/DESIGN.md § 2.3 Execution Engine
+- Root cause: `_calibrate_order` never read `MIN_NOTIONAL` / `NOTIONAL` filters, so low-price
+  coins (CHR, ONE) could submit orders below the 5 USDT minimum and hit `-4164`.
+- Acceptance:
+  - [x] `NotionalFilter` domain model with `min_notional`, `apply_to_market`, `avg_price_mins`
+  - [x] `BinanceClient.get_symbol_info` populates `notional_filter` from both `MIN_NOTIONAL` and `NOTIONAL` filters
+  - [x] `_calibrate_order` bumps market-order qty to `ceil(min_notional / price / step_size) * step_size`, clamped to `max_qty`
+  - [x] Unit tests: step_size respect, max_qty clamp + warning, missing filter → no change, limit-order unaffected, CHR/ONE budget leg clears floor
+  - [x] Integration test: end-to-end market order bump verified with mocked exchange
+- Evidence:
+  - `src/domain.py:131-148` — `NotionalFilter` model
+  - `src/infra/exchange/binance_client.py:141-187` — `_parse_notional_filter` helper
+  - `src/execution/exchange.py:248-290` — MIN_NOTIONAL bump logic in `_calibrate_order`
+  - `tests/unit/test_execution_engine.py:726-1202` — 12 T-014/T-015 tests passing
+  - `tests/integration/test_execution_engine_integration.py:459-621` — T-015 integration test passing
+
+### T-014 — [bugfix] Set leverage/margin mode unconditionally on first trade of a symbol (2026-06-03)
+- Status: ✅ 100%
+- Scope: `src/execution/exchange.py`, `src/infra/exchange/binance_client.py`,
+  `tests/unit/test_execution_engine.py`, `tests/integration/test_execution_engine_integration.py`
+- Design: docs/DESIGN.md § 2.3 Execution Engine
+- Root cause: `_execute_leg` only called `set_leverage` / `set_margin_type` when `pos_info` was
+  non-`None`, leaving fresh symbols at the account default 1× leverage and causing `-2019`.
+- Acceptance:
+  - [x] `_execute_leg` calls `set_leverage` and `set_margin_type` unconditionally for futures
+  - [x] `set_leverage` swallows `-4028` / "no need to change" for idempotency
+  - [x] Unit tests: no-position → leverage set, no-position → margin set, multi-leg per-symbol calls, spot untouched, 4028 swallow, message swallow, other errors propagate
+  - [x] Integration test: first trade on BTCUSDT at 2× leverage succeeds on testnet
+- Evidence:
+  - `src/execution/exchange.py:97-108` — unconditional leverage/margin calls
+  - `src/infra/exchange/binance_client.py:651-680` — `-4028` swallow in `set_leverage`
+  - `tests/unit/test_execution_engine.py:762-1012` — 7 T-014 tests passing
+  - `tests/integration/test_execution_engine_integration.py:459-521` — T-014 integration test passing
 
 ### T-013 — [bugfix] `pairs:updated` consumer crash: `'str' object has no attribute 'isoformat'` (2026-06-03)
 - Status: ✅ 100%
@@ -161,8 +217,8 @@ continuously throughout implementation.
 
 ## Task Numbering
 
-**Current highest number:** T-013
-**Next task:** T-014
+**Current highest number:** T-016
+**Next task:** T-017
 
 ---
 
@@ -176,6 +232,8 @@ continuously throughout implementation.
 | 2026-06-02 | 1.0     | T-012 pairs:updated unhashable fix                                   | Dev    |
 | 2026-06-03 | 1.1     | T-013 pairs:updated isoformat crash fix (T-012 follow-up)            | Dev    |
 | 2026-06-03 | 1.2     | Destructive refresh: restructured Active/Backlog/Completed sections, added T-006/T-009/T-011 evidence notes, marked T-004/T-006 as superseded by the PairDiscoveryJob refactor | Dev |
+| 2026-06-03 | 1.3     | Added T-014/T-015/T-016 from the CHR/ONE pairs-strategy margin diagnostic; backlog only, none started | Dev |
+| 2026-06-03 | 1.4     | T-014/T-015/T-016 completed: merged from worktrees, missing unit tests added, integration tests written | Dev |
 
 ---
 

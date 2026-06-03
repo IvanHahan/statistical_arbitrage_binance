@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 import time
 from typing import Dict, List, Optional
 
@@ -12,6 +13,35 @@ from src.position_manager import BasePositionManager
 from src.streams.consumer import BaseConsumer
 from src.streams.listeners import TradeSignalListener
 from src.streams.publisher import BasePublisher
+
+TELEGRAM_MAX_MESSAGE_LENGTH = 4096
+
+_ERROR_CODE_PATTERN = re.compile(r"code=(-?\d+)")
+_BARE_CODE_PATTERN = re.compile(r"^\s*(-?\d+)\s*$")
+
+
+def _extract_error_code(error: Optional[str]) -> Optional[str]:
+    """Extract a numeric Binance error code from an exception string.
+
+    Recognises ``code=-NNNN`` tokens (as emitted by python-binance's
+    ``APIError(code=-2019)``) and bare numeric strings like ``"-2019"``.
+
+    Args:
+        error: Raw exception string from an ``ExecutionResult.error`` field.
+
+    Returns:
+        The matched code as a string (e.g. ``"-2019"``) or ``None`` when the
+        input is falsy or no code can be parsed.
+    """
+    if not error:
+        return None
+    match = _ERROR_CODE_PATTERN.search(error)
+    if match:
+        return match.group(1)
+    bare = _BARE_CODE_PATTERN.match(error)
+    if bare:
+        return bare.group(1)
+    return None
 
 
 class CloseFailureRecord:
@@ -349,6 +379,8 @@ class TradeManager(TradeSignalListener):
 
         symbols = ", ".join(leg.symbol for leg in signal.legs)
         error = result.error or "Unknown error"
+        code = _extract_error_code(result.error)
+        code_suffix = f" [code={code}]" if code else ""
         legs_count = len(signal.legs)
         failure_count = self._close_failures.get(signal.id)
         failure_count_str = (
@@ -362,9 +394,12 @@ class TradeManager(TradeSignalListener):
             f"Strategy: {signal.strategy}\n"
             f"Symbols ({legs_count}): {symbols}\n"
             f"Signal ID: {signal.id}\n"
-            f"Error: {error}"
+            f"Error: {error}{code_suffix}"
             f"{failure_count_str}"
         )
+
+        if len(msg) > TELEGRAM_MAX_MESSAGE_LENGTH:
+            msg = msg[: TELEGRAM_MAX_MESSAGE_LENGTH - 1] + "…"
 
         await self._notify_telegram(msg)
 

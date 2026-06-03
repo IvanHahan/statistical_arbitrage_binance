@@ -6,6 +6,8 @@ including failed execution handling and close failure cooldown.
 
 import asyncio
 import json
+import sys
+import types
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -19,7 +21,7 @@ from src.position_manager import BasePositionManager
 from src.streams.consumer import AsyncQueueConsumer
 from src.streams.publisher import AsyncQueuePublisher
 from src.trade_manager import (
-    TRADE_MANAGER_STREAM,
+    TELEGRAM_MAX_MESSAGE_LENGTH,
     TRADES_STREAM,
     CloseFailureRecord,
     TradeManager,
@@ -485,3 +487,140 @@ async def test_position_metadata_set_on_success(
     item = trades_queue.get_nowait()
     published = json.loads(item["data"]["data"])
     assert published["metadata"]["custom_key"] == "custom_value"
+
+
+
+# ============================================================================
+# T-016 Integration Tests — Binance error code surfaced in Telegram alert
+# ============================================================================
+
+
+def _make_failed_result_with_error(signal_id, error_msg):
+    """Create an ExecutionResult with the given error message."""
+    return ExecutionResult(
+        id=str(uuid4()),
+        signal_id=signal_id,
+        success=False,
+        orders=[],
+        total_latency_ms=0,
+        error=error_msg,
+    )
+
+
+@pytest_asyncio.fixture
+async def telegram_bot_mock():
+    """Fake `src.telegram_bot.bot` module with a mock `trading_bot`."""
+    fake_bot = AsyncMock()
+    fake_module = types.ModuleType("src.telegram_bot.bot")
+    fake_module.trading_bot = fake_bot
+    return fake_bot, fake_module
+
+
+@pytest.mark.asyncio
+async def test_open_failure_alert_includes_error_code(
+    trade_manager,
+    signal_publisher,
+    mock_execution_engine,
+    mock_position_manager,
+    monkeypatch,
+    telegram_bot_mock,
+):
+    """T-016: OPEN failure alert must include the Binance error code."""
+    fake_bot, fake_module = telegram_bot_mock
+    monkeypatch.setitem(sys.modules, "src.telegram_bot.bot", fake_module)
+
+    signal = make_open_signal()
+    mock_execution_engine.execute = AsyncMock(
+        return_value=_make_failed_result_with_error(
+            signal.id,
+            "APIError(code=-2019): Margin is insufficient.",
+        )
+    )
+
+    trade_manager.register_strategies(["pairs_strategy"])
+    await _publish_and_wait(trade_manager, signal_publisher, signal)
+
+    fake_bot.bot.send_message.assert_awaited_once()
+    body = fake_bot.bot.send_message.await_args.kwargs["text"]
+    assert "[code=-2019]" in body
+    assert len(body) <= TELEGRAM_MAX_MESSAGE_LENGTH
+
+
+@pytest.mark.asyncio
+async def test_close_failure_alert_includes_error_code(
+    trade_manager,
+    signal_publisher,
+    mock_execution_engine,
+    mock_position_manager,
+    monkeypatch,
+    telegram_bot_mock,
+):
+    """T-016: CLOSE failure alert must include the Binance error code."""
+    fake_bot, fake_module = telegram_bot_mock
+    monkeypatch.setitem(sys.modules, "src.telegram_bot.bot", fake_module)
+
+    position_id = "pos-with-code"
+    signal = make_close_signal(position_id)
+
+    active_position = Position(
+        id=position_id,
+        strategy_type="pairs_strategy",
+        status="OPEN",
+        entry_time=datetime.now(timezone.utc),
+        legs=[
+            PositionLeg(
+                id="leg1",
+                symbol="BTCUSDT",
+                side="LONG",
+                quantity=0.2,
+                entry_price=50000.0,
+                expected_entry_price=50000.0,
+            ),
+        ],
+    )
+    mock_position_manager.get_all_active_positions = AsyncMock(
+        return_value=[active_position]
+    )
+    mock_execution_engine.execute = AsyncMock(
+        return_value=_make_failed_result_with_error(
+            position_id,
+            "APIError(code=-4164): Order's notional must be no smaller than 5",
+        )
+    )
+
+    trade_manager.register_strategies(["pairs_strategy"])
+    await _publish_and_wait(trade_manager, signal_publisher, signal)
+
+    fake_bot.bot.send_message.assert_awaited_once()
+    body = fake_bot.bot.send_message.await_args.kwargs["text"]
+    assert "[code=-4164]" in body
+    assert len(body) <= TELEGRAM_MAX_MESSAGE_LENGTH
+
+
+@pytest.mark.asyncio
+async def test_alert_without_error_code_has_no_suffix(
+    trade_manager,
+    signal_publisher,
+    mock_execution_engine,
+    mock_position_manager,
+    monkeypatch,
+    telegram_bot_mock,
+):
+    """T-016: When no error code is present, no suffix is appended."""
+    fake_bot, fake_module = telegram_bot_mock
+    monkeypatch.setitem(sys.modules, "src.telegram_bot.bot", fake_module)
+
+    signal = make_open_signal()
+    mock_execution_engine.execute = AsyncMock(
+        return_value=_make_failed_result_with_error(
+            signal.id, "connection refused"
+        )
+    )
+
+    trade_manager.register_strategies(["pairs_strategy"])
+    await _publish_and_wait(trade_manager, signal_publisher, signal)
+
+    fake_bot.bot.send_message.assert_awaited_once()
+    body = fake_bot.bot.send_message.await_args.kwargs["text"]
+    assert "[code=" not in body
+    assert len(body) <= TELEGRAM_MAX_MESSAGE_LENGTH
