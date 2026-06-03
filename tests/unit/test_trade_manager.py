@@ -5,6 +5,7 @@ Tests cover:
 - Close failure cooldown to prevent death loops
 - Signal routing and position sync
 - Telegram notification on open/close execution failure
+- Binance error-code extraction in failure alerts (T-016)
 """
 
 import sys
@@ -21,11 +22,13 @@ from src.position_manager import BasePositionManager
 from src.streams.consumer import BaseConsumer
 from src.streams.publisher import BasePublisher
 from src.trade_manager import (
+    TELEGRAM_MAX_MESSAGE_LENGTH,
     TRADE_MANAGER_STREAM,
     TRADES_STREAM,
     CloseFailureRecord,
     TradeManager,
     TradeManagerConfig,
+    _extract_error_code,
 )
 
 
@@ -678,3 +681,269 @@ async def test_telegram_send_failure_does_not_crash_trade_manager(
     await trade_manager.on_trade_signal(sample_open_signal)
 
     mock_execution_engine.execute.assert_called_once()
+
+
+# ============================================================================
+# Test: T-016 — Binance error code surfaced in Telegram alert
+# ============================================================================
+
+
+class TestExtractErrorCode:
+    """Unit tests for the `_extract_error_code` helper."""
+
+    def test_extracts_code_from_apierror_wrapped_message(self):
+        """APIError(code=-NNNN) string should yield the bare numeric code."""
+        error = (
+            "futures_create_order failed after 3 attempts: "
+            "APIError(code=-2019): Margin is insufficient."
+        )
+        assert _extract_error_code(error) == "-2019"
+
+    def test_extracts_code_from_apierror_short_form(self):
+        """Short APIError(code=-NNNN) form should also match."""
+        error = (
+            "APIError(code=-4164): Order's notional must be no smaller "
+            "than 5..."
+        )
+        assert _extract_error_code(error) == "-4164"
+
+    def test_extracts_code_from_per_symbol_cap(self):
+        """The -2027 per-symbol cap code should be matched."""
+        error = "APIError(code=-2027): Exceeded the maximum allowable position"
+        assert _extract_error_code(error) == "-2027"
+
+    def test_extracts_bare_negative_numeric_string(self):
+        """A bare ``-NNNN`` string should be parsed as the code itself."""
+        assert _extract_error_code("-2019") == "-2019"
+
+    def test_extracts_bare_positive_numeric_string(self):
+        """A bare positive numeric string is also a valid code."""
+        assert _extract_error_code("200") == "200"
+
+    def test_returns_none_for_empty_string(self):
+        """Empty string should return None (no crash)."""
+        assert _extract_error_code("") is None
+
+    def test_returns_none_for_none(self):
+        """None input should return None (no crash)."""
+        assert _extract_error_code(None) is None
+
+    def test_returns_none_when_no_code_present(self):
+        """Free-text error with no `code=` token returns None."""
+        assert _extract_error_code("connection refused") is None
+
+    def test_first_code_wins_when_multiple_present(self):
+        """If multiple `code=` tokens appear, the first one is returned."""
+        error = "wrapped: APIError(code=-2019): retry failed code=-1111"
+        assert _extract_error_code(error) == "-2019"
+
+
+class TestNotifyExecutionFailureErrorCode:
+    """Snapshot tests for the Telegram alert body emitted by
+    `_notify_execution_failure`, covering the three documented Binance codes
+    (`-2019`, `-4164`, `-2027`) and the no-code regression path.
+    """
+
+    @staticmethod
+    def _build_signal(signal_id: str = "snapshot-signal") -> Signal:
+        return Signal(
+            id=signal_id,
+            strategy="pairs_strategy",
+            signal_type="OPEN",
+            legs=[
+                TradeLeg(symbol="CHRUSDT", side="BUY", price=0.02),
+                TradeLeg(symbol="ONEUSDT", side="SELL", price=0.0018),
+            ],
+            confidence=0.9,
+            metadata={},
+        )
+
+    @staticmethod
+    def _failed_result(error: str) -> ExecutionResult:
+        return ExecutionResult(
+            id=str(uuid4()),
+            signal_id="snapshot-signal",
+            success=False,
+            orders=[],
+            total_latency_ms=0,
+            error=error,
+        )
+
+    @pytest.mark.asyncio
+    async def test_alert_body_for_code_minus_2019(
+        self, trade_manager, monkeypatch, mock_telegram_bot
+    ):
+        """Insufficient-margin failure (-2019) appends `[code=-2019]`."""
+        fake_bot, fake_module = mock_telegram_bot
+        monkeypatch.setitem(sys.modules, "src.telegram_bot.bot", fake_module)
+        signal = self._build_signal()
+        result = self._failed_result(
+            "futures_create_order failed after 3 attempts: "
+            "APIError(code=-2019): Margin is insufficient."
+        )
+
+        await trade_manager._notify_execution_failure(signal, result)
+
+        expected = (
+            "\u274c Position Open Failed\n\n"
+            "Strategy: pairs_strategy\n"
+            "Symbols (2): CHRUSDT, ONEUSDT\n"
+            "Signal ID: snapshot-signal\n"
+            "Error: futures_create_order failed after 3 attempts: "
+            "APIError(code=-2019): Margin is insufficient."
+            " [code=-2019]"
+        )
+        fake_bot.bot.send_message.assert_awaited_once()
+        body = fake_bot.bot.send_message.await_args.kwargs["text"]
+        assert body == expected
+        assert len(body) <= TELEGRAM_MAX_MESSAGE_LENGTH
+
+    @pytest.mark.asyncio
+    async def test_alert_body_for_code_minus_4164(
+        self, trade_manager, monkeypatch, mock_telegram_bot
+    ):
+        """Min-notional failure (-4164) appends `[code=-4164]` suffix."""
+        fake_bot, fake_module = mock_telegram_bot
+        monkeypatch.setitem(sys.modules, "src.telegram_bot.bot", fake_module)
+        signal = self._build_signal()
+        result = self._failed_result(
+            "APIError(code=-4164): Order's notional must be no smaller than 5"
+            " (unless you choose reduce only)."
+        )
+
+        await trade_manager._notify_execution_failure(signal, result)
+
+        expected = (
+            "\u274c Position Open Failed\n\n"
+            "Strategy: pairs_strategy\n"
+            "Symbols (2): CHRUSDT, ONEUSDT\n"
+            "Signal ID: snapshot-signal\n"
+            "Error: APIError(code=-4164): Order's notional must be no smaller "
+            "than 5 (unless you choose reduce only)."
+            " [code=-4164]"
+        )
+        fake_bot.bot.send_message.assert_awaited_once()
+        body = fake_bot.bot.send_message.await_args.kwargs["text"]
+        assert body == expected
+        assert len(body) <= TELEGRAM_MAX_MESSAGE_LENGTH
+
+    @pytest.mark.asyncio
+    async def test_alert_body_for_code_minus_2027(
+        self, trade_manager, monkeypatch, mock_telegram_bot
+    ):
+        """Per-symbol cap failure (-2027) appends `[code=-2027]` suffix."""
+        fake_bot, fake_module = mock_telegram_bot
+        monkeypatch.setitem(sys.modules, "src.telegram_bot.bot", fake_module)
+        signal = self._build_signal()
+        result = self._failed_result(
+            "APIError(code=-2027): Exceeded the maximum allowable position"
+            " at current leverage."
+        )
+
+        await trade_manager._notify_execution_failure(signal, result)
+
+        expected = (
+            "\u274c Position Open Failed\n\n"
+            "Strategy: pairs_strategy\n"
+            "Symbols (2): CHRUSDT, ONEUSDT\n"
+            "Signal ID: snapshot-signal\n"
+            "Error: APIError(code=-2027): Exceeded the maximum allowable "
+            "position at current leverage."
+            " [code=-2027]"
+        )
+        fake_bot.bot.send_message.assert_awaited_once()
+        body = fake_bot.bot.send_message.await_args.kwargs["text"]
+        assert body == expected
+        assert len(body) <= TELEGRAM_MAX_MESSAGE_LENGTH
+
+    @pytest.mark.asyncio
+    async def test_alert_body_without_code_is_unchanged(
+        self, trade_manager, monkeypatch, mock_telegram_bot
+    ):
+        """Regression guard: when no `code=` token is present, no suffix is
+        appended and the message keeps its original shape."""
+        fake_bot, fake_module = mock_telegram_bot
+        monkeypatch.setitem(sys.modules, "src.telegram_bot.bot", fake_module)
+        signal = self._build_signal()
+        result = self._failed_result("connection refused")
+
+        await trade_manager._notify_execution_failure(signal, result)
+
+        expected = (
+            "\u274c Position Open Failed\n\n"
+            "Strategy: pairs_strategy\n"
+            "Symbols (2): CHRUSDT, ONEUSDT\n"
+            "Signal ID: snapshot-signal\n"
+            "Error: connection refused"
+        )
+        fake_bot.bot.send_message.assert_awaited_once()
+        body = fake_bot.bot.send_message.await_args.kwargs["text"]
+        assert body == expected
+        assert "[code=" not in body
+        assert len(body) <= TELEGRAM_MAX_MESSAGE_LENGTH
+
+    @pytest.mark.asyncio
+    async def test_alert_body_truncated_when_error_exceeds_telegram_limit(
+        self, trade_manager, monkeypatch, mock_telegram_bot
+    ):
+        """A pathological multi-kilobyte error must be truncated to the
+        Telegram limit before sending. Defensive: should never trigger for
+        real Binance errors but guarantees we never raise on send_message."""
+        fake_bot, fake_module = mock_telegram_bot
+        monkeypatch.setitem(sys.modules, "src.telegram_bot.bot", fake_module)
+        signal = self._build_signal()
+        # Build an error body that on its own exceeds 4096 chars
+        result = self._failed_result("X" * (TELEGRAM_MAX_MESSAGE_LENGTH + 500))
+
+        await trade_manager._notify_execution_failure(signal, result)
+
+        body = fake_bot.bot.send_message.await_args.kwargs["text"]
+        assert len(body) <= TELEGRAM_MAX_MESSAGE_LENGTH
+        assert body.endswith("\u2026")  # truncation marker
+
+    @pytest.mark.asyncio
+    async def test_close_failure_alert_appends_code_before_failure_count(
+        self,
+        trade_manager,
+        sample_close_signal,
+        failed_execution_result,
+        mock_execution_engine,
+        mock_position_manager,
+        monkeypatch,
+        mock_telegram_bot,
+    ):
+        """For a CLOSE failure with an APIError code and a tracked failure
+        record, the alert must include both `[code=-NNNN]` (on the Error
+        line) and `Failure #X/Y` (on its own line below)."""
+        fake_bot, fake_module = mock_telegram_bot
+        monkeypatch.setitem(sys.modules, "src.telegram_bot.bot", fake_module)
+        mock_position_manager.get_all_active_positions = AsyncMock(
+            return_value=[
+                Position(
+                    id="test-position-id",
+                    strategy_type="pairs_strategy",
+                    status="OPEN",
+                    legs=[
+                        PositionLeg(
+                            id="leg1",
+                            symbol="BTCUSDT",
+                            side="LONG",
+                            quantity=0.2,
+                            entry_price=50000.0,
+                            expected_entry_price=50000.0,
+                        ),
+                    ],
+                )
+            ]
+        )
+        mock_execution_engine.execute = AsyncMock(
+            return_value=failed_execution_result
+        )
+
+        await trade_manager.on_trade_signal(sample_close_signal)
+
+        body = fake_bot.bot.send_message.await_args.kwargs["text"]
+        assert "[code=-2027]" in body
+        assert "Failure #1/3" in body
+        assert body.index("[code=-2027]") < body.index("Failure #1/3")
+        assert len(body) <= TELEGRAM_MAX_MESSAGE_LENGTH
