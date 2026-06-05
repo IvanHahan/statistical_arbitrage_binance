@@ -216,6 +216,7 @@ class AccountInfo(BaseModel):
     total_cross_un_pnl: float
     available_balance: float
     max_withdraw_amount: float
+    positions: Optional[List["PositionInfo"]] = None
 
 
 class AssetBalance(BaseModel):

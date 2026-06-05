@@ -7,9 +7,11 @@ from uuid import uuid4
 import pytest
 
 from src.domain import (
+    AccountInfo,
     LotSizeFilter,
     NotionalFilter,
     Order,
+    PositionInfo,
     PriceFilter,
     Signal,
     SymbolInfo,
@@ -51,6 +53,22 @@ def mock_client():
 
     client.get_symbol_info.side_effect = get_symbol_info
     client.get_position_info.return_value = None  # No existing position
+
+    # Default account_info with no positions → engine treats all symbols as unknown
+    client.account_info.return_value = AccountInfo(
+        total_initial_margin=0.0,
+        total_maint_margin=0.0,
+        total_wallet_balance=10000.0,
+        total_unrealized_profit=0.0,
+        total_margin_balance=10000.0,
+        total_position_initial_margin=0.0,
+        total_open_order_initial_margin=0.0,
+        total_cross_wallet_balance=0.0,
+        total_cross_un_pnl=0.0,
+        available_balance=10000.0,
+        max_withdraw_amount=10000.0,
+        positions=None,
+    )
     return client
 
 
@@ -681,12 +699,8 @@ def _install_symbol_info(
         quantity_precision=3,
         quote_precision=2,
         price_precision=2,
-        lot_size_filter=LotSizeFilter(
-            min_qty=0.001, max_qty=1000.0, step_size=0.001
-        ),
-        price_filter=PriceFilter(
-            min_price=0.01, max_price=1000000.0, tick_size=0.01
-        ),
+        lot_size_filter=LotSizeFilter(min_qty=0.001, max_qty=1000.0, step_size=0.001),
+        price_filter=PriceFilter(min_price=0.01, max_price=1000000.0, tick_size=0.01),
     )
     eth_info = SymbolInfo(
         symbol="ETHUSDT",
@@ -694,12 +708,8 @@ def _install_symbol_info(
         quantity_precision=2,
         quote_precision=2,
         price_precision=2,
-        lot_size_filter=LotSizeFilter(
-            min_qty=0.01, max_qty=10000.0, step_size=0.01
-        ),
-        price_filter=PriceFilter(
-            min_price=0.01, max_price=100000.0, tick_size=0.01
-        ),
+        lot_size_filter=LotSizeFilter(min_qty=0.01, max_qty=10000.0, step_size=0.01),
+        price_filter=PriceFilter(min_price=0.01, max_price=100000.0, tick_size=0.01),
     )
 
     async def get_symbol_info(symbol):
@@ -750,33 +760,30 @@ class TestCalibrateOrderMinNotional:
             market="futures",
         )
 
-        calibrated = await engine._calibrate_order(
-            order, expected_price=0.02
-        )
+        calibrated = await engine._calibrate_order(order, expected_price=0.02)
 
         # 10 CHR @ $0.02 = $0.20 notional < $5. Bump to
         # ceil(5 / 0.02 / 1) * 1 = 250.
         assert calibrated.qty == 250.0
 
 
-class TestExecuteLegSetsLeverageAndMarginUnconditionally:
-    """T-014: leverage/margin mode must be set on first trade of a symbol.
+class TestExecuteLegSetsLeverageAndMarginConditionally:
+    """T-014: leverage/margin mode must match configuration before trading.
 
-    Previously ``_execute_leg`` skipped ``set_leverage`` and
-    ``set_margin_type`` when ``get_position_info`` returned ``None``
-    (i.e. the symbol had no existing position), leaving the account
-    default of 1x in effect and causing -2019 "Margin is insufficient"
-    on sized legs.
+    The engine loads the full account info (including all symbol positions)
+    once on the first futures trade and only calls the setter endpoints
+    when the cached values differ from the engine configuration.  This
+    avoids tripping the circuit breaker with benign "already set" errors
+    (-4028 / -4046).
     """
 
     @pytest.mark.asyncio
-    async def test_set_leverage_called_when_no_existing_position(
+    async def test_set_leverage_and_margin_called_when_state_unknown(
         self, mock_client, futures_config, filled_order
     ):
-        """With no prior position, set_leverage must still be called."""
+        """When account_info returns no positions, both setters are called."""
         mock_client.place_order.return_value = filled_order
         mock_client.fetch_order.return_value = filled_order
-        mock_client.get_position_info.return_value = None
 
         engine = ExecutionEngine(client=mock_client, config=futures_config)
 
@@ -798,19 +805,58 @@ class TestExecuteLegSetsLeverageAndMarginUnconditionally:
         result = await engine.execute(signal)
 
         assert result.success is True
+        mock_client.account_info.assert_awaited_once()
         mock_client.set_leverage.assert_awaited_once()
-        kwargs = mock_client.set_leverage.await_args.kwargs
-        assert kwargs["symbol"] == "BTCUSDT"
-        assert kwargs["leverage"] == futures_config.leverage_ratio
+        assert mock_client.set_leverage.await_args.kwargs["symbol"] == "BTCUSDT"
+        assert (
+            mock_client.set_leverage.await_args.kwargs["leverage"]
+            == futures_config.leverage_ratio
+        )
+        mock_client.set_margin_type.assert_awaited_once()
+        assert mock_client.set_margin_type.await_args.kwargs["symbol"] == "BTCUSDT"
+        assert (
+            mock_client.set_margin_type.await_args.kwargs["margin_type"]
+            == futures_config.margin_mode
+        )
 
     @pytest.mark.asyncio
-    async def test_set_margin_type_called_when_no_existing_position(
+    async def test_setters_skipped_when_state_already_matches(
         self, mock_client, futures_config, filled_order
     ):
-        """With no prior position, set_margin_type must still be called."""
+        """When exchange already has desired leverage/margin, skip setters."""
         mock_client.place_order.return_value = filled_order
         mock_client.fetch_order.return_value = filled_order
-        mock_client.get_position_info.return_value = None
+        mock_client.account_info.return_value = AccountInfo(
+            total_initial_margin=0.0,
+            total_maint_margin=0.0,
+            total_wallet_balance=10000.0,
+            total_unrealized_profit=0.0,
+            total_margin_balance=10000.0,
+            total_position_initial_margin=0.0,
+            total_open_order_initial_margin=0.0,
+            total_cross_wallet_balance=0.0,
+            total_cross_un_pnl=0.0,
+            available_balance=10000.0,
+            max_withdraw_amount=10000.0,
+            positions=[
+                PositionInfo(
+                    symbol="BTCUSDT",
+                    break_even_price=0.0,
+                    entry_price=0.0,
+                    is_auto_add_margin=False,
+                    isolated_margin=0.0,
+                    isolated_wallet=0.0,
+                    leverage=int(futures_config.leverage_ratio),
+                    liquidation_price=0.0,
+                    margin_type=futures_config.margin_mode,
+                    mark_price=0.0,
+                    position_amt=0.0,
+                    position_side="BOTH",
+                    un_realized_profit=0.0,
+                    update_time=0,
+                )
+            ],
+        )
 
         engine = ExecutionEngine(client=mock_client, config=futures_config)
 
@@ -832,10 +878,138 @@ class TestExecuteLegSetsLeverageAndMarginUnconditionally:
         result = await engine.execute(signal)
 
         assert result.success is True
-        mock_client.set_margin_type.assert_awaited_once()
-        kwargs = mock_client.set_margin_type.await_args.kwargs
-        assert kwargs["symbol"] == "BTCUSDT"
-        assert kwargs["margin_type"] == futures_config.margin_mode
+        mock_client.account_info.assert_awaited_once()
+        mock_client.set_leverage.assert_not_awaited()
+        mock_client.set_margin_type.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_only_mismatching_setter_called(
+        self, mock_client, futures_config, filled_order
+    ):
+        """Only call the setter for the property that differs."""
+        mock_client.place_order.return_value = filled_order
+        mock_client.fetch_order.return_value = filled_order
+        mock_client.account_info.return_value = AccountInfo(
+            total_initial_margin=0.0,
+            total_maint_margin=0.0,
+            total_wallet_balance=10000.0,
+            total_unrealized_profit=0.0,
+            total_margin_balance=10000.0,
+            total_position_initial_margin=0.0,
+            total_open_order_initial_margin=0.0,
+            total_cross_wallet_balance=0.0,
+            total_cross_un_pnl=0.0,
+            available_balance=10000.0,
+            max_withdraw_amount=10000.0,
+            positions=[
+                PositionInfo(
+                    symbol="BTCUSDT",
+                    break_even_price=0.0,
+                    entry_price=0.0,
+                    is_auto_add_margin=False,
+                    isolated_margin=0.0,
+                    isolated_wallet=0.0,
+                    leverage=int(futures_config.leverage_ratio),
+                    liquidation_price=0.0,
+                    margin_type="CROSSED",
+                    mark_price=0.0,
+                    position_amt=0.0,
+                    position_side="BOTH",
+                    un_realized_profit=0.0,
+                    update_time=0,
+                )
+            ],
+        )
+
+        engine = ExecutionEngine(client=mock_client, config=futures_config)
+
+        signal = Signal(
+            id=str(uuid4()),
+            strategy="test",
+            signal_type="OPEN",
+            legs=[
+                TradeLeg(
+                    symbol="BTCUSDT",
+                    side="BUY",
+                    quantity=0.2,
+                    price=50000,
+                )
+            ],
+            confidence=0.95,
+        )
+
+        result = await engine.execute(signal)
+
+        assert result.success is True
+        mock_client.set_leverage.assert_not_awaited()
+        mock_client.set_margin_type.assert_awaited_once_with(
+            symbol="BTCUSDT", margin_type=futures_config.margin_mode
+        )
+
+    @pytest.mark.asyncio
+    async def test_cache_avoids_repeated_account_info(
+        self, mock_client, futures_config, filled_order
+    ):
+        """Second trade should not call account_info again."""
+        mock_client.place_order.return_value = filled_order
+        mock_client.fetch_order.return_value = filled_order
+        mock_client.account_info.return_value = AccountInfo(
+            total_initial_margin=0.0,
+            total_maint_margin=0.0,
+            total_wallet_balance=10000.0,
+            total_unrealized_profit=0.0,
+            total_margin_balance=10000.0,
+            total_position_initial_margin=0.0,
+            total_open_order_initial_margin=0.0,
+            total_cross_wallet_balance=0.0,
+            total_cross_un_pnl=0.0,
+            available_balance=10000.0,
+            max_withdraw_amount=10000.0,
+            positions=[
+                PositionInfo(
+                    symbol="BTCUSDT",
+                    break_even_price=0.0,
+                    entry_price=0.0,
+                    is_auto_add_margin=False,
+                    isolated_margin=0.0,
+                    isolated_wallet=0.0,
+                    leverage=int(futures_config.leverage_ratio),
+                    liquidation_price=0.0,
+                    margin_type=futures_config.margin_mode,
+                    mark_price=0.0,
+                    position_amt=0.0,
+                    position_side="BOTH",
+                    un_realized_profit=0.0,
+                    update_time=0,
+                )
+            ],
+        )
+
+        engine = ExecutionEngine(client=mock_client, config=futures_config)
+
+        signal = Signal(
+            id=str(uuid4()),
+            strategy="test",
+            signal_type="OPEN",
+            legs=[
+                TradeLeg(
+                    symbol="BTCUSDT",
+                    side="BUY",
+                    quantity=0.2,
+                    price=50000,
+                )
+            ],
+            confidence=0.95,
+        )
+
+        result1 = await engine.execute(signal)
+        assert result1.success is True
+        assert mock_client.account_info.await_count == 1
+
+        result2 = await engine.execute(signal)
+        assert result2.success is True
+        # Still only 1 call because the cache was loaded on the first trade
+        assert mock_client.account_info.await_count == 1
 
     @pytest.mark.asyncio
     async def test_set_leverage_called_for_every_leg_of_multi_leg(
@@ -866,7 +1040,6 @@ class TestExecuteLegSetsLeverageAndMarginUnconditionally:
         )
         mock_client.place_order.side_effect = [btc_order, eth_order]
         mock_client.fetch_order.side_effect = [btc_order, eth_order]
-        mock_client.get_position_info.return_value = None
 
         engine = ExecutionEngine(client=mock_client, config=futures_config)
 
@@ -876,12 +1049,16 @@ class TestExecuteLegSetsLeverageAndMarginUnconditionally:
             signal_type="OPEN",
             legs=[
                 TradeLeg(
-                    symbol="BTCUSDT", side="BUY",
-                    quantity=0.2, price=50000,
+                    symbol="BTCUSDT",
+                    side="BUY",
+                    quantity=0.2,
+                    price=50000,
                 ),
                 TradeLeg(
-                    symbol="ETHUSDT", side="SELL",
-                    quantity=3.33, price=3000,
+                    symbol="ETHUSDT",
+                    side="SELL",
+                    quantity=3.33,
+                    price=3000,
                 ),
             ],
             confidence=0.95,
@@ -894,9 +1071,7 @@ class TestExecuteLegSetsLeverageAndMarginUnconditionally:
         assert mock_client.set_margin_type.await_count == 2
 
     @pytest.mark.asyncio
-    async def test_spot_execution_does_not_set_leverage(
-        self, mock_client, spot_config
-    ):
+    async def test_spot_execution_does_not_set_leverage(self, mock_client, spot_config):
         """Spot legs must not trigger set_leverage / set_margin_type."""
         order = Order(
             symbol="BTCUSDT",
@@ -1011,9 +1186,7 @@ class TestSetLeverageIdempotency:
             await binance.set_leverage("BTCUSDT", 3)
 
     @pytest.mark.asyncio
-    async def test_limit_order_path_unaffected(
-        self, mock_client, futures_config
-    ):
+    async def test_limit_order_path_unaffected(self, mock_client, futures_config):
         """Limit orders are not subject to MIN_NOTIONAL bumping."""
         _install_chr_symbol_info(mock_client)
 
@@ -1028,9 +1201,7 @@ class TestSetLeverageIdempotency:
             market="futures",
         )
 
-        calibrated = await engine._calibrate_order(
-            order, expected_price=0.02
-        )
+        calibrated = await engine._calibrate_order(order, expected_price=0.02)
 
         # Notional = 1 * 0.02 = 0.02 USDT < 5, but it's a limit order,
         # so the MIN_NOTIONAL check does not apply.
@@ -1077,10 +1248,9 @@ class TestSetLeverageIdempotency:
         assert placed.qty * 0.02 >= 5.0
 
     @pytest.mark.asyncio
-    async def test_apply_to_market_false_skips_bump(
-        self, mock_client, futures_config
-    ):
+    async def test_apply_to_market_false_skips_bump(self, mock_client, futures_config):
         """When apply_to_market is False, the bump is skipped."""
+
         async def get_symbol_info(symbol):
             if symbol == "CHRUSDT":
                 return SymbolInfo(
@@ -1117,9 +1287,7 @@ class TestSetLeverageIdempotency:
             market="futures",
         )
 
-        calibrated = await engine._calibrate_order(
-            order, expected_price=0.02
-        )
+        calibrated = await engine._calibrate_order(order, expected_price=0.02)
 
         assert calibrated.qty == 1.0
 
@@ -1134,9 +1302,7 @@ class TestSetLeverageIdempotency:
             quantity_precision=0,
             quote_precision=8,
             price_precision=5,
-            lot_size_filter=LotSizeFilter(
-                min_qty=1.0, max_qty=10.0, step_size=1.0
-            ),
+            lot_size_filter=LotSizeFilter(min_qty=1.0, max_qty=10.0, step_size=1.0),
             price_filter=PriceFilter(
                 min_price=0.00001,
                 max_price=1000.0,
@@ -1167,9 +1333,7 @@ class TestSetLeverageIdempotency:
             market="futures",
         )
 
-        calibrated = await engine._calibrate_order(
-            order, expected_price=0.02
-        )
+        calibrated = await engine._calibrate_order(order, expected_price=0.02)
 
         # ceil(5 / 0.02 / 1) * 1 = 250, but max_qty = 10 → clamped.
         assert calibrated.qty == 10.0
@@ -1179,10 +1343,9 @@ class TestSetLeverageIdempotency:
         assert "clamping" in call_args
 
     @pytest.mark.asyncio
-    async def test_missing_notional_filter_no_change(
-        self, mock_client, futures_config
-    ):
+    async def test_missing_notional_filter_no_change(self, mock_client, futures_config):
         """When notional_filter is None, calibration skips MIN_NOTIONAL check."""
+
         async def get_symbol_info(symbol):
             if symbol == "CHRUSDT":
                 return SymbolInfo(
@@ -1215,9 +1378,7 @@ class TestSetLeverageIdempotency:
             market="futures",
         )
 
-        calibrated = await engine._calibrate_order(
-            order, expected_price=0.02
-        )
+        calibrated = await engine._calibrate_order(order, expected_price=0.02)
 
         # No notional filter → qty stays at 1.0 despite being below 5 USDT.
         assert calibrated.qty == 1.0

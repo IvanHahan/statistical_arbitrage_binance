@@ -31,7 +31,9 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
     ):
         super().__init__(config)
         self.client = client
-        self._symbol_info_cache = {}
+        self._symbol_info_cache: dict[str, SymbolInfo] = {}
+        self._symbol_leverage_cache: dict[str, tuple[int, str]] = {}
+        self._leverage_cache_loaded = False
         self._validate_config()
         logger.info(
             f"ExchangeExecutionEngine initialized with {config.client_type} client "
@@ -60,6 +62,53 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
                 raise ConfigurationError("Spot client does not support leverage_ratio")
             if self.config.margin_mode is not None:
                 raise ConfigurationError("Spot client does not support margin_mode")
+
+    async def _load_leverage_cache(self) -> None:
+        """Load leverage/margin state for all symbols from account info.
+
+        Called once on the first futures trade.  A single ``futures_account``
+        call (weight 5) returns every symbol’s leverage and margin type, even
+        those without an open position, so we populate the cache in one shot.
+        """
+        if self._leverage_cache_loaded:
+            return
+        account = await self.client.account_info()
+        if account.positions:
+            for pos in account.positions:
+                self._symbol_leverage_cache[pos.symbol] = (
+                    pos.leverage,
+                    pos.margin_type,
+                )
+        self._leverage_cache_loaded = True
+
+    async def _ensure_leverage_and_margin(self, symbol: str) -> None:
+        """Set leverage and margin type for a symbol only when needed."""
+        assert self.config.leverage_ratio is not None
+        assert self.config.margin_mode is not None
+
+        if not self._leverage_cache_loaded:
+            await self._load_leverage_cache()
+
+        desired_leverage = int(self.config.leverage_ratio)
+        desired_margin = self.config.margin_mode
+
+        current = self._symbol_leverage_cache.get(symbol)
+
+        if current is None:
+            # Symbol not in account response — set both to be safe.
+            await self.client.set_leverage(symbol=symbol, leverage=desired_leverage)
+            await self.client.set_margin_type(symbol=symbol, margin_type=desired_margin)
+            self._symbol_leverage_cache[symbol] = (desired_leverage, desired_margin)
+            return
+
+        current_leverage, current_margin = current
+        if current_leverage != desired_leverage:
+            await self.client.set_leverage(symbol=symbol, leverage=desired_leverage)
+            self._symbol_leverage_cache[symbol] = (desired_leverage, current_margin)
+
+        if current_margin != desired_margin:
+            await self.client.set_margin_type(symbol=symbol, margin_type=desired_margin)
+            self._symbol_leverage_cache[symbol] = (desired_leverage, desired_margin)
 
     async def _execute_leg(self, leg: TradeLeg, idx: int) -> Order:
         """Execute a single trade leg via the exchange client.
@@ -90,19 +139,9 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
         # For futures, the configured leverage and margin mode must be in
         # effect before the first order is placed. The default 1x leverage
         # at account open causes -2019 "Margin is insufficient" for sized
-        # legs (T-014). Both set_leverage and set_margin_type swallow the
-        # "no need to change" Binance errors, so re-running them is a no-op.
+        # legs (T-014).
         if self.config.client_type == "futures":
-            assert self.config.leverage_ratio is not None
-            assert self.config.margin_mode is not None
-            await self.client.set_leverage(
-                symbol=leg.symbol,
-                leverage=self.config.leverage_ratio,
-            )
-            await self.client.set_margin_type(
-                symbol=leg.symbol,
-                margin_type=self.config.margin_mode,
-            )
+            await self._ensure_leverage_and_margin(leg.symbol)
 
         # Place market order via client
         order = await self.client.place_order(order)
@@ -256,10 +295,8 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
                 current_notional = calibrated_qty_dec * decimal_price
                 if current_notional < decimal_min_notional:
                     bumped = (
-                        (decimal_min_notional / decimal_price / decimal_step)
-                        .quantize(Decimal("1"), rounding=ROUND_UP)
-                        * decimal_step
-                    )
+                        decimal_min_notional / decimal_price / decimal_step
+                    ).quantize(Decimal("1"), rounding=ROUND_UP) * decimal_step
                     bumped_float = float(bumped)
                     if bumped_float > lot_size.max_qty:
                         logger.warning(
