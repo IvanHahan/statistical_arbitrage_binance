@@ -60,7 +60,9 @@ class TestMarketData:
         """Test fetching order book depth."""
         symbol = "ETHUSDT"
         limit = 10
-        book = await testnet_binance_futures_client.fetch_order_book(symbol, limit=limit)
+        book = await testnet_binance_futures_client.fetch_order_book(
+            symbol, limit=limit
+        )
 
         assert book.last_update_id > 0
         assert len(book.bids) <= limit
@@ -121,7 +123,9 @@ class TestFundingRates:
         """Test fetching funding rate history."""
         symbol = "BTCUSDT"
         limit = 5
-        entries = await testnet_binance_futures_client.get_funding_rate(symbol, limit=limit)
+        entries = await testnet_binance_futures_client.get_funding_rate(
+            symbol, limit=limit
+        )
 
         assert isinstance(entries, list)
         assert len(entries) <= limit
@@ -158,6 +162,26 @@ class TestAuthenticatedEndpoints:
             print(f"\n✓ Position: {pos.symbol} @ {pos.entry_price}")
         else:
             print("\n✓ No open positions")
+
+    @pytest.mark.asyncio
+    async def test_account_info_includes_positions(
+        self, testnet_binance_futures_client
+    ):
+        """Test that account_info returns all symbol positions including leverage."""
+        account = await testnet_binance_futures_client.account_info()
+        assert account.positions is not None
+        assert len(account.positions) > 0
+
+        # Find BTCUSDT in the positions list
+        btc_pos = next((p for p in account.positions if p.symbol == "BTCUSDT"), None)
+        assert btc_pos is not None
+        assert isinstance(btc_pos.leverage, int)
+        assert btc_pos.leverage >= 1
+        assert btc_pos.margin_type in ("ISOLATED", "CROSSED")
+        print(
+            f"\n✓ Account positions include {btc_pos.symbol}: "
+            f"{btc_pos.leverage}x {btc_pos.margin_type}"
+        )
 
     @pytest.mark.asyncio
     async def test_set_leverage(self, testnet_binance_futures_client):
@@ -220,7 +244,9 @@ class TestOrderManagement:
         order_id = order.order_id
         print(f"\n✓ Created order: {order_id}")
 
-        cancel_success = await testnet_binance_futures_client.cancel_order(symbol, order_id)
+        cancel_success = await testnet_binance_futures_client.cancel_order(
+            symbol, order_id
+        )
         assert cancel_success is True
         print(f"✓ Cancelled order {order_id}")
 
@@ -261,13 +287,17 @@ class TestRateLimitingAndRetry:
     async def test_circuit_breaker_state(self, testnet_binance_futures_client):
         """Test that circuit breaker starts in closed state."""
         assert testnet_binance_futures_client.circuit_breaker.state == "closed"
-        print(f"\n✓ Circuit breaker initial state: {testnet_binance_futures_client.circuit_breaker.state}")
+        print(
+            f"\n✓ Circuit breaker initial state: {testnet_binance_futures_client.circuit_breaker.state}"
+        )
 
         response = await testnet_binance_futures_client.test_connection()
         assert response is True
 
         assert testnet_binance_futures_client.circuit_breaker.state == "closed"
-        print(f"✓ Circuit breaker state after success: {testnet_binance_futures_client.circuit_breaker.state}")
+        print(
+            f"✓ Circuit breaker state after success: {testnet_binance_futures_client.circuit_breaker.state}"
+        )
 
 
 class TestErrorHandling:
@@ -300,7 +330,9 @@ class TestLeverageAndMargin:
 
         for leverage in leverage_levels:
             try:
-                result = await testnet_binance_futures_client.set_leverage(symbol, leverage)
+                result = await testnet_binance_futures_client.set_leverage(
+                    symbol, leverage
+                )
                 assert result.leverage == leverage
                 print(f"\n✓ Successfully set leverage to {result.leverage}x")
             except BinanceClientError as e:
@@ -339,11 +371,15 @@ class TestLeverageAndMargin:
             if order:
                 print(f"\n✓ Created leveraged order {order.order_id}")
 
-                pos = await testnet_binance_futures_client.get_position_info(symbol=symbol)
+                pos = await testnet_binance_futures_client.get_position_info(
+                    symbol=symbol
+                )
                 if pos:
                     print(f"✓ Position: {pos.symbol} amt={pos.position_amt}")
 
-                await testnet_binance_futures_client.cancel_order(symbol, order.order_id)
+                await testnet_binance_futures_client.cancel_order(
+                    symbol, order.order_id
+                )
                 print(f"✓ Cleaned up order {order.order_id}")
         except Exception as e:
             print(f"\n✓ Order exception (expected on testnet): {e}")

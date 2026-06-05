@@ -64,18 +64,22 @@ class BinanceClientError(Exception):
 # Client-side error codes that should not trigger retries or circuit breaker.
 # These indicate bad requests (invalid symbol, bad parameters, etc.) where
 # retrying is guaranteed to fail and the service itself is healthy.
-_NON_RETRYABLE_CLIENT_CODES: frozenset[int] = frozenset({
-    -1121,  # Invalid symbol
-    -1122,  # Invalid symbol status
-    -1127,  # Bad interval
-    -1128,  # Optional parameters bad
-    -1130,  # Bad data
-    -2010,  # New order rejected
-    -2011,  # Cancel rejected
-    -2013,  # Order does not exist
-    -2014,  # API-key format invalid
-    -2015,  # Rejected API key
-})
+_NON_RETRYABLE_CLIENT_CODES: frozenset[int] = frozenset(
+    {
+        -1121,  # Invalid symbol
+        -1122,  # Invalid symbol status
+        -1127,  # Bad interval
+        -1128,  # Optional parameters bad
+        -1130,  # Bad data
+        -2010,  # New order rejected
+        -2011,  # Cancel rejected
+        -2013,  # Order does not exist
+        -2014,  # API-key format invalid
+        -2015,  # Rejected API key
+        -4028,  # Leverage already set (no need to change)
+        -4046,  # Margin type already set (no need to change)
+    }
+)
 
 
 class BinanceClientConfig(BaseSettings):
@@ -156,12 +160,8 @@ def _parse_notional_filter(filters: List[Dict[str, Any]]) -> Optional[NotionalFi
             min_notional = 0.0
         return NotionalFilter(
             min_notional=min_notional,
-            apply_to_market=bool(
-                min_notional_filter.get("apply_to_market", True)
-            ),
-            avg_price_mins=int(
-                min_notional_filter.get("avg_price_mins", 0) or 0
-            ),
+            apply_to_market=bool(min_notional_filter.get("apply_to_market", True)),
+            avg_price_mins=int(min_notional_filter.get("avg_price_mins", 0) or 0),
         )
 
     notional_filter = next(
@@ -394,13 +394,18 @@ class BinanceClient:
         ]
 
     async def account_info(self) -> AccountInfo:
-        """Fetch futures account information."""
+        """Fetch futures account information including all symbol positions."""
         data = await self._request(
             "futures_account",
             lambda: self._get_client().futures_account(),
             weight=5,
         )
-        return AccountInfo(**data)
+        positions_raw = data.get("positions", []) if isinstance(data, dict) else []
+        positions = (
+            [_parse_position_info(p) for p in positions_raw] if positions_raw else None
+        )
+        account_data = {k: v for k, v in data.items() if k != "positions"}
+        return AccountInfo(**account_data, positions=positions)
 
     async def fetch_ticker(self, symbol: str) -> Ticker24h:
         """Fetch 24hr ticker for a futures symbol."""
@@ -500,13 +505,17 @@ class BinanceClient:
                             )
                         )
                     except (ValueError, IndexError, TypeError) as e:
-                        logger.warning(f"Failed to parse candlestick data: {e}, row: {row}")
+                        logger.warning(
+                            f"Failed to parse candlestick data: {e}, row: {row}"
+                        )
                         continue
                 logger.debug(f"Fetched {len(candlesticks)} candlesticks for {symbol}")
                 return candlesticks
             except asyncio.TimeoutError:
                 last_error = f"Timeout after {timeout}s"
-                logger.warning(f"fetch_ohlcv attempt {attempt} timed out after {timeout}s")
+                logger.warning(
+                    f"fetch_ohlcv attempt {attempt} timed out after {timeout}s"
+                )
                 await asyncio.sleep(1.5 * attempt)
             except BinanceClientError as e:
                 last_error = str(e)
@@ -616,7 +625,9 @@ class BinanceClient:
             raise BinanceClientError(f"Symbol {symbol} not found")
 
         filters = symbol_info.get("filters", [])
-        lot_size = next((f for f in filters if f.get("filter_type") == "LOT_SIZE"), None)
+        lot_size = next(
+            (f for f in filters if f.get("filter_type") == "LOT_SIZE"), None
+        )
         price_filter = next(
             (f for f in filters if f.get("filter_type") == "PRICE_FILTER"), None
         )
@@ -670,9 +681,7 @@ class BinanceClient:
         except BinanceClientError as e:
             err_str = str(e)
             if "-4028" in err_str or "no need to change" in err_str.lower():
-                logger.debug(
-                    f"Leverage for {symbol} already {leverage}x"
-                )
+                logger.debug(f"Leverage for {symbol} already {leverage}x")
                 return LeverageResult(
                     leverage=leverage,
                     max_notional_value="",
@@ -706,7 +715,9 @@ class BinanceClient:
                 return
             raise
 
-    async def get_position_info(self, symbol: Optional[str] = None) -> Optional[PositionInfo]:
+    async def get_position_info(
+        self, symbol: Optional[str] = None
+    ) -> Optional[PositionInfo]:
         """Get current futures position information.
 
         Returns:
@@ -731,7 +742,9 @@ class BinanceClient:
 
         return _parse_position_info(pos)
 
-    async def get_funding_rate(self, symbol: str, limit: int = 1) -> List[FundingRateEntry]:
+    async def get_funding_rate(
+        self, symbol: str, limit: int = 1
+    ) -> List[FundingRateEntry]:
         """Get funding rate history for a futures symbol."""
         data = await self._request(
             "futures_funding_rate",
