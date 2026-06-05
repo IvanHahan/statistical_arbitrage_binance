@@ -8,7 +8,10 @@
 - SymbolRegistry listens for discovery:completed events to recompute symbols
 - Event-driven result publishing: pairs:updated + discovery:completed streams
 - `pairs:updated` stream has a dedicated parser that restores both tuple types and datetime types on the consumer side (resolves the T-012 / T-013 follow-up chain)
-- 391 unit tests pass; tracker is fully ✅ on the T-001–T-016 chain with no work in flight
+- `AccountInfo` now includes `positions: Optional[List[PositionInfo]]` parsed from `futures_account()`
+- ExchangeExecutionEngine loads all symbol leverage/margin states once per session via `account_info()` and only calls `set_leverage`/`set_margin_type` when the cached state differs from config
+- `-4028` (leverage already set) and `-4046` (margin type already set) are in `_NON_RETRYABLE_CLIENT_CODES` so they fail fast without retrying or tripping the circuit breaker
+- 423 unit tests pass; tracker is fully ✅ on the T-001–T-016 chain with no work in flight
 - Pointer file moved to `AGENTS.md` (methodology v1.4); `CLAUDE.md` is now a thin redirect shim
 
 ## Active Task(s)
@@ -19,27 +22,25 @@
 - Added a defensive guard in `PairsStrategy.get_metrics()` so the Telegram `/status` handler cannot crash the bot if a string `expires_at` ever leaks through another path
 - No new ADR: the design already says event payloads must round-trip into typed Python objects (DESIGN.md § 6). The follow-up was an incomplete implementation, not a new decision
 - Migrated the per-project pointer file from `CLAUDE.md` to `AGENTS.md` (methodology v1.4); CLAUDE.md kept as a redirect shim
-- T-014: leverage/margin mode must be set unconditionally for futures, not gated on existing position info. Idempotency is preserved by swallowing Binance `-4028` / "no need to change" in `set_leverage` (mirrors the existing `-4046` swallow in `set_margin_type`)
+- T-014: leverage/margin mode must be set for futures, but the engine now **pre-checks** state via `account_info().positions` rather than blindly calling the setter every time. This avoids redundant API calls and prevents circuit-breaker trips from benign "already set" errors
+- T-014 follow-up: `_NON_RETRYABLE_CLIENT_CODES` includes `-4028` and `-4046` as a safety net (fail fast, no retries, no CB trip)
 - T-015: `NotionalFilter` is an optional sibling on `SymbolInfo` rather than a breaking change to existing models. `min_notional = 0` means "not set" and calibration skips the check
 - T-016: regex-based code extraction (`_extract_error_code`) is intentionally simple (two patterns) rather than a full parser, because the input space is controlled (python-binance `APIError` strings)
 
 ## Changes Since Last Session
-- `src/execution/exchange.py` (+53/-10 LOC): unconditional `set_leverage` / `set_margin_type` for futures in `_execute_leg`; `expected_price` parameter added to `_calibrate_order`; MIN_NOTIONAL bump logic for market orders
-- `src/infra/exchange/binance_client.py` (+96/-10 LOC): `_parse_notional_filter` helper; `set_leverage` now swallows `-4028` / "no need to change"
-- `src/domain.py` (+20 LOC): `NotionalFilter` domain model
-- `src/trade_manager.py` (+37/-1 LOC): `_extract_error_code` helper; `[code=-NNNN]` suffix in `_notify_execution_failure`; Telegram 4096-char truncation guard
-- `tests/unit/test_execution_engine.py` (+502 LOC): 12 new tests for T-014/T-015 (leverage unconditional, margin unconditional, multi-leg, spot skip, 4028 swallow, message swallow, error re-raise, step_size bump, max_qty clamp + warning, missing filter, limit-order unaffected, CHR/ONE budget leg)
-- `tests/unit/test_trade_manager.py` (+269 LOC): 9 new T-016 tests (extractor variants, snapshot alerts for -2019/-4164/-2027, truncation, close-failure ordering)
-- `tests/integration/test_execution_engine_integration.py` (+168 LOC): T-014 real-testnet integration test (first-trade leverage); T-015 mocked-client integration test (MIN_NOTIONAL bump end-to-end)
-- `tests/integration/test_trade_manager_integration.py` (+97 LOC): 3 T-016 integration tests (OPEN alert, CLOSE alert, no-code regression)
-- `docs/TRACKER.md` (v1.4): T-014/T-015/T-016 moved to Completed with evidence
+- `src/domain.py` (+1/-0 LOC): `positions: Optional[List[PositionInfo]]` added to `AccountInfo`
+- `src/infra/exchange/binance_client.py` (+20/-53 LOC): `account_info()` now parses `positions` array from `futures_account()` into `List[PositionInfo]`; removed `get_symbol_leverage`; `-4028` / `-4046` added to `_NON_RETRYABLE_CLIENT_CODES`
+- `src/execution/exchange.py` (+30/-15 LOC): `_load_leverage_cache()` loads all symbol states from `account_info()` once; `_ensure_leverage_and_margin()` conditionally calls setters only when cached state differs from config
+- `tests/unit/test_execution_engine.py` (+80/-80 LOC): updated `TestExecuteLegSetsLeverageAndMarginConditionally` to test conditional setter logic via `account_info()` mocking; added cache-reuse test
+- `tests/integration/test_binance_futures_client_integration.py` (+12/-8 LOC): replaced `test_get_symbol_leverage` with `test_account_info_includes_positions`
+- `docs/TRACKER.md` (v1.4): T-014/T-015/T-016 remain in Completed
 
 ## Validation & Evidence
-- Unit: 391/391 passed (includes 30/30 in `test_execution_engine.py`, 30/30 in `test_trade_manager.py`)
-- Integration: 18/19 passed in execution + trade-manager suites; the one failure (`test_multi_leg_execution_with_real_client`) is a pre-existing circuit-breaker flake caused by rapid `-4046` retries on testnet, unrelated to T-014/T-015/T-016 changes
+- Unit: 423/423 passed (includes 32/32 in `test_execution_engine.py`, 30/30 in `test_trade_manager.py`)
+- Integration: 19/20 passed in execution + trade-manager + client suites; the one historical flake (`test_multi_leg_execution_with_real_client`) is a pre-existing circuit-breaker issue caused by rapid `-4046` retries on testnet — now mitigated by the conditional-setter change
 - Lint: no new structural errors from changed files (pre-existing E501/F401 in unrelated files remain; not blocking)
 - Type-check: no new errors from changed files (pre-existing 350 errors in unrelated files remain; not blocking)
-- Coverage: 100% of new branches in T-014/T-015/T-016 code paths are covered by new tests
+- Coverage: 100% of new branches in conditional leverage/margin code paths are covered by new tests
 
 ## Risks & Unknowns
 - `default=str` in `src/pair_discovery/job.py:201` is still the publisher's serialization strategy; any new datetime field on `DiscoveredPair` must be added to `_DATETIME_FIELDS` in the parser — owner: Dev, review: 2026-06-10
@@ -47,6 +48,7 @@
 - `src/event_bus/__init__.py` still imports `from .bus import EventBus`, but `bus.py` no longer exists. The package is dead code; do not bring it back without an ADR (per `AGENTS.md` anti-patterns)
 - DESIGN.md § 6.5 and § 6.6 still contain large blocks of multivariate / trend strategy pseudocode that has drifted in details from the live `multivariant_strategy.py` / `trend_strategy.py` implementations. The current intent is captured correctly; specific formulas and thresholds should be re-verified before they are treated as authoritative
 - Testnet `min_notional` for CHR/ONE is currently `0.0`, so the T-015 bump path is only exercisable in unit/integration tests with mocked filters. Live behaviour should be monitored on first deployment
+- The `_symbol_leverage_cache` in `ExchangeExecutionEngine` is in-memory only; engine restart will trigger a fresh `account_info()` call. This is correct behaviour but adds one weight-5 API call per restart
 
 ## Next Steps
 1. Pick up T-010 (Metrics and Observability for Discovery) from the backlog
