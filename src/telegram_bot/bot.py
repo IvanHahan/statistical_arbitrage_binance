@@ -125,7 +125,9 @@ class TelegramBot:
             handle_statistics_button
         )
         self.bot.on_message(filters.regex(f"^{BTN_BACK}$"))(handle_back_button)
-        self.bot.on_message(filters.regex(r"^🧪 Testnet$|^💰 Live$"))(handle_mode_status)
+        self.bot.on_message(filters.regex(r"^🧪 Testnet$|^💰 Live$"))(
+            handle_mode_status
+        )
         self.bot.on_message(filters.regex(r"^🔄 Switch to .*"))(handle_switch_mode)
         self.bot.on_message(filters.regex(f"^{BTN_MAIN_STATS}$"))(
             handle_main_stats_button

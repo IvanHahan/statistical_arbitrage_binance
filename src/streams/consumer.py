@@ -60,10 +60,13 @@ class BaseConsumer(ABC):
         if stream_key in self._callbacks:
             try:
                 self._callbacks[stream_key] = [
-                    entry for entry in self._callbacks[stream_key]
+                    entry
+                    for entry in self._callbacks[stream_key]
                     if entry[0] is not callback
                 ]
-                logger.debug(f"Unregistered callback: {callback.__name__} from {stream_key}")
+                logger.debug(
+                    f"Unregistered callback: {callback.__name__} from {stream_key}"
+                )
                 if not self._callbacks[stream_key]:
                     del self._callbacks[stream_key]
             except ValueError:
@@ -431,7 +434,9 @@ class AsyncQueueConsumer(BaseConsumer):
                         # Each callback gets data parsed by its own parser
                         for callback, parser in self._callbacks.get(stream_key, []):
                             try:
-                                parsed_data = parser(event_data) if parser else event_data
+                                parsed_data = (
+                                    parser(event_data) if parser else event_data
+                                )
                                 await callback(parsed_data)
                             except Exception as e:
                                 logger.error(

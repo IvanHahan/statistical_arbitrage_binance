@@ -431,7 +431,9 @@ class TestEntryLogic:
     @pytest.mark.asyncio
     async def test_no_entry_max_positions(self, strategy_instance):
         """Test no entry when max positions reached."""
-        analysis = _make_analysis(trend_direction=1, rsi=55.0, adx=30.0, ema_diff_pct=0.004)
+        analysis = _make_analysis(
+            trend_direction=1, rsi=55.0, adx=30.0, ema_diff_pct=0.004
+        )
 
         signal = await strategy_instance._should_open_position(
             "BTCUSDT", analysis, n_active_positions=1

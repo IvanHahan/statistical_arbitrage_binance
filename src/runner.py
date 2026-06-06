@@ -12,7 +12,7 @@ from src.infra.db import init_db
 from src.infra.exchange import BinanceClient, BinanceWebSocketClientOff
 from src.infra.redis_client import init_redis
 from src.market_collector import MarketDataCollector
-from src.pair_discovery.engine import DiscoveryConfig, PairDiscoveryEngine
+from src.pair_discovery.engine import PairDiscoveryEngine
 from src.pair_discovery.scheduler import DiscoveryScheduler
 from src.pair_discovery.models import DiscoveredPair
 from src.portfolio_manager import PortfolioManager
@@ -23,11 +23,14 @@ from src.strategies.base_strategy import BaseStrategy
 from src.strategies.multivariant_strategy import MultivariantStrategy
 from src.streams.consumer import RedisStreamConsumer
 from src.streams.listeners import (
+    PairDeletionListener,
     PairDiscoveryListener,
     PositionCloseListener,
     StreamKey,
+    SymbolUntradeableListener,
     parse_discovered_pairs_event,
     parse_json_data,
+    parse_pairs_deleted,
     parse_position,
     parse_signal,
     parse_symbol_event,
@@ -160,6 +163,7 @@ class Runner:
             exchange_client=self.exchange_client,
             process_pool=self.process_pool,
             fallback_symbols=self.config.market_collector.symbols,
+            discovery_config=self.config.discovery_engine,
         )
 
         # --- ALL callback registrations happen HERE at the end ---
@@ -197,6 +201,12 @@ class Runner:
                 self.symbol_registry.on_discovery_completed,
                 parser=parse_json_data,
             )
+            if isinstance(self.symbol_registry, PairDeletionListener):
+                sr_consumer.register_callback(
+                    StreamKey.PAIRS_DELETED,
+                    self.symbol_registry.on_pairs_deleted,
+                    parser=parse_pairs_deleted,
+                )
 
         # --- RiskManager — symbol events ---
         rm_consumer = self.risk_manager.consumer
@@ -259,6 +269,14 @@ class Runner:
                     StreamKey.positions_closed(strategy.strategy_name),
                     strategy.on_position_closed,
                     parser=parse_position,
+                )
+
+            # Symbol untradeable events (PairsStrategy only)
+            if isinstance(strategy, SymbolUntradeableListener):
+                sc.register_callback(
+                    StreamKey.SYMBOLS_UNTRADEABLE,
+                    strategy.on_symbols_untradeable,
+                    parser=parse_symbol_event,
                 )
 
     # ------------------------------------------------------------------
@@ -397,7 +415,7 @@ class Runner:
         Creates a PairDiscoveryEngine with the runner's exchange_client,
         runs discovery, and returns ranked DiscoveredPair list.
         """
-        config = DiscoveryConfig()
+        config = self.config.discovery_engine
         engine = PairDiscoveryEngine(client=self.exchange_client, config=config)
         results = await engine.discover(
             universe=universe,

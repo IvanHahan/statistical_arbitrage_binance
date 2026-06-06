@@ -132,6 +132,37 @@ class DiscoveredPairCRUD:
             symbols.add(dp.pair[1])
         return sorted(symbols)
 
+    async def delete_pair(self, strategy_type: str, pair: tuple[str, str]) -> int:
+        """Delete a single discovered pair for a strategy.
+
+        Matches either symbol ordering so the caller does not need to
+        know how the pair was stored.
+
+        Args:
+            strategy_type: Strategy identifier
+            pair: Tuple of (symbol_1, symbol_2)
+
+        Returns:
+            Number of rows deleted (0 or 1)
+        """
+        async with self.db_pool.acquire() as conn:
+            result = await conn.execute(
+                """
+                DELETE FROM discovered_pairs
+                WHERE strategy_type = $1
+                  AND ((symbol_1 = $2 AND symbol_2 = $3)
+                       OR (symbol_1 = $3 AND symbol_2 = $2))
+                """,
+                strategy_type,
+                pair[0],
+                pair[1],
+            )
+
+        count = int(result.split()[-1]) if result else 0
+        if count:
+            logger.warning(f"Deleted pair {pair[0]}/{pair[1]} for {strategy_type}")
+        return count
+
     async def delete_expired_pairs(self) -> int:
         """Delete all expired discovered pairs.
 

@@ -111,6 +111,11 @@ def parse_discovered_pairs_event(raw: dict) -> dict:
     return cast(dict, payload)
 
 
+def parse_pairs_deleted(raw: dict) -> dict:
+    """Parse ``pairs:deleted`` payload."""
+    return json.loads(raw["data"])
+
+
 # ---------------------------------------------------------------------------
 # Stream key constants
 # ---------------------------------------------------------------------------
@@ -122,7 +127,9 @@ class StreamKey:
     MARKET_DATA = "market_data:{symbol}"
     SYMBOLS_ADDED = "symbols:added"
     SYMBOLS_REMOVED = "symbols:removed"
+    SYMBOLS_UNTRADEABLE = "symbols:untradeable"
     PAIRS_UPDATED = "pairs:updated"
+    PAIRS_DELETED = "pairs:deleted"
     DISCOVERY_COMPLETED = "discovery:completed"
     EXECUTED_TRADES = "executed_trades"
     TRADE_ON_DEMAND = "trade_on_demand"
@@ -221,6 +228,22 @@ class DiscoveryCompletedListener(ABC):
 
     async def on_discovery_completed(self, event: dict) -> None:
         """Called when the pair discovery job completes a run."""
+        pass
+
+
+class SymbolUntradeableListener(ABC):
+    """Mixin for components that react to symbols becoming untradeable."""
+
+    async def on_symbols_untradeable(self, symbols: Set[str]) -> None:
+        """Called with a set of symbols that failed to open a position."""
+        pass
+
+
+class PairDeletionListener(ABC):
+    """Mixin for components that react to pair deletion events."""
+
+    async def on_pairs_deleted(self, event: dict) -> None:
+        """Called when pairs are deleted from tracking."""
         pass
 
 

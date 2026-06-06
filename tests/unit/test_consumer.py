@@ -109,7 +109,9 @@ class TestRedisStreamConsumerCallbackManagement:
         assert "market_data:BTCUSDT" not in redis_consumer.stream_keys
         assert "market_data:BTCUSDT" not in redis_consumer._callbacks
 
-    def test_unregister_callback_keeps_stream_key_with_other_callbacks(self, redis_consumer):
+    def test_unregister_callback_keeps_stream_key_with_other_callbacks(
+        self, redis_consumer
+    ):
         """Test stream key is kept when other callbacks remain."""
         callback_a = AsyncMock()
         callback_b = AsyncMock()
@@ -119,7 +121,9 @@ class TestRedisStreamConsumerCallbackManagement:
         redis_consumer.unregister_callback("market_data:BTCUSDT", callback_a)
 
         assert "market_data:BTCUSDT" in redis_consumer.stream_keys
-        assert callback_b in [c for c, _ in redis_consumer._callbacks["market_data:BTCUSDT"]]
+        assert callback_b in [
+            c for c, _ in redis_consumer._callbacks["market_data:BTCUSDT"]
+        ]
 
     def test_multiple_streams_isolated(self, redis_consumer):
         """Test callbacks for different streams are isolated."""
@@ -133,4 +137,6 @@ class TestRedisStreamConsumerCallbackManagement:
 
         assert "market_data:BTCUSDT" not in redis_consumer.stream_keys
         assert "market_data:ETHUSDT" in redis_consumer.stream_keys
-        assert eth_callback in [c for c, _ in redis_consumer._callbacks["market_data:ETHUSDT"]]
+        assert eth_callback in [
+            c for c, _ in redis_consumer._callbacks["market_data:ETHUSDT"]
+        ]

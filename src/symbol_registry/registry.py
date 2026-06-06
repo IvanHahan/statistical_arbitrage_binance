@@ -16,12 +16,18 @@ from src.data_operations.positions import PositionCRUD
 from src.domain import Position
 from src.infra.db import DatabasePool
 from src.streams.consumer import BaseConsumer
-from src.streams.listeners import DiscoveryCompletedListener, ExecutedTradesListener
+from src.streams.listeners import (
+    DiscoveryCompletedListener,
+    ExecutedTradesListener,
+    PairDeletionListener,
+)
 from src.streams.publisher import BasePublisher
 from src.utils.logging import logger
 
 
-class SymbolRegistry(ExecutedTradesListener, DiscoveryCompletedListener):
+class SymbolRegistry(
+    ExecutedTradesListener, DiscoveryCompletedListener, PairDeletionListener
+):
     """Owns the canonical symbol set and publishes delta events to Redis Streams."""
 
     def __init__(
@@ -60,6 +66,12 @@ class SymbolRegistry(ExecutedTradesListener, DiscoveryCompletedListener):
     async def on_discovery_completed(self, event: dict) -> None:
         """Handle discovery completion events."""
         logger.debug("Discovery completed, recomputing symbols")
+        await self._recompute_and_emit()
+
+    async def on_pairs_deleted(self, event: dict) -> None:
+        """Handle pair deletion events from strategies."""
+        strategy_name = event.get("strategy_name", "unknown")
+        logger.info(f"Pairs deleted for {strategy_name}; recomputing symbols")
         await self._recompute_and_emit()
 
     def start_listening(self) -> None:

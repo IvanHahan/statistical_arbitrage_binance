@@ -210,7 +210,9 @@ class TrendStrategy(BaseStrategy):
                     self.on_tick,
                     parser=parse_tick_data,
                 )
-            logger.info(f"TrendStrategy added price tracker and tick callback for {symbol}")
+            logger.info(
+                f"TrendStrategy added price tracker and tick callback for {symbol}"
+            )
 
     async def on_symbols_removed(self, symbols: Set[str]) -> None:
         """Handle symbols leaving the canonical set.
@@ -224,7 +226,9 @@ class TrendStrategy(BaseStrategy):
                 self.consumer.unregister_callback(
                     StreamKey.market_data(symbol), self.on_tick
                 )
-            logger.info(f"TrendStrategy removed price tracker and tick callback for {symbol}")
+            logger.info(
+                f"TrendStrategy removed price tracker and tick callback for {symbol}"
+            )
 
     def load_historical_data(self, ticks_histories: Dict[str, Candlestick]) -> None:
 
@@ -687,7 +691,9 @@ class TrendStrategy(BaseStrategy):
     async def _publish_signal(self, signal: Signal) -> None:
         """Publish signal to Redis stream."""
         stream_name = f"signals:{self.strategy_name.lower()}"
-        entry_id = await self.publisher.publish(stream_name, {"data": signal.model_dump_json()})
+        entry_id = await self.publisher.publish(
+            stream_name, {"data": signal.model_dump_json()}
+        )
 
         if entry_id:
             logger.debug(f"Published signal {signal.id} to {stream_name}")

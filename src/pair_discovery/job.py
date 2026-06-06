@@ -42,6 +42,7 @@ class PairDiscoveryJob:
         db_pool: DatabasePool,
         process_pool: ProcessPoolExecutor,
         fallback_symbols: List[str],
+        discovery_config: DiscoveryConfig = None,
     ):
         self.strategy_name = strategy_name
         self.strategy = strategy
@@ -50,6 +51,7 @@ class PairDiscoveryJob:
         self.db_pool = db_pool
         self.process_pool = process_pool
         self.fallback_symbols = fallback_symbols
+        self.discovery_config = discovery_config or DiscoveryConfig()
 
         self.pair_source = strategy.config.pair_source
         self.lookback_days = self.pair_source.lookback_days
@@ -96,12 +98,14 @@ class PairDiscoveryJob:
             logger.warning(f"Universe too small for '{self.strategy_name}'")
             return
 
-        config = DiscoveryConfig()
+        config = self.discovery_config
         engine = PairDiscoveryEngine(self.exchange_client, config)
 
         # 1. Fetch data (I/O-bound, async)
         try:
-            prices_df = await engine._fetch_historical_data(universe, self.lookback_days)
+            prices_df = await engine._fetch_historical_data(
+                universe, self.lookback_days
+            )
         except Exception as e:
             logger.error(f"Data fetch failed: {e}")
             return
@@ -136,10 +140,10 @@ class PairDiscoveryJob:
             return
 
         # 3. Select and publish results (back in event loop)
-        for dp_dict in raw_results[:self.max_pairs]:
+        for dp_dict in raw_results[: self.max_pairs]:
             dp_dict["auto_selected"] = True
 
-        await self.publish_results(raw_results[:self.max_pairs])
+        await self.publish_results(raw_results[: self.max_pairs])
 
     # ------------------------------------------------------------------
     # Policy
@@ -165,10 +169,17 @@ class PairDiscoveryJob:
         if isinstance(universe_config, list):
             return universe_config
 
-        if isinstance(universe_config, str) and universe_config.lower().startswith("top"):
+        if isinstance(universe_config, str) and universe_config.lower().startswith(
+            "top"
+        ):
             import re
+
             match = re.search(r"\d+", universe_config)
-            k = int(match.group()) if match else getattr(self.pair_source, "universe_top_k", 20)
+            k = (
+                int(match.group())
+                if match
+                else getattr(self.pair_source, "universe_top_k", 20)
+            )
             try:
                 symbols = await get_top_symbols_by_volume(self.exchange_client, k=k)
                 if symbols:

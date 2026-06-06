@@ -4,6 +4,7 @@ Covers the low-level ``_request`` retry logic and ensures that
 client-side error codes (-4028, -4046, etc.) fail fast without
 tripping the circuit breaker.
 """
+
 import pytest
 from unittest.mock import AsyncMock, patch
 
@@ -35,11 +36,19 @@ class TestNonRetryableCodesFailFast:
     @pytest.mark.parametrize(
         "error_code,error_msg",
         [
-            (-4028, "futures_change_leverage: APIError(code=-4028): No need to change leverage."),
-            (-4046, "futures_change_margin_type: APIError(code=-4046): No need to change margin type."),
+            (
+                -4028,
+                "futures_change_leverage: APIError(code=-4028): No need to change leverage.",
+            ),
+            (
+                -4046,
+                "futures_change_margin_type: APIError(code=-4046): No need to change margin type.",
+            ),
         ],
     )
-    async def test_no_need_to_change_errors_fail_fast(self, client, error_code, error_msg):
+    async def test_no_need_to_change_errors_fail_fast(
+        self, client, error_code, error_msg
+    ):
         """-4028 and -4046 are idempotent-state errors: retrying is pointless.
 
         Regression: these were missing from ``_NON_RETRYABLE_CLIENT_CODES``,
@@ -61,7 +70,11 @@ class TestNonRetryableCodesFailFast:
             mock_get_client.return_value.dummy = AsyncMock(side_effect=exc)
 
             with pytest.raises(BinanceClientError):
-                await client._request("dummy_endpoint", lambda: mock_get_client.return_value.dummy(), weight=1)
+                await client._request(
+                    "dummy_endpoint",
+                    lambda: mock_get_client.return_value.dummy(),
+                    weight=1,
+                )
 
         assert client.circuit_breaker.state == "closed"
         assert client.circuit_breaker.failure_count == 0
@@ -82,7 +95,11 @@ class TestNonRetryableCodesFailFast:
             mock_get_client.return_value.dummy = AsyncMock(side_effect=exc)
 
             with pytest.raises(BinanceClientError):
-                await client._request("dummy_endpoint", lambda: mock_get_client.return_value.dummy(), weight=1)
+                await client._request(
+                    "dummy_endpoint",
+                    lambda: mock_get_client.return_value.dummy(),
+                    weight=1,
+                )
 
         # Should have recorded failures (one per retry attempt)
         assert client.circuit_breaker.failure_count > 0

@@ -20,7 +20,12 @@ class TestPositionManagerIntegration:
             strategy="test",
             signal_type="OPEN",
             legs=[
-                TradeLeg(id=f"leg-{uuid.uuid4().hex[:8]}", symbol="BTCUSDT", side="BUY", target_size_usd=0.1)
+                TradeLeg(
+                    id=f"leg-{uuid.uuid4().hex[:8]}",
+                    symbol="BTCUSDT",
+                    side="BUY",
+                    target_size_usd=0.1,
+                )
             ],
             confidence=0.9,
             metadata={"foo": "bar"},

@@ -209,12 +209,20 @@ async def test_full_open_signal_flow(
         status="OPEN",
         legs=[
             PositionLeg(
-                id="leg1", symbol="BTCUSDT", side="LONG", quantity=0.2,
-                entry_price=50000.0, expected_entry_price=50000.0,
+                id="leg1",
+                symbol="BTCUSDT",
+                side="LONG",
+                quantity=0.2,
+                entry_price=50000.0,
+                expected_entry_price=50000.0,
             ),
             PositionLeg(
-                id="leg2", symbol="ETHUSDT", side="SHORT", quantity=3.33,
-                entry_price=3000.0, expected_entry_price=3000.0,
+                id="leg2",
+                symbol="ETHUSDT",
+                side="SHORT",
+                quantity=3.33,
+                entry_price=3000.0,
+                expected_entry_price=3000.0,
             ),
         ],
         metadata={"ratio": 16.67},
@@ -275,8 +283,12 @@ async def test_failed_close_graceful_handling(
         entry_time=datetime.now(timezone.utc),
         legs=[
             PositionLeg(
-                id="leg1", symbol="BTCUSDT", side="LONG", quantity=0.2,
-                entry_price=50000.0, expected_entry_price=50000.0,
+                id="leg1",
+                symbol="BTCUSDT",
+                side="LONG",
+                quantity=0.2,
+                entry_price=50000.0,
+                expected_entry_price=50000.0,
             ),
         ],
     )
@@ -319,8 +331,12 @@ async def test_close_cooldown_integration(
         entry_time=datetime.now(timezone.utc),
         legs=[
             PositionLeg(
-                id="leg1", symbol="BTCUSDT", side="LONG", quantity=0.2,
-                entry_price=50000.0, expected_entry_price=50000.0,
+                id="leg1",
+                symbol="BTCUSDT",
+                side="LONG",
+                quantity=0.2,
+                entry_price=50000.0,
+                expected_entry_price=50000.0,
             ),
         ],
     )
@@ -372,8 +388,12 @@ async def test_close_success_resets_cooldown(
         entry_time=datetime.now(timezone.utc),
         legs=[
             PositionLeg(
-                id="leg1", symbol="BTCUSDT", side="LONG", quantity=0.2,
-                entry_price=50000.0, expected_entry_price=50000.0,
+                id="leg1",
+                symbol="BTCUSDT",
+                side="LONG",
+                quantity=0.2,
+                entry_price=50000.0,
+                expected_entry_price=50000.0,
             ),
         ],
     )
@@ -397,8 +417,12 @@ async def test_close_success_resets_cooldown(
         entry_time=datetime.now(timezone.utc),
         legs=[
             PositionLeg(
-                id="leg1", symbol="BTCUSDT", side="LONG", quantity=0.2,
-                entry_price=50000.0, expected_entry_price=50000.0,
+                id="leg1",
+                symbol="BTCUSDT",
+                side="LONG",
+                quantity=0.2,
+                entry_price=50000.0,
+                expected_entry_price=50000.0,
             ),
         ],
     )
@@ -466,8 +490,12 @@ async def test_position_metadata_set_on_success(
         status="OPEN",
         legs=[
             PositionLeg(
-                id="leg1", symbol="BTCUSDT", side="LONG", quantity=0.2,
-                entry_price=50000.0, expected_entry_price=50000.0,
+                id="leg1",
+                symbol="BTCUSDT",
+                side="LONG",
+                quantity=0.2,
+                entry_price=50000.0,
+                expected_entry_price=50000.0,
             ),
         ],
         metadata={},
@@ -487,7 +515,6 @@ async def test_position_metadata_set_on_success(
     item = trades_queue.get_nowait()
     published = json.loads(item["data"]["data"])
     assert published["metadata"]["custom_key"] == "custom_value"
-
 
 
 # ============================================================================
@@ -612,9 +639,7 @@ async def test_alert_without_error_code_has_no_suffix(
 
     signal = make_open_signal()
     mock_execution_engine.execute = AsyncMock(
-        return_value=_make_failed_result_with_error(
-            signal.id, "connection refused"
-        )
+        return_value=_make_failed_result_with_error(signal.id, "connection refused")
     )
 
     trade_manager.register_strategies(["pairs_strategy"])

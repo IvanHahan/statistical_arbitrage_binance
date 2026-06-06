@@ -137,10 +137,15 @@ class TestRunnerSymbolSyncOnRestart:
             total_latency_ms=100,
             error=None,
         )
-        closed_pos = await position_manager.create_position(closed_signal, closed_result)
+        closed_pos = await position_manager.create_position(
+            closed_signal, closed_result
+        )
         await position_manager.close_position(
             closed_pos.id,
-            exit_prices={closed_signal.legs[0].id: 51000.0, closed_signal.legs[1].id: 2900.0},
+            exit_prices={
+                closed_signal.legs[0].id: 51000.0,
+                closed_signal.legs[1].id: 2900.0,
+            },
             status="CLOSED",
         )
 

@@ -156,7 +156,9 @@ def synthetic_price_data():
 
 
 @pytest.mark.asyncio
-async def test_discovery_finds_cointegrated_pair(discovery_config, synthetic_price_data):
+async def test_discovery_finds_cointegrated_pair(
+    discovery_config, synthetic_price_data
+):
     """Discovery engine finds the cointegrated BTC/ETH pair."""
     client = _make_mock_client_from_df(synthetic_price_data)
     engine = PairDiscoveryEngine(client, discovery_config)
@@ -174,7 +176,11 @@ async def test_discovery_finds_cointegrated_pair(discovery_config, synthetic_pri
     dp = results[0]
     assert dp.correlation >= discovery_config.min_correlation
     assert dp.adf_pvalue <= discovery_config.max_adf_pvalue
-    assert discovery_config.min_half_life_hours <= dp.half_life_hours <= discovery_config.max_half_life_hours
+    assert (
+        discovery_config.min_half_life_hours
+        <= dp.half_life_hours
+        <= discovery_config.max_half_life_hours
+    )
     assert dp.hedge_ratio > 0
     assert dp.expires_at > dp.discovered_at
 
@@ -251,8 +257,14 @@ async def test_strategy_update_pairs(pair_strategy_with_discovery):
     assert ("BTCUSDT", "ETHUSDT") in pair_strategy_with_discovery.pairs
     assert ("ETHUSDT", "SOLUSDT") in pair_strategy_with_discovery.pairs
 
-    assert pair_strategy_with_discovery._pairs[("BTCUSDT", "ETHUSDT")].expires_at is not None
-    assert pair_strategy_with_discovery._pairs[("ETHUSDT", "SOLUSDT")].expires_at is not None
+    assert (
+        pair_strategy_with_discovery._pairs[("BTCUSDT", "ETHUSDT")].expires_at
+        is not None
+    )
+    assert (
+        pair_strategy_with_discovery._pairs[("ETHUSDT", "SOLUSDT")].expires_at
+        is not None
+    )
 
     assert pair_strategy_with_discovery.price_trackers["BTCUSDT"] is not None
     assert pair_strategy_with_discovery.price_trackers["ETHUSDT"] is not None
@@ -331,12 +343,20 @@ async def test_strategy_expiry_allows_exits(pair_strategy_with_discovery):
         entry_time=now - timedelta(hours=2),
         legs=[
             PositionLeg(
-                id="leg1", symbol="BTCUSDT", side="LONG",
-                quantity=1.0, entry_price=50000.0, expected_entry_price=50000.0,
+                id="leg1",
+                symbol="BTCUSDT",
+                side="LONG",
+                quantity=1.0,
+                entry_price=50000.0,
+                expected_entry_price=50000.0,
             ),
             PositionLeg(
-                id="leg2", symbol="ETHUSDT", side="SHORT",
-                quantity=16.5, entry_price=3000.0, expected_entry_price=3000.0,
+                id="leg2",
+                symbol="ETHUSDT",
+                side="SHORT",
+                quantity=16.5,
+                entry_price=3000.0,
+                expected_entry_price=3000.0,
             ),
         ],
         metadata={
@@ -399,9 +419,13 @@ async def test_strategy_update_replaces_old_pairs(pair_strategy_with_discovery):
 
     # BTC/ETH becomes OBSOLETE (still tracked), ETH/SOL is ACTIVE
     assert ("ETHUSDT", "SOLUSDT") in pair_strategy_with_discovery.pairs
-    assert pair_strategy_with_discovery._pairs[("ETHUSDT", "SOLUSDT")].status == "active"
+    assert (
+        pair_strategy_with_discovery._pairs[("ETHUSDT", "SOLUSDT")].status == "active"
+    )
     assert ("BTCUSDT", "ETHUSDT") in pair_strategy_with_discovery.pairs
-    assert pair_strategy_with_discovery._pairs[("BTCUSDT", "ETHUSDT")].status == "obsolete"
+    assert (
+        pair_strategy_with_discovery._pairs[("BTCUSDT", "ETHUSDT")].status == "obsolete"
+    )
     # Timing state preserved for obsolete pairs
     assert ("BTCUSDT", "ETHUSDT") in pair_strategy_with_discovery._last_entry_time
 
@@ -412,7 +436,9 @@ async def test_strategy_update_replaces_old_pairs(pair_strategy_with_discovery):
 
 
 @pytest.mark.asyncio
-async def test_pair_discovery_job_should_run_when_no_pairs(pair_strategy_with_discovery):
+async def test_pair_discovery_job_should_run_when_no_pairs(
+    pair_strategy_with_discovery,
+):
     """PairDiscoveryJob._should_run returns True when strategy has no pairs."""
     from concurrent.futures import ProcessPoolExecutor
     from src.pair_discovery.job import PairDiscoveryJob
@@ -433,7 +459,9 @@ async def test_pair_discovery_job_should_run_when_no_pairs(pair_strategy_with_di
 
 
 @pytest.mark.asyncio
-async def test_pair_discovery_job_should_not_run_when_active(pair_strategy_with_discovery):
+async def test_pair_discovery_job_should_not_run_when_active(
+    pair_strategy_with_discovery,
+):
     """PairDiscoveryJob._should_run returns False when pairs are still active."""
     from concurrent.futures import ProcessPoolExecutor
     from src.pair_discovery.job import PairDiscoveryJob
@@ -568,6 +596,7 @@ async def test_end_to_end_expiry_cycle(pair_strategy_with_discovery):
 
     # Initially active - use z_score=5.0 to ensure profitability
     from src.strategies.pair_strategy import SpreadAnalysis
+
     analysis = SpreadAnalysis(
         ratio=16.5,
         spread_series=np.array([0, 0, 0, 0, 500]),
@@ -599,12 +628,20 @@ async def test_end_to_end_expiry_cycle(pair_strategy_with_discovery):
         entry_time=now - timedelta(minutes=5),
         legs=[
             PositionLeg(
-                id="leg1", symbol="BTCUSDT", side="LONG",
-                quantity=1.0, entry_price=50000.0, expected_entry_price=50000.0,
+                id="leg1",
+                symbol="BTCUSDT",
+                side="LONG",
+                quantity=1.0,
+                entry_price=50000.0,
+                expected_entry_price=50000.0,
             ),
             PositionLeg(
-                id="leg2", symbol="ETHUSDT", side="SHORT",
-                quantity=16.5, entry_price=3000.0, expected_entry_price=3000.0,
+                id="leg2",
+                symbol="ETHUSDT",
+                side="SHORT",
+                quantity=16.5,
+                entry_price=3000.0,
+                expected_entry_price=3000.0,
             ),
         ],
         metadata={
@@ -635,13 +672,15 @@ async def test_get_top_symbols_by_volume_returns_sorted_symbols():
     from src.pair_discovery.engine import get_top_symbols_by_volume
 
     mock_client = MagicMock()
-    mock_client.fetch_all_tickers = AsyncMock(return_value=[
-        MagicMock(symbol="BTCUSDT", quote_volume=5_000_000, last_price=50000),
-        MagicMock(symbol="ETHUSDT", quote_volume=2_000_000, last_price=3000),
-        MagicMock(symbol="SOLUSDT", quote_volume=1_000_000, last_price=100),
-        MagicMock(symbol="XRPUSDT", quote_volume=500_000, last_price=0.5),
-        MagicMock(symbol="DOGEUSDT", quote_volume=100_000, last_price=0.1),
-    ])
+    mock_client.fetch_all_tickers = AsyncMock(
+        return_value=[
+            MagicMock(symbol="BTCUSDT", quote_volume=5_000_000, last_price=50000),
+            MagicMock(symbol="ETHUSDT", quote_volume=2_000_000, last_price=3000),
+            MagicMock(symbol="SOLUSDT", quote_volume=1_000_000, last_price=100),
+            MagicMock(symbol="XRPUSDT", quote_volume=500_000, last_price=0.5),
+            MagicMock(symbol="DOGEUSDT", quote_volume=100_000, last_price=0.1),
+        ]
+    )
 
     result = await get_top_symbols_by_volume(mock_client, k=3)
 
@@ -650,7 +689,9 @@ async def test_get_top_symbols_by_volume_returns_sorted_symbols():
 
 
 @pytest.mark.asyncio
-async def test_pair_discovery_job_get_universe_with_top_prefix(pair_strategy_with_discovery):
+async def test_pair_discovery_job_get_universe_with_top_prefix(
+    pair_strategy_with_discovery,
+):
     """PairDiscoveryJob._resolve_universe resolves 'top20' to volume-based symbols."""
     from concurrent.futures import ProcessPoolExecutor
     from src.pair_discovery.job import PairDiscoveryJob
@@ -658,12 +699,14 @@ async def test_pair_discovery_job_get_universe_with_top_prefix(pair_strategy_wit
     pair_strategy_with_discovery.config.pair_source.universe = "top3"
 
     mock_client = MagicMock()
-    mock_client.fetch_all_tickers = AsyncMock(return_value=[
-        MagicMock(symbol="BTCUSDT", quote_volume=5_000_000, last_price=50000),
-        MagicMock(symbol="ETHUSDT", quote_volume=2_000_000, last_price=3000),
-        MagicMock(symbol="SOLUSDT", quote_volume=1_000_000, last_price=100),
-        MagicMock(symbol="XRPUSDT", quote_volume=500_000, last_price=0.5),
-    ])
+    mock_client.fetch_all_tickers = AsyncMock(
+        return_value=[
+            MagicMock(symbol="BTCUSDT", quote_volume=5_000_000, last_price=50000),
+            MagicMock(symbol="ETHUSDT", quote_volume=2_000_000, last_price=3000),
+            MagicMock(symbol="SOLUSDT", quote_volume=1_000_000, last_price=100),
+            MagicMock(symbol="XRPUSDT", quote_volume=500_000, last_price=0.5),
+        ]
+    )
 
     job = PairDiscoveryJob(
         strategy_name="pairs_strategy",
@@ -681,7 +724,9 @@ async def test_pair_discovery_job_get_universe_with_top_prefix(pair_strategy_wit
 
 
 @pytest.mark.asyncio
-async def test_pair_discovery_job_get_universe_fallback_on_volume_failure(pair_strategy_with_discovery):
+async def test_pair_discovery_job_get_universe_fallback_on_volume_failure(
+    pair_strategy_with_discovery,
+):
     """PairDiscoveryJob falls back to fallback_symbols when volume fetch fails."""
     from concurrent.futures import ProcessPoolExecutor
     from src.pair_discovery.job import PairDiscoveryJob
@@ -711,12 +756,16 @@ async def test_get_top_symbols_filters_zero_volume_and_non_usdt():
     from src.pair_discovery.engine import get_top_symbols_by_volume
 
     mock_client = MagicMock()
-    mock_client.fetch_all_tickers = AsyncMock(return_value=[
-        MagicMock(symbol="BTCUSDT", quote_volume=1_000_000, last_price=50000),
-        MagicMock(symbol="ETHBTC", quote_volume=800_000, last_price=0.06),   # wrong quote
-        MagicMock(symbol="SOLUSDT", quote_volume=0, last_price=100),          # zero volume
-        MagicMock(symbol="XRPUSDT", quote_volume=50_000, last_price=0.5),
-    ])
+    mock_client.fetch_all_tickers = AsyncMock(
+        return_value=[
+            MagicMock(symbol="BTCUSDT", quote_volume=1_000_000, last_price=50000),
+            MagicMock(
+                symbol="ETHBTC", quote_volume=800_000, last_price=0.06
+            ),  # wrong quote
+            MagicMock(symbol="SOLUSDT", quote_volume=0, last_price=100),  # zero volume
+            MagicMock(symbol="XRPUSDT", quote_volume=50_000, last_price=0.5),
+        ]
+    )
 
     result = await get_top_symbols_by_volume(mock_client, k=10)
 

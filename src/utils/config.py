@@ -24,6 +24,7 @@ from src.strategies.llm_strategy import LLMStrategyConfig
 from src.strategies.multivariant_strategy import MultivariantStrategyConfig
 from src.strategies.pair_strategy import PairsStrategyConfig
 from src.strategies.trend_strategy import TrendStrategyConfig
+from src.pair_discovery.models import DiscoveryConfig
 from src.trade_manager import TradeManagerConfig
 
 
@@ -81,6 +82,7 @@ class Settings(PydanticBaseSettings):
     position_manager: PositionManagerConfig = PositionManagerConfig()
     trade_manager: TradeManagerConfig = TradeManagerConfig()
     risk_manager: RiskManagerConfig = RiskManagerConfig()
+    discovery_engine: DiscoveryConfig = DiscoveryConfig()
 
     def propagate_global_config(self):
         """Copy global_config fields into configs that don't have explicit values.

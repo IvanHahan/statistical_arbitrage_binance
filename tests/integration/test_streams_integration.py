@@ -416,7 +416,9 @@ class TestRedisStreamBackendSpecific:
             events_group2.append(data)
             stop_event2.set()
 
-        redis_client = RedisClient(RedisConfig(host="localhost", port=6379, db=0, decode_responses=True))
+        redis_client = RedisClient(
+            RedisConfig(host="localhost", port=6379, db=0, decode_responses=True)
+        )
         await redis_client.connect()
         await redis_client.client.delete(stream_name)
         publisher = RedisPublisher(redis_client=redis_client)

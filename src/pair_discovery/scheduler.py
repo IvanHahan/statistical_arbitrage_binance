@@ -14,6 +14,7 @@ from src.data_operations.discovered_pairs import DiscoveredPairCRUD
 from src.infra.db import DatabasePool
 from src.infra.exchange import BinanceClient
 from src.pair_discovery.job import PairDiscoveryJob
+from src.pair_discovery.models import DiscoveryConfig
 from src.streams.publisher import BasePublisher
 from src.utils.logging import logger
 
@@ -38,6 +39,7 @@ class DiscoveryScheduler:
         exchange_client: BinanceClient,
         process_pool: ProcessPoolExecutor,
         fallback_symbols: List[str],
+        discovery_config: "DiscoveryConfig" = None,
     ):
         self._scheduler = scheduler
         self._db_pool = db_pool
@@ -45,6 +47,7 @@ class DiscoveryScheduler:
         self._exchange_client = exchange_client
         self._process_pool = process_pool
         self._fallback_symbols = fallback_symbols
+        self._discovery_config = discovery_config
         self._jobs: Dict[str, PairDiscoveryJob] = {}
 
     # ------------------------------------------------------------------
@@ -92,9 +95,7 @@ class DiscoveryScheduler:
 
     def _create_and_schedule_job(self, name: str, strategy) -> PairDiscoveryJob:
         """Create a PairDiscoveryJob and add it to the APScheduler."""
-        interval = getattr(
-            strategy.config.pair_source, "check_interval_sec", 900.0
-        )
+        interval = getattr(strategy.config.pair_source, "check_interval_sec", 900.0)
         job = PairDiscoveryJob(
             strategy_name=name,
             strategy=strategy,
@@ -103,6 +104,7 @@ class DiscoveryScheduler:
             db_pool=self._db_pool,
             process_pool=self._process_pool,
             fallback_symbols=self._fallback_symbols,
+            discovery_config=self._discovery_config,
         )
         self._scheduler.add_job(
             job.run,
@@ -111,7 +113,5 @@ class DiscoveryScheduler:
             id=f"discovery:{name}",
             replace_existing=True,
         )
-        logger.info(
-            f"Scheduled PairDiscoveryJob for '{name}' every {interval}s"
-        )
+        logger.info(f"Scheduled PairDiscoveryJob for '{name}' every {interval}s")
         return job

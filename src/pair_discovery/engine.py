@@ -56,7 +56,8 @@ async def get_top_symbols_by_volume(
 
     # Filter: quote asset match, non-zero volume, and valid trading status
     filtered = [
-        t for t in tickers
+        t
+        for t in tickers
         if t.symbol.endswith(quote_asset)
         and t.quote_volume > 0
         and t.last_price > 0
@@ -77,6 +78,7 @@ async def get_top_symbols_by_volume(
 # ============================================================================
 # Module-level pure functions for ProcessPoolExecutor
 # ============================================================================
+
 
 def _timeframe_to_minutes(timeframe: str) -> int:
     """Convert timeframe string to minutes."""
@@ -123,7 +125,9 @@ def _compute_half_life(spread: np.ndarray, timeframe: str = "1h") -> float:
     spread_lag_mean = np.mean(spread_lag)
     spread_diff_mean = np.mean(spread_diff)
 
-    numerator = np.sum((spread_lag - spread_lag_mean) * (spread_diff - spread_diff_mean))
+    numerator = np.sum(
+        (spread_lag - spread_lag_mean) * (spread_diff - spread_diff_mean)
+    )
     denominator = np.sum((spread_lag - spread_lag_mean) ** 2)
 
     if denominator == 0:
@@ -184,7 +188,11 @@ def _compute_pair_stats(
         return None
 
     try:
-        beta = float(np.linalg.lstsq(prices2[:, np.newaxis], prices1[:, np.newaxis], rcond=None)[0][0][0])
+        beta = float(
+            np.linalg.lstsq(prices2[:, np.newaxis], prices1[:, np.newaxis], rcond=None)[
+                0
+            ][0][0]
+        )
     except Exception:
         return None
 
@@ -207,7 +215,9 @@ def _compute_pair_stats(
     current_spread = spread[-1]
     mean_spread = float(np.mean(spread))
     std_spread = float(np.std(spread))
-    current_zscore = (current_spread - mean_spread) / std_spread if std_spread > 0 else 0.0
+    current_zscore = (
+        (current_spread - mean_spread) / std_spread if std_spread > 0 else 0.0
+    )
     avg_spread = mean_spread
 
     return {
@@ -350,7 +360,9 @@ class PairDiscoveryEngine:
             List of DiscoveredPair, ranked by composite score (best first)
         """
         if len(universe) < 2:
-            raise ValueError(f"Universe must contain at least 2 symbols, got {len(universe)}")
+            raise ValueError(
+                f"Universe must contain at least 2 symbols, got {len(universe)}"
+            )
 
         logger.info(
             f"Starting pair discovery: {len(universe)} symbols, "
@@ -383,7 +395,9 @@ class PairDiscoveryEngine:
 
         logger.info(f"Computed stats for {len(pair_stats)} valid pairs")
 
-        raw_results = _filter_and_rank_sync(pair_stats, lookback_days, self.config, **filters)
+        raw_results = _filter_and_rank_sync(
+            pair_stats, lookback_days, self.config, **filters
+        )
         logger.info(f"Discovered {len(raw_results)} pairs after filtering/ranking")
 
         return [DiscoveredPair(**dp) for dp in raw_results]
@@ -398,7 +412,9 @@ class PairDiscoveryEngine:
 
         Delegates to the module-level _filter_and_rank_sync for pure computation.
         """
-        raw_results = _filter_and_rank_sync(pair_stats, lookback_days, self.config, **filters)
+        raw_results = _filter_and_rank_sync(
+            pair_stats, lookback_days, self.config, **filters
+        )
         return [DiscoveredPair(**dp) for dp in raw_results]
 
     async def _fetch_historical_data(
@@ -446,7 +462,9 @@ class PairDiscoveryEngine:
                             end_time=current_end,
                         )
                     except Exception as e:
-                        logger.warning(f"Failed to fetch {symbol} batch {batch_num}: {e}")
+                        logger.warning(
+                            f"Failed to fetch {symbol} batch {batch_num}: {e}"
+                        )
                         break
 
                     if not candles:
@@ -467,7 +485,10 @@ class PairDiscoveryEngine:
                 timestamps = [c.open_time for c in all_candles]
                 closes = [c.close for c in all_candles]
 
-                df = pd.DataFrame({"close": closes}, index=pd.to_datetime(timestamps, unit="ms", utc=True))
+                df = pd.DataFrame(
+                    {"close": closes},
+                    index=pd.to_datetime(timestamps, unit="ms", utc=True),
+                )
                 df = df[~df.index.duplicated(keep="first")]
                 return df["close"].rename(symbol)
 

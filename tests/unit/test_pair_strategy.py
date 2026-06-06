@@ -11,6 +11,7 @@ Tests cover:
 - Edge cases (insufficient data, invalid prices)
 """
 
+import json
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 
@@ -529,15 +530,25 @@ async def test_should_exit_missing_metadata_returns_none(single_pair_strategy, c
         status="OPEN",
         legs=[
             PositionLeg(
-                id="leg1", symbol="BTCUSDT", side="LONG", quantity=1.0,
-                entry_price=50000.0, expected_entry_price=50000.0,
+                id="leg1",
+                symbol="BTCUSDT",
+                side="LONG",
+                quantity=1.0,
+                entry_price=50000.0,
+                expected_entry_price=50000.0,
             ),
             PositionLeg(
-                id="leg2", symbol="ETHUSDT", side="SHORT", quantity=16.67,
-                entry_price=3000.0, expected_entry_price=3000.0,
+                id="leg2",
+                symbol="ETHUSDT",
+                side="SHORT",
+                quantity=16.67,
+                entry_price=3000.0,
+                expected_entry_price=3000.0,
             ),
         ],
-        metadata={"reason": "ENTRY_SIGNAL LONG_PAIR"},  # Missing ratio, mean_spread, etc.
+        metadata={
+            "reason": "ENTRY_SIGNAL LONG_PAIR"
+        },  # Missing ratio, mean_spread, etc.
     )
 
     # Should return None, not raise KeyError
@@ -560,8 +571,12 @@ async def test_should_exit_partial_metadata_returns_none(single_pair_strategy):
         status="OPEN",
         legs=[
             PositionLeg(
-                id="leg1", symbol="BTCUSDT", side="LONG", quantity=1.0,
-                entry_price=50000.0, expected_entry_price=50000.0,
+                id="leg1",
+                symbol="BTCUSDT",
+                side="LONG",
+                quantity=1.0,
+                entry_price=50000.0,
+                expected_entry_price=50000.0,
             ),
         ],
         metadata={
@@ -764,9 +779,7 @@ async def test_manage_exits_returns_closed_count(single_pair_strategy, mock_publ
     pair = single_pair_strategy.pairs[0]
 
     # z-score of 0.2 is below exit threshold of 0.5 -> should exit
-    closed = await single_pair_strategy._manage_exits(
-        50030.0, 3000.0, [position], pair
-    )
+    closed = await single_pair_strategy._manage_exits(50030.0, 3000.0, [position], pair)
 
     assert closed == 1
     mock_publisher.publish.assert_called_once()
@@ -780,9 +793,7 @@ async def test_manage_exits_returns_zero_when_no_exit(single_pair_strategy):
     pair = single_pair_strategy.pairs[0]
 
     # z-score still high -> should NOT exit
-    closed = await single_pair_strategy._manage_exits(
-        50250.0, 3000.0, [position], pair
-    )
+    closed = await single_pair_strategy._manage_exits(50250.0, 3000.0, [position], pair)
 
     assert closed == 0
 
@@ -849,9 +860,7 @@ async def test_update_pairs_retains_obsolete_with_open_position(
 
     # Simulate an open position on the old pair
     open_position = create_test_position("pairs_strategy", old_pair, 2.5)
-    mock_position_manager.get_active_positions = AsyncMock(
-        return_value=[open_position]
-    )
+    mock_position_manager.get_active_positions = AsyncMock(return_value=[open_position])
 
     strategy = PairsStrategy(
         config=single_pair_config,
@@ -892,9 +901,7 @@ async def test_obsolete_pair_blocks_new_entries(
     old_pair = ("BTCUSDT", "ETHUSDT")
 
     open_position = create_test_position("pairs_strategy", old_pair, 2.5)
-    mock_position_manager.get_active_positions = AsyncMock(
-        return_value=[open_position]
-    )
+    mock_position_manager.get_active_positions = AsyncMock(return_value=[open_position])
 
     strategy = PairsStrategy(
         config=single_pair_config,
@@ -1008,9 +1015,7 @@ async def test_update_pairs_partial_retain_mixed_positions(
 
     # Open position only on BTC/ETH
     open_position = create_test_position("pairs_strategy", ("BTCUSDT", "ETHUSDT"), 2.5)
-    mock_position_manager.get_active_positions = AsyncMock(
-        return_value=[open_position]
-    )
+    mock_position_manager.get_active_positions = AsyncMock(return_value=[open_position])
 
     # Discover new pair — neither old pair is in the results
     new_pair = create_discovered_pair(("BNBUSDT", "XRPUSDT"))
@@ -1100,6 +1105,7 @@ async def test_get_metrics_tracks_all_symbols(single_pair_strategy):
     assert last_ticks["ETHUSDT"] is not None
     # Verify ISO format timestamps
     from datetime import datetime as dt
+
     dt.fromisoformat(last_ticks["BTCUSDT"].replace("Z", "+00:00"))
     dt.fromisoformat(last_ticks["ETHUSDT"].replace("Z", "+00:00"))
 
@@ -1113,3 +1119,86 @@ async def test_get_metrics_total_pairs(single_pair_strategy, multi_pair_strategy
 
 if __name__ == "__main__":
     asyncio.run(test_multi_pair())
+
+
+# ============================================================================
+# Test: SymbolUntradeable handling
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_untradeable_marks_obsolete_when_active_positions(
+    single_pair_strategy, mock_position_manager
+):
+    """When active positions exist for the pair, mark as OBSOLETE."""
+    from src.domain import Position, PositionLeg
+
+    mock_position_manager.get_active_positions = AsyncMock(
+        return_value=[
+            Position(
+                id="pos-1",
+                strategy_type="pairs_strategy",
+                status="OPEN",
+                legs=[
+                    PositionLeg(
+                        id="l1",
+                        symbol="BTCUSDT",
+                        side="LONG",
+                        quantity=0.2,
+                        entry_price=50000.0,
+                        expected_entry_price=50000.0,
+                    ),
+                    PositionLeg(
+                        id="l2",
+                        symbol="ETHUSDT",
+                        side="SHORT",
+                        quantity=3.33,
+                        entry_price=3000.0,
+                        expected_entry_price=3000.0,
+                    ),
+                ],
+            )
+        ]
+    )
+
+    await single_pair_strategy.on_symbols_untradeable({"BTCUSDT"})
+
+    assert ("BTCUSDT", "ETHUSDT") in single_pair_strategy._pairs
+    assert (
+        single_pair_strategy._pairs[("BTCUSDT", "ETHUSDT")].status
+        == PairStatus.OBSOLETE
+    )
+
+
+@pytest.mark.asyncio
+async def test_untradeable_deletes_when_no_active_positions(
+    single_pair_strategy, mock_position_manager, mock_publisher
+):
+    """When no active positions, delete pair locally and publish pairs:deleted."""
+    mock_position_manager.get_active_positions = AsyncMock(return_value=[])
+
+    await single_pair_strategy.on_symbols_untradeable({"BTCUSDT"})
+
+    assert ("BTCUSDT", "ETHUSDT") not in single_pair_strategy._pairs
+
+    # Verify pairs:deleted was published
+    calls = [
+        c for c in mock_publisher.publish.call_args_list if c[0][0] == "pairs:deleted"
+    ]
+    assert len(calls) == 1
+    _stream, data_dict = calls[0][0]
+    payload = json.loads(data_dict["data"])
+    assert payload["strategy_name"] == "pairs_strategy"
+    assert payload["deleted_pairs"] == [["BTCUSDT", "ETHUSDT"]]
+
+
+@pytest.mark.asyncio
+async def test_untradeable_ignores_unrelated_pairs(
+    multi_pair_strategy, mock_position_manager
+):
+    """Symbols not in any pair should be ignored."""
+    mock_position_manager.get_active_positions = AsyncMock(return_value=[])
+
+    await multi_pair_strategy.on_symbols_untradeable({"SOLUSDT"})
+
+    assert len(multi_pair_strategy.pairs) == 3

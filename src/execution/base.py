@@ -151,6 +151,12 @@ class BaseExecutionEngine(ABC):
             )
             await self._rollback(filled_orders, execution_id)
 
+            failed_symbols = [
+                signal.legs[idx].symbol
+                for idx, result_item in enumerate(results)
+                if isinstance(result_item, Exception)
+            ]
+
             result = ExecutionResult(
                 id=execution_id,
                 signal_id=signal.id,
@@ -158,6 +164,7 @@ class BaseExecutionEngine(ABC):
                 orders=filled_orders,
                 total_latency_ms=sum(order.latency_ms for order in filled_orders),
                 error=str(error),
+                failed_symbols=failed_symbols,
             )
         else:
             # All legs successful
