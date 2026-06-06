@@ -65,25 +65,28 @@ def test_market_collector_built_with_symbol_consumer():
         collector.config = MagicMock()
         return collector
 
-    with patch("src.runner.MarketDataCollector", side_effect=fake_collector_factory), \
-         patch("src.runner.init_position_manager", MagicMock()), \
-         patch("src.runner.RedisStreamConsumer", MagicMock()), \
-         patch("src.runner.RedisPublisher", MagicMock()), \
-         patch("src.runner.get_strategy_class", MagicMock()), \
-         patch("src.runner.RiskManager", MagicMock()), \
-         patch("src.runner.SymbolRegistry", MagicMock()), \
-         patch("src.runner.create_execution_engine", MagicMock()), \
-         patch("src.runner.init_trade_manager", MagicMock()), \
-         patch("src.runner.PortfolioManager", MagicMock()), \
-         patch("src.runner.DiscoveredPairCRUD", MagicMock()), \
-         patch("src.runner.DiscoveryScheduler", MagicMock()), \
-         patch.object(runner, "_register_all_callbacks", lambda: None):
+    with (
+        patch("src.runner.MarketDataCollector", side_effect=fake_collector_factory),
+        patch("src.runner.init_position_manager", MagicMock()),
+        patch("src.runner.RedisStreamConsumer", MagicMock()),
+        patch("src.runner.RedisPublisher", MagicMock()),
+        patch("src.runner.get_strategy_class", MagicMock()),
+        patch("src.runner.RiskManager", MagicMock()),
+        patch("src.runner.SymbolRegistry", MagicMock()),
+        patch("src.runner.create_execution_engine", MagicMock()),
+        patch("src.runner.init_trade_manager", MagicMock()),
+        patch("src.runner.PortfolioManager", MagicMock()),
+        patch("src.runner.DiscoveredPairCRUD", MagicMock()),
+        patch("src.runner.DiscoveryScheduler", MagicMock()),
+        patch.object(runner, "_register_all_callbacks", lambda: None),
+    ):
         import asyncio
+
         asyncio.run(runner._setup())
 
-    assert "symbol_consumer" in captured_kwargs, (
-        "Runner._setup() did not pass a symbol_consumer to MarketDataCollector"
-    )
+    assert (
+        "symbol_consumer" in captured_kwargs
+    ), "Runner._setup() did not pass a symbol_consumer to MarketDataCollector"
     assert captured_kwargs["symbol_consumer"] is not None, (
         "Runner._setup() passed symbol_consumer=None; "
         "MarketDataCollector will never receive symbols:added/removed events"
@@ -119,9 +122,12 @@ def test_market_collector_start_listening_started_in_bootstrap():
 
     runner.strategies = {}
 
-    with patch.object(runner, "_setup", AsyncMock()), \
-         patch.object(runner, "_schedule", AsyncMock()):
+    with (
+        patch.object(runner, "_setup", AsyncMock()),
+        patch.object(runner, "_schedule", AsyncMock()),
+    ):
         import asyncio
+
         asyncio.run(runner._bootstrap())
 
     runner.market_collector.start_listening.assert_called_once()
@@ -143,8 +149,10 @@ def test_market_collector_stop_listening_called_in_stop_services():
 
     with patch("src.runner.Runner.__init__", lambda self, config: None):
         from src.runner import Runner
+
         Runner.stop_services = Runner.stop_services
     import asyncio
+
     asyncio.run(runner.stop_services())
 
     runner.market_collector.stop_listening.assert_called_once()

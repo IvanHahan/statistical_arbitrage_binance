@@ -454,7 +454,6 @@ class TestExecutionEngineRobustness:
         print(f"✓ Position closed with details accuracy verified")
 
 
-
 # ============================================================================
 # T-014 / T-015 Integration Tests
 # ============================================================================
@@ -478,9 +477,7 @@ class TestExecutionEngineLeverageAndMarginUnconditionally:
             leverage_ratio=2,
             margin_mode="ISOLATED",
         )
-        engine = ExecutionEngine(
-            client=testnet_binance_futures_client, config=config
-        )
+        engine = ExecutionEngine(client=testnet_binance_futures_client, config=config)
 
         signal = Signal(
             id=str(uuid4()),

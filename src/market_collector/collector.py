@@ -76,7 +76,9 @@ class MarketDataCollector(SymbolEventListener):
             self.symbol_consumer.register_callback(event, callback)
             logger.debug(f"Registered symbol callback for {event}")
 
-    def register_callback(self, callback: Callable[[TickData], Awaitable[None]]) -> None:
+    def register_callback(
+        self, callback: Callable[[TickData], Awaitable[None]]
+    ) -> None:
         """Register a callback to be invoked on each tick."""
         self._on_data_callbacks.append(callback)
         logger.debug(f"Registered callback: {callback.__name__}")
@@ -187,7 +189,8 @@ class MarketDataCollector(SymbolEventListener):
 
             if self.publisher:
                 await self.publisher.publish(
-                    f"{self.config.stream_prefix}:{tick.symbol}", {"data": tick.model_dump_json()}
+                    f"{self.config.stream_prefix}:{tick.symbol}",
+                    {"data": tick.model_dump_json()},
                 )
 
             for callback in self._on_data_callbacks:
@@ -228,9 +231,11 @@ class MarketDataCollector(SymbolEventListener):
             self.metrics.last_update_ms = int(delta.total_seconds() * 1000)
 
         last_tick_per_symbol = {
-            sym: self._last_tick_per_symbol[sym].isoformat()
-            if sym in self._last_tick_per_symbol
-            else None
+            sym: (
+                self._last_tick_per_symbol[sym].isoformat()
+                if sym in self._last_tick_per_symbol
+                else None
+            )
             for sym in self.config.symbols
         }
 

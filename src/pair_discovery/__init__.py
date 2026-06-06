@@ -7,4 +7,9 @@ the best pairs for pairs trading based on cointegration analysis.
 from .engine import PairDiscoveryEngine, get_top_symbols_by_volume
 from .models import DiscoveredPair, DiscoveryConfig
 
-__all__ = ["DiscoveredPair", "DiscoveryConfig", "PairDiscoveryEngine", "get_top_symbols_by_volume"]
+__all__ = [
+    "DiscoveredPair",
+    "DiscoveryConfig",
+    "PairDiscoveryEngine",
+    "get_top_symbols_by_volume",
+]

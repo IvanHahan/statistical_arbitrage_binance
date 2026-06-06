@@ -39,12 +39,15 @@ def registry(mock_db_pool, mock_publisher):
 def _patch_queries(open_symbols=None, discovery_symbols=None):
     open_symbols = open_symbols or []
     discovery_symbols = discovery_symbols or []
-    with patch(
-        "src.symbol_registry.registry.PositionCRUD.get_active_symbols",
-        AsyncMock(return_value=open_symbols),
-    ), patch(
-        "src.symbol_registry.registry.DiscoveredPairCRUD.get_active_symbols",
-        AsyncMock(return_value=discovery_symbols),
+    with (
+        patch(
+            "src.symbol_registry.registry.PositionCRUD.get_active_symbols",
+            AsyncMock(return_value=open_symbols),
+        ),
+        patch(
+            "src.symbol_registry.registry.DiscoveredPairCRUD.get_active_symbols",
+            AsyncMock(return_value=discovery_symbols),
+        ),
     ):
         yield
 
@@ -96,11 +99,21 @@ async def test_recompute_emits_added_for_net_new(registry, mock_publisher):
 
     mock_publisher.publish.reset_mock()
     from src.domain import Position, PositionLeg
+
     position = Position(
         id="pos-1",
         strategy_type="pairs_strategy",
         status="OPEN",
-        legs=[PositionLeg(id="l1", symbol="ETHUSDT", side="LONG", quantity=1.0, entry_price=100.0, expected_entry_price=100.0)],
+        legs=[
+            PositionLeg(
+                id="l1",
+                symbol="ETHUSDT",
+                side="LONG",
+                quantity=1.0,
+                entry_price=100.0,
+                expected_entry_price=100.0,
+            )
+        ],
     )
     with _patch_queries(open_symbols=["BTCUSDT", "ETHUSDT"], discovery_symbols=[]):
         await registry.on_position_opened(position)
@@ -118,11 +131,21 @@ async def test_recompute_emits_removed_for_truly_unused(registry, mock_publisher
 
     mock_publisher.publish.reset_mock()
     from src.domain import Position, PositionLeg
+
     position = Position(
         id="pos-1",
         strategy_type="pairs_strategy",
         status="CLOSED",
-        legs=[PositionLeg(id="l1", symbol="ETHUSDT", side="LONG", quantity=1.0, entry_price=100.0, expected_entry_price=100.0)],
+        legs=[
+            PositionLeg(
+                id="l1",
+                symbol="ETHUSDT",
+                side="LONG",
+                quantity=1.0,
+                entry_price=100.0,
+                expected_entry_price=100.0,
+            )
+        ],
     )
     with _patch_queries(open_symbols=["BTCUSDT"], discovery_symbols=[]):
         await registry.on_position_closed(position)
@@ -166,11 +189,21 @@ async def test_on_position_opened_triggers_recompute(registry, mock_publisher):
 
     mock_publisher.publish.reset_mock()
     from src.domain import Position, PositionLeg
+
     position = Position(
         id="pos-1",
         strategy_type="pairs_strategy",
         status="OPEN",
-        legs=[PositionLeg(id="l1", symbol="BTCUSDT", side="LONG", quantity=1.0, entry_price=100.0, expected_entry_price=100.0)],
+        legs=[
+            PositionLeg(
+                id="l1",
+                symbol="BTCUSDT",
+                side="LONG",
+                quantity=1.0,
+                entry_price=100.0,
+                expected_entry_price=100.0,
+            )
+        ],
     )
     with _patch_queries(open_symbols=["BTCUSDT"], discovery_symbols=[]):
         await registry.on_position_opened(position)
@@ -187,11 +220,21 @@ async def test_on_position_closed_triggers_recompute(registry, mock_publisher):
 
     mock_publisher.publish.reset_mock()
     from src.domain import Position, PositionLeg
+
     position = Position(
         id="pos-1",
         strategy_type="pairs_strategy",
         status="CLOSED",
-        legs=[PositionLeg(id="l1", symbol="BTCUSDT", side="LONG", quantity=1.0, entry_price=100.0, expected_entry_price=100.0)],
+        legs=[
+            PositionLeg(
+                id="l1",
+                symbol="BTCUSDT",
+                side="LONG",
+                quantity=1.0,
+                entry_price=100.0,
+                expected_entry_price=100.0,
+            )
+        ],
     )
     with _patch_queries(open_symbols=[], discovery_symbols=[]):
         await registry.on_position_closed(position)
@@ -218,12 +261,15 @@ async def test_on_discovery_completed_triggers_recompute(registry, mock_publishe
 
 @pytest.mark.asyncio
 async def test_compute_handles_db_errors_gracefully(registry, mock_publisher):
-    with patch(
-        "src.symbol_registry.registry.PositionCRUD.get_active_symbols",
-        AsyncMock(side_effect=Exception("DB down")),
-    ), patch(
-        "src.symbol_registry.registry.DiscoveredPairCRUD.get_active_symbols",
-        AsyncMock(side_effect=Exception("DB down")),
+    with (
+        patch(
+            "src.symbol_registry.registry.PositionCRUD.get_active_symbols",
+            AsyncMock(side_effect=Exception("DB down")),
+        ),
+        patch(
+            "src.symbol_registry.registry.DiscoveredPairCRUD.get_active_symbols",
+            AsyncMock(side_effect=Exception("DB down")),
+        ),
     ):
         await registry.build()
 
@@ -239,11 +285,21 @@ async def test_publish_failure_isolated(registry, mock_publisher):
     mock_publisher.publish = AsyncMock(side_effect=Exception("Redis disconnected"))
 
     from src.domain import Position, PositionLeg
+
     position = Position(
         id="pos-1",
         strategy_type="pairs_strategy",
         status="OPEN",
-        legs=[PositionLeg(id="l1", symbol="ETHUSDT", side="LONG", quantity=1.0, entry_price=100.0, expected_entry_price=100.0)],
+        legs=[
+            PositionLeg(
+                id="l1",
+                symbol="ETHUSDT",
+                side="LONG",
+                quantity=1.0,
+                entry_price=100.0,
+                expected_entry_price=100.0,
+            )
+        ],
     )
     with _patch_queries(open_symbols=["BTCUSDT", "ETHUSDT"], discovery_symbols=[]):
         await registry.on_position_opened(position)
@@ -257,3 +313,23 @@ def test_get_symbols_returns_copy(registry):
     assert result == {"BTCUSDT", "ETHUSDT"}
     result.add("SOLUSDT")
     assert registry._current_set == {"BTCUSDT", "ETHUSDT"}
+
+
+@pytest.mark.asyncio
+async def test_on_pairs_deleted_triggers_recompute(registry, mock_publisher):
+    """pairs:deleted event should trigger _recompute_and_emit()."""
+    with _patch_queries(open_symbols=["BTCUSDT"], discovery_symbols=[]):
+        await registry.build()
+
+    mock_publisher.publish.reset_mock()
+    with _patch_queries(open_symbols=[], discovery_symbols=[]):
+        await registry.on_pairs_deleted(
+            {
+                "strategy_name": "pairs_strategy",
+                "deleted_pairs": [["BTCUSDT", "ETHUSDT"]],
+            }
+        )
+
+    mock_publisher.publish.assert_called_once()
+    stream, _ = mock_publisher.publish.call_args[0]
+    assert stream == "symbols:removed"

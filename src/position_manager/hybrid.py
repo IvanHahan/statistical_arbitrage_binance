@@ -130,9 +130,7 @@ class HybridPositionManager(BasePositionManager):
                         "unrealized_pnl", leg.unrealized_pnl
                     )
                     leg.expected_pnl = leg_pnl.get("expected_pnl", leg.expected_pnl)
-                    leg.current_price = leg_pnl.get(
-                        "current_price", leg.current_price
-                    )
+                    leg.current_price = leg_pnl.get("current_price", leg.current_price)
 
         except Exception as e:
             logger.error(f"Failed to load PnL from Redis: {e}")
@@ -269,7 +267,13 @@ class HybridPositionManager(BasePositionManager):
 
         # Prepare leg updates for database persistence
         leg_updates = [
-            (leg.id, leg.unrealized_pnl, leg.realized_pnl, leg.expected_pnl, leg.current_price)
+            (
+                leg.id,
+                leg.unrealized_pnl,
+                leg.realized_pnl,
+                leg.expected_pnl,
+                leg.current_price,
+            )
             for leg in position.legs
         ]
 

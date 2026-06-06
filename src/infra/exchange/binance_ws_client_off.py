@@ -109,9 +109,7 @@ class BinanceWebSocketClient:
                     ping_timeout=10,
                 ) as ws:
                     self._active_ws.add(ws)
-                    logger.info(
-                        f"WebSocket connected for {len(symbol_list)} symbol(s)"
-                    )
+                    logger.info(f"WebSocket connected for {len(symbol_list)} symbol(s)")
                     backoff = 1.0
 
                     while not self._stop.is_set():

@@ -159,10 +159,26 @@ def get_discovery_universe_keyboard() -> InlineKeyboardMarkup:
     """Build inline keyboard for universe selection."""
     return InlineKeyboardMarkup(
         [
-            [InlineKeyboardButton("Top 20 by volume", callback_data="discover:universe:top20")],
-            [InlineKeyboardButton("Top 50 by volume", callback_data="discover:universe:top50")],
-            [InlineKeyboardButton("Top 100 by volume", callback_data="discover:universe:top100")],
-            [InlineKeyboardButton("Current symbols", callback_data="discover:universe:current")],
+            [
+                InlineKeyboardButton(
+                    "Top 20 by volume", callback_data="discover:universe:top20"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    "Top 50 by volume", callback_data="discover:universe:top50"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    "Top 100 by volume", callback_data="discover:universe:top100"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    "Current symbols", callback_data="discover:universe:current"
+                )
+            ],
             [InlineKeyboardButton("❌ Cancel", callback_data="discover:cancel")],
         ]
     )
@@ -189,12 +205,18 @@ def get_discovery_results_keyboard(session) -> InlineKeyboardMarkup:
         action_row.append(
             InlineKeyboardButton("✅ Use Selected", callback_data="discover:confirm")
         )
-    action_row.append(InlineKeyboardButton("🔄 Rescan", callback_data="discover:rescan"))
-    action_row.append(InlineKeyboardButton("❌ Cancel", callback_data="discover:cancel"))
+    action_row.append(
+        InlineKeyboardButton("🔄 Rescan", callback_data="discover:rescan")
+    )
+    action_row.append(
+        InlineKeyboardButton("❌ Cancel", callback_data="discover:cancel")
+    )
     rows.append(action_row)
 
     # Auto toggle row
     auto_label = "🤖 Auto: ON" if session.auto_select else "🤖 Auto: OFF"
-    rows.append([InlineKeyboardButton(auto_label, callback_data="discover:auto_toggle")])
+    rows.append(
+        [InlineKeyboardButton(auto_label, callback_data="discover:auto_toggle")]
+    )
 
     return InlineKeyboardMarkup(rows)

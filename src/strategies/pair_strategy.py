@@ -9,6 +9,7 @@ The strategy:
 """
 
 import asyncio
+import json
 import time
 import warnings
 from dataclasses import dataclass
@@ -29,6 +30,7 @@ from src.streams.listeners import (
     PairDiscoveryListener,
     PositionCloseListener,
     StreamKey,
+    SymbolUntradeableListener,
     parse_tick_data,
 )
 from src.streams.publisher import BasePublisher
@@ -40,6 +42,7 @@ warnings.filterwarnings("ignore", category=np.exceptions.RankWarning)
 def _default_expiry() -> datetime:
     """Return a default expiry 15 days from now."""
     from datetime import timedelta
+
     return datetime.now(timezone.utc) + timedelta(days=15)
 
 
@@ -107,7 +110,9 @@ class PairSourceConfig(BaseModel):
     auto_select: bool = False
     max_auto_pairs: int = 5
     lookback_days: int = 30
-    universe_top_k: int = 20  # Number of top-volume symbols when universe is "top"-prefixed
+    universe_top_k: int = (
+        20  # Number of top-volume symbols when universe is "top"-prefixed
+    )
 
 
 class PairsStrategyConfig(BaseModel):
@@ -123,7 +128,9 @@ class PairsStrategyConfig(BaseModel):
 
     # Position management
     max_positions_per_pair: int = 1  # Maximum concurrent positions per pair
-    min_spread_pct: float = 0.003  # Min spread profit % of position value (0.3%); must exceed 4× commission_rate (0.2%) + safety margin
+    min_spread_pct: float = (
+        0.003  # Min spread profit % of position value (0.3%); must exceed 4× commission_rate (0.2%) + safety margin
+    )
 
     # Data processing
     stream_prefix: str = "market_data"
@@ -144,7 +151,12 @@ class PairsStrategyConfig(BaseModel):
 # ============================================================================
 
 
-class PairsStrategy(BaseStrategy, PositionCloseListener, PairDiscoveryListener):
+class PairsStrategy(
+    BaseStrategy,
+    PositionCloseListener,
+    PairDiscoveryListener,
+    SymbolUntradeableListener,
+):
     """Statistical arbitrage strategy for correlated asset pairs."""
 
     strategy_name = "pairs_strategy"
@@ -378,7 +390,9 @@ class PairsStrategy(BaseStrategy, PositionCloseListener, PairDiscoveryListener):
                     expires_at=now,
                 )
 
-        pairs_str = ", ".join(f"{p[0]}/{p[1]}" for p in self.pairs) if self.pairs else "none"
+        pairs_str = (
+            ", ".join(f"{p[0]}/{p[1]}" for p in self.pairs) if self.pairs else "none"
+        )
         logger.info(
             f"{self.strategy_name} loaded {len(self.pairs)} pair(s): {pairs_str}"
         )
@@ -446,11 +460,83 @@ class PairsStrategy(BaseStrategy, PositionCloseListener, PairDiscoveryListener):
         for symbol in symbols:
             self._register_symbol(symbol)
 
+    async def on_symbols_untradeable(self, symbols: Set[str]) -> None:
+        """Handle symbols that failed to open a position.
+
+        Marks pairs as OBSOLETE when active positions exist,
+        otherwise deletes them from DB and local tracking.
+        Publishes ``pairs:deleted`` when deletions occur.
+        """
+        deleted_pairs: list[tuple[str, str]] = []
+        deleted_symbols: set[str] = set()
+
+        for pair in list(self._pairs.keys()):
+            if pair[0] not in symbols and pair[1] not in symbols:
+                continue
+
+            try:
+                active = await self.position_manager.get_active_positions(
+                    strategy_type=self.strategy_name
+                )
+                pair_active = [
+                    p for p in active if self._position_matches_pair(p, pair)
+                ]
+            except Exception:
+                pair_active = []
+
+            if pair_active:
+                self._pairs[pair].status = PairStatus.OBSOLETE
+                self._pairs[pair].expires_at = datetime.now(timezone.utc)
+                logger.warning(
+                    f"Marked pair {pair[0]}/{pair[1]} OBSOLETE "
+                    f"({len(pair_active)} active position(s))"
+                )
+            else:
+                self._remove_pair(pair)
+                logger.warning(
+                    f"Removed pair {pair[0]}/{pair[1]} (no active positions)"
+                )
+                if self.db_pool is not None:
+                    try:
+                        from src.data_operations.discovered_pairs import (
+                            DiscoveredPairCRUD,
+                        )
+
+                        crud = DiscoveredPairCRUD(self.db_pool)
+                        await crud.delete_pair(self.strategy_name, pair)
+                    except Exception as e:
+                        logger.warning(f"Failed to delete pair from DB: {e}")
+                deleted_pairs.append(pair)
+                deleted_symbols.update(pair)
+
+        if deleted_pairs and self.publisher is not None:
+            await self.publisher.publish(
+                StreamKey.PAIRS_DELETED,
+                {
+                    "data": json.dumps(
+                        {
+                            "strategy_name": self.strategy_name,
+                            "deleted_pairs": [list(p) for p in deleted_pairs],
+                            "symbols": sorted(deleted_symbols),
+                        }
+                    )
+                },
+            )
+
     async def on_symbols_removed(self, symbols: Set[str]) -> None:
         """Handle symbols leaving the canonical set.
 
-        Removes price trackers and unregisters tick callbacks.
+        Removes pairs containing the symbol, then drops price trackers
+        and unregisters tick callbacks.
         """
+        for pair in list(self._pairs.keys()):
+            if pair[0] in symbols or pair[1] in symbols:
+                self._remove_pair(pair)
+                logger.info(
+                    f"Removed pair {pair[0]}/{pair[1]} because "
+                    f"{pair[0] if pair[0] in symbols else pair[1]} left the canonical set"
+                )
+
         for symbol in symbols:
             if symbol in self.price_trackers:
                 self.price_trackers.pop(symbol, None)
@@ -820,7 +906,9 @@ class PairsStrategy(BaseStrategy, PositionCloseListener, PairDiscoveryListener):
             z_change = abs(analysis.z_score)
         expected_spread_profit = z_change * analysis.std_spread
         position_value = price1 + analysis.ratio * price2
-        expected_profit_pct = expected_spread_profit / position_value if position_value > 0 else 0.0
+        expected_profit_pct = (
+            expected_spread_profit / position_value if position_value > 0 else 0.0
+        )
 
         if expected_profit_pct < self.min_spread_pct:
             self._log_throttled(
@@ -850,8 +938,12 @@ class PairsStrategy(BaseStrategy, PositionCloseListener, PairDiscoveryListener):
         - Correlation strength relative to minimum
         - Z-score magnitude relative to entry threshold
         """
-        corr_confidence = max(0.0, min(1.0, abs(analysis.correlation) / abs(self.min_correlation)))
-        z_confidence = max(0.0, min(1.0, abs(analysis.z_score) / abs(self.zscore_entry)))
+        corr_confidence = max(
+            0.0, min(1.0, abs(analysis.correlation) / abs(self.min_correlation))
+        )
+        z_confidence = max(
+            0.0, min(1.0, abs(analysis.z_score) / abs(self.zscore_entry))
+        )
         return (corr_confidence + z_confidence) / 2
 
     # ========================================================================
@@ -1020,7 +1112,9 @@ class PairsStrategy(BaseStrategy, PositionCloseListener, PairDiscoveryListener):
     async def _publish_signal(self, signal: Signal) -> None:
         """Publish signal to Redis stream."""
         stream_name = f"signals:{self.strategy_name.lower()}"
-        entry_id = await self.publisher.publish(stream_name, {"data": signal.model_dump_json()})
+        entry_id = await self.publisher.publish(
+            stream_name, {"data": signal.model_dump_json()}
+        )
 
         if entry_id:
             logger.debug(f"Published signal {signal.id} to {stream_name}")
@@ -1037,9 +1131,11 @@ class PairsStrategy(BaseStrategy, PositionCloseListener, PairDiscoveryListener):
 
         # Build per-symbol last tick times (ISO format, or None if no tick yet)
         last_tick_per_symbol = {
-            sym: self._last_tick_per_symbol[sym].isoformat()
-            if sym in self._last_tick_per_symbol
-            else None
+            sym: (
+                self._last_tick_per_symbol[sym].isoformat()
+                if sym in self._last_tick_per_symbol
+                else None
+            )
             for sym in self.price_trackers
         }
 

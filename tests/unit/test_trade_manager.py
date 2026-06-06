@@ -8,6 +8,7 @@ Tests cover:
 - Binance error-code extraction in failure alerts (T-016)
 """
 
+import json
 import sys
 import types
 from unittest.mock import ANY, AsyncMock
@@ -203,12 +204,20 @@ async def test_failed_close_does_not_crash(
                 status="OPEN",
                 legs=[
                     PositionLeg(
-                        id="leg1", symbol="BTCUSDT", side="LONG", quantity=0.2,
-                        entry_price=50000.0, expected_entry_price=50000.0,
+                        id="leg1",
+                        symbol="BTCUSDT",
+                        side="LONG",
+                        quantity=0.2,
+                        entry_price=50000.0,
+                        expected_entry_price=50000.0,
                     ),
                     PositionLeg(
-                        id="leg2", symbol="ETHUSDT", side="SHORT", quantity=3.33,
-                        entry_price=3000.0, expected_entry_price=3000.0,
+                        id="leg2",
+                        symbol="ETHUSDT",
+                        side="SHORT",
+                        quantity=3.33,
+                        entry_price=3000.0,
+                        expected_entry_price=3000.0,
                     ),
                 ],
             )
@@ -240,12 +249,20 @@ async def test_successful_open_publishes_to_trades_stream(
         status="OPEN",
         legs=[
             PositionLeg(
-                id="leg1", symbol="BTCUSDT", side="LONG", quantity=0.2,
-                entry_price=50000.0, expected_entry_price=50000.0,
+                id="leg1",
+                symbol="BTCUSDT",
+                side="LONG",
+                quantity=0.2,
+                entry_price=50000.0,
+                expected_entry_price=50000.0,
             ),
             PositionLeg(
-                id="leg2", symbol="ETHUSDT", side="SHORT", quantity=3.33,
-                entry_price=3000.0, expected_entry_price=3000.0,
+                id="leg2",
+                symbol="ETHUSDT",
+                side="SHORT",
+                quantity=3.33,
+                entry_price=3000.0,
+                expected_entry_price=3000.0,
             ),
         ],
         metadata={"ratio": 16.67},
@@ -256,8 +273,7 @@ async def test_successful_open_publishes_to_trades_stream(
 
     # sync_position publishes to positions:opened, then on_trade_signal publishes to TRADES_STREAM
     trades_calls = [
-        c for c in mock_publisher.publish.call_args_list
-        if c[0][0] == TRADES_STREAM
+        c for c in mock_publisher.publish.call_args_list if c[0][0] == TRADES_STREAM
     ]
     assert len(trades_calls) == 1
 
@@ -284,8 +300,12 @@ async def test_close_failure_tracked(
                 status="OPEN",
                 legs=[
                     PositionLeg(
-                        id="leg1", symbol="BTCUSDT", side="LONG", quantity=0.2,
-                        entry_price=50000.0, expected_entry_price=50000.0,
+                        id="leg1",
+                        symbol="BTCUSDT",
+                        side="LONG",
+                        quantity=0.2,
+                        entry_price=50000.0,
+                        expected_entry_price=50000.0,
                     ),
                 ],
             )
@@ -323,8 +343,12 @@ async def test_close_success_clears_failure_record(
                 status="OPEN",
                 legs=[
                     PositionLeg(
-                        id="leg1", symbol="BTCUSDT", side="LONG", quantity=0.2,
-                        entry_price=50000.0, expected_entry_price=50000.0,
+                        id="leg1",
+                        symbol="BTCUSDT",
+                        side="LONG",
+                        quantity=0.2,
+                        entry_price=50000.0,
+                        expected_entry_price=50000.0,
                     ),
                 ],
             )
@@ -337,8 +361,12 @@ async def test_close_success_clears_failure_record(
         status="CLOSED",
         legs=[
             PositionLeg(
-                id="leg1", symbol="BTCUSDT", side="LONG", quantity=0.2,
-                entry_price=50000.0, expected_entry_price=50000.0,
+                id="leg1",
+                symbol="BTCUSDT",
+                side="LONG",
+                quantity=0.2,
+                entry_price=50000.0,
+                expected_entry_price=50000.0,
             ),
         ],
     )
@@ -366,8 +394,12 @@ async def test_close_cooldown_blocks_repeated_attempts(
                 status="OPEN",
                 legs=[
                     PositionLeg(
-                        id="leg1", symbol="BTCUSDT", side="LONG", quantity=0.2,
-                        entry_price=50000.0, expected_entry_price=50000.0,
+                        id="leg1",
+                        symbol="BTCUSDT",
+                        side="LONG",
+                        quantity=0.2,
+                        entry_price=50000.0,
+                        expected_entry_price=50000.0,
                     ),
                 ],
             )
@@ -406,8 +438,12 @@ async def test_close_cooldown_allows_after_timeout(
                 status="OPEN",
                 legs=[
                     PositionLeg(
-                        id="leg1", symbol="BTCUSDT", side="LONG", quantity=0.2,
-                        entry_price=50000.0, expected_entry_price=50000.0,
+                        id="leg1",
+                        symbol="BTCUSDT",
+                        side="LONG",
+                        quantity=0.2,
+                        entry_price=50000.0,
+                        expected_entry_price=50000.0,
                     ),
                 ],
             )
@@ -496,8 +532,12 @@ async def test_open_skipped_when_max_positions_reached(
     """OPEN signal should be skipped when max_positions is reached."""
     mock_position_manager.get_all_active_positions = AsyncMock(
         return_value=[
-            Position(id="pos-1", strategy_type="pairs_strategy", status="OPEN", legs=[]),
-            Position(id="pos-2", strategy_type="pairs_strategy", status="OPEN", legs=[]),
+            Position(
+                id="pos-1", strategy_type="pairs_strategy", status="OPEN", legs=[]
+            ),
+            Position(
+                id="pos-2", strategy_type="pairs_strategy", status="OPEN", legs=[]
+            ),
         ]
     )
 
@@ -572,12 +612,20 @@ async def test_failed_close_sends_telegram_notification(
                 status="OPEN",
                 legs=[
                     PositionLeg(
-                        id="leg1", symbol="BTCUSDT", side="LONG", quantity=0.2,
-                        entry_price=50000.0, expected_entry_price=50000.0,
+                        id="leg1",
+                        symbol="BTCUSDT",
+                        side="LONG",
+                        quantity=0.2,
+                        entry_price=50000.0,
+                        expected_entry_price=50000.0,
                     ),
                     PositionLeg(
-                        id="leg2", symbol="ETHUSDT", side="SHORT", quantity=3.33,
-                        entry_price=3000.0, expected_entry_price=3000.0,
+                        id="leg2",
+                        symbol="ETHUSDT",
+                        side="SHORT",
+                        quantity=3.33,
+                        entry_price=3000.0,
+                        expected_entry_price=3000.0,
                     ),
                 ],
             )
@@ -643,10 +691,16 @@ async def test_cooldown_skipped_signal_does_not_notify_telegram(
                 id="test-position-id",
                 strategy_type="pairs_strategy",
                 status="OPEN",
-                legs=[PositionLeg(
-                    id="leg1", symbol="BTCUSDT", side="LONG", quantity=0.2,
-                    entry_price=50000.0, expected_entry_price=50000.0,
-                )],
+                legs=[
+                    PositionLeg(
+                        id="leg1",
+                        symbol="BTCUSDT",
+                        side="LONG",
+                        quantity=0.2,
+                        entry_price=50000.0,
+                        expected_entry_price=50000.0,
+                    )
+                ],
             )
         ]
     )
@@ -701,10 +755,7 @@ class TestExtractErrorCode:
 
     def test_extracts_code_from_apierror_short_form(self):
         """Short APIError(code=-NNNN) form should also match."""
-        error = (
-            "APIError(code=-4164): Order's notional must be no smaller "
-            "than 5..."
-        )
+        error = "APIError(code=-4164): Order's notional must be no smaller " "than 5..."
         assert _extract_error_code(error) == "-4164"
 
     def test_extracts_code_from_per_symbol_cap(self):
@@ -936,9 +987,7 @@ class TestNotifyExecutionFailureErrorCode:
                 )
             ]
         )
-        mock_execution_engine.execute = AsyncMock(
-            return_value=failed_execution_result
-        )
+        mock_execution_engine.execute = AsyncMock(return_value=failed_execution_result)
 
         await trade_manager.on_trade_signal(sample_close_signal)
 
@@ -947,3 +996,100 @@ class TestNotifyExecutionFailureErrorCode:
         assert "Failure #1/3" in body
         assert body.index("[code=-2027]") < body.index("Failure #1/3")
         assert len(body) <= TELEGRAM_MAX_MESSAGE_LENGTH
+
+
+class TestOpenFailureUntradeableEvent:
+    """Failed OPEN execution must publish symbols:untradeable with failed symbols only."""
+
+    @pytest.mark.asyncio
+    async def test_failed_open_publishes_untradeable_event(
+        self, trade_manager, sample_open_signal, mock_execution_engine, mock_publisher
+    ):
+        """When OPEN fails, symbols:untradeable is published with failed_symbols."""
+        from src.trade_manager import SYMBOLS_UNTRADEABLE_STREAM
+
+        failed_result = ExecutionResult(
+            id=str(uuid4()),
+            signal_id=sample_open_signal.id,
+            success=False,
+            orders=[],
+            total_latency_ms=0,
+            error="APIError(code=-2019): Margin is insufficient",
+            failed_symbols=["GALAUSDT"],
+        )
+        mock_execution_engine.execute = AsyncMock(return_value=failed_result)
+
+        await trade_manager.on_trade_signal(sample_open_signal)
+
+        untradeable_calls = [
+            c
+            for c in mock_publisher.publish.call_args_list
+            if c[0][0] == SYMBOLS_UNTRADEABLE_STREAM
+        ]
+        assert len(untradeable_calls) == 1
+        _stream, data_dict = untradeable_calls[0][0]
+        payload = json.loads(data_dict["data"])
+        assert payload["symbols"] == ["GALAUSDT"]
+
+    @pytest.mark.asyncio
+    async def test_failed_open_fallbacks_to_all_leg_symbols_when_failed_symbols_missing(
+        self, trade_manager, sample_open_signal, mock_execution_engine, mock_publisher
+    ):
+        """Backward-compat: if failed_symbols is None, use all leg symbols."""
+        from src.trade_manager import SYMBOLS_UNTRADEABLE_STREAM
+
+        failed_result = ExecutionResult(
+            id=str(uuid4()),
+            signal_id=sample_open_signal.id,
+            success=False,
+            orders=[],
+            total_latency_ms=0,
+            error="APIError(code=-2019): Margin is insufficient",
+            failed_symbols=None,
+        )
+        mock_execution_engine.execute = AsyncMock(return_value=failed_result)
+
+        await trade_manager.on_trade_signal(sample_open_signal)
+
+        untradeable_calls = [
+            c
+            for c in mock_publisher.publish.call_args_list
+            if c[0][0] == SYMBOLS_UNTRADEABLE_STREAM
+        ]
+        assert len(untradeable_calls) == 1
+        _stream, data_dict = untradeable_calls[0][0]
+        payload = json.loads(data_dict["data"])
+        assert set(payload["symbols"]) == {"BTCUSDT", "ETHUSDT"}
+
+    @pytest.mark.asyncio
+    async def test_successful_open_does_not_publish_untradeable(
+        self,
+        trade_manager,
+        sample_open_signal,
+        filled_execution_result,
+        mock_execution_engine,
+        mock_position_manager,
+        mock_publisher,
+    ):
+        """Successful OPEN must NOT publish symbols:untradeable."""
+        from src.trade_manager import SYMBOLS_UNTRADEABLE_STREAM
+
+        mock_execution_engine.execute = AsyncMock(return_value=filled_execution_result)
+        mock_position_manager.create_position = AsyncMock(
+            return_value=Position(
+                id=sample_open_signal.id,
+                strategy_type="pairs_strategy",
+                status="OPEN",
+                legs=[],
+                metadata={},
+            )
+        )
+
+        await trade_manager.on_trade_signal(sample_open_signal)
+
+        untradeable_calls = [
+            c
+            for c in mock_publisher.publish.call_args_list
+            if c[0][0] == SYMBOLS_UNTRADEABLE_STREAM
+        ]
+        assert len(untradeable_calls) == 0

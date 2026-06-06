@@ -60,9 +60,7 @@ class MockWebSocketClient:
         self.symbols = symbol_list
         self.connected_count += 1
 
-        self._emit_task = asyncio.create_task(
-            self._emit_ticks(symbol_list, callback)
-        )
+        self._emit_task = asyncio.create_task(self._emit_ticks(symbol_list, callback))
 
         try:
             while not self._stop.is_set():
@@ -300,9 +298,9 @@ async def test_strategy_on_tick_called_after_pair_update(
 
     # All three symbols should have received ticks
     for sym in ["BTCUSDT", "ETHUSDT", "SOLUSDT"]:
-        assert _has_received_ticks(pair_strategy, sym), (
-            f"{sym} received no ticks after restart — on_tick not called"
-        )
+        assert _has_received_ticks(
+            pair_strategy, sym
+        ), f"{sym} received no ticks after restart — on_tick not called"
 
     pair_strategy.stop_listening()
     await market_collector.stop()

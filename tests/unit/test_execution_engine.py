@@ -1382,3 +1382,49 @@ class TestSetLeverageIdempotency:
 
         # No notional filter → qty stays at 1.0 despite being below 5 USDT.
         assert calibrated.qty == 1.0
+
+
+class TestExecutionResultFailedSymbols:
+    """Per-leg failure tracking: failed_symbols captures only the legs that raised."""
+
+    @pytest.mark.asyncio
+    async def test_failed_symbols_tracks_only_failed_legs(
+        self, mock_client, futures_config
+    ):
+        """When leg 0 succeeds and leg 1 fails, failed_symbols == [leg1.symbol]."""
+        order1 = Order(
+            symbol="BTCUSDT",
+            side="BUY",
+            qty=0.2,
+            order_type="market",
+            status="FILLED",
+            order_id="111",
+            filled_qty=0.2,
+            avg_price=50000,
+            latency_ms=100,
+            market="futures",
+        )
+
+        mock_client.place_order.side_effect = [
+            order1,
+            Exception("ETH leg failed"),
+        ]
+        mock_client.fetch_order.return_value = order1
+
+        engine = ExecutionEngine(client=mock_client, config=futures_config)
+
+        signal = Signal(
+            id=str(uuid4()),
+            strategy="test",
+            signal_type="OPEN",
+            legs=[
+                TradeLeg(symbol="BTCUSDT", side="BUY", quantity=0.2, price=50000),
+                TradeLeg(symbol="ETHUSDT", side="SELL", quantity=3.33, price=3000),
+            ],
+            confidence=0.95,
+        )
+
+        result = await engine.execute(signal)
+
+        assert result.success is False
+        assert result.failed_symbols == ["ETHUSDT"]

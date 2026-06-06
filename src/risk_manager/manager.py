@@ -55,8 +55,7 @@ class RiskManager(TickListener, SymbolEventListener):
 
         # Price trackers for each symbol
         self.price_trackers: Dict[str, PriceTracker] = {
-            symbol: PriceTracker(config.price_tracker)
-            for symbol in config.symbols
+            symbol: PriceTracker(config.price_tracker) for symbol in config.symbols
         }
 
         self._current_prices: Dict[str, float] = {}
@@ -123,7 +122,8 @@ class RiskManager(TickListener, SymbolEventListener):
             self.price_trackers.pop(symbol, None)
             self._current_prices.pop(symbol, None)
             legs_to_remove = [
-                leg_id for leg_id, state in self._leg_risk_state.items()
+                leg_id
+                for leg_id, state in self._leg_risk_state.items()
                 if state.get("symbol") == symbol
             ]
             for leg_id in legs_to_remove:
@@ -288,9 +288,7 @@ class RiskManager(TickListener, SymbolEventListener):
         return False
 
     def _calculate_combined_pnl(self, position: Position) -> tuple[float, float]:
-        total_entry_value = sum(
-            leg.entry_price * leg.quantity for leg in position.legs
-        )
+        total_entry_value = sum(leg.entry_price * leg.quantity for leg in position.legs)
         pnl_usd = position.total_unrealized_pnl
         pnl_pct = pnl_usd / total_entry_value if total_entry_value > 0 else 0.0
         return pnl_pct, pnl_usd
@@ -352,9 +350,11 @@ class RiskManager(TickListener, SymbolEventListener):
 
     def get_metrics(self) -> dict:
         last_tick_per_symbol = {
-            sym: self._last_tick_per_symbol[sym].isoformat()
-            if sym in self._last_tick_per_symbol
-            else None
+            sym: (
+                self._last_tick_per_symbol[sym].isoformat()
+                if sym in self._last_tick_per_symbol
+                else None
+            )
             for sym in self.config.symbols
         }
         return {
@@ -374,7 +374,9 @@ class RiskManager(TickListener, SymbolEventListener):
 
     async def _publish_signal(self, signal: Signal) -> None:
         stream_name = f"signals:{signal.strategy}"
-        entry_id = await self.publisher.publish(stream_name, {"data": signal.model_dump_json()})
+        entry_id = await self.publisher.publish(
+            stream_name, {"data": signal.model_dump_json()}
+        )
         if entry_id:
             try:
                 risk_force_close_signals.labels(

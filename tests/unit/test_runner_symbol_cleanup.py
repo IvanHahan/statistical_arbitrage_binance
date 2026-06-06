@@ -133,7 +133,9 @@ def test_register_all_callbacks_registers_on_market_collector(mock_runner):
     Runner._register_all_callbacks(mock_runner)
 
     mock_runner.market_collector.symbol_consumer.register_callback.assert_called()
-    calls = mock_runner.market_collector.symbol_consumer.register_callback.call_args_list
+    calls = (
+        mock_runner.market_collector.symbol_consumer.register_callback.call_args_list
+    )
     stream_keys = {call[0][0] for call in calls}
     assert "symbols:added" in stream_keys
     assert "symbols:removed" in stream_keys

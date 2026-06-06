@@ -1,7 +1,12 @@
 """Command and callback handlers for the pair discovery flow."""
 
 from pyrogram import Client
-from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from pyrogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+)
 
 from src.pair_discovery import get_top_symbols_by_volume
 from src.pair_discovery.job import PairDiscoveryJob
@@ -28,8 +33,7 @@ async def handle_discover_pairs(client: Client, message: Message) -> None:
     session.step = "universe"
 
     await message.reply_text(
-        "🔍 Pair Discovery\n\n"
-        "Select a universe of symbols to scan:",
+        "🔍 Pair Discovery\n\n" "Select a universe of symbols to scan:",
         reply_markup=get_discovery_universe_keyboard(),
     )
 
@@ -55,7 +59,9 @@ async def handle_discovery_callback(callback_query: CallbackQuery) -> None:
 
     session = DiscoveryState.get(chat_id)
     if not session:
-        await callback_query.answer("Discovery session expired. Start again with /discover_pairs")
+        await callback_query.answer(
+            "Discovery session expired. Start again with /discover_pairs"
+        )
         return
 
     if data.startswith("discover:universe:"):
@@ -116,7 +122,9 @@ async def _handle_universe_selection(
     await _run_discovery(callback_query, session)
 
 
-async def _run_discovery(callback_query: CallbackQuery, session: DiscoverySession) -> None:
+async def _run_discovery(
+    callback_query: CallbackQuery, session: DiscoverySession
+) -> None:
     """Execute pair discovery and display results."""
     runner = get_runner()
 
@@ -137,10 +145,16 @@ async def _run_discovery(callback_query: CallbackQuery, session: DiscoverySessio
         await callback_query.edit_message_text(
             f"⚠️ Discovery failed:\n{e}\n\n"
             "You can try again or choose different parameters.",
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("🔄 Retry", callback_data="discover:rescan")],
-                [InlineKeyboardButton("❌ Cancel", callback_data="discover:cancel")],
-            ]),
+            reply_markup=InlineKeyboardMarkup(
+                [
+                    [InlineKeyboardButton("🔄 Retry", callback_data="discover:rescan")],
+                    [
+                        InlineKeyboardButton(
+                            "❌ Cancel", callback_data="discover:cancel"
+                        )
+                    ],
+                ]
+            ),
         )
         return
 
@@ -252,10 +266,20 @@ async def _handle_confirm_pairs(
         await callback_query.edit_message_text(
             f"⚠️ Failed to update strategy:\n{e}\n\n"
             "Please try again or check the strategy configuration.",
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("🔄 Retry", callback_data="discover:confirm")],
-                [InlineKeyboardButton("❌ Cancel", callback_data="discover:cancel")],
-            ]),
+            reply_markup=InlineKeyboardMarkup(
+                [
+                    [
+                        InlineKeyboardButton(
+                            "🔄 Retry", callback_data="discover:confirm"
+                        )
+                    ],
+                    [
+                        InlineKeyboardButton(
+                            "❌ Cancel", callback_data="discover:cancel"
+                        )
+                    ],
+                ]
+            ),
         )
         return
 
@@ -270,7 +294,9 @@ async def _handle_confirm_pairs(
     DiscoveryState.clear(session.chat_id)
 
 
-async def _handle_rescan(callback_query: CallbackQuery, session: DiscoverySession) -> None:
+async def _handle_rescan(
+    callback_query: CallbackQuery, session: DiscoverySession
+) -> None:
     """Re-run discovery with the same parameters."""
     await callback_query.answer()
 
@@ -330,7 +356,9 @@ async def _get_top_k_universe(runner, k: int) -> list:
     try:
         symbols = await get_top_symbols_by_volume(runner.exchange_client, k=k)
         if not symbols:
-            logger.warning(f"Volume-based top-{k} returned empty; falling back to config symbols")
+            logger.warning(
+                f"Volume-based top-{k} returned empty; falling back to config symbols"
+            )
             return list(runner.config.market_collector.symbols)[:k]
         return symbols
     except Exception as e:

@@ -389,7 +389,11 @@ async def handle_status_collector_button(client: Client, message: Message) -> No
     running = metrics.get("running", False)
     connection = metrics.get("connection_state", "unknown")
     status_emoji = "🟢" if running else "🔴"
-    conn_emoji = "🟢" if connection == "connected" else "🟡" if connection == "connecting" else "🔴"
+    conn_emoji = (
+        "🟢"
+        if connection == "connected"
+        else "🟡" if connection == "connecting" else "🔴"
+    )
 
     lines = [
         "📡 Market Collector Status",
@@ -457,13 +461,19 @@ async def handle_status_strategy_button(client: Client, message: Message) -> Non
                         expiry_str = pair_expiry.get(pair_str, "")
                         if expiry_str:
                             try:
-                                expiry_dt = datetime.fromisoformat(expiry_str.replace("Z", "+00:00"))
+                                expiry_dt = datetime.fromisoformat(
+                                    expiry_str.replace("Z", "+00:00")
+                                )
                                 remaining = expiry_dt - datetime.now(timezone.utc)
                                 if remaining.total_seconds() > 0:
                                     hours = remaining.total_seconds() / 3600
-                                    lines.append(f"    • {pair_str} — active (expires in {hours:.1f}h)")
+                                    lines.append(
+                                        f"    • {pair_str} — active (expires in {hours:.1f}h)"
+                                    )
                                 else:
-                                    lines.append(f"    • {pair_str} — expired (exit only)")
+                                    lines.append(
+                                        f"    • {pair_str} — expired (exit only)"
+                                    )
                             except Exception:
                                 lines.append(f"    • {pair_str} — active")
                         else:
@@ -556,9 +566,7 @@ async def handle_mode_status(client: Client, message: Message) -> None:
     db_name = runner.config.database.name
     redis_db = runner.config.redis.db
     await message.reply_text(
-        f"{label} Mode\n"
-        f"Database: {db_name}\n"
-        f"Redis DB: {redis_db}"
+        f"{label} Mode\n" f"Database: {db_name}\n" f"Redis DB: {redis_db}"
     )
 
 
@@ -760,6 +768,7 @@ async def handle_callback(client: Client, callback_query: CallbackQuery) -> None
         await _handle_close_profitable_positions_callback(callback_query)
     elif data.startswith("discover:"):
         from .discovery_handlers import handle_discovery_callback
+
         await handle_discovery_callback(callback_query)
     else:
         await callback_query.answer("Unknown action")

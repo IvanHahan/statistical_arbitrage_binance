@@ -135,7 +135,9 @@ class TestRiskManagerInitialization:
         for tracker in risk_manager.price_trackers.values():
             assert isinstance(tracker, PriceTracker)
 
-    def test_consumer_callbacks_not_registered_in_init(self, risk_manager, mock_consumer):
+    def test_consumer_callbacks_not_registered_in_init(
+        self, risk_manager, mock_consumer
+    ):
         """Callback registration is done in Runner._setup, not __init__."""
         assert not mock_consumer.register_callback.called
 
@@ -429,7 +431,9 @@ class TestTrailingStopConditions:
         # Drawdown 0.5% < trailing_stop_pct 1%, so not triggered
         assert result is False
 
-    def test_trailing_stop_not_hit_below_activation(self, risk_manager, sample_position):
+    def test_trailing_stop_not_hit_below_activation(
+        self, risk_manager, sample_position
+    ):
         """Test trailing stop not triggered if best_pnl below activation threshold."""
         risk_manager._initialize_position_risk_state(sample_position)
         risk_state = risk_manager._position_risk_state[sample_position.id]
@@ -812,6 +816,7 @@ class TestGetMetrics:
         # Verify ISO format
         ts = metrics["last_tick_per_symbol"]["BTCUSDT"]
         from datetime import datetime as dt
+
         dt.fromisoformat(ts.replace("Z", "+00:00"))
 
     @pytest.mark.asyncio

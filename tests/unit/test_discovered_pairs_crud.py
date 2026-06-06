@@ -155,9 +155,7 @@ class TestDiscoveredPairCRUD:
         assert "strategy_type" not in call_args.args[0]
 
     @pytest.mark.asyncio
-    async def test_delete_expired_pairs(
-        self, discovered_pair_crud, mock_connection
-    ):
+    async def test_delete_expired_pairs(self, discovered_pair_crud, mock_connection):
         """Test deleting expired discovered pairs."""
         mock_connection.execute = AsyncMock(return_value="DELETE 3")
 

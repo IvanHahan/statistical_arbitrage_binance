@@ -86,6 +86,7 @@ class ExecutionResult(BaseModel):
         orders: List of filled OrderInfo for each leg
         total_latency_ms: Sum of latencies across all orders
         error: Error message if execution failed
+        failed_symbols: Symbols of legs that raised exceptions
         timestamp: Execution completion time in milliseconds since epoch
     """
 
@@ -95,6 +96,7 @@ class ExecutionResult(BaseModel):
     orders: List[Order]
     total_latency_ms: int
     error: Optional[str] = None
+    failed_symbols: Optional[List[str]] = None
     timestamp: int = Field(default_factory=lambda: int(time.time() * 1000))
 
 
