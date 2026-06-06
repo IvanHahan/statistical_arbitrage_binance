@@ -82,7 +82,7 @@ discovery_engine:
   min_half_life_hours: 2.0
   max_half_life_hours: 30.0
   expiry_factor: 0.3
-  max_pairs: 10
+  max_pairs: 30
   timeframe: "1h"
   batch_size: 1000
   semaphore_limit: 5
