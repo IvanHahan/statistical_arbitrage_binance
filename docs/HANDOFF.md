@@ -33,6 +33,12 @@
 - `src/execution/exchange.py` (+30/-15 LOC): `_load_leverage_cache()` loads all symbol states from `account_info()` once; `_ensure_leverage_and_margin()` conditionally calls setters only when cached state differs from config
 - `tests/unit/test_execution_engine.py` (+80/-80 LOC): updated `TestExecuteLegSetsLeverageAndMarginConditionally` to test conditional setter logic via `account_info()` mocking; added cache-reuse test
 - `tests/integration/test_binance_futures_client_integration.py` (+12/-8 LOC): replaced `test_get_symbol_leverage` with `test_account_info_includes_positions`
+- `src/utils/config.py` (+2 LOC): `discovery_engine: DiscoveryConfig` added to `Settings`; imported from `pair_discovery.models`
+- `config/simulation.yaml` (+12 LOC): new `discovery_engine` section with all `DiscoveryConfig` fields
+- `config/simulation_multivariant.yaml` (+12 LOC): same `discovery_engine` section added
+- `src/pair_discovery/scheduler.py` (+4 LOC): accepts `discovery_config` param and forwards it to `PairDiscoveryJob`
+- `src/pair_discovery/job.py` (+2/-1 LOC): accepts `discovery_config` param (defaults to `DiscoveryConfig()`); uses it instead of hardcoded `DiscoveryConfig()` in `_run_discovery`
+- `src/runner.py` (+2/-2 LOC): passes `self.config.discovery_engine` to `DiscoveryScheduler` and uses it in `discover_pairs`; removed unused `DiscoveryConfig` import
 - `docs/TRACKER.md` (v1.4): T-014/T-015/T-016 remain in Completed
 
 ## Validation & Evidence
@@ -49,6 +55,7 @@
 - DESIGN.md § 6.5 and § 6.6 still contain large blocks of multivariate / trend strategy pseudocode that has drifted in details from the live `multivariant_strategy.py` / `trend_strategy.py` implementations. The current intent is captured correctly; specific formulas and thresholds should be re-verified before they are treated as authoritative
 - Testnet `min_notional` for CHR/ONE is currently `0.0`, so the T-015 bump path is only exercisable in unit/integration tests with mocked filters. Live behaviour should be monitored on first deployment
 - The `_symbol_leverage_cache` in `ExchangeExecutionEngine` is in-memory only; engine restart will trigger a fresh `account_info()` call. This is correct behaviour but adds one weight-5 API call per restart
+- `DiscoveryConfig` is now externally configurable via `simulation.yaml` (`discovery_engine` section). Previously hardcoded defaults in `pair_discovery/models.py` are still the fallbacks
 
 ## Next Steps
 1. Pick up T-010 (Metrics and Observability for Discovery) from the backlog

@@ -12,7 +12,7 @@ from src.infra.db import init_db
 from src.infra.exchange import BinanceClient, BinanceWebSocketClientOff
 from src.infra.redis_client import init_redis
 from src.market_collector import MarketDataCollector
-from src.pair_discovery.engine import DiscoveryConfig, PairDiscoveryEngine
+from src.pair_discovery.engine import PairDiscoveryEngine
 from src.pair_discovery.scheduler import DiscoveryScheduler
 from src.pair_discovery.models import DiscoveredPair
 from src.portfolio_manager import PortfolioManager
@@ -160,6 +160,7 @@ class Runner:
             exchange_client=self.exchange_client,
             process_pool=self.process_pool,
             fallback_symbols=self.config.market_collector.symbols,
+            discovery_config=self.config.discovery_engine,
         )
 
         # --- ALL callback registrations happen HERE at the end ---
@@ -397,7 +398,7 @@ class Runner:
         Creates a PairDiscoveryEngine with the runner's exchange_client,
         runs discovery, and returns ranked DiscoveredPair list.
         """
-        config = DiscoveryConfig()
+        config = self.config.discovery_engine
         engine = PairDiscoveryEngine(client=self.exchange_client, config=config)
         results = await engine.discover(
             universe=universe,

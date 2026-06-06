@@ -59,3 +59,15 @@ strategies:
     stream_prefix: market_data
     ema_period: 1
     tick_accumulation_period: 0.5
+
+discovery_engine:
+  min_correlation: 0.5
+  max_adf_pvalue: 0.05
+  min_half_life_hours: 2.0
+  max_half_life_hours: 30.0
+  expiry_factor: 0.3
+  max_pairs: 10
+  timeframe: "1h"
+  batch_size: 1000
+  semaphore_limit: 5
+  universe_top_k: 100
