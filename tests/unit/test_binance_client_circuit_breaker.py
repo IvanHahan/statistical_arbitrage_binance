@@ -57,13 +57,17 @@ class TestNonRetryableCodesFailFast:
         breaker after the first signal, blocking all subsequent orders.
         """
         from binance.exceptions import BinanceAPIException
+        from unittest.mock import MagicMock
 
+        response = MagicMock()
+        response.text = error_msg
         exc = BinanceAPIException(
-            response=None,  # type: ignore[arg-type]
+            response=response,
             status_code=400,
             text=error_msg,
         )
-        # python-binance sets .code from the parsed JSON error
+        # python-binance sets .code from the parsed JSON error; our text is
+        # not JSON so we patch it manually.
         exc.code = error_code
 
         with patch.object(client, "_get_client") as mock_get_client:
@@ -83,9 +87,12 @@ class TestNonRetryableCodesFailFast:
     async def test_retryable_error_increments_failure_count(self, client):
         """A genuine retryable error (e.g. timeout) should record failures."""
         from binance.exceptions import BinanceAPIException
+        from unittest.mock import MagicMock
 
+        response = MagicMock()
+        response.text = "Internal server error"
         exc = BinanceAPIException(
-            response=None,  # type: ignore[arg-type]
+            response=response,
             status_code=500,
             text="Internal server error",
         )
@@ -103,3 +110,48 @@ class TestNonRetryableCodesFailFast:
 
         # Should have recorded failures (one per retry attempt)
         assert client.circuit_breaker.failure_count > 0
+
+
+class TestOrderNotFoundRetryBehaviour:
+    """-2013 is now retryable to tolerate transient propagation delays on order queries."""
+
+    @pytest.mark.asyncio
+    async def test_2013_on_fetch_order_is_retried(self, client):
+        """A transient -2013 on futures_get_order should retry and eventually succeed."""
+        from binance.exceptions import BinanceAPIException
+        from unittest.mock import MagicMock
+
+        response = MagicMock()
+        response.text = "futures_get_order: APIError(code=-2013): Order does not exist."
+        exc_2013 = BinanceAPIException(
+            response=response,
+            status_code=400,
+            text="futures_get_order: APIError(code=-2013): Order does not exist.",
+        )
+        exc_2013.code = -2013
+
+        success_response = {
+            "orderId": 12345,
+            "status": "FILLED",
+            "executedQty": "1.0",
+            "avgPrice": "50000.0",
+            "side": "BUY",
+            "type": "MARKET",
+            "clientOrderId": "abc",
+        }
+
+        with patch.object(client, "_get_client") as mock_get_client:
+            mock_get_client.return_value.dummy = AsyncMock(
+                side_effect=[exc_2013, success_response]
+            )
+
+            result = await client._request(
+                "futures_get_order",
+                lambda: mock_get_client.return_value.dummy(),
+                weight=1,
+            )
+
+        assert result["order_id"] == 12345
+        assert mock_get_client.return_value.dummy.call_count == 2
+        # Circuit breaker should not be open; the transient error is recoverable
+        assert client.circuit_breaker.state == "closed"

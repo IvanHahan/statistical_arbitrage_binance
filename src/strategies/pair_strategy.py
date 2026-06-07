@@ -108,7 +108,6 @@ class PairSourceConfig(BaseModel):
     universe: list[str] | str = "top20"
     expiry_factor: float = 0.5
     auto_select: bool = False
-    max_auto_pairs: int = 5
     lookback_days: int = 30
     universe_top_k: int = (
         20  # Number of top-volume symbols when universe is "top"-prefixed

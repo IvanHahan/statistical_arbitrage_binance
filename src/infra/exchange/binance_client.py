@@ -64,6 +64,9 @@ class BinanceClientError(Exception):
 # Client-side error codes that should not trigger retries or circuit breaker.
 # These indicate bad requests (invalid symbol, bad parameters, etc.) where
 # retrying is guaranteed to fail and the service itself is healthy.
+# NOTE: -2013 (Order does not exist) is intentionally omitted; on
+# futures_get_order it can be a transient propagation delay between
+# order placement and queryability, so we let the retry loop handle it.
 _NON_RETRYABLE_CLIENT_CODES: frozenset[int] = frozenset(
     {
         -1121,  # Invalid symbol
@@ -73,7 +76,6 @@ _NON_RETRYABLE_CLIENT_CODES: frozenset[int] = frozenset(
         -1130,  # Bad data
         -2010,  # New order rejected
         -2011,  # Cancel rejected
-        -2013,  # Order does not exist
         -2014,  # API-key format invalid
         -2015,  # Rejected API key
         -4028,  # Leverage already set (no need to change)
