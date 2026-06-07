@@ -55,7 +55,7 @@ class PairDiscoveryJob:
 
         self.pair_source = strategy.config.pair_source
         self.lookback_days = self.pair_source.lookback_days
-        self.max_pairs = self.pair_source.max_auto_pairs
+        self.max_pairs = self.discovery_config.max_pairs
 
         self._lock = asyncio.Lock()
 

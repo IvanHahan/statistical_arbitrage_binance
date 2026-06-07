@@ -62,7 +62,6 @@ strategies:
       type: discovered
       auto_select: true
       universe: top100
-      max_auto_pairs: 10
       lookback_days: 30
       expiry_factor: 0.3
     price_tracker:

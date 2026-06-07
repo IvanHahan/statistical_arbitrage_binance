@@ -35,7 +35,7 @@ Enabled via a Telegram toggle (`🤖 Auto: ON/OFF`). When enabled:
 1. A background `AutoDiscoveryScheduler` wakes every 15 minutes
 2. Checks if all pairs for the strategy have expired
 3. If expired (or no pairs exist), triggers full discovery with `auto_select_lookback_days`
-4. Automatically selects top `max_auto_pairs` by score — no operator confirmation
+4. Automatically selects top `discovery_engine.max_pairs` by score — no operator confirmation
 5. Updates the strategy and sends a Telegram notification
 
 **When to use:** For hands-off operation where the operator trusts the statistical filters to produce viable pairs and wants the system to self-heal after expiry.
@@ -47,7 +47,7 @@ Auto-discovery operates without human review, so it carries higher risk. The fol
 | Guard | Mechanism | Purpose |
 |---|---|---|
 | **Filter thresholds** | Same `min_correlation`, `max_adf_pvalue`, `max_half_life` as manual mode | Ensures only statistically sound pairs are selected automatically |
-| **Max pairs cap** | `max_auto_pairs` (default 5) | Limits capital exposure; prevents over-allocation if discovery finds many marginal pairs |
+| **Max pairs cap** | `discovery_engine.max_pairs` (default 10) | Limits capital exposure; prevents over-allocation if discovery finds many marginal pairs |
 | **Expiry model** | `expiry = lookback_hours * expiry_factor` (default 0.5) | Forces periodic re-validation; pairs cannot trade indefinitely without fresh data |
 | **Scheduler interval** | 15-minute check cycle | Limits how often auto-discovery can trigger; prevents rapid churn during volatile periods |
 | **Failure notification** | Telegram alert if discovery finds no pairs or errors | Operator is informed of problems even in auto mode |
@@ -80,7 +80,7 @@ Both modes must keep the operator informed. The notification matrix is:
 |---|---|
 | **Auto-only (no manual)** | Removes operator control. Statistical filters can produce false positives during market stress; human review is a valuable last line of defense. |
 | **Manual-only (no auto)** | Requires operator to remember to re-discover before expiry. Easy to miss, leading to idle strategies and missed opportunities. |
-| **Auto-discovery on every expiry with no cap** | Could select too many pairs or select poor pairs during volatile periods. The `max_auto_pairs` cap and filter thresholds prevent this. |
+| **Auto-discovery on every expiry with no cap** | Could select too many pairs or select poor pairs during volatile periods. The `discovery_engine.max_pairs` cap and filter thresholds prevent this. |
 | **Email/SMS notifications instead of Telegram** | Telegram is already the primary UI for the bot. Adding a second notification channel increases complexity without clear benefit. |
 
 ## Consequences

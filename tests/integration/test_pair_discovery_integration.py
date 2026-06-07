@@ -114,7 +114,6 @@ def pair_strategy_with_discovery(mock_position_manager, mock_publisher):
             "universe": ["BTCUSDT", "ETHUSDT", "SOLUSDT"],
             "expiry_factor": 0.5,
             "auto_select": False,
-            "max_auto_pairs": 3,
         },
         price_tracker={"lookback_period": 10, "tick_accumulation_sec": 60},
         zscore_entry=2.0,
