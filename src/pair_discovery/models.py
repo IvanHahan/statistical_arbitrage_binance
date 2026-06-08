@@ -38,6 +38,23 @@ class DiscoveredPair:
             "auto_selected": self.auto_selected,
         }
 
+    @classmethod
+    def from_dict(cls, data: dict) -> "DiscoveredPair":
+        """Reconstruct from a dict, parsing ISO datetime strings if needed.
+
+        Required because plain ``@dataclass`` does not coerce types,
+        so datetime fields arriving as strings (e.g. from ``to_dict()``
+        or JSON) must be parsed manually.
+        """
+        kwargs = dict(data)
+        for key in ("discovered_at", "expires_at"):
+            val = kwargs.get(key)
+            if isinstance(val, str):
+                # Handle trailing 'Z' (UTC) which fromisoformat doesn't accept
+                kwargs[key] = datetime.fromisoformat(val.replace("Z", "+00:00"))
+            # If already a datetime (or missing), leave as-is
+        return cls(**kwargs)
+
     @property
     def score(self) -> float:
         """Composite ranking score: higher is better."""

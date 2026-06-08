@@ -198,13 +198,19 @@ class PairDiscoveryJob:
 
         Used by both the scheduled auto-discovery flow and manual
         selection flows (e.g. Telegram ``/discover_pairs``).
+
+        Events are published ONLY after successful DB persistence.
+        Publishing before persistence causes a split-brain where the
+        strategy knows about the pair but SymbolRegistry can't find it
+        in the DB, so symbols are never added to the canonical set.
         """
         crud = DiscoveredPairCRUD(self.db_pool)
         try:
-            discovered_pairs = [DiscoveredPair(**dp) for dp in selected]
+            discovered_pairs = [DiscoveredPair.from_dict(dp) for dp in selected]
             await crud.save_pairs(self.strategy_name, discovered_pairs)
         except Exception as e:
-            logger.warning(f"Failed to persist discovered pairs: {e}")
+            logger.error(f"Failed to persist discovered pairs: {e}")
+            raise
 
         await self.publisher.publish(
             "pairs:updated",

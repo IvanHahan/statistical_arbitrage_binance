@@ -558,7 +558,7 @@ class PairsStrategy(
             return
 
         raw_pairs = event.get("pairs", [])
-        discovered_pairs = [DiscoveredPair(**dp) for dp in raw_pairs]
+        discovered_pairs = [DiscoveredPair.from_dict(dp) for dp in raw_pairs]
         await self.update_pairs(discovered_pairs)
 
     # ------------------------------------------------------------------
@@ -627,12 +627,16 @@ class PairsStrategy(
                     if self._has_sufficient_data(pair):
                         await self.process_pair(pair)
                     else:
+                        t0 = self.price_trackers.get(pair[0])
+                        t1 = self.price_trackers.get(pair[1])
+                        c0 = len(t0.candles) if t0 else 0
+                        c1 = len(t1.candles) if t1 else 0
                         self._log_throttled(
                             pair,
                             "insufficient_data",
                             f"Insufficient data for {pair[0]}/{pair[1]}: "
-                            f"{len(self.price_trackers[pair[0]].candles)}/{self.config.price_tracker.lookback_period} "
-                            f"for {pair[0]}, {len(self.price_trackers[pair[1]].candles)}/{self.config.price_tracker.lookback_period} "
+                            f"{c0}/{self.config.price_tracker.lookback_period} "
+                            f"for {pair[0]}, {c1}/{self.config.price_tracker.lookback_period} "
                             f"for {pair[1]}",
                         )
         except (ValueError, KeyError) as e:
@@ -723,11 +727,13 @@ class PairsStrategy(
 
         Requires historical data AND current period data.
         """
-        return all(
-            self.price_trackers[symbol].has_sufficient_data
-            and self.price_trackers[symbol].current_candle is not None
-            for symbol in pair
-        )
+        for symbol in pair:
+            tracker = self.price_trackers.get(symbol)
+            if tracker is None:
+                return False
+            if not tracker.has_sufficient_data or tracker.current_candle is None:
+                return False
+        return True
 
     def _get_avg_prices(self, pair: tuple[str, str]) -> tuple[np.ndarray, np.ndarray]:
         """Get OHLC-average prices from completed candles for spread analysis.
