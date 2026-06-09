@@ -1,6 +1,7 @@
 """Market Data Collector for real-time WebSocket price feed ingestion."""
 
 import asyncio
+import json
 from datetime import datetime, timezone
 from typing import Awaitable, Callable, Dict, List, Optional, Set
 
@@ -9,8 +10,8 @@ from pydantic import BaseModel
 from src.domain import TickData
 from src.infra.exchange import BinanceWebSocketClientOff
 from src.monitoring.metrics import market_data_ticks_received
-from src.streams.consumer import BaseConsumer
-from src.streams.listeners import SymbolEventListener
+from src.position_manager.base import BasePositionManager
+from src.strategies.base_strategy import BaseStrategy
 from src.streams.publisher import BasePublisher
 from src.utils.logging import logger
 
@@ -19,39 +20,33 @@ from .data_model import CollectorMetrics
 
 class MarketCollectorConfig(BaseModel):
 
-    symbols: List[str] = [
-        "XRPUSDT",
-        "DOTUSDT",
-        "SOLUSDT",
-        "BTCUSDT",
-        "BNBUSDT",
-        "DOGEUSDT",
-        "ETHUSDT",
-        "ADAUSDT",
-    ]
     stream_prefix: str = "market_data"
-
-    def with_symbols(self, symbols: List[str]) -> "MarketCollectorConfig":
-        new_config = self.model_copy()
-        new_config.symbols = symbols
-        return new_config
+    rediscover_interval_sec: int = 300
+    publish_unified_stream: bool = True
 
 
-class MarketDataCollector(SymbolEventListener):
-    """Collects real-time market data from exchange WebSocket and publishes to Redis Streams."""
+class MarketDataCollector:
+    """Collects real-time market data from exchange WebSocket
+    and publishes to Redis Streams.
+    """
 
     def __init__(
         self,
         config: MarketCollectorConfig,
         exchange_client: BinanceWebSocketClientOff,
         publisher: Optional[BasePublisher] = None,
-        symbol_consumer: Optional[BaseConsumer] = None,
+        position_manager: Optional[BasePositionManager] = None,
+        strategies: Optional[Dict[str, BaseStrategy]] = None,
     ):
         self.exchange_client = exchange_client
         self.publisher = publisher
-        self.symbol_consumer = symbol_consumer
+        self.position_manager = position_manager
+        self.strategies = strategies or {}
         self._on_data_callbacks: List[Callable[[TickData], None]] = []
         self.config = config
+
+        # Direct symbol property — starts empty and is populated dynamically
+        self.symbols: List[str] = []
 
         # State management
         self.is_running = False
@@ -61,20 +56,7 @@ class MarketDataCollector(SymbolEventListener):
         # Per-symbol last tick tracking
         self._last_tick_per_symbol: Dict[str, datetime] = {}
 
-        logger.info(f"MarketDataCollector initialized for symbols: {config.symbols}")
-
-    def register_symbol_callback(
-        self, event: str, callback: Callable[[Dict], Awaitable[None]]
-    ) -> None:
-        """Register a callback for symbol registry events.
-
-        Args:
-            event: Stream key — ``symbols:added`` or ``symbols:removed``.
-            callback: Async callable accepting event data dict.
-        """
-        if self.symbol_consumer:
-            self.symbol_consumer.register_callback(event, callback)
-            logger.debug(f"Registered symbol callback for {event}")
+        logger.info("MarketDataCollector initialized")
 
     def register_callback(
         self, callback: Callable[[TickData], Awaitable[None]]
@@ -92,11 +74,11 @@ class MarketDataCollector(SymbolEventListener):
         self.is_running = True
         self.metrics.connection_state = "connecting"
 
-        logger.info(f"Starting data collection for {len(self.config.symbols)} symbols")
+        logger.info(f"Starting data collection for {len(self.symbols)} symbols")
 
         self._ws_task = asyncio.create_task(
             self.exchange_client.watch_ticker(
-                self.config.symbols, callback=self._on_ticker_update
+                self.symbols, callback=self._on_ticker_update
             )
         )
 
@@ -116,51 +98,95 @@ class MarketDataCollector(SymbolEventListener):
                 pass
             self._ws_task = None
 
-    def start_listening(self) -> None:
-        """Start the symbol-registry consumer.
+    async def get_active_symbols(self) -> Set[str]:
+        """Retrieve active symbols from open positions and listening strategies.
 
-        No-op if no ``symbol_consumer`` was wired in (back-compat with tests
-        that instantiate the collector without a stream consumer).
+        Returns:
+            Union of active-position symbols and symbols from all strategies
+            whose ``is_listening`` flag is True.
         """
-        if not self.symbol_consumer:
-            logger.warning(
-                "MarketDataCollector has no symbol_consumer; not listening for "
-                "symbols:added / symbols:removed."
-            )
-            return
-        self.symbol_consumer.start()
-        logger.info("MarketDataCollector started listening for symbol events.")
+        symbols: Set[str] = set()
 
-    def stop_listening(self) -> None:
-        """Stop the symbol-registry consumer."""
-        if not self.symbol_consumer:
-            return
-        self.symbol_consumer.stop()
-        logger.info("MarketDataCollector stopped listening for symbol events.")
+        if self.position_manager is not None:
+            try:
+                symbols.update(await self.position_manager.get_active_symbols())
+            except Exception as e:
+                logger.warning(f"Failed to query active position symbols: {e}")
+
+        for strategy in self.strategies.values():
+            if strategy.is_listening:
+                try:
+                    symbols.update(strategy.symbols)
+                except Exception as e:
+                    logger.warning(
+                        f"Failed to get symbols from {strategy.strategy_name}: {e}"
+                    )
+
+        return symbols
+
+    async def restart(self) -> None:
+        """Rediscover active symbols and restart the WebSocket if changed."""
+        new_symbols = sorted(await self.get_active_symbols())
+        current_symbols = sorted(self.symbols)
+
+        if new_symbols != current_symbols:
+            logger.info(
+                f"Symbol restart: {current_symbols or 'none'} → {new_symbols or 'none'}"
+            )
+            await self.update_symbols(new_symbols)
+        else:
+            logger.debug("Symbol restart: no change")
 
     async def update_symbols(self, symbols: list[str]) -> None:
-        """Update the symbol list and restart the WebSocket connection."""
+        """Update the symbol list and restart the WebSocket connection.
+
+        Publishes ``symbols:added`` and ``symbols:removed`` events when
+        the subscription set changes.
+        """
+        added = set(symbols) - set(self.symbols)
+        removed = set(self.symbols) - set(symbols)
+
         if self.is_running:
             await self.stop()
             await asyncio.sleep(0.5)
 
-        self.config = self.config.with_symbols(symbols)
+        self.symbols = symbols
         logger.info(f"Updated symbols to: {symbols}")
         await self.start()
 
+        if added:
+            await self._publish_symbol_event("symbols:added", added)
+        if removed:
+            await self._publish_symbol_event("symbols:removed", removed)
+
+        if added or removed:
+            logger.info(
+                f"Symbol set updated: +{len(added)} / -{len(removed)}. "
+                f"Total: {len(self.symbols)}"
+            )
+
     def add_symbols(self, symbols: list[str]) -> None:
         """Add symbols to the current subscription list."""
-        new_symbols = list(set(self.config.symbols + symbols))
+        new_symbols = list(set(self.symbols + symbols))
         asyncio.create_task(self.update_symbols(new_symbols))
 
     def remove_symbols(self, symbols: list[str]) -> None:
         """Remove symbols from the current subscription list."""
-        remaining = [s for s in self.config.symbols if s not in symbols]
+        remaining = [s for s in self.symbols if s not in symbols]
         asyncio.create_task(self.update_symbols(remaining))
 
     # ------------------------------------------------------------------
-    # SymbolRegistry handlers
+    # Symbol set change helpers
     # ------------------------------------------------------------------
+
+    async def _publish_symbol_event(self, stream: str, symbols: Set[str]) -> None:
+        """Publish a symbol change event to Redis Streams."""
+        payload = json.dumps({"symbols": sorted(symbols)})
+        try:
+            if self.publisher:
+                await self.publisher.publish(stream, {"data": payload})
+        except Exception as e:
+            logger.error(f"Failed to publish to {stream}: {e}")
 
     async def on_symbols_added(self, symbols: Set[str]) -> None:
         """Handle symbols entering the canonical set."""
@@ -192,6 +218,11 @@ class MarketDataCollector(SymbolEventListener):
                     f"{self.config.stream_prefix}:{tick.symbol}",
                     {"data": tick.model_dump_json()},
                 )
+                if self.config.publish_unified_stream:
+                    await self.publisher.publish(
+                        f"{self.config.stream_prefix}:all",
+                        {"data": tick.model_dump_json()},
+                    )
 
             for callback in self._on_data_callbacks:
                 try:
@@ -236,12 +267,12 @@ class MarketDataCollector(SymbolEventListener):
                 if sym in self._last_tick_per_symbol
                 else None
             )
-            for sym in self.config.symbols
+            for sym in self.symbols
         }
 
         return {
             "running": self.is_running,
-            "symbols": self.config.symbols,
+            "symbols": self.symbols,
             "total_ticks_received": self.metrics.total_ticks_received,
             "total_ticks_stored": self.metrics.total_ticks_stored,
             "total_anomalies_detected": self.metrics.total_anomalies_detected,

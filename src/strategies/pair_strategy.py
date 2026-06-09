@@ -207,7 +207,7 @@ class PairsStrategy(
                 "hardcoded pairs are no longer supported. Use 'discovered' mode."
             )
 
-        # Price trackers start empty; symbols are registered via SymbolRegistry
+        # Price trackers start empty; populated by _sync_symbol_callbacks()
         self.price_trackers: Dict[str, PriceTracker] = {}
 
         # Per-symbol last tick tracking for status queries
@@ -234,7 +234,7 @@ class PairsStrategy(
         return list(self._pairs.keys())
 
     @property
-    def subscribed_symbols(self) -> Set[str]:
+    def symbols(self) -> Set[str]:
         """Return all symbols present in tracked pairs."""
         symbols = set()
         for pair in self._pairs.keys():
@@ -396,6 +396,8 @@ class PairsStrategy(
             f"{self.strategy_name} loaded {len(self.pairs)} pair(s): {pairs_str}"
         )
 
+        await self._sync_symbol_callbacks()
+
     async def on_position_closed(self, position: Position) -> None:
         """Callback for ``positions:closed:<strategy_name>`` events.
 
@@ -420,6 +422,7 @@ class PairsStrategy(
                 logger.info(
                     f"Removed obsolete pair {pair[0]}/{pair[1]} after last position closed"
                 )
+                await self._sync_symbol_callbacks()
         except Exception as e:
             logger.warning(f"Failed to clean up obsolete pair {pair}: {e}")
 
@@ -436,6 +439,27 @@ class PairsStrategy(
             )
         logger.info(f"Added new price tracker and tick callback for {symbol}")
 
+    def _unregister_symbol(self, symbol: str) -> None:
+        """Remove PriceTracker and unregister tick callback for a symbol."""
+        if symbol in self.price_trackers:
+            self.price_trackers.pop(symbol, None)
+        if self.consumer:
+            self.consumer.unregister_callback(
+                StreamKey.market_data(symbol), self.on_tick
+            )
+        logger.info(f"Removed price tracker and tick callback for {symbol}")
+
+    async def _sync_symbol_callbacks(self) -> None:
+        """Sync price trackers and tick callbacks with current symbols."""
+        target_symbols = self.symbols
+        current_symbols = set(self.price_trackers.keys())
+
+        for symbol in target_symbols - current_symbols:
+            self._register_symbol(symbol)
+
+        for symbol in current_symbols - target_symbols:
+            self._unregister_symbol(symbol)
+
     def _init_pair_timing(self, pair: tuple[str, str]) -> None:
         """Initialize backoff/log timers for a newly added pair."""
         self._last_entry_time[pair] = 0.0
@@ -447,17 +471,8 @@ class PairsStrategy(
         }
 
     # ------------------------------------------------------------------
-    # SymbolRegistry listener interface
+    # Untradeable handler
     # ------------------------------------------------------------------
-
-    async def on_symbols_added(self, symbols: Set[str]) -> None:
-        """Handle symbols entering the canonical set.
-
-        Creates price trackers for new symbols. Stream registration is
-        handled by the ListenerRegistry.
-        """
-        for symbol in symbols:
-            self._register_symbol(symbol)
 
     async def on_symbols_untradeable(self, symbols: Set[str]) -> None:
         """Handle symbols that failed to open a position.
@@ -522,28 +537,7 @@ class PairsStrategy(
                 },
             )
 
-    async def on_symbols_removed(self, symbols: Set[str]) -> None:
-        """Handle symbols leaving the canonical set.
-
-        Removes pairs containing the symbol, then drops price trackers
-        and unregisters tick callbacks.
-        """
-        for pair in list(self._pairs.keys()):
-            if pair[0] in symbols or pair[1] in symbols:
-                self._remove_pair(pair)
-                logger.info(
-                    f"Removed pair {pair[0]}/{pair[1]} because "
-                    f"{pair[0] if pair[0] in symbols else pair[1]} left the canonical set"
-                )
-
-        for symbol in symbols:
-            if symbol in self.price_trackers:
-                self.price_trackers.pop(symbol, None)
-            if self.consumer:
-                self.consumer.unregister_callback(
-                    StreamKey.market_data(symbol), self.on_tick
-                )
-            logger.info(f"Removed price tracker and tick callback for {symbol}")
+        await self._sync_symbol_callbacks()
 
     async def on_discovered_pairs(self, event: dict) -> None:
         """Handle pair update events from PairDiscoveryJob.
@@ -574,7 +568,7 @@ class PairsStrategy(
         ``on_closed_position`` once the last open position closes.
 
         Symbol registration (PriceTrackers, tick callbacks) is handled
-        separately by ``on_symbols_added`` / ``on_symbols_removed``.
+        by ``_sync_symbol_callbacks()`` after the pair set is updated.
         """
         from src.pair_discovery.models import DiscoveredPair
 
@@ -609,6 +603,8 @@ class PairsStrategy(
             f"Updated pairs: {active_count} active, {obsolete_count} obsolete, "
             f"{len(self._pairs)} total"
         )
+
+        await self._sync_symbol_callbacks()
 
     async def on_tick(self, tick: TickData) -> None:
         """Handle incoming tick data and react immediately."""

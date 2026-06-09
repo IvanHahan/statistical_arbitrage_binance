@@ -201,8 +201,8 @@ class PairDiscoveryJob:
 
         Events are published ONLY after successful DB persistence.
         Publishing before persistence causes a split-brain where the
-        strategy knows about the pair but SymbolRegistry can't find it
-        in the DB, so symbols are never added to the canonical set.
+        strategy knows about the pair but the symbol set (derived from
+        DB state) is out of sync.
         """
         crud = DiscoveredPairCRUD(self.db_pool)
         try:

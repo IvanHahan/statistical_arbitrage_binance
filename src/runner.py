@@ -23,20 +23,17 @@ from src.strategies.base_strategy import BaseStrategy
 from src.strategies.multivariant_strategy import MultivariantStrategy
 from src.streams.consumer import RedisStreamConsumer
 from src.streams.listeners import (
-    PairDeletionListener,
     PairDiscoveryListener,
     PositionCloseListener,
     StreamKey,
     SymbolUntradeableListener,
     parse_discovered_pairs_event,
-    parse_json_data,
-    parse_pairs_deleted,
     parse_position,
     parse_signal,
     parse_symbol_event,
+    parse_tick_data,
 )
 from src.streams.publisher import RedisPublisher
-from src.symbol_registry import SymbolRegistry
 from src.trade_manager import init_trade_manager
 from src.utils.config import Settings
 from src.utils.logging import logger
@@ -58,7 +55,6 @@ class Runner:
         self.market_collector = None
         self.strategies: Dict[str, BaseStrategy] = {}
         self.risk_manager = None
-        self.symbol_registry = None
         self.trade_manager = None
         self.portfolio_manager = None
         self.discovered_pair_crud = None
@@ -94,15 +90,7 @@ class Runner:
             self.config.position_manager, db_pool=self.db, redis_client=self.redis
         )
 
-        # Market data collection
-        self.market_collector = MarketDataCollector(
-            self.config.market_collector,
-            self.exchange_ws_client,
-            RedisPublisher(self.redis),
-            symbol_consumer=RedisStreamConsumer(self.redis),
-        )
-
-        # Strategies
+        # Strategies (created before collector so collector can reference them)
         self.strategies = {
             name: get_strategy_class(name)(
                 config=str_cfg,
@@ -114,19 +102,21 @@ class Runner:
             for name, str_cfg in self.config.strategies.items()
         }
 
+        # Market data collection
+        self.market_collector = MarketDataCollector(
+            self.config.market_collector,
+            self.exchange_ws_client,
+            RedisPublisher(self.redis),
+            position_manager=self.position_manager,
+            strategies=self.strategies,
+        )
+
         # Risk manager
         self.risk_manager = RiskManager(
             config=self.config.risk_manager,
             position_manager=self.position_manager,
-            consumer=RedisStreamConsumer(self.redis),
-            publisher=RedisPublisher(self.redis),
-        )
-
-        # Symbol registry
-        self.symbol_registry = SymbolRegistry(
-            db_pool=self.db,
-            publisher=RedisPublisher(self.redis),
             consumer=RedisStreamConsumer(self.redis, process_latest_only=False),
+            publisher=RedisPublisher(self.redis),
         )
 
         # Trade manager
@@ -162,7 +152,16 @@ class Runner:
             publisher=self.publisher,
             exchange_client=self.exchange_client,
             process_pool=self.process_pool,
-            fallback_symbols=self.config.market_collector.symbols,
+            fallback_symbols=[
+                "BTCUSDT",
+                "ETHUSDT",
+                "BNBUSDT",
+                "SOLUSDT",
+                "XRPUSDT",
+                "ADAUSDT",
+                "DOGEUSDT",
+                "DOTUSDT",
+            ],
             discovery_config=self.config.discovery_engine,
         )
 
@@ -183,33 +182,13 @@ class Runner:
             parser=parse_signal,
         )
 
-        # --- SymbolRegistry — positions:opened + positions:closed + discovery:completed ---
-        sr_consumer = self.symbol_registry._consumer
-        if sr_consumer:
-            sr_consumer.register_callback(
-                StreamKey.POSITIONS_OPENED,
-                self.symbol_registry.on_position_opened,
-                parser=parse_position,
-            )
-            sr_consumer.register_callback(
-                StreamKey.POSITIONS_CLOSED,
-                self.symbol_registry.on_position_closed,
-                parser=parse_position,
-            )
-            sr_consumer.register_callback(
-                StreamKey.DISCOVERY_COMPLETED,
-                self.symbol_registry.on_discovery_completed,
-                parser=parse_json_data,
-            )
-            if isinstance(self.symbol_registry, PairDeletionListener):
-                sr_consumer.register_callback(
-                    StreamKey.PAIRS_DELETED,
-                    self.symbol_registry.on_pairs_deleted,
-                    parser=parse_pairs_deleted,
-                )
-
-        # --- RiskManager — symbol events ---
+        # --- RiskManager — unified market data stream + symbol events ---
         rm_consumer = self.risk_manager.consumer
+        rm_consumer.register_callback(
+            StreamKey.MARKET_DATA_ALL,
+            self.risk_manager.on_tick,
+            parser=parse_tick_data,
+        )
         rm_consumer.register_callback(
             StreamKey.SYMBOLS_ADDED,
             self.risk_manager.on_symbols_added,
@@ -221,20 +200,6 @@ class Runner:
             parser=parse_symbol_event,
         )
 
-        # --- MarketCollector — symbol registry events ---
-        mc_consumer = self.market_collector.symbol_consumer
-        if mc_consumer:
-            mc_consumer.register_callback(
-                StreamKey.SYMBOLS_ADDED,
-                self.market_collector.on_symbols_added,
-                parser=parse_symbol_event,
-            )
-            mc_consumer.register_callback(
-                StreamKey.SYMBOLS_REMOVED,
-                self.market_collector.on_symbols_removed,
-                parser=parse_symbol_event,
-            )
-
         # --- Strategies — symbol events + extra streams ---
         for name, strategy in self.strategies.items():
             sc = getattr(strategy, "symbol_consumer", None) or getattr(
@@ -242,18 +207,6 @@ class Runner:
             )
             if not sc:
                 continue
-
-            # Symbol events
-            sc.register_callback(
-                StreamKey.SYMBOLS_ADDED,
-                strategy.on_symbols_added,
-                parser=parse_symbol_event,
-            )
-            sc.register_callback(
-                StreamKey.SYMBOLS_REMOVED,
-                strategy.on_symbols_removed,
-                parser=parse_symbol_event,
-            )
 
             # Pair discovery updates (PairsStrategy only)
             if isinstance(strategy, PairDiscoveryListener):
@@ -284,23 +237,21 @@ class Runner:
     # ------------------------------------------------------------------
 
     async def _bootstrap(self):
-        """Build symbol registry, call initial handlers, start market collector."""
-        await self.symbol_registry.build()
-
-        # Bootstrap: call handlers directly with initial set
-        initial_symbols = self.symbol_registry.get_symbols()
-        if initial_symbols:
-            await self.market_collector.on_symbols_added(initial_symbols)
-            await self.risk_manager.on_symbols_added(initial_symbols)
-            for strategy in self.strategies.values():
-                await strategy.on_symbols_added(initial_symbols)
-
+        """Start market collector and bootstrap downstream components."""
         # Start market data collection
         await self.market_collector.start()
-        self.market_collector.start_listening()
+        await self.market_collector.restart()
+
+        # Bootstrap RiskManager with the initial symbol set directly.
+        # MarketCollector restart() may have published stream events,
+        # but RiskManager's consumer is not yet started, so we call
+        # the handler directly to avoid a race.
+        initial_symbols = set(self.market_collector.symbols)
+        if initial_symbols:
+            await self.risk_manager.on_symbols_added(initial_symbols)
+
         self.trade_manager.start_listening()
         self.risk_manager.start_listening()
-        self.symbol_registry.start_listening()
 
     # ------------------------------------------------------------------
     # _schedule: start listeners, schedulers
@@ -309,6 +260,13 @@ class Runner:
     async def _schedule(self):
         """Start trade manager, risk manager, symbol registry, and scheduled jobs."""
         self.scheduler.start()
+        self.scheduler.add_job(
+            self.market_collector.restart,
+            "interval",
+            seconds=self.config.market_collector.rediscover_interval_sec,
+            id="market_collector_restart",
+            replace_existing=True,
+        )
         logger.info("Core services started (no strategies).")
 
     # ------------------------------------------------------------------
@@ -318,10 +276,8 @@ class Runner:
     async def stop_services(self):
         """Stop the non-strategy parts of the system."""
         self.market_collector.stop()
-        self.market_collector.stop_listening()
         self.risk_manager.stop_listening()
         self.trade_manager.stop_listening()
-        self.symbol_registry.stop_listening()
         logger.info("Core services stopped.")
 
     # ------------------------------------------------------------------
@@ -329,7 +285,10 @@ class Runner:
     # ------------------------------------------------------------------
 
     async def _preload_ohlcv(
-        self, tick_accumulation_sec: float = 60, lookback: int = 50
+        self,
+        symbols: List[str],
+        tick_accumulation_sec: float = 60,
+        lookback: int = 50,
     ) -> Dict[str, list]:
         timeframe = "1m"
         if tick_accumulation_sec >= 60 * 60:
@@ -344,7 +303,7 @@ class Runner:
             timeframe = "1m"
 
         ticks = {}
-        for symbol in self.config.market_collector.symbols:
+        for symbol in symbols:
             ticks[symbol] = await self.exchange_client.fetch_ohlcv(
                 symbol, timeframe=timeframe, limit=lookback
             )
@@ -358,6 +317,7 @@ class Runner:
             return
 
         ticks = await self._preload_ohlcv(
+            list(strategy.symbols),
             self.config.strategies[name].price_tracker.tick_accumulation_sec,
             self.config.strategies[name].price_tracker.lookback_period,
         )
@@ -375,6 +335,7 @@ class Runner:
             if strategy.is_listening:
                 continue
             ticks = await self._preload_ohlcv(
+                list(strategy.symbols),
                 self.config.strategies[name].price_tracker.tick_accumulation_sec,
                 self.config.strategies[name].price_tracker.lookback_period,
             )
@@ -465,7 +426,6 @@ class Runner:
         self.market_collector = None
         self.strategies = {}
         self.risk_manager = None
-        self.symbol_registry = None
         self.trade_manager = None
         self.portfolio_manager = None
         self.discovered_pair_crud = None
@@ -485,7 +445,8 @@ class Runner:
             await self.start_strategy(name)
 
         logger.info(
-            f"Switched to {env} mode (DB={self.config.database.name}, Redis DB={self.config.redis.db})"
+            f"Switched to {env} mode "
+            f"(DB={self.config.database.name}, Redis DB={self.config.redis.db})"
         )
         return True
 

@@ -247,10 +247,6 @@ async def test_strategy_update_pairs(pair_strategy_with_discovery):
     ]
 
     await pair_strategy_with_discovery.update_pairs(discovered)
-    # Symbol registration is handled separately by on_symbols_added
-    await pair_strategy_with_discovery.on_symbols_added(
-        SimpleNamespace(symbols={"BTCUSDT", "ETHUSDT", "SOLUSDT"})
-    )
 
     assert len(pair_strategy_with_discovery.pairs) == 2
     assert ("BTCUSDT", "ETHUSDT") in pair_strategy_with_discovery.pairs

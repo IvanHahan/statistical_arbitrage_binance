@@ -253,7 +253,7 @@ class TradeManager(TradeSignalListener):
                 await self.publisher.publish(
                     f"{POSITIONS_OPENED_STREAM}:{position.strategy_type}", payload
                 )
-                # Generic lifecycle event for SymbolRegistry
+                # Generic lifecycle event for downstream consumers
                 await self.publisher.publish(POSITIONS_OPENED_STREAM, payload)
             elif signal.signal_type in ("CLOSE", "FORCE_CLOSE"):
                 exit_prices = {
@@ -277,7 +277,7 @@ class TradeManager(TradeSignalListener):
                 await self.publisher.publish(
                     f"{POSITIONS_CLOSED_STREAM}:{position.strategy_type}", payload
                 )
-                # Generic lifecycle event for SymbolRegistry
+                # Generic lifecycle event for downstream consumers
                 await self.publisher.publish(POSITIONS_CLOSED_STREAM, payload)
             logger.info(f"Synchronized position {position.id} to database.")
             return position
