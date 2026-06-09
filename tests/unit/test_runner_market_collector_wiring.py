@@ -8,8 +8,6 @@ after a pair-discovery run.
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
-
 
 def _build_runner_with_mocks():
     """Build a Runner-shaped object with all heavy deps stubbed.
@@ -25,6 +23,7 @@ def _build_runner_with_mocks():
 
     runner.config = MagicMock()
     runner.config.market_collector = MagicMock()
+    runner.config.market_collector.rediscover_interval_sec = 300
     runner.config.position_manager = MagicMock()
     runner.config.risk_manager = MagicMock()
     runner.config.execution = MagicMock()
@@ -91,6 +90,12 @@ def test_market_collector_built_with_symbol_consumer():
         "Runner._setup() passed symbol_consumer=None; "
         "MarketDataCollector will never receive symbols:added/removed events"
     )
+    assert (
+        "position_manager" in captured_kwargs
+    ), "Runner._setup() did not pass position_manager to MarketDataCollector"
+    assert (
+        "strategies" in captured_kwargs
+    ), "Runner._setup() did not pass strategies to MarketDataCollector"
 
 
 def test_market_collector_start_listening_started_in_bootstrap():
@@ -109,6 +114,7 @@ def test_market_collector_start_listening_started_in_bootstrap():
     runner.market_collector.on_symbols_added = AsyncMock()
     runner.market_collector.on_symbols_removed = AsyncMock()
     runner.market_collector.start = AsyncMock()
+    runner.market_collector.restart = AsyncMock()
     runner.market_collector.start_listening = MagicMock()
 
     runner.risk_manager = MagicMock()
@@ -131,6 +137,28 @@ def test_market_collector_start_listening_started_in_bootstrap():
         asyncio.run(runner._bootstrap())
 
     runner.market_collector.start_listening.assert_called_once()
+    runner.market_collector.restart.assert_called_once()
+
+
+def test_market_collector_restart_scheduled():
+    """``Runner._schedule`` must register the collector restart job."""
+    runner = _build_runner_with_mocks()
+
+    runner.market_collector = MagicMock()
+    runner.market_collector.restart = MagicMock()
+
+    with (
+        patch.object(runner, "_setup", AsyncMock()),
+        patch.object(runner, "_bootstrap", AsyncMock()),
+    ):
+        import asyncio
+
+        asyncio.run(runner._schedule())
+
+    runner.scheduler.add_job.assert_called_once()
+    call_args = runner.scheduler.add_job.call_args
+    assert call_args[0][0] == runner.market_collector.restart
+    assert call_args[1]["id"] == "market_collector_restart"
 
 
 def test_market_collector_stop_listening_called_in_stop_services():

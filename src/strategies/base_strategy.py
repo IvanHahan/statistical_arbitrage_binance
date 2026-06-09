@@ -1,7 +1,7 @@
 """Base strategy interface and common data structures."""
 
 from abc import abstractmethod
-from typing import Any, Callable, Dict, Optional, Set
+from typing import Dict, Optional, Set
 
 from src.domain import Candlestick, Signal, TickData
 from src.streams.listeners import SymbolEventListener, TickListener
@@ -10,6 +10,7 @@ from src.streams.listeners import SymbolEventListener, TickListener
 class BaseStrategy(TickListener, SymbolEventListener):
 
     strategy_name: str
+    is_listening: bool = False
 
     def __init__(self):
         pass

@@ -209,7 +209,8 @@ class TestTickDataProcessing:
         await risk_manager.on_tick(tick)
 
         # Should not update positions
-        risk_manager.position_manager.update_active_positions_by_symbol.assert_not_called()
+        pm = risk_manager.position_manager
+        pm.update_active_positions_by_symbol.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_on_tick_updates_current_price(self, risk_manager):
@@ -251,6 +252,27 @@ class TestTickDataProcessing:
             symbol="BTCUSDT",
             current_price=50100.0,
         )
+
+    @pytest.mark.asyncio
+    async def test_on_tick_lazy_tracker_creation(self, risk_manager):
+        """Test on_tick lazily creates a tracker for unknown symbols."""
+        risk_manager.is_listening = True
+        assert "SOLUSDT" not in risk_manager.price_trackers
+
+        tick = TickData(
+            symbol="SOLUSDT",
+            price=150.0,
+            volume=10.0,
+            bid=149.9,
+            ask=150.1,
+            bid_volume=5.0,
+            ask_volume=5.0,
+        )
+
+        await risk_manager.on_tick(tick)
+
+        assert "SOLUSDT" in risk_manager.price_trackers
+        assert isinstance(risk_manager.price_trackers["SOLUSDT"], PriceTracker)
 
 
 class TestPnLCalculation:
@@ -536,11 +558,11 @@ class TestForceCloseSignal:
         signal_data = json.loads(signal_json)
 
         # LONG BTC should close with SELL
-        btc_leg = next(l for l in signal_data["legs"] if l["symbol"] == "BTCUSDT")
+        btc_leg = next(leg for leg in signal_data["legs"] if leg["symbol"] == "BTCUSDT")
         assert btc_leg["side"] == "SELL"
 
         # SHORT ETH should close with BUY
-        eth_leg = next(l for l in signal_data["legs"] if l["symbol"] == "ETHUSDT")
+        eth_leg = next(leg for leg in signal_data["legs"] if leg["symbol"] == "ETHUSDT")
         assert eth_leg["side"] == "BUY"
 
 
@@ -648,7 +670,7 @@ class TestAddSymbols:
     """Test dynamic symbol addition to risk manager."""
 
     def test_add_symbols_new(self, risk_manager, mock_consumer):
-        """Test adding new symbols creates trackers and registers tick callbacks."""
+        """Test adding new symbols creates trackers."""
         assert "XRPUSDT" not in risk_manager.config.symbols
         assert "XRPUSDT" not in risk_manager.price_trackers
 
@@ -660,11 +682,8 @@ class TestAddSymbols:
         assert "DOTUSDT" in risk_manager.price_trackers
         assert "XRPUSDT" in risk_manager._subscribed_symbols
 
-        # Verify consumer.register_callback was called for each new symbol
-        calls = mock_consumer.register_callback.call_args_list
-        stream_keys = {c[0][0] for c in calls}
-        assert "market_data:XRPUSDT" in stream_keys
-        assert "market_data:DOTUSDT" in stream_keys
+        # Per-symbol stream callbacks are no longer registered
+        mock_consumer.register_callback.assert_not_called()
 
     def test_add_symbols_existing_ignored(self, risk_manager, mock_consumer):
         """Test adding already-subscribed symbols is a no-op."""
@@ -684,10 +703,7 @@ class TestAddSymbols:
 
         assert "SOLUSDT" in risk_manager.config.symbols
         assert "BTCUSDT" in risk_manager.config.symbols
-        # Only one new symbol registered
-        calls = mock_consumer.register_callback.call_args_list
-        assert len(calls) == 1
-        assert calls[0][0][0] == "market_data:SOLUSDT"
+        mock_consumer.register_callback.assert_not_called()
 
     def test_add_symbols_empty_list(self, risk_manager, mock_consumer):
         """Test adding empty symbol list is a no-op."""
@@ -738,15 +754,15 @@ class TestRemoveSymbols:
 
         assert risk_manager.config.symbols == initial_symbols
 
-    def test_remove_symbols_unregisters_callback(self, risk_manager, mock_consumer):
-        """Test removing symbols unregisters tick callback from consumer."""
+    def test_remove_symbols_does_not_unregister_callback(
+        self, risk_manager, mock_consumer
+    ):
+        """Test removing symbols does not unregister tick callback from consumer."""
         risk_manager._current_prices["BTCUSDT"] = 50000.0
 
         risk_manager.remove_symbols(["BTCUSDT"])
 
-        mock_consumer.unregister_callback.assert_called_once_with(
-            "market_data:BTCUSDT", risk_manager.on_tick
-        )
+        mock_consumer.unregister_callback.assert_not_called()
 
     def test_remove_symbols_cleans_leg_risk_state(self, risk_manager):
         """Test removing symbols cleans up leg risk state."""
@@ -779,10 +795,10 @@ class TestGetMetrics:
         assert "price_tracker_buffer_sizes" in metrics
 
     def test_get_metrics_symbols_count(self, risk_manager):
-        """total_symbols must match config symbols."""
+        """total_symbols must match actual tracked symbols."""
         metrics = risk_manager.get_metrics()
-        assert metrics["total_symbols"] == len(risk_manager.config.symbols)
-        assert metrics["symbols"] == risk_manager.config.symbols
+        assert metrics["total_symbols"] == len(risk_manager.price_trackers)
+        assert metrics["symbols"] == list(risk_manager.price_trackers.keys())
 
     def test_get_metrics_listening_status(self, risk_manager):
         """is_listening must reflect actual state."""

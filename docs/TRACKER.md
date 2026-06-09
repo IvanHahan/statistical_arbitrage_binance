@@ -56,6 +56,26 @@ continuously throughout implementation.
 > Most recent first. Evidence required per methodology §6 (PR + CI run + coverage %).
 > Older completions (T-001 … T-009) are summarised at the bottom of this file.
 
+### T-017 — [refactor] Dynamic symbol discovery + unified market data stream (2026-06-09)
+- Status: ✅ 100%
+- Scope: `src/market_collector/collector.py`, `src/risk_manager/manager.py`, `src/runner.py`, `src/strategies/base_strategy.py`, `src/streams/listeners.py`, `tests/unit/`
+- Design: docs/DESIGN.md § 3.1 Market Data Collector, § 4 Risk Manager
+- Root cause: MarketDataCollector used a static `symbols` config list that went stale when strategies or positions changed; RiskManager had to resubscribe/unsubscribe per-symbol, creating races and orphan callbacks.
+- Acceptance:
+  - [x] `MarketDataCollector.get_active_symbols()` unions active positions + active strategies' `subscribed_symbols`
+  - [x] `MarketDataCollector.restart()` rediscovers symbols and restarts WS only when the set changes
+  - [x] Runner schedules `restart()` via APScheduler with configurable interval
+  - [x] RiskManager consumes `market_data:all` once, never resubscribes/unsubscribes
+  - [x] RiskManager lazily creates `PriceTracker` on first tick for a new symbol
+  - [x] `BaseStrategy` declares `is_listening` class attribute; `symbols` property removed to avoid shadowing `TrendStrategy`
+  - [x] All unit tests pass (420/420)
+- Evidence:
+  - `src/market_collector/collector.py` — `get_active_symbols()`, `restart()`, unified stream publish
+  - `src/risk_manager/manager.py` — single `market_data:all` subscription, lazy tracker creation
+  - `src/runner.py` — wiring + APScheduler job
+  - `tests/unit/test_market_collector_rediscovery.py` — 4 new tests covering discovery, restart, idempotency, paused-strategy exclusion
+  - `tests/unit/test_risk_manager.py` — updated for unified stream behavior
+
 ### T-016 — [bugfix] Surface Binance error code in Telegram open/close failure alert (2026-06-03)
 - Status: ✅ 100%
 - Scope: `src/trade_manager.py`, `tests/unit/test_trade_manager.py`, `tests/integration/test_trade_manager_integration.py`
@@ -217,8 +237,8 @@ continuously throughout implementation.
 
 ## Task Numbering
 
-**Current highest number:** T-016
-**Next task:** T-017
+**Current highest number:** T-017
+**Next task:** T-018
 
 ---
 
@@ -234,6 +254,7 @@ continuously throughout implementation.
 | 2026-06-03 | 1.2     | Destructive refresh: restructured Active/Backlog/Completed sections, added T-006/T-009/T-011 evidence notes, marked T-004/T-006 as superseded by the PairDiscoveryJob refactor | Dev |
 | 2026-06-03 | 1.3     | Added T-014/T-015/T-016 from the CHR/ONE pairs-strategy margin diagnostic; backlog only, none started | Dev |
 | 2026-06-03 | 1.4     | T-014/T-015/T-016 completed: merged from worktrees, missing unit tests added, integration tests written | Dev |
+| 2026-06-09 | 1.5     | T-017 dynamic symbol discovery + unified market data stream refactor | Dev |
 
 ---
 

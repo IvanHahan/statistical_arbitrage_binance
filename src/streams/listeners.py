@@ -31,7 +31,7 @@ Example::
 import json
 from abc import ABC, abstractmethod
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Set, cast
+from typing import Set, cast
 
 from src.domain import Position, Signal, TickData
 
@@ -125,6 +125,7 @@ class StreamKey:
     """Centralized stream key patterns."""
 
     MARKET_DATA = "market_data:{symbol}"
+    MARKET_DATA_ALL = "market_data:all"
     SYMBOLS_ADDED = "symbols:added"
     SYMBOLS_REMOVED = "symbols:removed"
     SYMBOLS_UNTRADEABLE = "symbols:untradeable"

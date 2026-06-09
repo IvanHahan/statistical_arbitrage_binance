@@ -34,6 +34,7 @@ from src.streams.listeners import (
     parse_position,
     parse_signal,
     parse_symbol_event,
+    parse_tick_data,
 )
 from src.streams.publisher import RedisPublisher
 from src.symbol_registry import SymbolRegistry
@@ -94,15 +95,7 @@ class Runner:
             self.config.position_manager, db_pool=self.db, redis_client=self.redis
         )
 
-        # Market data collection
-        self.market_collector = MarketDataCollector(
-            self.config.market_collector,
-            self.exchange_ws_client,
-            RedisPublisher(self.redis),
-            symbol_consumer=RedisStreamConsumer(self.redis),
-        )
-
-        # Strategies
+        # Strategies (created before collector so collector can reference them)
         self.strategies = {
             name: get_strategy_class(name)(
                 config=str_cfg,
@@ -114,11 +107,21 @@ class Runner:
             for name, str_cfg in self.config.strategies.items()
         }
 
+        # Market data collection
+        self.market_collector = MarketDataCollector(
+            self.config.market_collector,
+            self.exchange_ws_client,
+            RedisPublisher(self.redis),
+            symbol_consumer=RedisStreamConsumer(self.redis),
+            position_manager=self.position_manager,
+            strategies=self.strategies,
+        )
+
         # Risk manager
         self.risk_manager = RiskManager(
             config=self.config.risk_manager,
             position_manager=self.position_manager,
-            consumer=RedisStreamConsumer(self.redis),
+            consumer=RedisStreamConsumer(self.redis, process_latest_only=False),
             publisher=RedisPublisher(self.redis),
         )
 
@@ -162,7 +165,16 @@ class Runner:
             publisher=self.publisher,
             exchange_client=self.exchange_client,
             process_pool=self.process_pool,
-            fallback_symbols=self.config.market_collector.symbols,
+            fallback_symbols=[
+                "BTCUSDT",
+                "ETHUSDT",
+                "BNBUSDT",
+                "SOLUSDT",
+                "XRPUSDT",
+                "ADAUSDT",
+                "DOGEUSDT",
+                "DOTUSDT",
+            ],
             discovery_config=self.config.discovery_engine,
         )
 
@@ -183,7 +195,8 @@ class Runner:
             parser=parse_signal,
         )
 
-        # --- SymbolRegistry — positions:opened + positions:closed + discovery:completed ---
+        # --- SymbolRegistry — positions:opened / positions:closed
+        #     + discovery:completed ---
         sr_consumer = self.symbol_registry._consumer
         if sr_consumer:
             sr_consumer.register_callback(
@@ -208,8 +221,13 @@ class Runner:
                     parser=parse_pairs_deleted,
                 )
 
-        # --- RiskManager — symbol events ---
+        # --- RiskManager — unified market data stream + symbol events ---
         rm_consumer = self.risk_manager.consumer
+        rm_consumer.register_callback(
+            StreamKey.MARKET_DATA_ALL,
+            self.risk_manager.on_tick,
+            parser=parse_tick_data,
+        )
         rm_consumer.register_callback(
             StreamKey.SYMBOLS_ADDED,
             self.risk_manager.on_symbols_added,
@@ -297,6 +315,7 @@ class Runner:
 
         # Start market data collection
         await self.market_collector.start()
+        await self.market_collector.restart()
         self.market_collector.start_listening()
         self.trade_manager.start_listening()
         self.risk_manager.start_listening()
@@ -309,6 +328,13 @@ class Runner:
     async def _schedule(self):
         """Start trade manager, risk manager, symbol registry, and scheduled jobs."""
         self.scheduler.start()
+        self.scheduler.add_job(
+            self.market_collector.restart,
+            "interval",
+            seconds=self.config.market_collector.rediscover_interval_sec,
+            id="market_collector_restart",
+            replace_existing=True,
+        )
         logger.info("Core services started (no strategies).")
 
     # ------------------------------------------------------------------
@@ -329,7 +355,10 @@ class Runner:
     # ------------------------------------------------------------------
 
     async def _preload_ohlcv(
-        self, tick_accumulation_sec: float = 60, lookback: int = 50
+        self,
+        symbols: List[str],
+        tick_accumulation_sec: float = 60,
+        lookback: int = 50,
     ) -> Dict[str, list]:
         timeframe = "1m"
         if tick_accumulation_sec >= 60 * 60:
@@ -344,7 +373,7 @@ class Runner:
             timeframe = "1m"
 
         ticks = {}
-        for symbol in self.config.market_collector.symbols:
+        for symbol in symbols:
             ticks[symbol] = await self.exchange_client.fetch_ohlcv(
                 symbol, timeframe=timeframe, limit=lookback
             )
@@ -358,6 +387,7 @@ class Runner:
             return
 
         ticks = await self._preload_ohlcv(
+            list(strategy.subscribed_symbols),
             self.config.strategies[name].price_tracker.tick_accumulation_sec,
             self.config.strategies[name].price_tracker.lookback_period,
         )
@@ -375,6 +405,7 @@ class Runner:
             if strategy.is_listening:
                 continue
             ticks = await self._preload_ohlcv(
+                list(strategy.subscribed_symbols),
                 self.config.strategies[name].price_tracker.tick_accumulation_sec,
                 self.config.strategies[name].price_tracker.lookback_period,
             )
@@ -485,7 +516,8 @@ class Runner:
             await self.start_strategy(name)
 
         logger.info(
-            f"Switched to {env} mode (DB={self.config.database.name}, Redis DB={self.config.redis.db})"
+            f"Switched to {env} mode "
+            f"(DB={self.config.database.name}, Redis DB={self.config.redis.db})"
         )
         return True
 

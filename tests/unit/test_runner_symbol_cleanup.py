@@ -10,8 +10,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from src.symbol_registry.registry import SymbolRegistry
-
 
 @pytest.fixture
 def mock_runner():
@@ -142,15 +140,16 @@ def test_register_all_callbacks_registers_on_market_collector(mock_runner):
 
 
 def test_register_all_callbacks_registers_on_risk_manager(mock_runner):
-    """_register_all_callbacks should register symbol events on risk manager consumer."""
+    """_register_all_callbacks should register unified stream and symbol events.
+    """
     from src.runner import Runner
 
     Runner._register_all_callbacks(mock_runner)
 
-    # Symbol events are registered
     mock_runner.risk_manager.consumer.register_callback.assert_called()
     calls = mock_runner.risk_manager.consumer.register_callback.call_args_list
     stream_keys = {call[0][0] for call in calls}
+    assert "market_data:all" in stream_keys
     assert "symbols:added" in stream_keys
     assert "symbols:removed" in stream_keys
 
@@ -167,7 +166,9 @@ def test_register_all_callbacks_registers_trade_manager(mock_runner):
 
 
 def test_register_all_callbacks_registers_symbol_registry(mock_runner):
-    """_register_all_callbacks should register symbol_registry on positions:opened, positions:closed and discovery:completed."""
+    """_register_all_callbacks should register symbol_registry on
+    positions:opened, positions:closed and discovery:completed.
+    """
     from src.runner import Runner
 
     Runner._register_all_callbacks(mock_runner)
