@@ -7,22 +7,10 @@ and ``parse_*`` helpers to stay consistent.
 
 Example::
 
-    class MyStrategy(BaseStrategy, TickListener, SymbolEventListener):
-        async def on_symbols_added(self, symbols: Set[str]) -> None:
-            for symbol in symbols:
-                self.price_trackers[symbol] = PriceTracker(...)
-                self.consumer.register_callback(
-                    StreamKey.market_data(symbol),
-                    self.on_tick,
-                    parser=parse_tick_data,
-                )
-
-        async def on_symbols_removed(self, symbols: Set[str]) -> None:
-            for symbol in symbols:
-                self.price_trackers.pop(symbol, None)
-                self.consumer.unregister_callback(
-                    StreamKey.market_data(symbol), self.on_tick
-                )
+    class MyStrategy(BaseStrategy, TickListener):
+        @property
+        def symbols(self) -> Set[str]:
+            return {"BTCUSDT", "ETHUSDT"}
 
         async def on_tick(self, tick: TickData) -> None:
             ...
@@ -160,7 +148,7 @@ class StreamKey:
 class TickListener(ABC):
     """Mixin for components that consume parsed TickData.
 
-    Subclasses must implement ``subscribed_symbols``.
+    Subclasses must implement ``symbols``.
     The component is responsible for calling
     ``consumer.register_callback(StreamKey.market_data(symbol), ...)``
     when it wants tick data and ``consumer.unregister_callback(...)``
@@ -169,7 +157,7 @@ class TickListener(ABC):
 
     @property
     @abstractmethod
-    def subscribed_symbols(self) -> Set[str]:
+    def symbols(self) -> Set[str]:
         """Symbols this listener wants tick data for."""
         ...
 

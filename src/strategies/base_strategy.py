@@ -4,10 +4,10 @@ from abc import abstractmethod
 from typing import Dict, Optional, Set
 
 from src.domain import Candlestick, Signal, TickData
-from src.streams.listeners import SymbolEventListener, TickListener
+from src.streams.listeners import TickListener
 
 
-class BaseStrategy(TickListener, SymbolEventListener):
+class BaseStrategy(TickListener):
 
     strategy_name: str
     is_listening: bool = False
@@ -33,13 +33,4 @@ class BaseStrategy(TickListener, SymbolEventListener):
         pass
 
     def load_historical_data(self, ticks_histories: Dict[str, Candlestick]) -> None:
-        pass
-
-    # SymbolRegistry handlers (override if needed)
-    async def on_symbols_added(self, symbols: Set[str]) -> None:
-        """Handle symbols entering the canonical set."""
-        pass
-
-    async def on_symbols_removed(self, symbols: Set[str]) -> None:
-        """Handle symbols leaving the canonical set."""
         pass

@@ -57,7 +57,7 @@ class RiskManager(TickListener, SymbolEventListener):
         }
 
         self._current_prices: Dict[str, float] = {}
-        self._subscribed_symbols: Set[str] = set()
+        self._symbols: Set[str] = set()
         self._position_risk_state: Dict[str, Dict] = {}
         self._leg_risk_state: Dict[str, Dict] = {}
         self._last_tick_per_symbol: Dict[str, datetime] = {}
@@ -70,7 +70,7 @@ class RiskManager(TickListener, SymbolEventListener):
         )
 
     @property
-    def subscribed_symbols(self) -> Set[str]:
+    def symbols(self) -> Set[str]:
         """Return symbols with active price trackers."""
         return set(self.price_trackers.keys())
 
@@ -96,7 +96,7 @@ class RiskManager(TickListener, SymbolEventListener):
         for symbol in new_symbols:
             if symbol not in self.price_trackers:
                 self.price_trackers[symbol] = PriceTracker(self.config.price_tracker)
-            self._subscribed_symbols.add(symbol)
+            self._symbols.add(symbol)
             logger.info(f"RiskManager added symbol: {symbol}")
 
         self.config.symbols = list(set(self.config.symbols) | set(new_symbols))
@@ -108,7 +108,7 @@ class RiskManager(TickListener, SymbolEventListener):
             return
 
         for symbol in obsolete:
-            self._subscribed_symbols.discard(symbol)
+            self._symbols.discard(symbol)
             self.price_trackers.pop(symbol, None)
             self._current_prices.pop(symbol, None)
             legs_to_remove = [

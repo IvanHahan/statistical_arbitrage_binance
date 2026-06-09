@@ -96,7 +96,7 @@ class TrendStrategy(BaseStrategy):
         super().__init__()
 
         # Core configuration
-        self.symbols = config.symbols
+        self._configured_symbols = config.symbols
         self.rsi_overbought = config.rsi_overbought
         self.rsi_oversold = config.rsi_oversold
         self.min_adx = config.min_adx
@@ -116,13 +116,13 @@ class TrendStrategy(BaseStrategy):
 
         # Per-symbol state tracking
         self._last_entry_time: Dict[str, float] = {
-            symbol: 0.0 for symbol in self.symbols
+            symbol: 0.0 for symbol in self._configured_symbols
         }
 
         # Signal tracking for consecutive confirmations
         self._entry_signals: Dict[str, Dict[str, int]] = {
             symbol: {self.SIGNAL_LONG: 0, self.SIGNAL_SHORT: 0}
-            for symbol in self.symbols
+            for symbol in self._configured_symbols
         }
         self._exit_signals: Dict[str, Dict[str, int]] = {
             symbol: {
@@ -135,12 +135,12 @@ class TrendStrategy(BaseStrategy):
                 self.EXIT_RSI_OVERSOLD: 0,
                 self.EXIT_EMA_CONVERGENCE: 0,
             }
-            for symbol in self.symbols
+            for symbol in self._configured_symbols
         }
 
         # Price trackers - one per symbol
         self.price_trackers: Dict[str, PriceTracker] = {
-            symbol: PriceTracker(config.price_tracker) for symbol in self.symbols
+            symbol: PriceTracker(config.price_tracker) for symbol in self._configured_symbols
         }
 
         # Logging timers - per symbol
@@ -152,11 +152,11 @@ class TrendStrategy(BaseStrategy):
                 "exit_eval": 0,
                 "entry_eval": 0,
             }
-            for symbol in self.symbols
+            for symbol in self._configured_symbols
         }
 
         logger.info(
-            f"TrendStrategy initialized: symbols={self.symbols}, "
+            f"TrendStrategy initialized: symbols={self._configured_symbols}, "
             f"min_adx={self.min_adx}, "
         )
 
@@ -165,7 +165,7 @@ class TrendStrategy(BaseStrategy):
     # ========================================================================
 
     @property
-    def subscribed_symbols(self) -> Set[str]:
+    def symbols(self) -> Set[str]:
         """Return symbols with active price trackers."""
         return set(self.price_trackers.keys())
 
@@ -179,6 +179,15 @@ class TrendStrategy(BaseStrategy):
             logger.error("Consumer not configured; cannot start listening.")
             return
 
+        for symbol in self._configured_symbols:
+            if symbol not in self.price_trackers:
+                self.price_trackers[symbol] = PriceTracker(self.config.price_tracker)
+            self.consumer.register_callback(
+                StreamKey.market_data(symbol),
+                self.on_tick,
+                parser=parse_tick_data,
+            )
+
         logger.info("TrendStrategy starting to listen for tick data")
         self.is_listening = True
         self.consumer.start()
@@ -187,52 +196,16 @@ class TrendStrategy(BaseStrategy):
         """Stop listening for tick data."""
         self.is_listening = False
         if self.consumer:
-            self.consumer.stop()
-            logger.info("TrendStrategy stopped listening for tick data")
-
-    # ------------------------------------------------------------------
-    # SymbolRegistry listener interface
-    # ------------------------------------------------------------------
-
-    async def on_symbols_added(self, symbols: Set[str]) -> None:
-        """Handle symbols entering the canonical set.
-
-        Creates price trackers and registers tick callbacks directly on the
-        consumer.
-        """
-        for symbol in symbols:
-            if symbol in self.price_trackers:
-                continue
-            self.price_trackers[symbol] = PriceTracker(self.config.price_tracker)
-            if self.consumer:
-                self.consumer.register_callback(
-                    StreamKey.market_data(symbol),
-                    self.on_tick,
-                    parser=parse_tick_data,
-                )
-            logger.info(
-                f"TrendStrategy added price tracker and tick callback for {symbol}"
-            )
-
-    async def on_symbols_removed(self, symbols: Set[str]) -> None:
-        """Handle symbols leaving the canonical set.
-
-        Removes price trackers and unregisters tick callbacks.
-        """
-        for symbol in symbols:
-            if symbol in self.price_trackers:
-                self.price_trackers.pop(symbol, None)
-            if self.consumer:
+            for symbol in self._configured_symbols:
                 self.consumer.unregister_callback(
                     StreamKey.market_data(symbol), self.on_tick
                 )
-            logger.info(
-                f"TrendStrategy removed price tracker and tick callback for {symbol}"
-            )
+            self.consumer.stop()
+            logger.info("TrendStrategy stopped listening for tick data")
 
     def load_historical_data(self, ticks_histories: Dict[str, Candlestick]) -> None:
 
-        for symbol in self.symbols:
+        for symbol in self._configured_symbols:
             if symbol not in ticks_histories:
                 logger.warning(
                     f"No historical data for {symbol} to load into TrendStrategy"
@@ -274,7 +247,7 @@ class TrendStrategy(BaseStrategy):
 
     async def process(self) -> Optional[Signal]:
         """Main strategy processing: analyze trend and manage positions for all symbols."""
-        for symbol in self.symbols:
+        for symbol in self._configured_symbols:
             if self._has_sufficient_data(symbol):
                 await self.process_symbol(symbol)
 

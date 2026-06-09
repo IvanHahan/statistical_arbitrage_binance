@@ -47,7 +47,7 @@ class TestGetActiveSymbols:
         """Should return symbols from listening strategies."""
         strategy = MagicMock(spec=BaseStrategy)
         strategy.is_listening = True
-        strategy.subscribed_symbols = {"SOLUSDT", "ADAUSDT"}
+        strategy.symbols = {"SOLUSDT", "ADAUSDT"}
 
         collector.strategies = {"test": strategy}
 
@@ -60,11 +60,11 @@ class TestGetActiveSymbols:
         """Should ignore strategies that are not listening."""
         active_strategy = MagicMock(spec=BaseStrategy)
         active_strategy.is_listening = True
-        active_strategy.subscribed_symbols = {"BTCUSDT"}
+        active_strategy.symbols = {"BTCUSDT"}
 
         paused_strategy = MagicMock(spec=BaseStrategy)
         paused_strategy.is_listening = False
-        paused_strategy.subscribed_symbols = {"ETHUSDT"}
+        paused_strategy.symbols = {"ETHUSDT"}
 
         collector.strategies = {
             "active": active_strategy,
@@ -84,7 +84,7 @@ class TestGetActiveSymbols:
 
         strategy = MagicMock(spec=BaseStrategy)
         strategy.is_listening = True
-        strategy.subscribed_symbols = {"ETHUSDT"}
+        strategy.symbols = {"ETHUSDT"}
 
         collector.strategies = {"test": strategy}
 

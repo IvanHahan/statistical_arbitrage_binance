@@ -261,18 +261,6 @@ class Runner:
             if not sc:
                 continue
 
-            # Symbol events
-            sc.register_callback(
-                StreamKey.SYMBOLS_ADDED,
-                strategy.on_symbols_added,
-                parser=parse_symbol_event,
-            )
-            sc.register_callback(
-                StreamKey.SYMBOLS_REMOVED,
-                strategy.on_symbols_removed,
-                parser=parse_symbol_event,
-            )
-
             # Pair discovery updates (PairsStrategy only)
             if isinstance(strategy, PairDiscoveryListener):
                 sc.register_callback(
@@ -310,8 +298,6 @@ class Runner:
         if initial_symbols:
             await self.market_collector.on_symbols_added(initial_symbols)
             await self.risk_manager.on_symbols_added(initial_symbols)
-            for strategy in self.strategies.values():
-                await strategy.on_symbols_added(initial_symbols)
 
         # Start market data collection
         await self.market_collector.start()
@@ -387,7 +373,7 @@ class Runner:
             return
 
         ticks = await self._preload_ohlcv(
-            list(strategy.subscribed_symbols),
+            list(strategy.symbols),
             self.config.strategies[name].price_tracker.tick_accumulation_sec,
             self.config.strategies[name].price_tracker.lookback_period,
         )
@@ -405,7 +391,7 @@ class Runner:
             if strategy.is_listening:
                 continue
             ticks = await self._preload_ohlcv(
-                list(strategy.subscribed_symbols),
+                list(strategy.symbols),
                 self.config.strategies[name].price_tracker.tick_accumulation_sec,
                 self.config.strategies[name].price_tracker.lookback_period,
             )

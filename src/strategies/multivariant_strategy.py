@@ -172,7 +172,7 @@ class MultivariantStrategy(BaseStrategy):
         )
 
     @property
-    def subscribed_symbols(self) -> Set[str]:
+    def symbols(self) -> Set[str]:
         """Return PCA basket assets with price trackers."""
         return set(self.price_trackers.keys())
 

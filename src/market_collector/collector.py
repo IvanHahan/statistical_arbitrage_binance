@@ -154,7 +154,7 @@ class MarketDataCollector(SymbolEventListener):
         for strategy in self.strategies.values():
             if strategy.is_listening:
                 try:
-                    symbols.update(strategy.subscribed_symbols)
+                    symbols.update(strategy.symbols)
                 except Exception as e:
                     logger.warning(
                         f"Failed to get symbols from {strategy.strategy_name}: {e}"

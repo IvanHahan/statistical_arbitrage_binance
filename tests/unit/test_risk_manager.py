@@ -680,7 +680,7 @@ class TestAddSymbols:
         assert "DOTUSDT" in risk_manager.config.symbols
         assert "XRPUSDT" in risk_manager.price_trackers
         assert "DOTUSDT" in risk_manager.price_trackers
-        assert "XRPUSDT" in risk_manager._subscribed_symbols
+        assert "XRPUSDT" in risk_manager._symbols
 
         # Per-symbol stream callbacks are no longer registered
         mock_consumer.register_callback.assert_not_called()
@@ -728,7 +728,7 @@ class TestRemoveSymbols:
         assert "BTCUSDT" not in risk_manager.config.symbols
         assert "BTCUSDT" not in risk_manager.price_trackers
         assert "BTCUSDT" not in risk_manager._current_prices
-        assert "BTCUSDT" not in risk_manager._subscribed_symbols
+        assert "BTCUSDT" not in risk_manager._symbols
 
     def test_remove_symbols_not_in_config_ignored(self, risk_manager):
         """Test removing symbols not in config is a no-op."""
