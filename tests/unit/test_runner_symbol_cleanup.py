@@ -1,9 +1,9 @@
-"""Unit tests for Runner SymbolRegistry integration.
+"""Unit tests for Runner symbol set lifecycle.
 
 Tests that the Runner correctly:
-- Calls symbol_registry.build() at startup
-- Calls component handlers directly for bootstrap
+- Bootstraps market collector and risk manager with initial symbols
 - Uses _setup / _bootstrap / _schedule lifecycle
+- Registers only the expected callbacks (no SymbolRegistry)
 """
 
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -13,24 +13,19 @@ import pytest
 
 @pytest.fixture
 def mock_runner():
-    """Create a mock Runner with SymbolRegistry for tests."""
+    """Create a mock Runner for tests."""
     with patch("src.runner.Runner.__init__", lambda self, config: None):
         from src.runner import Runner
 
         runner = Runner(MagicMock())
 
-        # Mock symbol registry
-        runner.symbol_registry = AsyncMock()
-        runner.symbol_registry.build = AsyncMock()
-        runner.symbol_registry.get_symbols = MagicMock(return_value=set())
-        runner.symbol_registry.on_discovery_completed = AsyncMock()
-
         # Mock market collector
         runner.market_collector = AsyncMock()
+        runner.market_collector.symbols = []
         runner.market_collector.on_symbols_added = AsyncMock()
         runner.market_collector.on_symbols_removed = AsyncMock()
-        runner.market_collector.symbol_consumer = MagicMock()
-        runner.market_collector.symbol_consumer.register_callback = MagicMock()
+        runner.market_collector.start = AsyncMock()
+        runner.market_collector.restart = AsyncMock()
 
         # Mock risk manager
         runner.risk_manager = AsyncMock()
@@ -38,6 +33,7 @@ def mock_runner():
         runner.risk_manager.on_symbols_removed = AsyncMock()
         runner.risk_manager.consumer = MagicMock()
         runner.risk_manager.consumer.register_callback = MagicMock()
+        runner.risk_manager.start_listening = MagicMock()
 
         # Mock strategies
         runner.strategies = {}
@@ -48,10 +44,6 @@ def mock_runner():
         runner.trade_manager.consumer = MagicMock()
         runner.trade_manager.consumer.register_callback = MagicMock()
         runner.trade_manager.on_trade_signal = AsyncMock()
-
-        # Mock symbol registry consumer
-        runner.symbol_registry._consumer = MagicMock()
-        runner.symbol_registry._consumer.register_callback = MagicMock()
 
         # Mock risk manager config
         rm_config = MagicMock()
@@ -77,28 +69,24 @@ def mock_runner():
 
 
 @pytest.mark.asyncio
-async def test_setup_calls_symbol_registry_build(mock_runner):
-    """Runner._bootstrap() should call symbol_registry.build()."""
+async def test_bootstrap_starts_collector_and_restarts(mock_runner):
+    """Runner._bootstrap() should start and restart market_collector."""
     with patch.object(mock_runner, "_setup", AsyncMock()):
         with patch.object(mock_runner, "_schedule", AsyncMock()):
             await mock_runner._bootstrap()
 
-    mock_runner.symbol_registry.build.assert_called_once()
+    mock_runner.market_collector.start.assert_called_once()
+    mock_runner.market_collector.restart.assert_called_once()
 
 
 @pytest.mark.asyncio
-async def test_bootstrap_calls_handlers_directly(mock_runner):
-    """Runner._bootstrap() should call component handlers directly with initial set."""
-    mock_runner.symbol_registry.get_symbols.return_value = {"BTCUSDT", "ETHUSDT"}
+async def test_bootstrap_calls_risk_manager_with_initial_symbols(mock_runner):
+    """Runner._bootstrap() should call risk_manager.on_symbols_added directly."""
+    mock_runner.market_collector.symbols = ["BTCUSDT", "ETHUSDT"]
 
     with patch.object(mock_runner, "_setup", AsyncMock()):
         with patch.object(mock_runner, "_schedule", AsyncMock()):
-            with patch.object(mock_runner.market_collector, "start", AsyncMock()):
-                await mock_runner._bootstrap()
-
-    mock_runner.market_collector.on_symbols_added.assert_called_once()
-    symbols = mock_runner.market_collector.on_symbols_added.call_args[0][0]
-    assert symbols == {"BTCUSDT", "ETHUSDT"}
+            await mock_runner._bootstrap()
 
     mock_runner.risk_manager.on_symbols_added.assert_called_once()
     symbols = mock_runner.risk_manager.on_symbols_added.call_args[0][0]
@@ -107,36 +95,19 @@ async def test_bootstrap_calls_handlers_directly(mock_runner):
 
 @pytest.mark.asyncio
 async def test_bootstrap_no_handlers_when_empty(mock_runner):
-    """When symbol set is empty, no handler calls should be made."""
-    mock_runner.symbol_registry.get_symbols.return_value = set()
+    """When symbol set is empty, no risk_manager handler calls should be made."""
+    mock_runner.market_collector.symbols = []
 
     with patch.object(mock_runner, "_setup", AsyncMock()):
         with patch.object(mock_runner, "_schedule", AsyncMock()):
-            with patch.object(mock_runner.market_collector, "start", AsyncMock()):
-                await mock_runner._bootstrap()
+            await mock_runner._bootstrap()
 
-    mock_runner.market_collector.on_symbols_added.assert_not_called()
     mock_runner.risk_manager.on_symbols_added.assert_not_called()
 
 
 # ============================================================================
 # Callback registrations in _setup
 # ============================================================================
-
-
-def test_register_all_callbacks_registers_on_market_collector(mock_runner):
-    """_register_all_callbacks should register on market_collector's symbol_consumer."""
-    from src.runner import Runner
-
-    Runner._register_all_callbacks(mock_runner)
-
-    mock_runner.market_collector.symbol_consumer.register_callback.assert_called()
-    calls = (
-        mock_runner.market_collector.symbol_consumer.register_callback.call_args_list
-    )
-    stream_keys = {call[0][0] for call in calls}
-    assert "symbols:added" in stream_keys
-    assert "symbols:removed" in stream_keys
 
 
 def test_register_all_callbacks_registers_on_risk_manager(mock_runner):
@@ -165,19 +136,18 @@ def test_register_all_callbacks_registers_trade_manager(mock_runner):
     assert call[0][0] == "trade_on_demand"
 
 
-def test_register_all_callbacks_registers_symbol_registry(mock_runner):
-    """_register_all_callbacks should register symbol_registry on
-    positions:opened, positions:closed and discovery:completed.
-    """
+def test_register_all_callbacks_no_symbol_registry(mock_runner):
+    """_register_all_callbacks should not reference symbol_registry."""
     from src.runner import Runner
+
+    # If the runner still has a symbol_registry attribute, its consumer
+    # should not be touched by _register_all_callbacks.
+    mock_runner.symbol_registry = MagicMock()
+    mock_runner.symbol_registry._consumer = MagicMock()
 
     Runner._register_all_callbacks(mock_runner)
 
-    calls = mock_runner.symbol_registry._consumer.register_callback.call_args_list
-    stream_keys = {call[0][0] for call in calls}
-    assert "positions:opened" in stream_keys
-    assert "positions:closed" in stream_keys
-    assert "discovery:completed" in stream_keys
+    mock_runner.symbol_registry._consumer.register_callback.assert_not_called()
 
 
 # ============================================================================

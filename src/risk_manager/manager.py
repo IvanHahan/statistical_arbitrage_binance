@@ -130,7 +130,7 @@ class RiskManager(TickListener, SymbolEventListener):
         logger.info("RiskManager stopped")
 
     # ------------------------------------------------------------------
-    # SymbolRegistry handlers
+    # Symbol set change handlers
     # ------------------------------------------------------------------
 
     async def on_symbols_added(self, symbols: Set[str]) -> None:

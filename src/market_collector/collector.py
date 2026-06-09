@@ -1,6 +1,7 @@
 """Market Data Collector for real-time WebSocket price feed ingestion."""
 
 import asyncio
+import json
 from datetime import datetime, timezone
 from typing import Awaitable, Callable, Dict, List, Optional, Set
 
@@ -11,8 +12,6 @@ from src.infra.exchange import BinanceWebSocketClientOff
 from src.monitoring.metrics import market_data_ticks_received
 from src.position_manager.base import BasePositionManager
 from src.strategies.base_strategy import BaseStrategy
-from src.streams.consumer import BaseConsumer
-from src.streams.listeners import SymbolEventListener
 from src.streams.publisher import BasePublisher
 from src.utils.logging import logger
 
@@ -26,7 +25,7 @@ class MarketCollectorConfig(BaseModel):
     publish_unified_stream: bool = True
 
 
-class MarketDataCollector(SymbolEventListener):
+class MarketDataCollector:
     """Collects real-time market data from exchange WebSocket
     and publishes to Redis Streams.
     """
@@ -36,13 +35,11 @@ class MarketDataCollector(SymbolEventListener):
         config: MarketCollectorConfig,
         exchange_client: BinanceWebSocketClientOff,
         publisher: Optional[BasePublisher] = None,
-        symbol_consumer: Optional[BaseConsumer] = None,
         position_manager: Optional[BasePositionManager] = None,
         strategies: Optional[Dict[str, BaseStrategy]] = None,
     ):
         self.exchange_client = exchange_client
         self.publisher = publisher
-        self.symbol_consumer = symbol_consumer
         self.position_manager = position_manager
         self.strategies = strategies or {}
         self._on_data_callbacks: List[Callable[[TickData], None]] = []
@@ -60,19 +57,6 @@ class MarketDataCollector(SymbolEventListener):
         self._last_tick_per_symbol: Dict[str, datetime] = {}
 
         logger.info("MarketDataCollector initialized")
-
-    def register_symbol_callback(
-        self, event: str, callback: Callable[[Dict], Awaitable[None]]
-    ) -> None:
-        """Register a callback for symbol registry events.
-
-        Args:
-            event: Stream key — ``symbols:added`` or ``symbols:removed``.
-            callback: Async callable accepting event data dict.
-        """
-        if self.symbol_consumer:
-            self.symbol_consumer.register_callback(event, callback)
-            logger.debug(f"Registered symbol callback for {event}")
 
     def register_callback(
         self, callback: Callable[[TickData], Awaitable[None]]
@@ -114,28 +98,6 @@ class MarketDataCollector(SymbolEventListener):
                 pass
             self._ws_task = None
 
-    def start_listening(self) -> None:
-        """Start the symbol-registry consumer.
-
-        No-op if no ``symbol_consumer`` was wired in (back-compat with tests
-        that instantiate the collector without a stream consumer).
-        """
-        if not self.symbol_consumer:
-            logger.warning(
-                "MarketDataCollector has no symbol_consumer; not listening for "
-                "symbols:added / symbols:removed."
-            )
-            return
-        self.symbol_consumer.start()
-        logger.info("MarketDataCollector started listening for symbol events.")
-
-    def stop_listening(self) -> None:
-        """Stop the symbol-registry consumer."""
-        if not self.symbol_consumer:
-            return
-        self.symbol_consumer.stop()
-        logger.info("MarketDataCollector stopped listening for symbol events.")
-
     async def get_active_symbols(self) -> Set[str]:
         """Retrieve active symbols from open positions and listening strategies.
 
@@ -176,7 +138,14 @@ class MarketDataCollector(SymbolEventListener):
             logger.debug("Symbol restart: no change")
 
     async def update_symbols(self, symbols: list[str]) -> None:
-        """Update the symbol list and restart the WebSocket connection."""
+        """Update the symbol list and restart the WebSocket connection.
+
+        Publishes ``symbols:added`` and ``symbols:removed`` events when
+        the subscription set changes.
+        """
+        added = set(symbols) - set(self.symbols)
+        removed = set(self.symbols) - set(symbols)
+
         if self.is_running:
             await self.stop()
             await asyncio.sleep(0.5)
@@ -184,6 +153,17 @@ class MarketDataCollector(SymbolEventListener):
         self.symbols = symbols
         logger.info(f"Updated symbols to: {symbols}")
         await self.start()
+
+        if added:
+            await self._publish_symbol_event("symbols:added", added)
+        if removed:
+            await self._publish_symbol_event("symbols:removed", removed)
+
+        if added or removed:
+            logger.info(
+                f"Symbol set updated: +{len(added)} / -{len(removed)}. "
+                f"Total: {len(self.symbols)}"
+            )
 
     def add_symbols(self, symbols: list[str]) -> None:
         """Add symbols to the current subscription list."""
@@ -196,8 +176,17 @@ class MarketDataCollector(SymbolEventListener):
         asyncio.create_task(self.update_symbols(remaining))
 
     # ------------------------------------------------------------------
-    # SymbolRegistry handlers
+    # Symbol set change helpers
     # ------------------------------------------------------------------
+
+    async def _publish_symbol_event(self, stream: str, symbols: Set[str]) -> None:
+        """Publish a symbol change event to Redis Streams."""
+        payload = json.dumps({"symbols": sorted(symbols)})
+        try:
+            if self.publisher:
+                await self.publisher.publish(stream, {"data": payload})
+        except Exception as e:
+            logger.error(f"Failed to publish to {stream}: {e}")
 
     async def on_symbols_added(self, symbols: Set[str]) -> None:
         """Handle symbols entering the canonical set."""

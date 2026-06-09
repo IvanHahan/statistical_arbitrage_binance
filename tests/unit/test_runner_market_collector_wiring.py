@@ -1,9 +1,8 @@
 """Regression tests for MarketDataCollector wiring in Runner.
 
 Catches the bug where the runner instantiated ``MarketDataCollector``
-without a ``symbol_consumer``, so the market collector never received
-``symbols:added`` / ``symbols:removed`` events from ``SymbolRegistry``
-after a pair-discovery run.
+without ``position_manager`` or ``strategies``, so the collector could
+not compute the active symbol set on restart().
 """
 
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -44,14 +43,12 @@ def _build_runner_with_mocks():
     return runner
 
 
-def test_market_collector_built_with_symbol_consumer():
-    """``Runner._setup`` must pass a non-None ``symbol_consumer`` to the collector.
+def test_market_collector_built_with_required_kwargs():
+    """``Runner._setup`` must pass ``position_manager`` and ``strategies``.
 
     Regression: previously the runner instantiated
-    ``MarketDataCollector(config, ws, publisher)`` with no symbol consumer,
-    so ``_register_all_callbacks`` silently skipped the
-    ``symbols:added``/``symbols:removed`` registrations and the collector
-    never updated its WebSocket subscription when pair discovery ran.
+    ``MarketDataCollector(config, ws, publisher)`` without these,
+    so ``restart()`` could not compute the active symbol set.
     """
     runner = _build_runner_with_mocks()
 
@@ -60,7 +57,6 @@ def test_market_collector_built_with_symbol_consumer():
     def fake_collector_factory(*args, **kwargs):
         captured_kwargs.update(kwargs)
         collector = MagicMock()
-        collector.symbol_consumer = kwargs.get("symbol_consumer")
         collector.config = MagicMock()
         return collector
 
@@ -71,7 +67,6 @@ def test_market_collector_built_with_symbol_consumer():
         patch("src.runner.RedisPublisher", MagicMock()),
         patch("src.runner.get_strategy_class", MagicMock()),
         patch("src.runner.RiskManager", MagicMock()),
-        patch("src.runner.SymbolRegistry", MagicMock()),
         patch("src.runner.create_execution_engine", MagicMock()),
         patch("src.runner.init_trade_manager", MagicMock()),
         patch("src.runner.PortfolioManager", MagicMock()),
@@ -84,13 +79,6 @@ def test_market_collector_built_with_symbol_consumer():
         asyncio.run(runner._setup())
 
     assert (
-        "symbol_consumer" in captured_kwargs
-    ), "Runner._setup() did not pass a symbol_consumer to MarketDataCollector"
-    assert captured_kwargs["symbol_consumer"] is not None, (
-        "Runner._setup() passed symbol_consumer=None; "
-        "MarketDataCollector will never receive symbols:added/removed events"
-    )
-    assert (
         "position_manager" in captured_kwargs
     ), "Runner._setup() did not pass position_manager to MarketDataCollector"
     assert (
@@ -98,24 +86,20 @@ def test_market_collector_built_with_symbol_consumer():
     ), "Runner._setup() did not pass strategies to MarketDataCollector"
 
 
-def test_market_collector_start_listening_started_in_bootstrap():
-    """``Runner._bootstrap`` must call ``market_collector.start_listening()``.
+def test_market_collector_restart_called_in_bootstrap():
+    """``Runner._bootstrap`` must call ``market_collector.restart()``.
 
-    Without this, the registered callbacks sit idle and no symbol events
-    ever reach the collector.
+    Without this, the collector never computes the initial active
+    symbol set and the WebSocket starts with an empty subscription.
     """
     runner = _build_runner_with_mocks()
 
-    runner.symbol_registry = MagicMock()
-    runner.symbol_registry.build = AsyncMock()
-    runner.symbol_registry.get_symbols = MagicMock(return_value=set())
-
     runner.market_collector = MagicMock()
+    runner.market_collector.symbols = []
     runner.market_collector.on_symbols_added = AsyncMock()
     runner.market_collector.on_symbols_removed = AsyncMock()
     runner.market_collector.start = AsyncMock()
     runner.market_collector.restart = AsyncMock()
-    runner.market_collector.start_listening = MagicMock()
 
     runner.risk_manager = MagicMock()
     runner.risk_manager.on_symbols_added = AsyncMock()
@@ -123,8 +107,6 @@ def test_market_collector_start_listening_started_in_bootstrap():
 
     runner.trade_manager = MagicMock()
     runner.trade_manager.start_listening = MagicMock()
-
-    runner.symbol_registry.start_listening = MagicMock()
 
     runner.strategies = {}
 
@@ -136,8 +118,8 @@ def test_market_collector_start_listening_started_in_bootstrap():
 
         asyncio.run(runner._bootstrap())
 
-    runner.market_collector.start_listening.assert_called_once()
     runner.market_collector.restart.assert_called_once()
+    runner.market_collector.start.assert_called_once()
 
 
 def test_market_collector_restart_scheduled():
@@ -161,19 +143,17 @@ def test_market_collector_restart_scheduled():
     assert call_args[1]["id"] == "market_collector_restart"
 
 
-def test_market_collector_stop_listening_called_in_stop_services():
-    """``Runner.stop_services`` must call ``market_collector.stop_listening()``."""
+def test_market_collector_stop_called_in_stop_services():
+    """``Runner.stop_services`` must call ``market_collector.stop()``.
+    """
     runner = _build_runner_with_mocks()
 
     runner.market_collector = MagicMock()
     runner.market_collector.stop = MagicMock()
-    runner.market_collector.stop_listening = MagicMock()
     runner.risk_manager = MagicMock()
     runner.risk_manager.stop_listening = MagicMock()
     runner.trade_manager = MagicMock()
     runner.trade_manager.stop_listening = MagicMock()
-    runner.symbol_registry = MagicMock()
-    runner.symbol_registry.stop_listening = MagicMock()
 
     with patch("src.runner.Runner.__init__", lambda self, config: None):
         from src.runner import Runner
@@ -183,4 +163,4 @@ def test_market_collector_stop_listening_called_in_stop_services():
 
     asyncio.run(runner.stop_services())
 
-    runner.market_collector.stop_listening.assert_called_once()
+    runner.market_collector.stop.assert_called_once()
