@@ -1,56 +1,53 @@
 # handoff.md (canonical schema v1.1)
 
 ## Context Snapshot
-- MarketDataCollector no longer reads `symbols` from config; symbols are discovered dynamically at runtime
-- Collector exposes `get_active_symbols()` which unions symbols from (a) active positions and (b) active strategies' `subscribed_symbols`
-- Collector exposes `restart()` which rediscovers symbols and restarts the WS connection only when the set changes
-- Runner wires `position_manager` and `strategies` into the collector, and schedules `restart()` via APScheduler on a configurable interval
-- RiskManager now consumes a single unified stream `market_data:all` instead of per-symbol streams — subscribes once, never resubscribes/unsubscribes
-- RiskManager lazily creates `PriceTracker` instances inside `on_tick` when a new symbol is seen
-- `BaseStrategy` now declares `is_listening: bool = False` as a class attribute so mypy and callers can rely on it
-- Removed `symbols` property from `BaseStrategy` to avoid shadowing `TrendStrategy.symbols` instance attribute; callers use `subscribed_symbols` instead
-- 420+ unit tests pass; all changes are confined to collector, risk manager, runner, and their test suites
+- `subscribed_symbols` has been renamed to `symbols` everywhere (`TickListener`, all strategies, `RiskManager`). Every component now uses exactly one interface name.
+- `SymbolEventListener` removed from `BaseStrategy`. Strategies no longer listen to `symbols:added/removed` from `SymbolRegistry`.
+- `PairsStrategy` is fully self-contained: it computes `symbols` from its pairs, and registers/unregisters its own tick callbacks via `_sync_symbol_callbacks()`. No SymbolRegistry coupling.
+- `TrendStrategy` registers tick callbacks directly in `start_listening()` and unregisters in `stop_listening()`. No SymbolRegistry coupling.
+- `MarketDataCollector` queries strategies for symbols via `get_active_symbols()` which reads `strategy.symbols`.
+- `RiskManager` consumes unified `market_data:all` stream; lazy tracker creation in `on_tick`.
+- Runner does not register `symbols:added/removed` callbacks for ANY strategy, and does not call `strategy.on_symbols_added()` during bootstrap.
+- 420+ unit tests pass.
 
 ## Active Task(s)
-- *None.* Architectural refactoring (T-017) is complete. Next backlog item is T-010 (Metrics and Observability for Discovery).
+- *None.* T-017 (architectural refactoring: dynamic symbol discovery + unified stream) and the follow-up strategy decoupling are complete. Next backlog item is T-010 (Metrics and Observability for Discovery).
 
 ## Decisions Made
-- Dropped `symbols` from `MarketCollectorConfig`; the config field was a static bootstrap list that became stale as soon as strategies or positions changed. Dynamic discovery is the single source of truth.
-- Collector publishes ticks to both `market_data:{symbol}` (per-symbol, for backward compatibility with strategies) and `market_data:all` (unified, for RiskManager and any future global consumers).
-- RiskManager no longer calls `consumer.register_callback` / `unregister_callback` in `add_symbols` / `remove_symbols`. It subscribes once to `market_data:all` in `_setup_handlers`. This eliminates a whole class of race conditions where symbol churn could leave orphan callbacks or miss ticks during re-subscription.
-- `MarketDataCollector.restart()` is idempotent: if the symbol set hasn't changed, it does nothing (no WS teardown/reconnect).
-- `DiscoveryScheduler` now receives an explicit `fallback_symbols` list instead of reading `self.config.market_collector.symbols` (which no longer exists).
-- `BaseStrategy.is_listening` is a class attribute defaulting to `False`. Concrete strategies (Pairs, Multivariant, Trend, LLM) already set it in their `__init__`; the class attribute makes the field visible to mypy and to `MarketDataCollector.get_active_symbols()`.
+- Unified on `symbols` as the single canonical interface for "what symbols does this component want tick data for". `subscribed_symbols` is deleted everywhere. This resolves the naming confusion where `TrendStrategy` had `self.symbols` (a list attribute) while `PairsStrategy` had `subscribed_symbols` (a property).
+- Strategies command the collector, not the other way around. Each strategy is responsible for registering/unregistering its own tick callbacks based on its internal symbol state. `SymbolRegistry` still exists for `MarketCollector` and `RiskManager` immediate updates, but strategies are decoupled from it.
+- `PairsStrategy._sync_symbol_callbacks()` is idempotent: it computes the delta between `self.symbols` (from all pairs) and `self.price_trackers.keys()`, then registers new ones and unregisters removed ones. Called after every pair-changing operation (`_load_pairs`, `update_pairs`, `on_position_closed`, `on_symbols_untradeable`).
+- `TrendStrategy.start_listening()` registers callbacks for all `self._configured_symbols` before starting the consumer. `stop_listening()` unregisters them before stopping.
+- `BaseStrategy` no longer inherits `SymbolEventListener`. The mixin provided no-op defaults that were never needed by strategies themselves; only `MarketCollector` and `RiskManager` actually react to symbol registry changes.
 
 ## Changes Since Last Session
-- `src/streams/listeners.py` (+1 LOC): added `MARKET_DATA_ALL = "market_data:all"` to `StreamKey`
-- `src/strategies/base_strategy.py` (+1/-5 LOC): added `is_listening: bool = False` class attribute; removed `symbols` property that shadowed `TrendStrategy.symbols`
-- `src/market_collector/collector.py` (+40/-15 LOC): dropped `symbols` from config usage; added `get_active_symbols()` and `restart()`; publishes to unified `market_data:all`; `symbols` is now a direct `List[str]` property defaulting to `[]`
-- `src/risk_manager/manager.py` (+15/-30 LOC): removed per-symbol callback registration in `add_symbols`/`remove_symbols`; added lazy tracker creation in `on_tick`; metrics iterate over actual trackers; subscribes to `market_data:all` once
-- `src/runner.py` (+15/-8 LOC): strategies created before collector so collector can reference them; `_bootstrap` calls `market_collector.restart()` after start; `_schedule` adds APScheduler job for collector restart; `_preload_ohlcv` accepts explicit symbols list; `discover_pairs` passes `fallback_symbols` to `DiscoveryScheduler`
-- `tests/unit/test_risk_manager.py` (+20/-40 LOC): updated to use unified stream callback; removed per-symbol add/remove assertions
-- `tests/unit/test_runner_market_collector_wiring.py` (+5/-3 LOC): updated mocks to reflect new constructor args
-- `tests/unit/test_runner_symbol_cleanup.py` (+2/-2 LOC): updated to expect `restart()` call in bootstrap
-- `tests/unit/test_market_collector_rediscovery.py` (+90 LOC): new test file covering `get_active_symbols()`, `restart()` idempotency, symbol set changes, and paused-strategy exclusion
+- `src/streams/listeners.py` (+0/-3 LOC): `TickListener.subscribed_symbols` → `TickListener.symbols`
+- `src/strategies/base_strategy.py` (+0/-10 LOC): removed `SymbolEventListener` from bases; removed `on_symbols_added` / `on_symbols_removed`
+- `src/strategies/pair_strategy.py` (+25/-60 LOC): removed `SymbolEventListener` coupling; removed `on_symbols_added` / `on_symbols_removed`; implemented `symbols` property; added `_sync_symbol_callbacks()`, `_unregister_symbol()`; wired sync into `_load_pairs()`, `update_pairs()`, `on_position_closed()`, `on_symbols_untradeable()`
+- `src/strategies/trend_strategy.py` (+15/-40 LOC): renamed `self.symbols` → `self._configured_symbols`; removed `on_symbols_added` / `on_symbols_removed`; `start_listening()` now registers callbacks directly; `stop_listening()` unregisters; implemented `symbols` property
+- `src/strategies/multivariant_strategy.py` (+2/-4 LOC): removed `subscribed_symbols`; implemented `symbols` property
+- `src/risk_manager/manager.py` (+2/-6 LOC): renamed `_subscribed_symbols` → `_symbols`; `subscribed_symbols` property → `symbols`
+- `src/market_collector/collector.py` (+0/-1 LOC): `strategy.subscribed_symbols` → `strategy.symbols`
+- `src/runner.py` (+0/-15 LOC): removed SymbolRegistry callback registration for all strategies; removed `strategy.on_symbols_added()` bootstrap call; updated `subscribed_symbols` → `symbols`
+- `tests/unit/test_risk_manager.py` (+0/-2 LOC): `_subscribed_symbols` → `_symbols`
+- `tests/unit/test_market_collector_rediscovery.py` (+0/-4 LOC): `subscribed_symbols` → `symbols`
+- `tests/integration/test_pair_discovery_integration.py` (+0/-3 LOC): removed explicit `on_symbols_added` call (now handled by `update_pairs` → `_sync_symbol_callbacks`)
 
 ## Validation & Evidence
 - Unit: 420/420 passed (confirmed by user run)
 - No new mypy errors introduced in changed files (pre-existing 350+ errors in unrelated files remain)
 - Lint: user will run flake8 separately
-- Coverage: new branches in `restart()`, `get_active_symbols()`, and lazy tracker creation are covered by new tests
 
 ## Risks & Unknowns
-- `market_data:all` is a new stream key. If downstream consumers other than RiskManager start using it, volume could grow. Currently only RiskManager and tests consume it.
-- RiskManager's lazy tracker creation means the first tick for a new symbol will create a tracker with an empty history. This is acceptable because trackers warm up quickly, and the alternative (pre-creating trackers for all possible symbols) would be wasteful.
-- `MarketDataCollector.restart()` tears down and rebuilds the WS connection on symbol change. If symbols churn rapidly, this could cause brief gaps in tick ingestion. The rediscover interval should be set conservatively (default: 60s) to avoid thrashing.
-- `DiscoveryScheduler` fallback symbols are now passed explicitly from `runner.py`. If `discover_pairs` is called without a universe, it falls back to an empty list. This is a change from the previous behavior where it fell back to `config.market_collector.symbols`. Review whether an empty fallback is the correct default.
-- `TrendStrategy` sets `self.symbols = config.symbols` as an instance attribute. Removing the `symbols` property from `BaseStrategy` resolved the mypy/shadowing conflict, but callers must now use `subscribed_symbols` (a `Set[str]`) instead of `symbols` (a `List[str]`). All internal callers have been updated.
+- `SymbolRegistry` still publishes `symbols:added/removed` and `MarketCollector` / `RiskManager` still listen. If we want to fully eliminate SymbolRegistry, MarketCollector could rely solely on scheduled `restart()` and RiskManager already listens to `market_data:all`. This would be a follow-up cleanup.
+- `PairsStrategy._sync_symbol_callbacks()` is async but called from `_load_pairs()` which is fired as a background task in `start_listening()`. There is a brief window where the consumer is running but callbacks haven't been registered yet. This is acceptable for now but could be tightened by awaiting `_load_pairs()` in `runner.start_strategy()` before calling `start_listening()`.
+- `TrendStrategy` now creates ALL price trackers and registers ALL callbacks in `start_listening()`. If a strategy is configured with many symbols, this could be slow. Consider lazy creation (like RiskManager) if this becomes an issue.
+- `LLMStrategy` inherits from `TrendStrategy` and gets the new self-managed callback behavior automatically.
 
 ## Next Steps
 1. Pick up T-010 (Metrics and Observability for Discovery) from the backlog
-2. Consider adding a metric for `market_collector_symbol_set_size` so operators can observe symbol churn
-3. Consider adding a metric for `risk_manager_price_tracker_count` to monitor lazy tracker growth
-4. Ship T-017 as a PR (touches collector, risk manager, runner, and tests)
+2. Consider fully removing `SymbolRegistry` if MarketCollector's scheduled `restart()` proves sufficient
+3. Ship T-017 as a PR (touches streams, all strategies, risk manager, collector, runner, and tests)
 
 ## Status Summary
-- ✅ — T-017 architectural refactoring complete; T-010 is the next backlog item
+- ✅ — T-017 complete: dynamic symbol discovery + unified stream + strategy self-management; T-010 is the next backlog item

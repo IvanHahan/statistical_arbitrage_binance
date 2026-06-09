@@ -56,23 +56,28 @@ continuously throughout implementation.
 > Most recent first. Evidence required per methodology §6 (PR + CI run + coverage %).
 > Older completions (T-001 … T-009) are summarised at the bottom of this file.
 
-### T-017 — [refactor] Dynamic symbol discovery + unified market data stream (2026-06-09)
+### T-017 — [refactor] Dynamic symbol discovery + unified market data stream + strategy self-management (2026-06-09)
 - Status: ✅ 100%
-- Scope: `src/market_collector/collector.py`, `src/risk_manager/manager.py`, `src/runner.py`, `src/strategies/base_strategy.py`, `src/streams/listeners.py`, `tests/unit/`
+- Scope: `src/market_collector/collector.py`, `src/risk_manager/manager.py`, `src/runner.py`, `src/strategies/base_strategy.py`, `src/strategies/pair_strategy.py`, `src/strategies/trend_strategy.py`, `src/strategies/multivariant_strategy.py`, `src/streams/listeners.py`, `tests/unit/`, `tests/integration/`
 - Design: docs/DESIGN.md § 3.1 Market Data Collector, § 4 Risk Manager
-- Root cause: MarketDataCollector used a static `symbols` config list that went stale when strategies or positions changed; RiskManager had to resubscribe/unsubscribe per-symbol, creating races and orphan callbacks.
+- Root cause: MarketDataCollector used a static `symbols` config list that went stale when strategies or positions changed; RiskManager had to resubscribe/unsubscribe per-symbol, creating races and orphan callbacks; strategies were coupled to SymbolRegistry via `on_symbols_added/removed`.
 - Acceptance:
-  - [x] `MarketDataCollector.get_active_symbols()` unions active positions + active strategies' `subscribed_symbols`
+  - [x] `MarketDataCollector.get_active_symbols()` unions active positions + active strategies' `symbols`
   - [x] `MarketDataCollector.restart()` rediscovers symbols and restarts WS only when the set changes
   - [x] Runner schedules `restart()` via APScheduler with configurable interval
   - [x] RiskManager consumes `market_data:all` once, never resubscribes/unsubscribes
   - [x] RiskManager lazily creates `PriceTracker` on first tick for a new symbol
-  - [x] `BaseStrategy` declares `is_listening` class attribute; `symbols` property removed to avoid shadowing `TrendStrategy`
+  - [x] `TickListener.subscribed_symbols` renamed to `symbols`; deleted everywhere
+  - [x] `SymbolEventListener` removed from `BaseStrategy`; all strategies decoupled from SymbolRegistry
+  - [x] `PairsStrategy` self-manages tick callbacks via `_sync_symbol_callbacks()`
+  - [x] `TrendStrategy` registers/unregisters callbacks in `start_listening()` / `stop_listening()`
   - [x] All unit tests pass (420/420)
 - Evidence:
   - `src/market_collector/collector.py` — `get_active_symbols()`, `restart()`, unified stream publish
   - `src/risk_manager/manager.py` — single `market_data:all` subscription, lazy tracker creation
-  - `src/runner.py` — wiring + APScheduler job
+  - `src/strategies/pair_strategy.py` — `symbols` property, `_sync_symbol_callbacks()`, no SymbolRegistry coupling
+  - `src/strategies/trend_strategy.py` — self-managed callback registration in `start_listening()` / `stop_listening()`
+  - `src/runner.py` — no strategy SymbolRegistry registration, no bootstrap `on_symbols_added` calls
   - `tests/unit/test_market_collector_rediscovery.py` — 4 new tests covering discovery, restart, idempotency, paused-strategy exclusion
   - `tests/unit/test_risk_manager.py` — updated for unified stream behavior
 
