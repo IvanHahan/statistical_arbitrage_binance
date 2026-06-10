@@ -238,8 +238,6 @@ class Runner:
 
     async def _bootstrap(self):
         """Start market collector and bootstrap downstream components."""
-        # Start market data collection
-        await self.market_collector.start()
         await self.market_collector.restart()
 
         # Bootstrap RiskManager with the initial symbol set directly.

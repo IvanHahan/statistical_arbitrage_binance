@@ -71,6 +71,10 @@ class MarketDataCollector:
             logger.warning("Collector already running")
             return
 
+        if not self.symbols:
+            logger.info("No symbols to collect; skipping WebSocket start")
+            return
+
         self.is_running = True
         self.metrics.connection_state = "connecting"
 

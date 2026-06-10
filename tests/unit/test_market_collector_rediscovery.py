@@ -151,6 +151,27 @@ class TestRestart:
         mock_update.assert_called_once_with([])
 
 
+class TestStart:
+    """Test MarketDataCollector.start() edge cases."""
+
+    @pytest.mark.asyncio
+    async def test_start_skips_when_no_symbols(self, collector, exchange_client):
+        """start should not open WebSocket when symbols list is empty."""
+        collector.symbols = []
+        await collector.start()
+        assert collector.is_running is False
+        exchange_client.watch_ticker.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_start_opens_ws_when_symbols_present(self, collector, exchange_client):
+        """start should open WebSocket when symbols list is non-empty."""
+        collector.symbols = ["BTCUSDT"]
+        exchange_client.watch_ticker = AsyncMock(return_value=None)
+        await collector.start()
+        assert collector.is_running is True
+        exchange_client.watch_ticker.assert_called_once()
+
+
 class TestSymbolsProperty:
     """Test that symbols is a direct property, not on config."""
 

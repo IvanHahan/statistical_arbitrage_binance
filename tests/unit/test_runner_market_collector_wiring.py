@@ -89,8 +89,8 @@ def test_market_collector_built_with_required_kwargs():
 def test_market_collector_restart_called_in_bootstrap():
     """``Runner._bootstrap`` must call ``market_collector.restart()``.
 
-    Without this, the collector never computes the initial active
-    symbol set and the WebSocket starts with an empty subscription.
+    ``restart()`` computes the initial active symbol set and starts
+    the WebSocket via ``update_symbols()`` when symbols are present.
     """
     runner = _build_runner_with_mocks()
 
@@ -98,7 +98,6 @@ def test_market_collector_restart_called_in_bootstrap():
     runner.market_collector.symbols = []
     runner.market_collector.on_symbols_added = AsyncMock()
     runner.market_collector.on_symbols_removed = AsyncMock()
-    runner.market_collector.start = AsyncMock()
     runner.market_collector.restart = AsyncMock()
 
     runner.risk_manager = MagicMock()
@@ -119,7 +118,6 @@ def test_market_collector_restart_called_in_bootstrap():
         asyncio.run(runner._bootstrap())
 
     runner.market_collector.restart.assert_called_once()
-    runner.market_collector.start.assert_called_once()
 
 
 def test_market_collector_restart_scheduled():
