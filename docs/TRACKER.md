@@ -1,6 +1,6 @@
 # tracker.md
 
-**Version:** 1.9
+**Version:** 1.10
 **Last updated:** 2026-06-11
 **Status:** Active task tracking — single source of truth for work items
 
@@ -26,9 +26,9 @@ continuously throughout implementation.
 ## Active Tasks
 
 > Per the tracker template: ≤3 in-progress tasks per person.
-> T-018a–d are all code-complete pending the same PR + CI run
-> (status 🔵). Move to ✅ when the PR is merged and the CI run is
-> linked. T-018e is the docs close-out, last.
+> T-018 is in its close-out phase: a–e are all code-complete
+> (🔵 each), the PR is the only remaining gate. The next session
+> should open the PR, link the CI run, and flip T-018 to ✅.
 
 ### T-018a — [feature] Position reconciler engine (code-complete, PR pending)
 - Owner: Dev
@@ -73,7 +73,9 @@ continuously throughout implementation.
 
 ## T-018 — [feature] Position Reconciler (DB ↔ Binance sync check)
 - Owner: Dev
-- Status: ⚪ 0% | Dates: planned start TBD
+- Status: 🔵 ~80 % (a/b/c/d/e all code-complete; PR + CI run is the
+  only remaining gate; overall ✅ on merge) | Dates: started
+  2026-06-11, last touched 2026-06-11
 - Scope: scope.md § System Integration (state observability)
 - Design: design.md § 13.5 Position Reconciler
 - ADR: [ADR-004](adrs/adr-004-position-reconciler-policy.md) (binding
@@ -108,11 +110,12 @@ continuously throughout implementation.
         ≥85 %); 1 file (`engine.py`) at 100 %, 1 (`job.py`) at 94 %,
         rest at 100 %; ≥1 integration test — **shipped in T-018b/c/d**
   - [x] Lint, mypy on new code, full unit suite, integration suite — all
-        green; full project lint has 1 pre-existing failure
-        (`test_runner_symbol_cleanup.py::test_bootstrap_starts_collector_and_restarts`)
-        that is unrelated to T-018 and fails on the clean tree too
+        green; the suite is fully green as of this session (the
+        pre-existing `test_runner_symbol_cleanup.py::test_bootstrap_starts_collector_and_restarts`
+        failure was also fixed in commit `8323bc8` as a follow-up to
+        the T-018 work)
   - [ ] PR + CI run still pending before the overall T-018 task is ✅
-  - Evidence: see T-018a/b/c/d blocks above.
+  - Evidence: see T-018a/b/c/d/e blocks above.
 - Dependencies: T-017 ✅, ADR-004 ✅
 - Notes: discover, alert, do not fix. Operator-driven remediation keeps
   blast radius small until the reconciler has been observed to be reliable.
@@ -306,14 +309,28 @@ continuously throughout implementation.
   status/evidence), `docs/HANDOFF.md` (Risks + Next Steps entries)
 - Design: docs/DESIGN.md § 13.5 (this section)
 - ADR: [ADR-004](adrs/adr-004-position-reconciler-policy.md)
+- Status: 🔵 100% (this session)
 - Acceptance:
-  - [ ] § 13.5 documents the engine, job, scheduler, config, metrics, and
-        points to ADR-004 for the binding decisions
-  - [ ] DESIGN Decision Log (§ 0) includes ADR-004; DESIGN changelog bumped;
-        TRACKER T-018 status moves to ✅ once T-018a–d land
-  - [ ] HANDOFF Risks entry explains the `PortfolioManager` bypass and
-        cross-references ADR-004
-- Evidence: doc diffs
+  - [x] § 13.5 documents the engine, job, scheduler, config, metrics, and
+        points to ADR-004 for the binding decisions — landed in commit
+        `8621d91` and updated incrementally through the T-018 work
+  - [x] DESIGN Decision Log (§ 0) includes ADR-004; DESIGN changelog
+        bumped to v2.5 — landed in commit `8621d91`
+  - [x] TRACKER T-018 status reflects a/b/c/d code-complete (🔵 100 %
+        each), with per-sub-task evidence; overall T-018 at ~80 %
+        pending PR + CI run; changelog v1.9 — landed in this session
+  - [x] HANDOFF Risks entry explains the `PortfolioManager` bypass and
+        cross-references ADR-004; Risks + Next Steps + Decisions Made
+        updated for the T-018 close-out (this session)
+- Evidence:
+  - `docs/DESIGN.md` § 0 + § 13.5 (binding decisions point to ADR-004)
+  - `docs/TRACKER.md` v1.9 (per-sub-task status + evidence)
+  - `docs/HANDOFF.md` (T-018 marked 🔵 ~80 %; new Decisions Made
+    entries for the runtime guard and the Telegram cooldown-on-failure
+    semantics; new Changes Since Last Session entries for all T-018
+    commits; Validation & Evidence updated; Risks updated with the
+    YAML-deferral follow-up; Next Steps reprioritised to T-018 PR)
+  - PR: pending (branch `docs/t-018-position-reconciler`, 5 commits)
 
 ---
 
@@ -547,6 +564,7 @@ continuously throughout implementation.
 | 2026-06-11 | 1.7     | T-018 sub-tasks T-018b/c/e now reference ADR-004 (binding for detect-only + `BasePositionManager` read path); T-018 acceptance criterion now cites ADR-004 § Decision 1/2; added explicit "no DB writes / no orders" invariant to T-018b acceptance and an assertion/test requirement for the `PositionManager`-not-`PortfolioManager` wiring to T-018c | Dev |
 | 2026-06-11 | 1.8     | T-018a code-complete: engine + models + 21 unit tests passing, 100% line coverage on `engine.py`, mypy clean, flake8 clean at 88. Marked 🔵 100% in Active Tasks (PR + CI run still pending before ✅). T-018 overall acceptance updated to reflect partial progress on sub-task a only. | Dev |
 | 2026-06-11 | 1.9     | T-018b/c/d code-complete: job + 4 metrics + deduped alert (T-018b), scheduler + Runner wiring with explicit `BasePositionManager`-not-`PortfolioManager` binding test + runtime guard (T-018c), and end-to-end integration test asserting real metrics scrape + alert path (T-018d). 33 new unit tests + 4 new integration tests, 97% line coverage on `src/position_reconciler/`. Test migration: 2 misclassified unit-test files (T-014 set-leverage block + circuit-breaker file) moved to `tests/integration/` and marked with `pytestmark = pytest.mark.integration` because they instantiate `BinanceClient(testnet=True)` — the testnet mode flag is the integration boundary regardless of whether the test happens to mock the network call. Suite split: 523 unit + 33 integration. YAML `position_reconciler` block deferred (Pydantic defaults are sufficient). Pre-existing `test_runner_symbol_cleanup.py::test_bootstrap_starts_collector_and_restarts` failure is unrelated to T-018 and present on the clean tree. | Dev |
+| 2026-06-11 | 1.10    | T-018e code-complete: TRACKER sub-tasks T-018a–d all 🔵 100 % with per-sub-task evidence; T-018e flipped to 🔵; HANDOFF refreshed (Context Snapshot now mentions shipped reconciler + corrected unit/integration split; Active Task at ~80 % pending PR; new Decisions Made entries for the `__init__` runtime guard, the Telegram cooldown-on-failure semantics, and the testnet-equals-integration rule; Changes Since Last Session now covers all 5 T-018 commits + the test fix; Validation & Evidence updated to 458/458 + 33/33 + 97 % module coverage; YAML-deferral moved to Risks). Pre-existing `test_bootstrap_starts_collector_and_restarts` failure also fixed in this session (`8323bc8`); the suite is now fully green. | Dev |
 
 ---
 
