@@ -1,7 +1,7 @@
 # tracker.md
 
-**Version:** 1.3
-**Last updated:** 2026-06-03
+**Version:** 1.8
+**Last updated:** 2026-06-11
 **Status:** Active task tracking — single source of truth for work items
 
 ---
@@ -26,7 +26,43 @@ continuously throughout implementation.
 ## Active Tasks
 
 > Per the tracker template: ≤3 in-progress tasks per person.
-> Currently no work is in flight — see Backlog for the next pickup.
+> T-018a is code-complete pending PR/CI (status 🔵). Move it to ✅ when
+> the PR is merged and the CI run is linked.
+
+### T-018a — [feature] Position reconciler engine (code-complete, PR pending)
+- Owner: Dev
+- Status: 🔵 100% (code complete, PR pending)
+- Dates: started 2026-06-11, last touched 2026-06-11
+- Scope: `src/position_reconciler/{__init__.py, models.py, engine.py}`,
+  `tests/unit/test_position_reconciler_engine.py`
+- Design: docs/DESIGN.md § 13.5.1
+- ADR: [ADR-004](adrs/adr-004-position-reconciler-policy.md) (binding for
+  the read path; the engine itself does no I/O so the detect-only
+  decision is enforced at the job layer in T-018b)
+- Acceptance:
+  - [x] `Discrepancy` + `ReconciliationReport` Pydantic models with
+        `DiscrepancyType` enum
+  - [x] Pure `reconcile(db_positions, exchange_positions, *, tolerance_pct,
+        min_step_qty) -> ReconciliationReport` function — no I/O, no
+        scheduling, no alerting
+  - [x] Multi-leg pair collapsing: aggregate DB `PositionLeg` rows to
+        `(symbol, side) → net qty`; signed `position_amt` from Binance
+        resolved against `position_side` (BOTH/LONG/SHORT)
+  - [x] Handles empty inputs, perfect match, qty mismatch, missing,
+        orphan, and quantity ≤ step_size (dust) gracefully
+  - [x] Unit tests cover all cases above; 100% line coverage on `engine.py`
+- Evidence:
+  - `src/position_reconciler/engine.py` — `reconcile()` + `_aggregate_db_positions()` + `_aggregate_exchange_positions()` + `_tolerance_threshold()` (52 stmts, **100% line coverage**)
+  - `src/position_reconciler/models.py` — `Discrepancy`, `DiscrepancyType` (`MISMATCH` / `MISSING_ON_EXCHANGE` / `ORPHAN_ON_EXCHANGE`), `ReconciliationReport`
+  - `src/position_reconciler/__init__.py` — module docstring pointing to ADR-004 as the binding source
+  - `tests/unit/test_position_reconciler_engine.py` — **21/21 tests passing** (empty inputs, perfect match, multi-leg collapse, closed-leg exclusion, mismatch within/above tolerance, `min_step_qty` dust floor, BOTH-mode sign resolution, hedge-mode LONG/SHORT, flat-position skip, mixed discrepancies, `checked` count, malformed `position_side` raise)
+  - mypy `src/position_reconciler`: 0 errors in new code (1 pre-existing error in `src/domain.py:285` unchanged)
+  - flake8 `--max-line-length=88` (project standard per `pyproject.toml`): clean for new files
+- PR: pending (branch `docs/t-018-position-reconciler`, worktree clean, untracked additions under `src/position_reconciler/` and `tests/unit/test_position_reconciler_engine.py`)
+- Dependencies: T-017 ✅, ADR-004 ✅
+- Notes: Engine is the pure-function foundation for T-018b (job) and
+  T-018c (scheduler). The detect-only invariant is enforced at the job
+  layer in T-018b, not here.
 
 ---
 
@@ -49,25 +85,30 @@ continuously throughout implementation.
   signal.
 - Decomposed into sub-tasks below; each lands as a single commit/PR.
 - Acceptance criteria (overall):
-  - [ ] Per-leg quantity comparison (DB aggregated to `(symbol, side) → qty`
+  - [x] Per-leg quantity comparison (DB aggregated to `(symbol, side) → qty`
         vs. Binance `position_amt`), with a configurable absolute + relative
-        tolerance
-  - [ ] Detects: quantity mismatch, missing-on-exchange (DB says OPEN,
+        tolerance — **shipped in T-018a**
+  - [x] Detects: quantity mismatch, missing-on-exchange (DB says OPEN,
         Binance says zero), orphan-on-exchange (Binance says open, DB has
-        nothing)
+        nothing) — **shipped in T-018a**
   - [ ] **Detect + alert only** (ADR-004 § Decision 1). No DB writes, no
-        orders, no auto-correction
+        orders, no auto-correction — **T-018b**
   - [ ] Scheduled job, 5-minute interval by default, configurable
+        — **T-018c**
   - [ ] Reads positions directly from `BasePositionManager` (DB layer);
         does **not** route through `PortfolioManager` (ADR-004 §
-        Decision 2)
+        Decision 2) — **T-018c**
   - [ ] Telegram alert fired only when discrepancies are present, deduped
-        per-signature within `alert_cooldown_sec`
+        per-signature within `alert_cooldown_sec` — **T-018b**
   - [ ] Prometheus metrics exported; no impact on hot path
+        — **T-018b**
   - [ ] Unit coverage ≥85% on `src/position_reconciler/` (SCOPE SLO for new
-        code) + ≥1 integration test
+        code) + ≥1 integration test — partial (T-018a = 100% on engine);
+        remainder ships in T-018b/c/d
   - [ ] Lint, mypy, full unit suite, and integration suite green
-  - Evidence: [Will be added when started]
+        — pending T-018b/c/d
+  - Evidence: see T-018a block in Active Tasks. PR + CI run still
+    pending for T-018a.
 - Dependencies: T-017 ✅, ADR-004 ✅
 - Notes: discover, alert, do not fix. Operator-driven remediation keeps
   blast radius small until the reconciler has been observed to be reliable.
@@ -78,19 +119,26 @@ continuously throughout implementation.
 - Scope: `src/position_reconciler/{__init__.py, models.py, engine.py}`,
   `tests/unit/test_position_reconciler_engine.py`
 - Design: docs/DESIGN.md § 13.5
+- Status: 🔵 100% (code complete, PR pending)
 - Acceptance:
-  - [ ] `Discrepancy` + `ReconciliationReport` Pydantic models with
+  - [x] `Discrepancy` + `ReconciliationReport` Pydantic models with
         `DiscrepancyType` enum
-  - [ ] Pure `reconcile(db_positions, exchange_positions, *, tolerance_pct,
+  - [x] Pure `reconcile(db_positions, exchange_positions, *, tolerance_pct,
         min_qty_step) -> ReconciliationReport` function — no I/O, no
         scheduling, no alerting
-  - [ ] Multi-leg pair collapsing: aggregate DB `PositionLeg` rows to
+  - [x] Multi-leg pair collapsing: aggregate DB `PositionLeg` rows to
         `(symbol, side) → net qty`; signed `position_amt` from Binance
         resolved against `position_side` (BOTH/LONG/SHORT)
-  - [ ] Handles empty inputs, perfect match, qty mismatch, missing,
+  - [x] Handles empty inputs, perfect match, qty mismatch, missing,
         orphan, and quantity ≤ step_size (dust) gracefully
-  - [ ] Unit tests cover all cases above; 100% line coverage on `engine.py`
-- Evidence: `src/position_reconciler/engine.py` + passing unit tests
+  - [x] Unit tests cover all cases above; 100% line coverage on `engine.py`
+- Evidence:
+  - `src/position_reconciler/engine.py` — `reconcile()` + `_aggregate_db_positions()` + `_aggregate_exchange_positions()` + `_tolerance_threshold()` (52 stmts, 100% line coverage)
+  - `src/position_reconciler/models.py` — `Discrepancy`, `DiscrepancyType` (`MISMATCH` / `MISSING_ON_EXCHANGE` / `ORPHAN_ON_EXCHANGE`), `ReconciliationReport`
+  - `src/position_reconciler/__init__.py` — module docstring pointing to ADR-004 as the binding source
+  - `tests/unit/test_position_reconciler_engine.py` — 21 tests passing (empty inputs, perfect match, multi-leg collapse, closed-leg exclusion, mismatch within/above tolerance, `min_step_qty` dust floor, BOTH-mode sign resolution, hedge-mode LONG/SHORT, flat-position skip, mixed discrepancies, `checked` count, malformed `position_side` raise)
+  - mypy `src/position_reconciler`: 0 errors in new code (1 pre-existing error in `src/domain.py:285` unchanged)
+  - flake8 `--max-line-length=88` (project standard per `pyproject.toml`): clean for new files
 
 ### T-018b — [feature] Reconciler job + metrics + Telegram alert
 - Scope: `src/position_reconciler/job.py`, `src/monitoring/metrics.py`
@@ -415,7 +463,8 @@ continuously throughout implementation.
 | 2026-06-03 | 1.4     | T-014/T-015/T-016 completed: merged from worktrees, missing unit tests added, integration tests written | Dev |
 | 2026-06-09 | 1.5     | T-017 dynamic symbol discovery + unified market data stream refactor | Dev    |
 | 2026-06-11 | 1.6     | Added T-018 Position Reconciler to Backlog (5 sub-tasks T-018a–e) | Dev    |
-| 2026-06-11 | 1.7     | T-018 sub-tasks T-018b/c/e now reference ADR-004 (binding for detect-only + `BasePositionManager` read path); T-018 acceptance criterion now cites ADR-004 § Decision 1/2; added explicit "no DB writes / no orders" invariant to T-018b acceptance and an assertion/test requirement for the `PositionManager`-not-`PortfolioManager` wiring to T-018c | Dev    |
+| 2026-06-11 | 1.7     | T-018 sub-tasks T-018b/c/e now reference ADR-004 (binding for detect-only + `BasePositionManager` read path); T-018 acceptance criterion now cites ADR-004 § Decision 1/2; added explicit "no DB writes / no orders" invariant to T-018b acceptance and an assertion/test requirement for the `PositionManager`-not-`PortfolioManager` wiring to T-018c | Dev |
+| 2026-06-11 | 1.8     | T-018a code-complete: engine + models + 21 unit tests passing, 100% line coverage on `engine.py`, mypy clean, flake8 clean at 88. Marked 🔵 100% in Active Tasks (PR + CI run still pending before ✅). T-018 overall acceptance updated to reflect partial progress on sub-task a only. | Dev |
 
 ---
 
