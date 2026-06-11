@@ -34,6 +34,160 @@ continuously throughout implementation.
 
 ---
 
+## T-018 — [feature] Position Reconciler (DB ↔ Binance sync check)
+- Owner: Dev
+- Status: ⚪ 0% | Dates: planned start TBD
+- Scope: scope.md § System Integration (state observability)
+- Design: design.md § 13.5 Position Reconciler
+- ADR: [ADR-004](adrs/adr-004-position-reconciler-policy.md) (binding
+  for the two detect-only + `BasePositionManager`-only decisions)
+- Root cause / motivation: silent divergence between PostgreSQL state of
+  truth and Binance Futures open positions. Execution bugs, missed closes,
+  orphaned positions, or partial fills can leave the DB and the exchange
+  disagreeing on what is actually open. Today nothing detects this — PnL
+  numbers come from a mix of sources and the operator has no programmatic
+  signal.
+- Decomposed into sub-tasks below; each lands as a single commit/PR.
+- Acceptance criteria (overall):
+  - [ ] Per-leg quantity comparison (DB aggregated to `(symbol, side) → qty`
+        vs. Binance `position_amt`), with a configurable absolute + relative
+        tolerance
+  - [ ] Detects: quantity mismatch, missing-on-exchange (DB says OPEN,
+        Binance says zero), orphan-on-exchange (Binance says open, DB has
+        nothing)
+  - [ ] **Detect + alert only** (ADR-004 § Decision 1). No DB writes, no
+        orders, no auto-correction
+  - [ ] Scheduled job, 5-minute interval by default, configurable
+  - [ ] Reads positions directly from `BasePositionManager` (DB layer);
+        does **not** route through `PortfolioManager` (ADR-004 §
+        Decision 2)
+  - [ ] Telegram alert fired only when discrepancies are present, deduped
+        per-signature within `alert_cooldown_sec`
+  - [ ] Prometheus metrics exported; no impact on hot path
+  - [ ] Unit coverage ≥85% on `src/position_reconciler/` (SCOPE SLO for new
+        code) + ≥1 integration test
+  - [ ] Lint, mypy, full unit suite, and integration suite green
+  - Evidence: [Will be added when started]
+- Dependencies: T-017 ✅, ADR-004 ✅
+- Notes: discover, alert, do not fix. Operator-driven remediation keeps
+  blast radius small until the reconciler has been observed to be reliable.
+  Any change to the detect-only policy or the read-path choice requires a
+  new ADR that supersedes ADR-004 (methodology §14).
+
+### T-018a — [feature] Position reconciler engine
+- Scope: `src/position_reconciler/{__init__.py, models.py, engine.py}`,
+  `tests/unit/test_position_reconciler_engine.py`
+- Design: docs/DESIGN.md § 13.5
+- Acceptance:
+  - [ ] `Discrepancy` + `ReconciliationReport` Pydantic models with
+        `DiscrepancyType` enum
+  - [ ] Pure `reconcile(db_positions, exchange_positions, *, tolerance_pct,
+        min_qty_step) -> ReconciliationReport` function — no I/O, no
+        scheduling, no alerting
+  - [ ] Multi-leg pair collapsing: aggregate DB `PositionLeg` rows to
+        `(symbol, side) → net qty`; signed `position_amt` from Binance
+        resolved against `position_side` (BOTH/LONG/SHORT)
+  - [ ] Handles empty inputs, perfect match, qty mismatch, missing,
+        orphan, and quantity ≤ step_size (dust) gracefully
+  - [ ] Unit tests cover all cases above; 100% line coverage on `engine.py`
+- Evidence: `src/position_reconciler/engine.py` + passing unit tests
+
+### T-018b — [feature] Reconciler job + metrics + Telegram alert
+- Scope: `src/position_reconciler/job.py`, `src/monitoring/metrics.py`
+  (new metrics), `tests/unit/test_position_reconciler_job.py`
+- Design: docs/DESIGN.md § 13.5.2
+- ADR: [ADR-004](adrs/adr-004-position-reconciler-policy.md) — binding
+  for the detect-only policy and the `BasePositionManager` injection
+- Acceptance:
+  - [ ] `PositionReconcilerJob.check()` is async, takes `BasePositionManager`
+        + `BinanceClient` + `PositionReconcilerConfig`; pulls DB via
+        `position_manager.get_all_active_positions()`, pulls Binance via
+        `exchange_client.account_info()`
+  - [ ] New Prometheus metrics registered: `position_reconciliation_runs_total`
+        (counter, `result={ok,mismatch,error}`),
+        `position_reconciliation_last_success_timestamp` (gauge),
+        `position_reconciliation_discrepancies_total` (counter,
+        `type={mismatch,missing_on_exchange,orphan_on_exchange}`),
+        `position_reconciliation_duration_seconds` (histogram)
+  - [ ] Telegram alert on discrepancy, deduped per `(type, symbol, side)`
+        within `alert_cooldown_sec`; swallows Telegram transport errors
+        (mirrors `trade_manager._notify_telegram` and
+        `pair_discovery/job._notify_telegram`)
+  - [ ] **Detect-only invariant (ADR-004):** the job does not write to the
+        DB, does not call any `close_*` / `cancel_*` method, and does not
+        emit any stream event that would be consumed by a mutating
+        component. Verified by code review + a test that fails if the
+        job is wired to a DB writer or to `TradeManager`.
+  - [ ] Binance or DB errors: log, increment `result="error"`, do **not**
+        alert (transient)
+  - [ ] Unit tests with mocked `BasePositionManager` and `BinanceClient`
+        cover: clean run, single mismatch, mixed discrepancies, alert
+        cooldown, both data sources raising, and the detect-only
+        invariant
+- Evidence: `src/position_reconciler/job.py`,
+  `src/monitoring/metrics.py` lines, unit tests
+
+### T-018c — [feature] Reconciler scheduler + config + Runner wiring
+- Scope: `src/position_reconciler/scheduler.py`,
+  `src/utils/config.py` (new `PositionReconcilerConfig` + `Settings`
+  field), `src/runner.py` (instantiate job, schedule it), config YAML
+  templates updated, `tests/unit/test_position_reconciler_scheduler.py`
+- Design: docs/DESIGN.md § 13.5.3
+- ADR: [ADR-004](adrs/adr-004-position-reconciler-policy.md) — the
+  Runner MUST inject `BasePositionManager`, not `PortfolioManager`
+- Acceptance:
+  - [ ] `PositionReconcilerScheduler` mirrors `DiscoveryScheduler` shape:
+        constructor takes the shared `AsyncIOScheduler`, job, and config;
+        `start()` adds an `interval` job with id `"position_reconciler"`
+        and `replace_existing=True`; `stop()` removes it
+  - [ ] `PositionReconcilerConfig` exposes `enabled`, `interval_sec`
+        (default 300), `quantity_tolerance_pct` (default 0.001),
+        `alert_cooldown_sec` (default 300)
+  - [ ] **`Runner._setup()` instantiates the job from `self.position_manager`
+        and `self.exchange_client` (NOT `self.portfolio_manager`)
+        (ADR-004)**; an explicit assertion or test fails the build if
+        `portfolio_manager` is passed
+  - [ ] `Runner._schedule()` calls `self.position_reconciler_scheduler.start()`
+        after `self.scheduler.start()`
+  - [ ] `Runner.stop()` / `switch_mode()` clean teardown via the shared
+        scheduler
+  - [ ] `config/simulation.yaml` and `config/simulation_multivariant.yaml`
+        carry the new `position_reconciler` block
+  - [ ] Unit tests cover: enable/disable, interval is honored, idempotent
+        re-registration, teardown removes the job id, and the
+        `PositionManager`-not-`PortfolioManager` wiring invariant
+- Evidence: `src/position_reconciler/scheduler.py`, `src/runner.py`
+  diffs, YAML diffs, unit tests
+
+### T-018d — [test] Reconciler integration test
+- Scope: `tests/integration/test_position_reconciler_integration.py`
+- Design: docs/DESIGN.md § 13.5.4
+- Acceptance:
+  - [ ] Mocked `BinanceClient` + mocked `HybridPositionManager`; full
+        `PositionReconcilerJob.check()` exercise end-to-end
+  - [ ] Asserts metrics, alert payload, and that a perfectly matching run
+        does **not** alert
+  - [ ] Asserts DB or Binance exception is contained and counted as
+        `result="error"` with no alert
+  - [ ] Test gated by existing `integration` marker
+- Evidence: integration test file + passing CI run
+
+### T-018e — [docs] Reconciler design + tracker + handoff
+- Scope: `docs/DESIGN.md` (this section), `docs/TRACKER.md` (T-018
+  status/evidence), `docs/HANDOFF.md` (Risks + Next Steps entries)
+- Design: docs/DESIGN.md § 13.5 (this section)
+- ADR: [ADR-004](adrs/adr-004-position-reconciler-policy.md)
+- Acceptance:
+  - [ ] § 13.5 documents the engine, job, scheduler, config, metrics, and
+        points to ADR-004 for the binding decisions
+  - [ ] DESIGN Decision Log (§ 0) includes ADR-004; DESIGN changelog bumped;
+        TRACKER T-018 status moves to ✅ once T-018a–d land
+  - [ ] HANDOFF Risks entry explains the `PortfolioManager` bypass and
+        cross-references ADR-004
+- Evidence: doc diffs
+
+---
+
 ## T-010 — [feature] Metrics and Observability for Discovery
 - Owner: Dev
 - Status: ⚪ 0% | Dates: planned start TBD
@@ -259,7 +413,9 @@ continuously throughout implementation.
 | 2026-06-03 | 1.2     | Destructive refresh: restructured Active/Backlog/Completed sections, added T-006/T-009/T-011 evidence notes, marked T-004/T-006 as superseded by the PairDiscoveryJob refactor | Dev |
 | 2026-06-03 | 1.3     | Added T-014/T-015/T-016 from the CHR/ONE pairs-strategy margin diagnostic; backlog only, none started | Dev |
 | 2026-06-03 | 1.4     | T-014/T-015/T-016 completed: merged from worktrees, missing unit tests added, integration tests written | Dev |
-| 2026-06-09 | 1.5     | T-017 dynamic symbol discovery + unified market data stream refactor | Dev |
+| 2026-06-09 | 1.5     | T-017 dynamic symbol discovery + unified market data stream refactor | Dev    |
+| 2026-06-11 | 1.6     | Added T-018 Position Reconciler to Backlog (5 sub-tasks T-018a–e) | Dev    |
+| 2026-06-11 | 1.7     | T-018 sub-tasks T-018b/c/e now reference ADR-004 (binding for detect-only + `BasePositionManager` read path); T-018 acceptance criterion now cites ADR-004 § Decision 1/2; added explicit "no DB writes / no orders" invariant to T-018b acceptance and an assertion/test requirement for the `PositionManager`-not-`PortfolioManager` wiring to T-018c | Dev    |
 
 ---
 

@@ -1,8 +1,24 @@
 # System Design Document
 
 **Project:** Statistical Arbitrage Trading Bot (Binance)
-**Version:** 2.3
-**Last Updated:** 2026-06-03
+**Version:** 2.5
+**Last Updated:** 2026-06-11
+
+---
+
+## 0. Decision Log
+
+Binding architectural decisions are recorded as ADRs in
+`docs/adrs/`. Per methodology §14, an accepted ADR is immutable; to
+change a decision, write a new ADR that supersedes the old one and
+update this log.
+
+| ID | Title | Status |
+|---|---|---|
+| [ADR-001](adrs/adr-001-pair-discovery-algorithm.md) | Pair discovery algorithm | Accepted |
+| [ADR-002](adrs/adr-002-runtime-pair-updates.md) | Runtime pair update strategy | Accepted |
+| [ADR-003](adrs/adr-003-auto-discovery-vs-manual.md) | Auto-discovery vs manual discovery modes | Accepted |
+| [ADR-004](adrs/adr-004-position-reconciler-policy.md) | Position reconciler: detect + alert only, read via `BasePositionManager` | Accepted |
 
 ---
 
@@ -1310,6 +1326,12 @@ statistical_arbitrage_binance/
 │   │   ├── job.py              # PairDiscoveryJob: full discovery flow
 │   │   └── scheduler.py        # APScheduler wiring for auto-discovery
 │   │
+│   ├── position_reconciler/    # DB ↔ Binance open-position sync check (T-018)
+│   │   ├── engine.py           # Pure reconcile() function + ReconciliationReport
+│   │   ├── job.py              # Async check() pulling PositionManager + BinanceClient
+│   │   ├── models.py           # Discrepancy, ReconciliationReport, DiscrepancyType
+│   │   └── scheduler.py        # APScheduler wiring (5-min interval, configurable)
+│   │
 │   ├── streams/                # Redis Streams abstractions + shared parsers
 │   │   ├── publisher.py        # BasePublisher, RedisPublisher
 │   │   ├── consumer.py         # BaseConsumer, RedisStreamConsumer
@@ -1483,6 +1505,161 @@ Error handling: raises `BinanceClientError` on persistent failure. Callers use t
 
 ---
 
+## 13.5 Position Reconciler
+
+Scheduled job that compares the open positions recorded in PostgreSQL
+(source of truth, exposed by `BasePositionManager`) against the open
+positions reported by Binance Futures. Its sole job is to **detect and
+alert on divergence** — it never mutates state and never places orders.
+
+This addresses a class of silent failures that the rest of the system
+cannot see: a `CLOSE` order that filled on the exchange but failed to
+reach the DB, a partial fill that the execution engine did not record, an
+orphan position opened manually on the exchange, or a strategy bug that
+left a leg stranded. The reconciler is the operator's safety net.
+
+**The two binding decisions for this section are recorded in
+[ADR-004](adrs/adr-004-position-reconciler-policy.md).** Per methodology
+§14, they are immutable; changes require a new ADR that supersedes
+ADR-004. The summary below is a pointer — the ADR is authoritative.
+
+1. **Detect-only.** See ADR-004 § "Decision 1". The reconciler is
+   read-only on both sides. Any remediation is an explicit operator
+   action through `TradeManager.close_position()` or a manual Binance
+   UI intervention. Auto-correction would let a buggy reconciler lose
+   money.
+2. **Source of truth read is direct.** See ADR-004 § "Decision 2". DB
+   positions are read from `BasePositionManager.get_all_active_positions()`.
+   The reconciler does **not** route through `PortfolioManager`.
+3. **Granularity is per-leg net quantity, not per-row.** A multi-leg
+   pair that bought BTC and sold ETH shows up as a single `(BTCUSDT,
+   LONG) → qty_buy − qty_sell` and `(ETHUSDT, SHORT) → qty_sell` on both
+   sides. This collapses dust and lets the comparison tolerate a
+   position that has been partially closed one leg at a time.
+4. **No hot-path coupling.** The reconciler runs on APScheduler, never
+   inside strategy ticks, the risk manager loop, or execution. A
+   reconciler failure cannot affect trade flow.
+
+### 13.5.1 Engine (`src/position_reconciler/engine.py`)
+
+Pure function. No I/O, no async, no logging, no metrics. Takes already
+fetched DB and Binance state and returns a `ReconciliationReport`.
+
+Inputs:
+- `db_positions: List[Position]` — from `position_manager.get_all_active_positions()`
+- `exchange_positions: List[PositionInfo]` — from `exchange_client.account_info()['positions']`
+- `tolerance_pct: float = 0.001` (0.1 % of qty)
+- `min_step_qty: float = 0.0` (per-symbol `LOT_SIZE.step_size`, future enhancement to fetch from `BinanceClient.get_symbol_info`)
+
+Behaviour:
+1. Aggregate DB `PositionLeg` rows to `(symbol, side) → net qty`.
+   - `side ∈ {"LONG", "SHORT"}` already matches the DB schema.
+   - For a single leg `quantity` is the abs value; the side is in `leg.side`.
+2. Resolve Binance `position_amt` against `position_side`:
+   - `position_side == "BOTH"` → a single leg with sign of `position_amt`
+     (positive = LONG, negative = SHORT).
+   - `position_side == "LONG"` / `"SHORT"` → one leg on that side; `position_amt`
+     is always ≥ 0 for the active side.
+   - Filter to `position_amt != 0` to skip flat symbols.
+3. For each `(symbol, side)`:
+   - both sides present → compare `|db − ex| ≤ max(db * tolerance_pct, min_step_qty)`. Above threshold → `Discrepancy(type=MISMATCH)`.
+   - DB only → `Discrepancy(type=MISSING_ON_EXCHANGE)`.
+   - exchange only → `Discrepancy(type=ORPHAN_ON_EXCHANGE)`.
+4. Return `ReconciliationReport(checked=N, discrepancies=[...], duration_ms=...)`.
+
+### 13.5.2 Job (`src/position_reconciler/job.py`)
+
+Async `check()` method. Pulls data, runs the engine, updates metrics,
+sends alerts.
+
+- Dependencies injected: `BasePositionManager`, `BinanceClient`,
+  `PositionReconcilerConfig`.
+- Telemetry: 4 new metrics in `src/monitoring/metrics.py` —
+  - `position_reconciliation_runs_total{result}` counter
+  - `position_reconciliation_last_success_timestamp` gauge
+  - `position_reconciliation_discrepancies_total{type}` counter
+  - `position_reconciliation_duration_seconds` histogram
+- Alerting: best-effort Telegram via
+  `trading_bot.bot.send_message(chat_id, text)`. Failures swallowed
+  (mirrors `trade_manager._notify_telegram`,
+  `pair_discovery/job._notify_telegram`). One message per run, only if
+  the report has ≥1 discrepancy, deduped per `(type, symbol, side)`
+  within `config.alert_cooldown_sec`.
+- Error policy: a `BinanceClientError` or `asyncpg.PostgresError` is
+  logged, increments `result="error"`, and does **not** alert
+  (transient failure — the next tick will retry).
+- The Redis live-PnL layer is **not** read; only DB and Binance matter
+  for reconciliation.
+
+### 13.5.3 Scheduler (`src/position_reconciler/scheduler.py`) + Runner wiring
+
+Mirrors the `DiscoveryScheduler` pattern
+(`src/pair_discovery/scheduler.py`):
+
+- `PositionReconcilerScheduler(scheduler, job, config)` — thin wrapper
+  around the shared `AsyncIOScheduler`.
+- `start()` calls `scheduler.add_job(job.check, "interval",
+  seconds=config.interval_sec, id="position_reconciler",
+  replace_existing=True)`.
+- `stop()` removes the job; idempotent.
+- `enabled: bool` flag on the config short-circuits scheduling entirely
+  (for environments where Binance read-only state is not available, e.g.
+  local dev with no API key).
+
+Runner integration (`src/runner.py`):
+- In `_setup()`, after `init_position_manager(...)`, construct the job:
+  ```python
+  self.position_reconciler = PositionReconcilerJob(
+      position_manager=self.position_manager,
+      exchange_client=self.exchange_client,
+      config=self.config.position_reconciler,
+  )
+  self.position_reconciler_scheduler = PositionReconcilerScheduler(
+      scheduler=self.scheduler,
+      job=self.position_reconciler,
+      config=self.config.position_reconciler,
+  )
+  ```
+- In `_schedule()`, after `self.scheduler.start()`, call
+  `self.position_reconciler_scheduler.start()`.
+- `stop()` and `switch_mode()` rely on the shared `AsyncIOScheduler`
+  shutdown to clean up; no extra wiring needed.
+
+Config (`src/utils/config.py` + YAML):
+```yaml
+position_reconciler:
+  enabled: true
+  interval_sec: 300            # 5 min default
+  quantity_tolerance_pct: 0.001  # 0.1 % of qty
+  alert_cooldown_sec: 300      # dedupe per (type, symbol, side)
+```
+
+### 13.5.4 Test strategy
+
+- `tests/unit/test_position_reconciler_engine.py` — pure function
+  coverage of all branches (empty, match, mismatch, missing, orphan,
+  multi-leg collapse, tolerance edge cases, dust). Target 100 % line
+  coverage on `engine.py`.
+- `tests/unit/test_position_reconciler_job.py` — mocked
+  `BasePositionManager` + `BinanceClient`; assert metric labels, alert
+  formatting, cooldown, error containment.
+- `tests/unit/test_position_reconciler_scheduler.py` — APScheduler
+  registration / teardown.
+- `tests/integration/test_position_reconciler_integration.py` — gated
+  by `integration` marker; end-to-end run with the real job and mocked
+  exchanges, asserting metrics scrape cleanly and the alert path fires
+  only on real discrepancies.
+
+### 13.5.5 Known follow-ups (NOT in scope of T-018)
+
+- Per-symbol `step_size` lookup to replace the global `min_step_qty`.
+- Hedge-mode (`position_side` per side) — currently one-way only.
+- Skip-recently-closed filter (positions closed in the last 60s) to
+  avoid false positives from in-flight closes.
+- Per-strategy discrepancy breakdown in the Telegram message.
+
+---
+
 ## 14. Risks & Future Work
 
 **Current Limitations:**
@@ -1506,6 +1683,8 @@ Error handling: raises `BinanceClientError` on persistent failure. Callers use t
 |------------|---------|-----------------------------------------------------------------------------------------------|--------|
 | 2026-05-31 | 2.2     | Last refresh prior to the destructive pass                                                     | Dev    |
 | 2026-06-03 | 2.3     | § 6 stream keys corrected to match `StreamKey` constants and live code; § 6 documents the `pairs:updated` parser convention (TRACKER T-012/T-013); § 11 file tree refreshed to match the live tree (added `pair_discovery/scheduler.py`, `data_operations/discovered_pairs.py`, `telegram_bot/discovery_*.py`; removed non-existent `data_operations/positions.py`-only listing and stale config files); § 12 duplicate header row fixed; § 2.5 renumbered; added Changelog | Dev |
+| 2026-06-11 | 2.4     | Added § 13.5 Position Reconciler (engine / job / scheduler / config / tests) and the `position_reconciler/` package entry in § 11 for TRACKER T-018; documents the deliberate `PositionManager` (not `PortfolioManager`) read path and the detect-only policy | Dev |
+| 2026-06-11 | 2.5     | Added § 0 Decision Log linking ADR-001..004; § 13.5 now points to ADR-004 for the two binding decisions (detect-only policy, `PositionManager` read path) per methodology §14; ADR-004 created at `docs/adrs/adr-004-position-reconciler-policy.md` | Dev |
 
 > **Known follow-up:** § 6.5 and § 6.6 still contain large blocks of multivariate / trend
 > strategy pseudocode that has drifted in details from the live `multivariant_strategy.py`
