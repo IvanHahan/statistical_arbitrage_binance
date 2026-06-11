@@ -17,6 +17,8 @@ from src.pair_discovery.scheduler import DiscoveryScheduler
 from src.pair_discovery.models import DiscoveredPair
 from src.portfolio_manager import PortfolioManager
 from src.position_manager import init_position_manager
+from src.position_reconciler.job import PositionReconcilerJob
+from src.position_reconciler.scheduler import PositionReconcilerScheduler
 from src.risk_manager import RiskManager
 from src.strategies import get_strategy_class
 from src.strategies.base_strategy import BaseStrategy
@@ -66,6 +68,10 @@ class Runner:
 
         # Discovery scheduler (created in _setup)
         self.discovery_scheduler = None
+
+        # Position reconciler (created in _setup; see ADR-004)
+        self.position_reconciler = None
+        self.position_reconciler_scheduler = None
 
     # ------------------------------------------------------------------
     # Public lifecycle
@@ -163,6 +169,20 @@ class Runner:
                 "DOTUSDT",
             ],
             discovery_config=self.config.discovery_engine,
+        )
+
+        # Position reconciler (detect + alert only; see ADR-004). Reads
+        # via the BasePositionManager (NOT PortfolioManager — that would
+        # double the Binance API weight per tick).
+        self.position_reconciler = PositionReconcilerJob(
+            position_manager=self.position_manager,
+            exchange_client=self.exchange_client,
+            config=self.config.position_reconciler,
+        )
+        self.position_reconciler_scheduler = PositionReconcilerScheduler(
+            scheduler=self.scheduler,
+            job=self.position_reconciler,
+            config=self.config.position_reconciler,
         )
 
         # --- ALL callback registrations happen HERE at the end ---
@@ -265,6 +285,7 @@ class Runner:
             id="market_collector_restart",
             replace_existing=True,
         )
+        self.position_reconciler_scheduler.start()
         logger.info("Core services started (no strategies).")
 
     # ------------------------------------------------------------------
@@ -428,6 +449,8 @@ class Runner:
         self.portfolio_manager = None
         self.discovered_pair_crud = None
         self.discovery_scheduler = None
+        self.position_reconciler = None
+        self.position_reconciler_scheduler = None
         self.scheduler = AsyncIOScheduler()
         self.process_pool = ProcessPoolExecutor(max_workers=2)
 

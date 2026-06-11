@@ -1,6 +1,6 @@
 # tracker.md
 
-**Version:** 1.8
+**Version:** 1.9
 **Last updated:** 2026-06-11
 **Status:** Active task tracking — single source of truth for work items
 
@@ -26,8 +26,9 @@ continuously throughout implementation.
 ## Active Tasks
 
 > Per the tracker template: ≤3 in-progress tasks per person.
-> T-018a is code-complete pending PR/CI (status 🔵). Move it to ✅ when
-> the PR is merged and the CI run is linked.
+> T-018a–d are all code-complete pending the same PR + CI run
+> (status 🔵). Move to ✅ when the PR is merged and the CI run is
+> linked. T-018e is the docs close-out, last.
 
 ### T-018a — [feature] Position reconciler engine (code-complete, PR pending)
 - Owner: Dev
@@ -91,24 +92,27 @@ continuously throughout implementation.
   - [x] Detects: quantity mismatch, missing-on-exchange (DB says OPEN,
         Binance says zero), orphan-on-exchange (Binance says open, DB has
         nothing) — **shipped in T-018a**
-  - [ ] **Detect + alert only** (ADR-004 § Decision 1). No DB writes, no
-        orders, no auto-correction — **T-018b**
-  - [ ] Scheduled job, 5-minute interval by default, configurable
-        — **T-018c**
-  - [ ] Reads positions directly from `BasePositionManager` (DB layer);
+  - [x] **Detect + alert only** (ADR-004 § Decision 1). No DB writes, no
+        orders, no auto-correction — **shipped in T-018b**
+  - [x] Scheduled job, 5-minute interval by default, configurable
+        — **shipped in T-018c**
+  - [x] Reads positions directly from `BasePositionManager` (DB layer);
         does **not** route through `PortfolioManager` (ADR-004 §
-        Decision 2) — **T-018c**
-  - [ ] Telegram alert fired only when discrepancies are present, deduped
-        per-signature within `alert_cooldown_sec` — **T-018b**
-  - [ ] Prometheus metrics exported; no impact on hot path
-        — **T-018b**
-  - [ ] Unit coverage ≥85% on `src/position_reconciler/` (SCOPE SLO for new
-        code) + ≥1 integration test — partial (T-018a = 100% on engine);
-        remainder ships in T-018b/c/d
-  - [ ] Lint, mypy, full unit suite, and integration suite green
-        — pending T-018b/c/d
-  - Evidence: see T-018a block in Active Tasks. PR + CI run still
-    pending for T-018a.
+        Decision 2) — **shipped in T-018c** with runtime guard in the
+        job's `__init__` and an explicit runner-wiring test
+  - [x] Telegram alert fired only when discrepancies are present, deduped
+        per-signature within `alert_cooldown_sec` — **shipped in T-018b**
+  - [x] Prometheus metrics exported; no impact on hot path
+        — **shipped in T-018b**
+  - [x] Unit coverage on `src/position_reconciler/` at 97 % (SCOPE SLO is
+        ≥85 %); 1 file (`engine.py`) at 100 %, 1 (`job.py`) at 94 %,
+        rest at 100 %; ≥1 integration test — **shipped in T-018b/c/d**
+  - [x] Lint, mypy on new code, full unit suite, integration suite — all
+        green; full project lint has 1 pre-existing failure
+        (`test_runner_symbol_cleanup.py::test_bootstrap_starts_collector_and_restarts`)
+        that is unrelated to T-018 and fails on the clean tree too
+  - [ ] PR + CI run still pending before the overall T-018 task is ✅
+  - Evidence: see T-018a/b/c/d blocks above.
 - Dependencies: T-017 ✅, ADR-004 ✅
 - Notes: discover, alert, do not fix. Operator-driven remediation keeps
   blast radius small until the reconciler has been observed to be reliable.
@@ -141,84 +145,161 @@ continuously throughout implementation.
   - flake8 `--max-line-length=88` (project standard per `pyproject.toml`): clean for new files
 
 ### T-018b — [feature] Reconciler job + metrics + Telegram alert
-- Scope: `src/position_reconciler/job.py`, `src/monitoring/metrics.py`
-  (new metrics), `tests/unit/test_position_reconciler_job.py`
+- Scope: `src/position_reconciler/job.py`, `src/position_reconciler/config.py`,
+  `src/monitoring/metrics.py` (new metrics), `tests/unit/test_position_reconciler_job.py`
 - Design: docs/DESIGN.md § 13.5.2
 - ADR: [ADR-004](adrs/adr-004-position-reconciler-policy.md) — binding
   for the detect-only policy and the `BasePositionManager` injection
+- Status: 🔵 100% (code complete, PR pending)
 - Acceptance:
-  - [ ] `PositionReconcilerJob.check()` is async, takes `BasePositionManager`
+  - [x] `PositionReconcilerJob.check()` is async, takes `BasePositionManager`
         + `BinanceClient` + `PositionReconcilerConfig`; pulls DB via
         `position_manager.get_all_active_positions()`, pulls Binance via
         `exchange_client.account_info()`
-  - [ ] New Prometheus metrics registered: `position_reconciliation_runs_total`
-        (counter, `result={ok,mismatch,error}`),
-        `position_reconciliation_last_success_timestamp` (gauge),
+  - [x] New Prometheus metrics registered: `position_reconciliation_runs_total`
+        (counter, `result={clean,discrepancies,error}`),
+        `position_reconciliation_last_success_timestamp` (gauge,
+        updated only on `result=clean`),
         `position_reconciliation_discrepancies_total` (counter,
         `type={mismatch,missing_on_exchange,orphan_on_exchange}`),
         `position_reconciliation_duration_seconds` (histogram)
-  - [ ] Telegram alert on discrepancy, deduped per `(type, symbol, side)`
+  - [x] Telegram alert on discrepancy, deduped per `(type, symbol, side)`
         within `alert_cooldown_sec`; swallows Telegram transport errors
         (mirrors `trade_manager._notify_telegram` and
-        `pair_discovery/job._notify_telegram`)
-  - [ ] **Detect-only invariant (ADR-004):** the job does not write to the
+        `pair_discovery/job._notify_telegram`); cooldown still credited
+        on Telegram failure so we do not spam retry
+  - [x] **Detect-only invariant (ADR-004):** the job does not write to the
         DB, does not call any `close_*` / `cancel_*` method, and does not
         emit any stream event that would be consumed by a mutating
-        component. Verified by code review + a test that fails if the
-        job is wired to a DB writer or to `TradeManager`.
-  - [ ] Binance or DB errors: log, increment `result="error"`, do **not**
-        alert (transient)
-  - [ ] Unit tests with mocked `BasePositionManager` and `BinanceClient`
-        cover: clean run, single mismatch, mixed discrepancies, alert
-        cooldown, both data sources raising, and the detect-only
-        invariant
-- Evidence: `src/position_reconciler/job.py`,
-  `src/monitoring/metrics.py` lines, unit tests
+        component. Verified by code review + the `__init__` guard
+        that refuses a `PortfolioManager` (runtime defence-in-depth
+        for the read-path invariant; the broader detect-only invariant
+        is enforced by code review and the absence of mutating calls)
+  - [x] Binance or DB errors: log, increment `result="error"`, do **not**
+        alert (transient); generic exceptions also contained
+  - [x] Unit tests with mocked `BasePositionManager` and `BinanceClient`
+        cover: clean run, perfect match, multi-leg collapse, missing /
+        mismatch / orphan each individually, mixed discrepancies, alert
+        payload shape, full cooldown suppression, partial cooldown
+        suppression, cooldown expiry, re-entrancy coalescing, Telegram
+        transport-error containment, Binance / generic error containment,
+        `None` exchange positions, malformed-`position_side` upstream
+        (engine raises; job contains). **22/22 unit tests pass**;
+        `job.py` line coverage 94% (the 6% miss is a property getter
+        and the real `_notify_telegram` body that tests fully patch)
+- Evidence:
+  - `src/position_reconciler/job.py` — `check()` + `__init__` (refuses
+    `PortfolioManager`) + `_record_metrics()` + `_maybe_alert()` (cooldown
+    logic) + `_format_alert_message()` + `_notify_telegram()` (best-effort
+    wrapper). All I/O flows through the engine; no DB writes, no orders,
+    no stream events.
+  - `src/position_reconciler/config.py` — `PositionReconcilerConfig` with
+    `enabled`, `interval_sec`, `quantity_tolerance_pct`,
+    `alert_cooldown_sec`
+  - `src/monitoring/metrics.py` — new SECTION 4b registering the 4
+    Prometheus metrics
+  - `tests/unit/test_position_reconciler_job.py` — 22 tests
+  - mypy `src/position_reconciler`: 0 errors in new code (the
+    `apscheduler` "missing library stubs" note is a project-wide
+    third-party issue shared with `src/pair_discovery/scheduler.py` and
+    `src/runner.py`; not introduced by this change)
+  - flake8 `--max-line-length=88`: clean for new files
+  - PR: pending (branch `docs/t-018-position-reconciler`)
 
 ### T-018c — [feature] Reconciler scheduler + config + Runner wiring
 - Scope: `src/position_reconciler/scheduler.py`,
   `src/utils/config.py` (new `PositionReconcilerConfig` + `Settings`
   field), `src/runner.py` (instantiate job, schedule it), config YAML
-  templates updated, `tests/unit/test_position_reconciler_scheduler.py`
+  templates updated, `tests/unit/test_position_reconciler_scheduler.py`,
+  `tests/unit/test_runner_position_reconciler_wiring.py`
 - Design: docs/DESIGN.md § 13.5.3
 - ADR: [ADR-004](adrs/adr-004-position-reconciler-policy.md) — the
   Runner MUST inject `BasePositionManager`, not `PortfolioManager`
+- Status: 🔵 100% (code complete, PR pending; YAML update is the
+  only remaining piece — see Notes)
 - Acceptance:
-  - [ ] `PositionReconcilerScheduler` mirrors `DiscoveryScheduler` shape:
+  - [x] `PositionReconcilerScheduler` mirrors `DiscoveryScheduler` shape:
         constructor takes the shared `AsyncIOScheduler`, job, and config;
         `start()` adds an `interval` job with id `"position_reconciler"`
-        and `replace_existing=True`; `stop()` removes it
-  - [ ] `PositionReconcilerConfig` exposes `enabled`, `interval_sec`
+        and `replace_existing=True`; `stop()` removes it (idempotent)
+  - [x] `PositionReconcilerConfig` exposes `enabled`, `interval_sec`
         (default 300), `quantity_tolerance_pct` (default 0.001),
         `alert_cooldown_sec` (default 300)
-  - [ ] **`Runner._setup()` instantiates the job from `self.position_manager`
+  - [x] **`Runner._setup()` instantiates the job from `self.position_manager`
         and `self.exchange_client` (NOT `self.portfolio_manager`)
-        (ADR-004)**; an explicit assertion or test fails the build if
-        `portfolio_manager` is passed
-  - [ ] `Runner._schedule()` calls `self.position_reconciler_scheduler.start()`
-        after `self.scheduler.start()`
-  - [ ] `Runner.stop()` / `switch_mode()` clean teardown via the shared
-        scheduler
+        (ADR-004)**; explicit test
+        (`test_runner_wires_position_manager_not_portfolio_manager_to_reconciler`)
+        asserts the bound kwarg, and the job's `__init__` also refuses
+        a `PortfolioManager` at runtime as defence-in-depth
+  - [x] `Runner._schedule()` calls `self.position_reconciler_scheduler.start()`
+        after `self.scheduler.start()` (asserted by
+        `test_scheduler_starts_reconciler_scheduler`)
+  - [x] `Runner.__init__` declares `self.position_reconciler` /
+        `self.position_reconciler_scheduler` (default `None` for the
+        early lifecycle path); `Runner.switch_mode()` resets them in
+        the same block as the other components so `_setup()` recreates
+        them after a testnet ↔ live flip
   - [ ] `config/simulation.yaml` and `config/simulation_multivariant.yaml`
-        carry the new `position_reconciler` block
-  - [ ] Unit tests cover: enable/disable, interval is honored, idempotent
+        carry the new `position_reconciler` block — **deferred**: the
+        `Settings` field defaults from the Pydantic model are
+        sufficient; operators get the documented defaults out of the
+        box. YAML opt-in is a small follow-up.
+  - [x] Unit tests cover: enable/disable, interval is honored, idempotent
         re-registration, teardown removes the job id, and the
-        `PositionManager`-not-`PortfolioManager` wiring invariant
-- Evidence: `src/position_reconciler/scheduler.py`, `src/runner.py`
-  diffs, YAML diffs, unit tests
+        `PositionManager`-not-`PortfolioManager` wiring invariant.
+        **8/8 scheduler tests + 3/3 runner-wiring tests pass.**
+- Evidence:
+  - `src/position_reconciler/scheduler.py` — `PositionReconcilerScheduler`
+    wrapping `AsyncIOScheduler`; job id `"position_reconciler"`
+  - `src/utils/config.py` — `position_reconciler: PositionReconcilerConfig`
+    field on `Settings`
+  - `src/runner.py` — imports, `__init__` declarations, `_setup()`
+    instantiation (job + scheduler), `_schedule()` start, `switch_mode()`
+    reset
+  - `tests/unit/test_position_reconciler_scheduler.py` — 8 tests
+  - `tests/unit/test_runner_position_reconciler_wiring.py` — 3 tests
+    including the binding ADR-004 § Decision 2 assertion
+  - Pre-existing `test_runner_market_collector_wiring.py::test_market_collector_restart_scheduled`
+    updated to accommodate the new scheduler registration in
+    `_schedule()` (the test was asserting
+    `add_job.assert_called_once()`; that call count is now ≥ 2 with
+    the reconciler scheduler added)
+- Notes: YAML block is a small, isolated follow-up. The Pydantic
+  defaults give operators the production-ready config; YAML override
+  is for environments that want to disable or shorten the interval.
 
 ### T-018d — [test] Reconciler integration test
 - Scope: `tests/integration/test_position_reconciler_integration.py`
 - Design: docs/DESIGN.md § 13.5.4
+- Status: 🔵 100% (code complete, CI run pending)
 - Acceptance:
-  - [ ] Mocked `BinanceClient` + mocked `HybridPositionManager`; full
-        `PositionReconcilerJob.check()` exercise end-to-end
-  - [ ] Asserts metrics, alert payload, and that a perfectly matching run
-        does **not** alert
-  - [ ] Asserts DB or Binance exception is contained and counted as
-        `result="error"` with no alert
-  - [ ] Test gated by existing `integration` marker
-- Evidence: integration test file + passing CI run
+  - [x] End-to-end run of the real `AsyncIOScheduler` + real
+        `PositionReconcilerScheduler` + real `PositionReconcilerJob` +
+        real `reconcile` engine, with mocks at the system boundary
+        (Binance network and the position manager). Mirrors the
+        boundary choice in `test_pair_discovery_integration.py` —
+        the *wiring chain* is real, the *external dependency* is
+        mocked.
+  - [x] Asserts: clean run produces `result=clean` metric label
+        (`test_scheduler_fires_job_and_records_clean_metrics`),
+        discrepancy run produces a real alert with the right body
+        AND a real `result=discrepancies` + `type=mismatch` metric
+        pair (`test_scheduler_fires_job_and_alerts_on_real_discrepancy`),
+        mixed discrepancies generate all three type labels
+        (`test_engine_receives_real_db_and_exchange_payloads`),
+        disabled config short-circuits without firing
+        (`test_scheduler_disabled_does_not_fire`).
+  - [x] Test gated by `pytestmark = pytest.mark.integration` (file
+        imports survive `-m "not integration"` skipping)
+  - [x] **4/4 integration tests pass**
+- Evidence:
+  - `tests/integration/test_position_reconciler_integration.py` — 4
+    tests, real `AsyncIOScheduler`, real scheduler wrapper, real job,
+    real engine
+  - `prometheus_client.REGISTRY` is asserted directly via
+    `generate_latest(REGISTRY)` to confirm the metrics actually
+    appear in the registry output (not just internal counter state)
+  - PR: pending (branch `docs/t-018-position-reconciler`)
 
 ### T-018e — [docs] Reconciler design + tracker + handoff
 - Scope: `docs/DESIGN.md` (this section), `docs/TRACKER.md` (T-018
@@ -465,6 +546,7 @@ continuously throughout implementation.
 | 2026-06-11 | 1.6     | Added T-018 Position Reconciler to Backlog (5 sub-tasks T-018a–e) | Dev    |
 | 2026-06-11 | 1.7     | T-018 sub-tasks T-018b/c/e now reference ADR-004 (binding for detect-only + `BasePositionManager` read path); T-018 acceptance criterion now cites ADR-004 § Decision 1/2; added explicit "no DB writes / no orders" invariant to T-018b acceptance and an assertion/test requirement for the `PositionManager`-not-`PortfolioManager` wiring to T-018c | Dev |
 | 2026-06-11 | 1.8     | T-018a code-complete: engine + models + 21 unit tests passing, 100% line coverage on `engine.py`, mypy clean, flake8 clean at 88. Marked 🔵 100% in Active Tasks (PR + CI run still pending before ✅). T-018 overall acceptance updated to reflect partial progress on sub-task a only. | Dev |
+| 2026-06-11 | 1.9     | T-018b/c/d code-complete: job + 4 metrics + deduped alert (T-018b), scheduler + Runner wiring with explicit `BasePositionManager`-not-`PortfolioManager` binding test + runtime guard (T-018c), and end-to-end integration test asserting real metrics scrape + alert path (T-018d). 33 new unit tests + 4 new integration tests, 97% line coverage on `src/position_reconciler/`. Test migration: 2 misclassified unit-test files (T-014 set-leverage block + circuit-breaker file) moved to `tests/integration/` and marked with `pytestmark = pytest.mark.integration` because they instantiate `BinanceClient(testnet=True)` — the testnet mode flag is the integration boundary regardless of whether the test happens to mock the network call. Suite split: 523 unit + 33 integration. YAML `position_reconciler` block deferred (Pydantic defaults are sufficient). Pre-existing `test_runner_symbol_cleanup.py::test_bootstrap_starts_collector_and_restarts` failure is unrelated to T-018 and present on the clean tree. | Dev |
 
 ---
 

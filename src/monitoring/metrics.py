@@ -272,6 +272,39 @@ market_data_anomalies_detected = Counter(
     labelnames=["symbol", "anomaly_type"],
 )
 
+# =============================================================================
+# SECTION 4b: Position Reconciler Metrics
+# =============================================================================
+#
+# Emitted by ``PositionReconcilerJob`` (see DESIGN § 13.5.2 and
+# ADR-004). The reconciler is detect + alert only — these metrics are
+# the only persistent record of a reconciliation tick.
+
+position_reconciliation_runs_total = Counter(
+    "position_reconciliation_runs_total",
+    "Total position reconciliation runs, labelled by result "
+    "(clean / discrepancies / error).",
+    labelnames=["result"],
+)
+
+position_reconciliation_last_success_timestamp = Gauge(
+    "position_reconciliation_last_success_timestamp",
+    "Unix timestamp of the last successful position reconciliation run.",
+)
+
+position_reconciliation_discrepancies_total = Counter(
+    "position_reconciliation_discrepancies_total",
+    "Total position reconciliation discrepancies by type "
+    "(mismatch / missing_on_exchange / orphan_on_exchange).",
+    labelnames=["type"],
+)
+
+position_reconciliation_duration_seconds = Histogram(
+    "position_reconciliation_duration_seconds",
+    "Wall-clock duration of a single position reconciliation run.",
+    buckets=(0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0),
+)
+
 database_query_duration_seconds = Histogram(
     "database_query_duration_seconds",
     "Database query latency",
