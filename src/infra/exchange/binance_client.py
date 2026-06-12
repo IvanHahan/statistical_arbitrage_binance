@@ -17,7 +17,7 @@ import asyncio
 import re
 import time
 from decimal import Decimal
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional
 
 from binance import AsyncClient
 from binance.exceptions import BinanceAPIException
@@ -643,7 +643,12 @@ class BinanceClient:
             lambda: self._get_client().futures_account(),
             weight=5,
         )
-        return AccountInfo(**data)
+        positions_raw = data.get("positions", []) if isinstance(data, dict) else []
+        positions = (
+            [_parse_position_info(p) for p in positions_raw] if positions_raw else None
+        )
+        account_data = {k: v for k, v in data.items() if k != "positions"}
+        return AccountInfo(**account_data, positions=positions)
 
     async def get_symbol_info(self, symbol: str) -> SymbolInfo:
         """Get trading rules and metadata for a symbol."""
@@ -897,7 +902,11 @@ def _parse_position_info(data: Dict[str, Any]) -> PositionInfo:
         mark_price=float(data.get("mark_price", 0)),
         position_amt=float(data.get("position_amt", 0)),
         position_side=data.get("position_side", "BOTH"),
-        un_realized_profit=float(data.get("un_realized_profit", 0)),
+        un_realized_profit=float(
+            data.get("un_realized_profit")
+            if "un_realized_profit" in data
+            else data.get("unrealized_profit", 0)
+        ),
         update_time=int(data.get("update_time", 0)),
     )
 
