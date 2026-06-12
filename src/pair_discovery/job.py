@@ -154,6 +154,11 @@ class PairDiscoveryJob:
         if not hasattr(self.strategy, "_pairs") or not self.strategy._pairs:
             return True
 
+        # Ensure expired pairs are transitioned before deciding.
+        cleanup = getattr(self.strategy, "_cleanup_expired_pairs", None)
+        if cleanup is not None:
+            cleanup()
+
         # Run only when there are no ACTIVE pairs (all are obsolete or empty)
         return not any(
             state.status == "active" for state in self.strategy._pairs.values()
