@@ -14,11 +14,50 @@ from pydantic_settings import BaseSettings as PydanticBaseSettings
 
 
 class DatabaseConfig(PydanticBaseSettings):
-    """Database configuration settings."""
+    """Database configuration settings.
 
-    host: str = Field(default="localhost", description="Database host")
-    port: int = Field(default=5432, description="Database port")
-    name: str = Field(default="trading_db", description="Database name")
+    Per ADR-006: the config carries an explicit per-mode host/port/db_name
+    pair (``testnet_*`` / ``live_*``) plus a ``testnet: bool`` flag the
+    runner flips on ``Runner.switch_mode``. The legacy single ``host`` /
+    ``port`` / ``name`` attributes are kept as derived ``@property``
+    views that read from the active pair — same external contract, real
+    per-mode state underneath. Env-var binding uses the project-wide
+    ``env_nested_delimiter = "__"`` (ADR-005 § Decision 2):
+
+    - ``DATABASE__TESTNET_HOST`` / ``DATABASE__TESTNET_PORT`` / ``DATABASE__TESTNET_DB_NAME``
+    - ``DATABASE__LIVE_HOST`` / ``DATABASE__LIVE_PORT`` / ``DATABASE__LIVE_DB_NAME``
+
+    Only the runner should write ``self.testnet``; all other code reads
+    the derived properties. A reviewer who spots a write outside the
+    runner is looking at a bug.
+    """
+
+    testnet_host: str = Field(
+        default="localhost", description="TimescaleDB host (testnet mode)"
+    )
+    testnet_port: int = Field(
+        default=5432, description="TimescaleDB port (testnet mode)"
+    )
+    testnet_db_name: str = Field(
+        default="trading_db", description="TimescaleDB database name (testnet mode)"
+    )
+    live_host: str = Field(
+        default="localhost", description="TimescaleDB host (live mode)"
+    )
+    live_port: int = Field(
+        default=5433, description="TimescaleDB port (live mode)"
+    )
+    live_db_name: str = Field(
+        default="trading_db", description="TimescaleDB database name (live mode)"
+    )
+    testnet: bool = Field(
+        default=True,
+        description=(
+            "Active mode flag. Runner is the only legitimate writer; "
+            "all other code reads host/port/name/url (derived)."
+        ),
+    )
+
     user: str = Field(default="postgres", description="Database user")
     password: str = Field(default="postgres", description="Database password")
 
@@ -33,17 +72,33 @@ class DatabaseConfig(PydanticBaseSettings):
     )
 
     @property
+    def host(self) -> str:
+        """Active host, derived from the testnet flag (ADR-006)."""
+        return self.testnet_host if self.testnet else self.live_host
+
+    @property
+    def port(self) -> int:
+        """Active port, derived from the testnet flag (ADR-006)."""
+        return self.testnet_port if self.testnet else self.live_port
+
+    @property
+    def name(self) -> str:
+        """Active database name, derived from the testnet flag (ADR-006)."""
+        return self.testnet_db_name if self.testnet else self.live_db_name
+
+    @property
     def url(self) -> str:
-        """Get PostgreSQL connection URL."""
+        """Get PostgreSQL connection URL for the active mode."""
         return f"postgresql://{self.user}:{self.password}@{self.host}:{self.port}/{self.name}"
 
     @property
     def async_url(self) -> str:
-        """Get asyncpg connection URL."""
+        """Get asyncpg connection URL for the active mode."""
         return f"postgresql+asyncpg://{self.user}:{self.password}@{self.host}:{self.port}/{self.name}"
 
     class Config:
         env_prefix = "database_"
+        env_nested_delimiter = "__"
 
 
 class DatabasePool:

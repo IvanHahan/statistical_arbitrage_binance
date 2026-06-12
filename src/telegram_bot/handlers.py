@@ -555,7 +555,12 @@ async def handle_back_button(client: Client, message: Message) -> None:
 
 
 async def handle_mode_status(client: Client, message: Message) -> None:
-    """Handle click on the mode indicator button (no-op, just show status)."""
+    """Handle click on the mode indicator button (no-op, just show status).
+
+    Surfaces the resolved host/port (not just the DB name) so the
+    operator can verify against ``docker ps`` that the runner is talking
+    to the expected container. See ADR-006 § Decision 3.
+    """
     runner = get_runner()
     if not runner:
         await message.reply_text("Runner not initialized.")
@@ -563,15 +568,30 @@ async def handle_mode_status(client: Client, message: Message) -> None:
 
     testnet = runner.mode.testnet
     label = _get_mode_label(testnet)
+    db_host = runner.config.database.host
+    db_port = runner.config.database.port
     db_name = runner.config.database.name
+    redis_host = runner.config.redis.host
+    redis_port = runner.config.redis.port
     redis_db = runner.config.redis.db
     await message.reply_text(
-        f"{label} Mode\n" f"Database: {db_name}\n" f"Redis DB: {redis_db}"
+        f"{label} Mode\n"
+        f"Database: {db_host}:{db_port}/{db_name}\n"
+        f"Redis:    {redis_host}:{redis_port}/{redis_db}"
     )
 
 
 async def handle_switch_mode(client: Client, message: Message) -> None:
-    """Switch between testnet and live trading modes."""
+    """Switch between testnet and live trading modes.
+
+    On a connect failure against the new container, ``Runner.switch_mode``
+    rolls the ``testnet`` flag back to its previous value and re-raises
+    the underlying ``asyncpg.PostgresError`` / ``redis.ConnectionError``.
+    This handler reports the error to the operator and the runner is
+    left on the previous mode (the old container's resources will need
+    a follow-up ``start()`` from the operator to be re-opened — the
+    runner has already ``.close()``-d them in the switch attempt).
+    """
     runner = get_runner()
     if not runner:
         await message.reply_text("Runner not initialized.")
@@ -590,8 +610,10 @@ async def handle_switch_mode(client: Client, message: Message) -> None:
             label = _get_mode_label(new_testnet)
             await message.reply_text(
                 f"✅ Switched to {label} mode.\n"
-                f"Database: {runner.config.database.name}\n"
-                f"Redis DB: {runner.config.redis.db}",
+                f"Database: {runner.config.database.host}:"
+                f"{runner.config.database.port}/{runner.config.database.name}\n"
+                f"Redis:    {runner.config.redis.host}:"
+                f"{runner.config.redis.port}/{runner.config.redis.db}",
                 reply_markup=get_main_keyboard(new_testnet),
             )
         else:

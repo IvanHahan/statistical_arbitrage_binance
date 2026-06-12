@@ -61,7 +61,9 @@ class RedisStreamBackend(StreamTestBackend):
     async def setup(self) -> None:
         """Setup Redis backend."""
         self.redis_client = RedisClient(
-            RedisConfig(host="localhost", port=6379, db=0, decode_responses=True)
+            RedisConfig(
+                testnet_host="localhost", testnet_port=6379, db=0, decode_responses=True
+            )
         )
         connected = await self.redis_client.connect()
         if not connected:
@@ -417,7 +419,9 @@ class TestRedisStreamBackendSpecific:
             stop_event2.set()
 
         redis_client = RedisClient(
-            RedisConfig(host="localhost", port=6379, db=0, decode_responses=True)
+            RedisConfig(
+                testnet_host="localhost", testnet_port=6379, db=0, decode_responses=True
+            )
         )
         await redis_client.connect()
         await redis_client.client.delete(stream_name)

@@ -1,8 +1,8 @@
 # System Design Document
 
 **Project:** Statistical Arbitrage Trading Bot (Binance)
-**Version:** 2.5
-**Last Updated:** 2026-06-11
+**Version:** 2.6
+**Last Updated:** 2026-06-12
 
 ---
 
@@ -19,6 +19,8 @@ update this log.
 | [ADR-002](adrs/adr-002-runtime-pair-updates.md) | Runtime pair update strategy | Accepted |
 | [ADR-003](adrs/adr-003-auto-discovery-vs-manual.md) | Auto-discovery vs manual discovery modes | Accepted |
 | [ADR-004](adrs/adr-004-position-reconciler-policy.md) | Position reconciler: detect + alert only, read via `BasePositionManager` | Accepted |
+| [ADR-005](adrs/adr-005-binance-config-unification.md) | Binance config unification (single `Settings.binance`, `env_nested_delimiter = "__"`, placeholder guard, locked + idempotent `switch_mode`) | Accepted |
+| [ADR-006](adrs/adr-006-two-stack-testnet-live.md) | Two-stack testnet/live infrastructure (separate Docker containers per mode; per-mode host/port pairs on `DatabaseConfig` / `RedisConfig`; `Runner.switch_mode` flips host/port, not name) | Accepted |
 
 ---
 
@@ -1351,8 +1353,8 @@ statistical_arbitrage_binance/
 │   │   └── __init__.py
 │   │
 │   ├── infra/                  # External integrations
-│   │   ├── db.py               # PostgreSQL connection pool (asyncpg)
-│   │   ├── redis_client.py     # Redis connection & stream operations
+│   │   ├── db.py               # PostgreSQL connection pool (asyncpg); DatabaseConfig carries per-mode host/port/db_name pairs + a testnet:bool flag (T-020b, see ADR-006)
+│   │   ├── redis_client.py     # Redis connection & stream operations; RedisConfig carries per-mode host/port pairs + a testnet:bool flag (T-020b, see ADR-006)
 │   │   └── exchange/
 │   │       ├── binance_client.py        # Binance REST client (python-binance)
 │   │       ├── binance_ws_client.py   # Binance WebSocket client (renamed from binance_ws_client_off.py in T-019c, see ADR-005)
@@ -1429,6 +1431,48 @@ statistical_arbitrage_binance/
         ├── test_streams_integration.py
         └── test_trade_manager_integration.py
 ```
+
+### 11.1 Per-mode infrastructure (T-020; binding — see ADR-006)
+
+The local `docker-compose.yml` defines four services — one docker
+container per (mode, service) pair — so testnet and live share no
+PostgreSQL cluster and no `redis-server` process. The DB-name suffix
+trick (`trading_testnet` / `trading_live`) is **gone**; the topology
+is the identity. `POSTGRES_DB` is the same on both TimescaleDB
+containers (`trading_db`); the host port is what differs.
+
+| Service             | Image                          | Host port | Container port | Volume                  |
+|---------------------|--------------------------------|-----------|----------------|-------------------------|
+| `timescaledb-testnet` | `timescale/timescaledb:2.11.2-pg15` | `5432`    | `5432`         | `tsdb_testnet`          |
+| `timescaledb-live`    | `timescale/timescaledb:2.11.2-pg15` | `5433`    | `5432`         | `tsdb_live`             |
+| `redis-testnet`       | `redis:7.2-alpine`            | `6379`    | `6379`         | `redis_testnet`         |
+| `redis-live`          | `redis:7.2-alpine`            | `6380`    | `6379`         | `redis_live`            |
+
+The `app` service resolves `DATABASE_HOST` / `DATABASE_PORT` /
+`REDIS_HOST` / `REDIS_PORT` from env vars
+(`DATABASE__TESTNET_HOST`, `DATABASE__LIVE_HOST`,
+`REDIS__TESTNET_HOST`, `REDIS__LIVE_HOST`, etc.) — no hard-coded
+service names. Defaults target the testnet stack (localhost:5432 /
+localhost:6379) so a fresh `make docker-up` connects to testnet.
+The operator opts into live by setting `BINANCE_TESTNET=false` AND
+ensuring the live stack is up (`make docker-up-live`).
+
+`DatabaseConfig` (`src/infra/db.py`) and `RedisConfig`
+(`src/infra/redis_client.py`) carry explicit per-mode pairs plus a
+`testnet: bool` flag. The existing `host` / `port` / `name` / `url`
+attributes are derived `@property` views that read from the active
+pair. The runner (`src/runner.py::Runner.switch_mode`) flips the
+flag; the new connection is verified alive (`SELECT 1` / `PING`
+round-trip) **before** `self.mode = new_mode` is committed; on
+failure the flag is rolled back to its previous value and the
+underlying `asyncpg.PostgresError` /
+`redis.exceptions.ConnectionError` is re-raised so the Telegram
+`handle_switch_mode` handler can surface a clear error.
+
+Default mode is testnet (port 5432 / 6379); switching to live
+resolves to the live container (port 5433 / 6380). The runner is
+the only legitimate writer of the `testnet` flag; other code reads
+the derived properties only.
 
 ---
 
@@ -1685,6 +1729,7 @@ position_reconciler:
 | 2026-06-03 | 2.3     | § 6 stream keys corrected to match `StreamKey` constants and live code; § 6 documents the `pairs:updated` parser convention (TRACKER T-012/T-013); § 11 file tree refreshed to match the live tree (added `pair_discovery/scheduler.py`, `data_operations/discovered_pairs.py`, `telegram_bot/discovery_*.py`; removed non-existent `data_operations/positions.py`-only listing and stale config files); § 12 duplicate header row fixed; § 2.5 renumbered; added Changelog | Dev |
 | 2026-06-11 | 2.4     | Added § 13.5 Position Reconciler (engine / job / scheduler / config / tests) and the `position_reconciler/` package entry in § 11 for TRACKER T-018; documents the deliberate `PositionManager` (not `PortfolioManager`) read path and the detect-only policy | Dev |
 | 2026-06-11 | 2.5     | Added § 0 Decision Log linking ADR-001..004; § 13.5 now points to ADR-004 for the two binding decisions (detect-only policy, `PositionManager` read path) per methodology §14; ADR-004 created at `docs/adrs/adr-004-position-reconciler-policy.md` | Dev |
+| 2026-06-12 | 2.6     | Added § 0 Decision Log entries for ADR-005 (Binance config unification) and ADR-006 (two-stack testnet/live infra); § 11 (project tree) updated with per-mode infra sub-section (§ 11.1) documenting the four-service docker-compose split, the per-mode env-var pair, and the runner's host/port flip + connect-verify rollback. `infra/t-020-two-stack-testnet-live` branch (T-020a–f). | Dev |
 
 > **Known follow-up:** § 6.5 and § 6.6 still contain large blocks of multivariate / trend
 > strategy pseudocode that has drifted in details from the live `multivariant_strategy.py`

@@ -87,7 +87,7 @@ async def binance_ws_client():
 async def redis_client():
     from src.infra.redis_client import RedisConfig
 
-    config = RedisConfig(host="localhost", port=6379, db=0)
+    config = RedisConfig(testnet_host="localhost", testnet_port=6379, db=0)
     client = RedisClient(config)
     await client.connect()
     yield client

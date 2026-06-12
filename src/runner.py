@@ -14,8 +14,8 @@ from src.infra.exchange import BinanceClient, BinanceWebSocketClient
 from src.infra.redis_client import init_redis
 from src.market_collector import MarketDataCollector
 from src.pair_discovery.engine import PairDiscoveryEngine
-from src.pair_discovery.scheduler import DiscoveryScheduler
 from src.pair_discovery.models import DiscoveredPair
+from src.pair_discovery.scheduler import DiscoveryScheduler
 from src.portfolio_manager import PortfolioManager
 from src.position_manager import init_position_manager
 from src.position_reconciler.job import PositionReconcilerJob
@@ -81,7 +81,6 @@ class RunnerBusy(Exception):
 class Runner:
     def __init__(self, config: Settings):
         self.config = config
-        self._base_db_name = config.database.name
         self.mode: Mode = Mode.from_testnet(config.binance.testnet)
         self._mode_lock = asyncio.Lock()
 
@@ -333,7 +332,7 @@ class Runner:
 
     async def stop_services(self):
         """Stop the non-strategy parts of the system."""
-        self.market_collector.stop()
+        await self.market_collector.stop()
         self.risk_manager.stop_listening()
         self.trade_manager.stop_listening()
         logger.info("Core services stopped.")
@@ -464,6 +463,12 @@ class Runner:
         the lock). Different-value switches serialise on ``_mode_lock``;
         a concurrent different-value call raises ``RunnerBusy`` instead
         of corrupting shared state. See ADR-005 § Decision 3.
+
+        On a connect failure against the new mode's container, the
+        ``testnet`` flag is rolled back to its previous value and the
+        underlying ``asyncpg.PostgresError`` / ``redis.exceptions.ConnectionError``
+        is re-raised so the caller (Telegram ``handle_switch_mode``) can
+        surface a clear error. See ADR-006 § Decision 3.
         """
         new_mode = Mode.from_testnet(testnet)
         if self.mode is new_mode:
@@ -493,10 +498,62 @@ class Runner:
 
             await self.stop()
 
-            env = new_mode.db_suffix
-            self.config.database.name = f"{self._base_db_name}_{env}"
-            self.config.redis.db = 0 if testnet else 1
+            # Save previous flag values so we can roll back on connect
+            # failure (ADR-006 § Decision 3). The runner is the only
+            # legitimate writer of these flags.
+            prev_db_testnet = self.config.database.testnet
+            prev_redis_testnet = self.config.redis.testnet
+
+            # Flip the flags; ``host`` / ``port`` / ``name`` / ``url``
+            # are derived @property views on DatabaseConfig / RedisConfig
+            # and reflect the new mode immediately.
+            self.config.database.testnet = testnet
+            self.config.redis.testnet = testnet
             self.config.binance.testnet = testnet
+
+            # Re-init core resources against the new mode's container
+            self.db = init_db(self.config.database)
+            self.redis = init_redis(self.config.redis)
+            self.exchange_client = BinanceClient(self.config.binance)
+            self.exchange_ws_client = BinanceWebSocketClient(self.config.binance)
+
+            # Connect-verify: round-trip a SELECT 1 / PING against the
+            # new container BEFORE committing the mode flip. On failure
+            # we restore the previous flags, close the half-initialised
+            # pool, and re-raise so the caller (Telegram) can surface the
+            # error. The runner is left on the previous mode with the
+            # previous container's resources still available (they were
+            # ``.close()``-d in ``stop()`` above; a follow-up ``start()``
+            # by the caller would re-open them).
+            try:
+                await self.db.initialize()
+                await self.db.fetchval("SELECT 1")
+                redis_ok = await self.redis.connect()
+                if not redis_ok:
+                    raise RuntimeError(
+                        f"Redis PING failed at {self.config.redis.host}:"
+                        f"{self.config.redis.port}"
+                    )
+            except Exception as exc:
+                # Roll back flag values so the runner's config surface
+                # matches the previous mode.
+                self.config.database.testnet = prev_db_testnet
+                self.config.redis.testnet = prev_redis_testnet
+                self.config.binance.testnet = prev_db_testnet
+                try:
+                    await self.db.close()
+                except Exception:
+                    pass
+                logger.error(
+                    f"Mode switch to {new_mode.value} failed at "
+                    f"{self.config.database.host}:{self.config.database.port} "
+                    f"(DB) / {self.config.redis.host}:{self.config.redis.port} "
+                    f"(Redis); rolled back to {prev_db_testnet and 'testnet' or 'live'}: {exc}"
+                )
+                raise
+
+            # Connect-verify succeeded — commit the mode flip and
+            # recreate downstream components.
             self.mode = new_mode
 
             # Reset component references so _setup() recreates them
@@ -513,20 +570,16 @@ class Runner:
             self.scheduler = AsyncIOScheduler()
             self.process_pool = ProcessPoolExecutor(max_workers=2)
 
-            # Re-init core resources
-            self.db = init_db(self.config.database)
-            self.redis = init_redis(self.config.redis)
-            self.exchange_client = BinanceClient(self.config.binance)
-            self.exchange_ws_client = BinanceWebSocketClient(self.config.binance)
-
             await self.start()
 
             for name in running:
                 await self.start_strategy(name)
 
             logger.info(
-                f"Switched to {env} mode "
-                f"(DB={self.config.database.name}, Redis DB={self.config.redis.db})"
+                f"Switched to {new_mode.value} mode "
+                f"(DB host={self.config.database.host} port={self.config.database.port} "
+                f"db={self.config.database.name}, "
+                f"Redis host={self.config.redis.host} port={self.config.redis.port})"
             )
             return True
 
