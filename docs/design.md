@@ -1,7 +1,7 @@
 # System Design Document
 
 **Project:** Statistical Arbitrage Trading Bot (Binance)
-**Version:** 2.6
+**Version:** 2.7
 **Last Updated:** 2026-06-12
 
 ---
@@ -21,6 +21,7 @@ update this log.
 | [ADR-004](adrs/adr-004-position-reconciler-policy.md) | Position reconciler: detect + alert only, read via `BasePositionManager` | Accepted |
 | [ADR-005](adrs/adr-005-binance-config-unification.md) | Binance config unification (single `Settings.binance`, `env_nested_delimiter = "__"`, placeholder guard, locked + idempotent `switch_mode`) | Accepted |
 | [ADR-006](adrs/adr-006-two-stack-testnet-live.md) | Two-stack testnet/live infrastructure (separate Docker containers per mode; per-mode host/port pairs on `DatabaseConfig` / `RedisConfig`; `Runner.switch_mode` flips host/port, not name) | Accepted |
+| [ADR-007](adrs/adr-007-telegram-notify-stream.md) | Outbound operator notifications travel via the `telegram:notify` Redis Stream (single consumer = the Telegram bot); deletes the three duplicated `_notify_telegram` direct-call helpers in `trade_manager` / `pair_discovery.job` / `position_reconciler.job` | Accepted |
 
 ---
 
@@ -424,6 +425,7 @@ Single source of truth for positions with in-memory cache and PostgreSQL persist
 | `signals:{strategy}` | Strategies | `TradeManager` | `Signal` |
 | `trade_on_demand` | Telegram bot | `TradeManager` | `Signal` (manual request) |
 | `executed_trades` | `TradeManager` | `SymbolRegistry` | `ExecutionResult` |
+| `telegram:notify` | Any component wanting to alert the operator (`TradeManager`, `PairDiscoveryJob`, `PositionReconcilerJob`, …) | `TelegramBot` (sole consumer) | `TelegramNotification` — see [ADR-007](adrs/adr-007-telegram-notify-stream.md) |
 | `positions:opened` | `TradeManager` | `SymbolRegistry`, strategies | `Position` |
 | `positions:closed` | `TradeManager` | `SymbolRegistry`, strategies | `Position` |
 | `positions:closed:{strategy}` | `TradeManager` | Per-strategy listeners (e.g. PairsStrategy) | `Position` |

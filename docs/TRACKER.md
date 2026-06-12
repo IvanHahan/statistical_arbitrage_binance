@@ -1,6 +1,6 @@
 # tracker.md
 
-**Version:** 1.14
+**Version:** 1.15
 **Last updated:** 2026-06-12
 **Status:** Active task tracking — single source of truth for work items
 
@@ -32,6 +32,45 @@ continuously throughout implementation.
 > T-020 is in implementation: T-020a, T-020b, T-020c, T-020d, T-020e
 > are all code-complete (🔵 each); T-020f (validation + docs) is
 > the only remaining gate before ✅.
+> T-021 is the next pick. It binds the `telegram:notify` stream
+> per ADR-007; sub-tasks T-021a–c are sized to fit a single
+> session. T-022 / T-023 / T-024 are backlog cleanup tasks that
+> came out of the same 2026-06-12 audit but are not bound by an
+> ADR; they go in the Backlog.
+
+### T-021 — [refactor] Outbound operator notifications via `telegram:notify` Redis Stream (drop duplicated `_notify_telegram` direct calls)
+- Owner: Dev
+- Status: ⚪ 0% (planned 2026-06-12)
+- Dates: planned start 2026-06-12, last touched 2026-06-12
+- Scope: `src/streams/listeners.py` (add `StreamKey.TELEGRAM_NOTIFY` + `TelegramNotificationListener` mixin), `src/domain.py` (add `TelegramNotification` Pydantic model), `src/utils/alerts.py` (new, `publish_alert` helper), `src/trade_manager.py` (delete `_notify_telegram`, replace call site with `publish_alert`), `src/pair_discovery/job.py` (delete `_notify_telegram`, replace call site), `src/position_reconciler/job.py` (delete `_notify_telegram`, replace call site), `src/telegram_bot/bot.py` (add `on_telegram_notification` callback registration in `_setup_consumer`), `tests/unit/test_trade_manager.py`, `tests/unit/test_pair_discovery.py`, `tests/integration/test_position_reconciler_integration.py`, `tests/unit/test_telegram_bot_consumer.py` (new wiring test), `docs/design.md` (§ 6 stream table row), `docs/HANDOFF.md`, `docs/TRACKER.md`
+- Design: `docs/design.md` § 6 (Redis Streams table — new row `telegram:notify`)
+- ADR: [ADR-007](adrs/adr-007-telegram-notify-stream.md) (binding — outbound notifications travel via the `telegram:notify` stream; the Telegram bot is the sole consumer)
+- Root cause: 2026-06-12 audit surfaced that three unrelated modules (`TradeManager`, `PairDiscoveryJob`, `PositionReconcilerJob`) each implement a duplicated `_notify_telegram` helper that does a lazy `from src.telegram_bot.bot import trading_bot` and calls `trading_bot.bot.send_message(...)`. The lazy import keeps the import graph a DAG (Tarjan's SCC on `src/` reports zero real import cycles) but the runtime semantics are a **logical cycle**: every alert code path reaches back into `telegram_bot` from a producer, breaking the project's stated event-bus convention. The project already uses `trade_on_demand` (Telegram → TradeManager) in the same direction; the reverse direction (anything → Telegram) was the only place the convention was broken. AGENTS.md lists the anti-pattern explicitly: *"Bypassing the event bus to call another component directly — breaks audit/replay."*
+- Acceptance criteria:
+  - `StreamKey.TELEGRAM_NOTIFY = "telegram:notify"` is defined in `src/streams/listeners.py`.
+  - `TelegramNotification` (Pydantic) in `src/domain.py` with fields `text: str` and `level: Literal["info","warning","error"] = "info"`.
+  - `TelegramNotificationListener` mixin in `src/streams/listeners.py` (mirrors the existing `TradeSignalListener` / `ExecutedTradesListener` style).
+  - `src/utils/alerts.py::publish_alert(publisher, text, level="info")` is a one-line async helper that publishes a `TelegramNotification` JSON-encoded on `StreamKey.TELEGRAM_NOTIFY` under the standard `data` key.
+  - `src/telegram_bot/bot.py::_setup_consumer` registers a second `register_callback(StreamKey.TELEGRAM_NOTIFY, self.on_telegram_notification, parser=…)` whose parser returns a `TelegramNotification`.
+  - `TelegramBot.on_telegram_notification(notification: TelegramNotification)` is the only place that calls `self.bot.send_message(...)` for alerts; failures are swallowed with the existing `logger.debug("Failed to send Telegram notification")` pattern.
+  - `_notify_telegram` deleted from `src/trade_manager.py` (line 423–433), `src/pair_discovery/job.py` (line 256–266), `src/position_reconciler/job.py` (line 246–263); each call site replaced with `await publish_alert(self.publisher, msg, level=...)` (or an equivalent inlined two-line call).
+  - The three lazy `from src.telegram_bot.bot import trading_bot` imports are gone; `rg "from src\.telegram_bot\.bot import" --type=py` returns exactly one match in `src/` (`src/main.py:13` — legitimate composition-root wiring).
+  - New unit tests:
+    - `publish_alert` round-trips a `TelegramNotification` through a `MockPublisher` and asserts the published payload shape.
+    - `TelegramBot.on_telegram_notification` calls `bot.send_message` with the right `chat_id` and `text`, and swallows transport errors.
+    - Wiring test: `TelegramBot._setup_consumer` registers a callback on `StreamKey.TELEGRAM_NOTIFY` with the right parser.
+    - One test per deleted `_notify_telegram` call site (3 total) asserting the alert is published (via publisher capture) and the published payload is the right `TelegramNotification`.
+  - The three pre-existing test files that mocked `trading_bot.bot.send_message` are updated to the publisher-capture style; coverage on changed lines ≥80 % (SCOPE SLO).
+  - `make lint && make type-check && make test-unit && make test-integration` all green (integration gated by Redis availability; the 1 pre-existing `test_consumer_group_isolation` failure is accepted per T-020 baseline).
+  - `docs/design.md` § 6 stream table has the new `telegram:notify` row pointing at ADR-007; Decision Log has the ADR-007 entry; HANDOFF updated per methodology §4.
+- Sub-tasks:
+  - **T-021a** — Stream key + Pydantic model + listener mixin + `publish_alert` helper. Touches `src/streams/listeners.py`, `src/domain.py`, `src/utils/alerts.py` (new). Plus a `test_publish_alert.py` round-trip unit test.
+  - **T-021b** — Telegram bot consumer wiring. Touches `src/telegram_bot/bot.py::_setup_consumer` (add the second `register_callback`) and `src/telegram_bot/bot.py` (`on_telegram_notification` method). Plus a `test_telegram_bot_consumer.py` wiring test.
+  - **T-021c** — Delete the three `_notify_telegram` helpers; replace the three call sites with `publish_alert`. Update the three pre-existing test files. This is the sub-task that closes the import-graph edge; pre-flight `rg "from src\.telegram_bot\.bot import" --type=py` after this sub-task returns the single `main.py` match.
+  - **T-021d** — Validation + docs: `make lint && make type-check && make test-unit && make test-integration`; coverage ≥80 % on changed lines; `docs/design.md` § 6 stream table row + Decision Log entry; `docs/HANDOFF.md` and `docs/TRACKER.md` refresh.
+- Evidence: [will be added per-sub-task]
+- Dependencies: None. The T-021 PR is independent of T-019 and T-020; no runner / config / stream-key-collision risk.
+- Notes: the project's stated value (AGENTS.md anti-pattern: *"Bypassing the event bus to call another component directly — breaks audit/replay"*) is the binding reason; ADR-007 is the architectural decision. T-022/023/024 are non-binding cleanup tasks that came out of the same audit and live in the Backlog. Per methodology §14, T-021 is a binding decision (it is a refactor of an established convention); its changes are constrained by ADR-007.
 
 ### T-019 — [refactor] Live/testnet switching: env-var path, dead code, hard-coded testnet, no testnet-branch coverage
 - Owner: Dev
@@ -135,6 +174,57 @@ continuously throughout implementation.
 - PR: pending (branch `infra/t-020-two-stack-testnet-live`, 3 commits on top of `origin/main` at `2c0c97f`).
 
 ## Backlog (Not Started)
+
+---
+
+## T-024 — [tech-debt] `src/symbol_registry/` gap (directory referenced but missing; `runner.py:311-320` registers callbacks that nothing publishes)
+- Owner: Dev
+- Status: ⚪ 0% | Dates: planned start TBD
+- Scope: `src/symbol_registry/` (does not exist on disk), `src/runner.py:311-320` (`SYMBOLS_ADDED` / `SYMBOLS_REMOVED` listener registrations), `src/market_collector/collector.py`, `src/risk_manager/manager.py`, `docs/design.md` § 6 stream table, `AGENTS.md` repo-layout block
+- Design: `docs/design.md` § 6 (Redis Streams table — `symbols:added` / `symbols:removed` rows; producer column reads "SymbolRegistry" but SymbolRegistry does not exist)
+- Root cause: 2026-06-12 audit (run alongside the T-021 planning) noted that `src/symbol_registry/` is referenced in `AGENTS.md` and `docs/design.md` § 6 stream table, but the directory does not exist on disk. `runner.py:311-320` registers `RiskManager` callbacks on `StreamKey.SYMBOLS_ADDED` / `SYMBOLS_REMOVED` that nothing will ever fire. `StreamKey.SYMBOLS_ADDED` / `SYMBOLS_REMOVED` / `SYMBOLS_UNTRADEABLE` constants exist in `src/streams/listeners.py:117-119`; the `SymbolEventListener` / `SymbolUntradeableListener` mixins exist; the producer does not. `RiskManager` has a fallback (bootstraps with initial symbols; consumes `market_data:all`) so the absence is currently a latent bug, not an active failure. `PairStrategy` and `TrendStrategy` self-manage their tick callbacks (T-017) and no longer consume `SymbolEventListener`; only `MarketCollector` and `RiskManager` react to it.
+- Acceptance criteria (one of the two paths must be chosen and shipped):
+  - **Path A (build it):** create `src/symbol_registry/` with a thin producer that publishes `symbols:added` / `symbols:removed` based on a canonical set maintained from Binance `exchange_info()` (or similar). RiskManager + MarketCollector keep consuming. `docs/design.md` § 6 stream table stays unchanged; AGENTS.md repo layout is now accurate. Backwards-compatible: no call site change.
+  - **Path B (delete the orphan):** remove the `runner.py:311-320` callback registrations; remove `StreamKey.SYMBOLS_ADDED` / `SYMBOLS_REMOVED` (keep `SYMBOLS_UNTRADEABLE` — that one is published by `TradeManager.on_trade_signal` and is consumed by `PairStrategy`); remove `SymbolEventListener` mixin from `src/streams/listeners.py`; update `docs/design.md` § 6 stream table to drop the two rows; update AGENTS.md repo-layout to drop the symbol_registry reference. MarketCollector relies on scheduled `restart()` (already the case per T-017); RiskManager relies on the `market_data:all` stream and lazy tracker creation (already the case per T-017).
+- Recommendation: **Path B.** T-017 already removed the strategy-side SymbolRegistry coupling; the registry has no in-tree consumer that needs the stream. The two orphan listener registrations are dead code waiting to fire on a producer that does not exist.
+- Evidence: [will be added when started]
+- Dependencies: None.
+- Notes: This is a **tech-debt** task, not bound by an ADR. The decision (Path A vs Path B) is recorded inline in the TRACKER entry; no ADR file is required unless a future audit wants to revert.
+
+---
+
+## T-023 — [tech-debt] `src/event_bus/` package is a documented anti-pattern but its `__init__.py` does `from .bus import EventBus` and `bus.py` is missing (ImportError on touch)
+- Owner: Dev
+- Status: ⚪ 0% | Dates: planned start TBD
+- Scope: `src/event_bus/__init__.py`
+- Design: `docs/design.md` § 0 Decision Log (no ADR; per AGENTS.md the package is documented as "intentionally dead / do not bring it back without an ADR")
+- Root cause: 2026-06-12 audit noted `src/event_bus/__init__.py:1` does `from .bus import EventBus` but `src/event_bus/bus.py` does not exist. Touching the package (e.g. an editor that auto-imports) will `ImportError`. Per AGENTS.md, the package is documented as the legacy in-process bus and the anti-pattern rule is *"Re-introducing a working `src/event_bus/bus.py` (the `event_bus/` package is currently dead code — do not bring it back without an ADR)."* No in-tree caller imports from `src.event_bus` (verified). The fix is to make the `ImportError` impossible-by-construction: replace the broken `__init__.py` with a stub that imports nothing and adds a comment pointing at the AGENTS.md anti-pattern rule.
+- Acceptance criteria:
+  - `src/event_bus/__init__.py` is a stub: no `from .bus import EventBus`; the file is a comment block that points at `AGENTS.md` anti-patterns and explains the package is intentionally dead. The `ImportError` is impossible-by-construction.
+  - `python -c "import src.event_bus"` returns 0 (no error).
+  - `rg "from src.event_bus" --type=py` returns zero matches in `src/` (unchanged from baseline).
+  - `make lint && make type-check && make test-unit` all green.
+- Evidence: [will be added when started]
+- Dependencies: None.
+- Notes: this is a 1-line fix. Bound by AGENTS.md, not by a new ADR; the package's "do not bring it back without an ADR" rule is the policy.
+
+---
+
+## T-022 — [refactor] `telegram_bot/keyboards.py` imports `get_runner` only to read `runner.strategies`; pass the strategy list in as an argument
+- Owner: Dev
+- Status: ⚪ 0% | Dates: planned start TBD
+- Scope: `src/telegram_bot/keyboards.py` (drop `from src.runner import get_runner`), `src/telegram_bot/handlers.py` (callers of `get_strategies_keyboard` pass the strategy list in), `src/telegram_bot/bot.py` (callers of `get_main_keyboard` etc. — no change expected, but verify), `tests/unit/test_telegram_bot_keyboards.py` (new — pure-function tests for the per-strategy keyboard builder)
+- Design: `docs/design.md` § 13 (Telegram Bot — keyboard construction)
+- Root cause: 2026-06-12 audit noted that `src/telegram_bot/keyboards.py:11` does `from src.runner import get_runner` because `get_strategies_keyboard` reads `runner.strategies` to build per-strategy buttons. This is a service-locator pattern: the function reaches into a global to discover its data. The fix is to pass the strategy list in as an argument so the function becomes pure (no global reach). The edge `telegram_bot.keyboards → runner` shrinks from a module-level import to zero (the function no longer needs the runner at all). The downstream effect on `bot.py` is small — `get_strategies_keyboard` is currently called from handler functions that already have access to the runner via the same service-locator pattern, so the handler call sites are the only ones that need to thread the strategy list through.
+- Acceptance criteria:
+  - `src/telegram_bot/keyboards.py` no longer imports from `src.runner`. Pre-flight `rg "from src.runner" src/telegram_bot/keyboards.py` returns zero matches.
+  - `get_strategies_keyboard(strategies: list[str]) -> InlineKeyboardMarkup` takes the strategy list as an argument. `runner.strategies` is read once by the caller (`telegram_bot/handlers.py` handler that builds the per-strategy submenu) and passed in.
+  - The pure-function behaviour is covered by `tests/unit/test_telegram_bot_keyboards.py` (no runner setup required for the keyboard test).
+  - `make lint && make type-check && make test-unit` all green; coverage on changed lines ≥80 %.
+  - The `telegram_bot → runner` import edge in the audit graph shrinks to **only** the four remaining call sites in `bot.py` / `handlers.py` / `discovery_handlers.py` (the lifecycle `start()` / `stop()` calls plus a few `_handle_start` / `_handle_stop` helpers). These are legitimate composition-root wiring and stay.
+- Evidence: [will be added when started]
+- Dependencies: None. T-021 and T-022 are independent — T-021 closes the inbound-to-telegram edge; T-022 shrinks the telegram-to-runner edge.
+- Notes: This is a small refactor. T-021 is the binding one (ADR-007); T-022 is good hygiene that came out of the same audit.
 
 ---
 
@@ -453,8 +543,8 @@ continuously throughout implementation.
 
 ## Task Numbering
 
-**Current highest number:** T-020
-**Next task:** T-021
+**Current highest number:** T-024
+**Next task:** T-025
 
 ---
 
@@ -480,6 +570,7 @@ continuously throughout implementation.
 | 2026-06-12 | 1.12    | T-019a–f code-complete: config collapse (T-019a) + placeholder guard (T-019b) + WS client rename (T-019c) + locked+idempotent `switch_mode` + `Mode` enum + `RunnerBusy` (T-019d) + env-var canonicalisation + ADR-005 (T-019e) + 59 new unit tests across `test_binance_config.py` (37) and `test_runner_switch_mode.py` (22) (T-019f). T-019 moved from Backlog to Active Tasks at 🔵 100 % code-complete. Env-var convention is `BINANCE_<FIELD>` for top-level fields and `BINANCE_<NESTED>__<FIELD>` for nested ones (e.g. `BINANCE_RATE_LIMIT_CONFIG__LIMIT_PER_MINUTE`); the canonical names are documented in `.env.template` with a comment block. `BinanceClient.__init__` now fails fast on `your_*` / empty strings with a clear `ValueError` pointing at the env vars to set. `Runner._mode_lock` + same-value-idempotent + `RunnerBusy` on concurrent different-value. `BinanceWebSocketClientOff` → `BinanceWebSocketClient` (file and class rename, no alias). `Settings.binance_rest` deleted; `BinanceRestClientConfig` kept as a back-compat `pass` alias for the dozen `scripts/` ad-hoc tools. `init_binance_rest_client` / `init_binance_ws_client` and the global `_binance_rest_client` / `_binance_ws_client` deleted (they were the only callers of the dead `init_execution_engine` / `get_execution_engine`, which were also deleted). 4 read sites in `telegram_bot/handlers.py` switched from `runner.config.binance.testnet` to `runner.mode.testnet`. `docs/SCOPE.md` "Switching Modes" section added (binding config contract). `docs/design.md` § 11 project tree updated to reference the renamed file. `docs/adrs/adr-005-binance-config-unification.md` (new, ~330 LOC) records the 4 binding decisions. Branch: `refactor/t-019-binance-config-unification`. PR: pending. | Dev    |
 | 2026-06-12 | 1.13    | T-020 added to Backlog: [infra] two-stack testnet/live infrastructure (separate Timescale + Redis containers per mode). 6 sub-tasks T-020a–f covering compose split (T-020a), per-mode config fields (T-020b), `switch_mode` host/port flip (T-020c), env-var templates + conftest (T-020d), `test_runner_switch_mode.py` extension (T-020e), and validation + docs (T-020f). New ADR-006 binding the topology decision. Default mode when `BINANCE_TESTNET` is unset is testnet (port 5432 / 6379) — confirmed with operator. Independent of T-019f; the runner-level T-020c touches the same `src/runner.py` body that T-019d rewrote, so T-019 PR should merge first to avoid conflicts. No schema changes, no Alembic migration, no data migration (operator runs `make db-reset-testnet` / `make db-reset-live` after deploy). Highest task number bumped to T-020; next-task pointer moved to T-021. | Dev    |
 | 2026-06-12 | 1.14    | T-020 implementation slice shipped: T-020a (compose split + Makefile targets), T-020b (per-mode `DatabaseConfig` / `RedisConfig` fields + 4 caller updates), T-020c (`Runner.switch_mode` host/port flip + connect-verify rollback), T-020d (env-var templates + prod compose + conftest), T-020e (`test_runner_switch_mode.py` extension: 5 new cases; 27/27 switch_mode tests pass; 580/580 unit tests pass overall). T-020f (validation + docs) is the final sub-task and includes the SCOPE "Switching Modes" extension, the new DESIGN § 11.1 (per-mode infra) + Decision Log entries for ADR-005 and ADR-006, HANDOFF refresh, and the TRACKER v1.14 changelog. 1 pre-existing test failure (`test_consumer_group_isolation`) is unrelated to T-020 — Redis is not running in this dev environment. Branch `infra/t-020-two-stack-testnet-live` carries 3 commits (planning `c375de2` + T-020a+b+c+e `64407a4` + T-020d `64a5b6c`) on top of `origin/main` at `2c0c97f`. PR pending. | Dev    |
+| 2026-06-12 | 1.15    | 2026-06-12 audit (run while closing out T-020) surfaced four structural findings orthogonal to T-020: (1) three modules reach into `src.telegram_bot.bot.trading_bot` via duplicated `_notify_telegram` helpers, breaking the project's own event-bus convention (AGENTS.md anti-pattern); (2) `src/telegram_bot/keyboards.py` imports `get_runner` only to read `runner.strategies`; (3) `src/event_bus/__init__.py` does `from .bus import EventBus` and `bus.py` is missing (ImportError on touch); (4) `src/symbol_registry/` is referenced in AGENTS.md and `docs/design.md` § 6 but the directory does not exist (orphan listener registrations in `runner.py:311-320`). Binding fix for finding 1: **T-021 added to Active Tasks** (4 sub-tasks T-021a–d; bound by new **ADR-007** in `docs/adrs/adr-007-telegram-notify-stream.md` — `telegram:notify` Redis Stream; Telegram bot is the sole consumer; the three duplicated `_notify_telegram` methods are deleted). `docs/design.md` § 6 stream table gains one new row (`telegram:notify`, producer = "any component wanting to alert the operator", consumer = "Telegram bot (sole consumer)"); Decision Log gains the ADR-007 entry. Cleanup tasks for findings 2–4: **T-022** (keyboards cleanup), **T-023** (event_bus dead-package marker), **T-024** (symbol_registry gap, recommend Path B = delete the orphan) — added to Backlog. Highest task number bumped to T-024; next-task pointer moved to T-025. | Dev    |
 
 ---
 
