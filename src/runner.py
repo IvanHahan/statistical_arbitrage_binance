@@ -14,8 +14,8 @@ from src.infra.exchange import BinanceClient, BinanceWebSocketClient
 from src.infra.redis_client import init_redis
 from src.market_collector import MarketDataCollector
 from src.pair_discovery.engine import PairDiscoveryEngine
-from src.pair_discovery.scheduler import DiscoveryScheduler
 from src.pair_discovery.models import DiscoveredPair
+from src.pair_discovery.scheduler import DiscoveryScheduler
 from src.portfolio_manager import PortfolioManager
 from src.position_manager import init_position_manager
 from src.position_reconciler.job import PositionReconcilerJob
@@ -333,7 +333,7 @@ class Runner:
 
     async def stop_services(self):
         """Stop the non-strategy parts of the system."""
-        self.market_collector.stop()
+        await self.market_collector.stop()
         self.risk_manager.stop_listening()
         self.trade_manager.stop_listening()
         logger.info("Core services stopped.")
