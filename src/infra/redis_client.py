@@ -13,11 +13,49 @@ from pydantic_settings import BaseSettings as PydanticBaseSettings
 
 
 class RedisConfig(PydanticBaseSettings):
-    """Redis configuration settings."""
+    """Redis configuration settings.
 
-    host: str = Field(default="localhost", description="Redis host")
-    port: int = Field(default=6379, description="Redis port")
-    db: int = Field(default=0, description="Redis database number")
+    Per ADR-006: the config carries an explicit per-mode host/port pair
+    (``testnet_*`` / ``live_*``) plus a ``testnet: bool`` flag the runner
+    flips on ``Runner.switch_mode``. The legacy single ``host`` / ``port``
+    attributes are kept as derived ``@property`` views that read from
+    the active pair — same external contract, real per-mode state
+    underneath. Env-var binding uses the project-wide
+    ``env_nested_delimiter = "__"`` (ADR-005 § Decision 2):
+
+    - ``REDIS__TESTNET_HOST`` / ``REDIS__TESTNET_PORT``
+    - ``REDIS__LIVE_HOST`` / ``REDIS__LIVE_PORT``
+
+    The ``db`` field is a within-mode logical db number (not a
+    cross-mode identifier) and stays a regular field. The
+    ``trading_testnet`` / ``trading_live`` cross-mode db-index split
+    was rejected by ADR-006 § Decision 1; the topology is the identity.
+
+    Only the runner should write ``self.testnet``; all other code reads
+    the derived properties.
+    """
+
+    testnet_host: str = Field(
+        default="localhost", description="Redis host (testnet mode)"
+    )
+    testnet_port: int = Field(
+        default=6379, description="Redis port (testnet mode)"
+    )
+    live_host: str = Field(
+        default="localhost", description="Redis host (live mode)"
+    )
+    live_port: int = Field(
+        default=6380, description="Redis port (live mode)"
+    )
+    testnet: bool = Field(
+        default=True,
+        description=(
+            "Active mode flag. Runner is the only legitimate writer; "
+            "all other code reads host/port/url (derived)."
+        ),
+    )
+
+    db: int = Field(default=0, description="Redis logical database number (within-mode)")
     password: Optional[str] = Field(default=None, description="Redis password")
 
     # Connection settings
@@ -31,13 +69,24 @@ class RedisConfig(PydanticBaseSettings):
     )
 
     @property
+    def host(self) -> str:
+        """Active host, derived from the testnet flag (ADR-006)."""
+        return self.testnet_host if self.testnet else self.live_host
+
+    @property
+    def port(self) -> int:
+        """Active port, derived from the testnet flag (ADR-006)."""
+        return self.testnet_port if self.testnet else self.live_port
+
+    @property
     def url(self) -> str:
-        """Get Redis connection URL."""
+        """Get Redis connection URL for the active mode."""
         auth = f":{self.password}@" if self.password else ""
         return f"redis://{auth}{self.host}:{self.port}/{self.db}"
 
     class Config:
         env_prefix = "redis_"
+        env_nested_delimiter = "__"
 
 
 class RedisClient:

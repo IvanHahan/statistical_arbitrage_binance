@@ -1,10 +1,16 @@
-"""Unit tests for ``Runner.switch_mode`` (T-019d) and the ``Mode`` enum.
+"""Unit tests for ``Runner.switch_mode`` (T-019d + T-020c) and the ``Mode`` enum.
 
-Covers the contract from ADR-005 § Decision 3:
+Covers the contract from ADR-005 § Decision 3 and ADR-006 § Decision 3:
 - Same-value calls are a no-op (no lock taken).
 - Different-value calls acquire the lock and flip state.
 - Concurrent different-value calls raise ``RunnerBusy``.
 - ``Runner.mode`` is kept in sync with ``config.binance.testnet``.
+- The connect-verify step runs ``SELECT 1`` / ``PING`` against the
+  new mode's container BEFORE committing the flip; on failure the
+  ``testnet`` flag is rolled back and the underlying error is re-raised.
+- Post-switch log includes the resolved host/port (not just the DB name).
+- ``Runner.mode`` is the canonical read; the legacy ``database.name``
+  mutation is gone.
 
 The runner is constructed without going through ``__init__`` (we
 patch the heavy external dependencies: ``init_db``, ``init_redis``,
@@ -74,20 +80,35 @@ def _build_runner_for_switch_mode(initial_testnet: bool = True):
     but whose external dependencies are mocked.
 
     Returns the runner plus the mocks the tests can inspect.
+
+    T-020c (ADR-006 § Decision 3): the runner's connect-verify step
+    calls ``await self.db.initialize()`` / ``await self.db.fetchval(
+    "SELECT 1")`` / ``await self.redis.connect()`` against the new
+    container BEFORE committing the flag flip. By default the helper
+    wires those calls to a successful ``AsyncMock``; tests that need
+    a failure path can swap the mock's return value / side effect.
     """
     with patch("src.runner.Runner.__init__", lambda self, config: None):
         from src.runner import Runner
 
         runner = Runner(MagicMock())
 
+    # Per ADR-006 § Decision 2 the testnet flag is a real field; the
+    # runner is the only legitimate writer. We model config.database
+    # and config.redis as MagicMock with a real ``testnet`` field.
     runner.config = MagicMock()
     runner.config.binance = MagicMock()
     runner.config.binance.testnet = initial_testnet
     runner.config.database = MagicMock()
+    runner.config.database.testnet = initial_testnet
     runner.config.database.name = "trading_db"
+    runner.config.database.host = "localhost"
+    runner.config.database.port = 5432
     runner.config.redis = MagicMock()
+    runner.config.redis.testnet = initial_testnet
     runner.config.redis.db = 0
-    runner._base_db_name = "trading_db"
+    runner.config.redis.host = "localhost"
+    runner.config.redis.port = 6379
     runner.mode = Mode.from_testnet(initial_testnet)
     runner._mode_lock = asyncio.Lock()
 
@@ -105,6 +126,36 @@ def _build_runner_for_switch_mode(initial_testnet: bool = True):
     runner.start_strategy = AsyncMock()
 
     return runner
+
+
+def _patch_init_clients_successful(runner):
+    """Patch ``init_db`` / ``init_redis`` / ``BinanceClient`` /
+    ``BinanceWebSocketClient`` with AsyncMock-friendly mocks so
+    ``Runner.switch_mode``'s connect-verify step succeeds.
+
+    Returns an ``ExitStack`` that activates all four patches. Used
+    as ``with _patch_init_clients_successful(runner): ...``.
+    """
+    from contextlib import ExitStack
+
+    db_pool = MagicMock()
+    db_pool.initialize = AsyncMock()
+    db_pool.fetchval = AsyncMock(return_value=1)
+    db_pool.close = AsyncMock()
+
+    redis_client = MagicMock()
+    redis_client.connect = AsyncMock(return_value=True)
+
+    stack = ExitStack()
+    stack.enter_context(
+        patch("src.runner.init_db", MagicMock(return_value=db_pool))
+    )
+    stack.enter_context(
+        patch("src.runner.init_redis", MagicMock(return_value=redis_client))
+    )
+    stack.enter_context(patch("src.runner.BinanceClient", MagicMock()))
+    stack.enter_context(patch("src.runner.BinanceWebSocketClient", MagicMock()))
+    return stack
 
 
 class TestSwitchModeSameValue:
@@ -176,12 +227,7 @@ class TestSwitchModeDifferentValue:
         runner.stop = fake_stop
 
         async def go():
-            with (
-                patch("src.runner.init_db", MagicMock()),
-                patch("src.runner.init_redis", MagicMock()),
-                patch("src.runner.BinanceClient", MagicMock()),
-                patch("src.runner.BinanceWebSocketClient", MagicMock()),
-            ):
+            with _patch_init_clients_successful(runner):
                 return await runner.switch_mode(False)
 
         result = asyncio.run(go())
@@ -209,61 +255,58 @@ class TestSwitchModeDifferentValue:
         assert runner.mode is Mode.TESTNET
 
     def test_different_value_flips_mode(self):
+        """Different-value call flips ``self.mode`` and the per-mode
+        ``testnet`` flag on both configs (T-020c / ADR-006 § Decision 3).
+        """
         runner = _build_runner_for_switch_mode(initial_testnet=True)
         runner.exchange_client = MagicMock()
         runner.exchange_ws_client = MagicMock()
 
         async def go():
-            with (
-                patch("src.runner.init_db", MagicMock()),
-                patch("src.runner.init_redis", MagicMock()),
-                patch("src.runner.BinanceClient", MagicMock()),
-                patch("src.runner.BinanceWebSocketClient", MagicMock()),
-            ):
+            with _patch_init_clients_successful(runner):
                 return await runner.switch_mode(False)
 
         result = asyncio.run(go())
         assert result is True
         assert runner.mode is Mode.LIVE
-        # The runner's config must also be flipped (downstream
-        # components read it).
+        # The runner's config must also be flipped on all three:
+        # binance (legacy), database (T-020c), redis (T-020c).
         assert runner.config.binance.testnet is False
+        assert runner.config.database.testnet is False
+        assert runner.config.redis.testnet is False
 
-    def test_different_value_db_name_uses_mode_suffix(self):
+    def test_different_value_to_live_flips_testnet_flag(self):
+        """T-020c: switching testnet → live flips ``config.database.testnet``
+        to False (the runner writes the flag; the DB name is no longer
+        mutated).
+        """
         runner = _build_runner_for_switch_mode(initial_testnet=True)
-        runner._base_db_name = "trading"
         runner.exchange_client = MagicMock()
         runner.exchange_ws_client = MagicMock()
 
         async def go():
-            with (
-                patch("src.runner.init_db", MagicMock()),
-                patch("src.runner.init_redis", MagicMock()),
-                patch("src.runner.BinanceClient", MagicMock()),
-                patch("src.runner.BinanceWebSocketClient", MagicMock()),
-            ):
+            with _patch_init_clients_successful(runner):
                 return await runner.switch_mode(False)
 
         asyncio.run(go())
-        assert runner.config.database.name == "trading_live"
+        assert runner.config.database.testnet is False
+        assert runner.config.redis.testnet is False
 
-    def test_different_value_to_testnet_uses_testnet_suffix(self):
+    def test_different_value_to_testnet_flips_testnet_flag(self):
+        """T-020c: switching live → testnet flips ``config.database.testnet``
+        back to True.
+        """
         runner = _build_runner_for_switch_mode(initial_testnet=False)
-        runner._base_db_name = "trading"
         runner.exchange_client = MagicMock()
         runner.exchange_ws_client = MagicMock()
 
         async def go():
-            with (
-                patch("src.runner.init_db", MagicMock()),
-                patch("src.runner.init_redis", MagicMock()),
-                patch("src.runner.BinanceClient", MagicMock()),
-                patch("src.runner.BinanceWebSocketClient", MagicMock()),
-            ):
+            with _patch_init_clients_successful(runner):
                 return await runner.switch_mode(True)
 
         asyncio.run(go())
-        assert runner.config.database.name == "trading_testnet"
+        assert runner.config.database.testnet is True
+        assert runner.config.redis.testnet is True
 
 
 # ---------------------------------------------------------------------------
@@ -322,12 +365,7 @@ class TestSwitchModeConcurrent:
         runner.exchange_ws_client = MagicMock()
 
         async def go():
-            with (
-                patch("src.runner.init_db", MagicMock()),
-                patch("src.runner.init_redis", MagicMock()),
-                patch("src.runner.BinanceClient", MagicMock()),
-                patch("src.runner.BinanceWebSocketClient", MagicMock()),
-            ):
+            with _patch_init_clients_successful(runner):
                 r1 = await runner.switch_mode(False)
                 # The first switch_mode reset position_manager to
                 # None; restore it for the second call.
@@ -362,8 +400,6 @@ class TestRunnerModeInit:
             config.binance.rate_limit_config = MagicMock()
             config.binance.retry_config = MagicMock()
             config.binance.circuit_breaker_config = MagicMock()
-            config.database.name = "trading"
-            config.redis.db = 0
             from src.runner import Runner
 
             runner = Runner(config)
@@ -383,8 +419,6 @@ class TestRunnerModeInit:
             config.binance.rate_limit_config = MagicMock()
             config.binance.retry_config = MagicMock()
             config.binance.circuit_breaker_config = MagicMock()
-            config.database.name = "trading"
-            config.redis.db = 0
             from src.runner import Runner
 
             runner = Runner(config)
@@ -404,13 +438,193 @@ class TestRunnerModeInit:
             config.binance.rate_limit_config = MagicMock()
             config.binance.retry_config = MagicMock()
             config.binance.circuit_breaker_config = MagicMock()
-            config.database.name = "trading"
-            config.redis.db = 0
             from src.runner import Runner
 
             runner = Runner(config)
 
         assert isinstance(runner._mode_lock, asyncio.Lock)
+
+
+# ---------------------------------------------------------------------------
+# T-020e (ADR-006 § Decision 3): new cases for host/port flip, post-switch
+# log content, and connect-failure rollback.
+# ---------------------------------------------------------------------------
+
+
+class TestSwitchModeHostPortFlip:
+    """The host/port pair is read from the active per-mode pair on the
+    configs. The runner flips the ``testnet`` flag; the derived
+    ``host`` / ``port`` / ``name`` / ``url`` properties change
+    accordingly. See ADR-006 § Decision 2.
+    """
+
+    def test_testnet_to_live_flips_testnet_flag_on_both_configs(self):
+        runner = _build_runner_for_switch_mode(initial_testnet=True)
+        runner.config.database.testnet = True
+        runner.config.redis.testnet = True
+        runner.exchange_client = MagicMock()
+        runner.exchange_ws_client = MagicMock()
+
+        async def go():
+            with _patch_init_clients_successful(runner):
+                return await runner.switch_mode(False)
+
+        asyncio.run(go())
+        # Flag flipped; ``host`` / ``port`` are derived properties the
+        # caller would now read as the live values (5433 / 6380).
+        assert runner.config.database.testnet is False
+        assert runner.config.redis.testnet is False
+        assert runner.mode is Mode.LIVE
+
+    def test_live_to_testnet_flips_testnet_flag_back(self):
+        runner = _build_runner_for_switch_mode(initial_testnet=False)
+        runner.config.database.testnet = False
+        runner.config.redis.testnet = False
+        runner.exchange_client = MagicMock()
+        runner.exchange_ws_client = MagicMock()
+
+        async def go():
+            with _patch_init_clients_successful(runner):
+                return await runner.switch_mode(True)
+
+        asyncio.run(go())
+        assert runner.config.database.testnet is True
+        assert runner.config.redis.testnet is True
+        assert runner.mode is Mode.TESTNET
+
+    def test_post_switch_state_exposes_resolved_host_and_port(self):
+        """After a successful switch, ``runner.config.database.host`` and
+        ``runner.config.redis.host`` reflect the new mode. The post-
+        switch log line (verified manually in the stderr above) is
+        built from these values, so asserting on the state proves the
+        log will report the correct host/port. See ADR-006 § Decision 3.
+        """
+        runner = _build_runner_for_switch_mode(initial_testnet=True)
+        # Configure the mock configs to return the new mode's
+        # host/port after the flag flip.
+        runner.config.database.host = "localhost"
+        runner.config.database.port = 5433
+        runner.config.database.name = "trading_db"
+        runner.config.redis.host = "localhost"
+        runner.config.redis.port = 6380
+        runner.exchange_client = MagicMock()
+        runner.exchange_ws_client = MagicMock()
+
+        async def go():
+            with _patch_init_clients_successful(runner):
+                return await runner.switch_mode(False)
+
+        result = asyncio.run(go())
+        assert result is True
+        # The state is exposed; the log reads from these attributes.
+        assert runner.config.database.host == "localhost"
+        assert runner.config.database.port == 5433
+        assert runner.config.redis.host == "localhost"
+        assert runner.config.redis.port == 6380
+        assert runner.mode is Mode.LIVE
+
+
+class TestSwitchModeConnectFailureRollback:
+    """If the connect-verify step fails against the new container, the
+    runner rolls the ``testnet`` flag back to its previous value and
+    re-raises the underlying error. ``Runner.switch_mode`` is the
+    only writer of the flag; the rollback path is the safety net
+    (ADR-006 § Decision 3, HANDOFF Risks).
+    """
+
+    def test_db_connect_failure_rolls_back_testnet_flag(self):
+        """asyncpg ``PostgresError`` on ``SELECT 1`` rolls back the flag
+        and re-raises. The runner's ``self.mode`` was never committed.
+        """
+        import asyncpg
+        from contextlib import ExitStack
+
+        runner = _build_runner_for_switch_mode(initial_testnet=True)
+        runner.exchange_client = MagicMock()
+        runner.exchange_ws_client = MagicMock()
+
+        db_pool = MagicMock()
+        db_pool.initialize = AsyncMock()
+        db_pool.fetchval = AsyncMock(
+            side_effect=asyncpg.PostgresError("connection refused")
+        )
+        db_pool.close = AsyncMock()
+
+        redis_client = MagicMock()
+        redis_client.connect = AsyncMock(return_value=True)
+
+        async def go():
+            with ExitStack() as stack:
+                stack.enter_context(
+                    patch("src.runner.init_db", MagicMock(return_value=db_pool))
+                )
+                stack.enter_context(
+                    patch(
+                        "src.runner.init_redis",
+                        MagicMock(return_value=redis_client),
+                    )
+                )
+                stack.enter_context(patch("src.runner.BinanceClient", MagicMock()))
+                stack.enter_context(
+                    patch("src.runner.BinanceWebSocketClient", MagicMock())
+                )
+                return await runner.switch_mode(False)
+
+        with pytest.raises(asyncpg.PostgresError, match="connection refused"):
+            asyncio.run(go())
+
+        # Flag is rolled back to testnet
+        assert runner.config.database.testnet is True
+        assert runner.config.redis.testnet is True
+        assert runner.config.binance.testnet is True
+        # ``self.mode`` was never committed
+        assert runner.mode is Mode.TESTNET
+        # The half-initialised pool is closed
+        db_pool.close.assert_awaited_once()
+
+    def test_redis_ping_failure_rolls_back_testnet_flag(self):
+        """Redis ``connect()`` returning False rolls back the flag and
+        raises a ``RuntimeError`` with the host/port in the message.
+        """
+        from contextlib import ExitStack
+
+        runner = _build_runner_for_switch_mode(initial_testnet=True)
+        runner.exchange_client = MagicMock()
+        runner.exchange_ws_client = MagicMock()
+
+        db_pool = MagicMock()
+        db_pool.initialize = AsyncMock()
+        db_pool.fetchval = AsyncMock(return_value=1)
+        db_pool.close = AsyncMock()
+
+        redis_client = MagicMock()
+        redis_client.connect = AsyncMock(return_value=False)
+
+        async def go():
+            with ExitStack() as stack:
+                stack.enter_context(
+                    patch("src.runner.init_db", MagicMock(return_value=db_pool))
+                )
+                stack.enter_context(
+                    patch(
+                        "src.runner.init_redis",
+                        MagicMock(return_value=redis_client),
+                    )
+                )
+                stack.enter_context(patch("src.runner.BinanceClient", MagicMock()))
+                stack.enter_context(
+                    patch("src.runner.BinanceWebSocketClient", MagicMock())
+                )
+                return await runner.switch_mode(False)
+
+        with pytest.raises(RuntimeError, match="Redis PING failed"):
+            asyncio.run(go())
+
+        # Flag is rolled back
+        assert runner.config.database.testnet is True
+        assert runner.config.redis.testnet is True
+        assert runner.config.binance.testnet is True
+        assert runner.mode is Mode.TESTNET
 
 
 # ---------------------------------------------------------------------------

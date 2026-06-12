@@ -1,5 +1,9 @@
 services:
-  # FastAPI Application
+  # ============================================================================
+  # FastAPI Application (env-driven; connects to testnet or live stack
+  # depending on DATABASE__* / REDIS__* env vars; default = testnet.
+  # See ADR-006 and T-020a.)
+  # ============================================================================
   app:
     build:
       context: .
@@ -12,17 +16,24 @@ services:
     environment:
       - ENVIRONMENT=production
       - DEBUG=false
-      - DATABASE_HOST=timescaledb
-      - DATABASE_PORT=5432
-      - DATABASE_NAME=trading_db
-      - DATABASE_USER=postgres
-      - DATABASE_PASSWORD=postgres
-      - REDIS_HOST=redis
-      - REDIS_PORT=6379
+      # Per-mode env vars (see ADR-006). Default to testnet (localhost:5432
+      # / localhost:6379) so a fresh `make docker-up` connects to the
+      # testnet stack. To point at the live stack, set DATABASE__TESTNET=false
+      # in the .env (the runner flips the flag via Runner.switch_mode).
+      - DATABASE__TESTNET_HOST=${DATABASE__TESTNET_HOST:-localhost}
+      - DATABASE__TESTNET_PORT=${DATABASE__TESTNET_PORT:-5432}
+      - DATABASE__TESTNET_DB_NAME=${DATABASE__TESTNET_DB_NAME:-trading_db}
+      - DATABASE__LIVE_HOST=${DATABASE__LIVE_HOST:-localhost}
+      - DATABASE__LIVE_PORT=${DATABASE__LIVE_PORT:-5433}
+      - DATABASE__LIVE_DB_NAME=${DATABASE__LIVE_DB_NAME:-trading_db}
+      - REDIS__TESTNET_HOST=${REDIS__TESTNET_HOST:-localhost}
+      - REDIS__TESTNET_PORT=${REDIS__TESTNET_PORT:-6379}
+      - REDIS__LIVE_HOST=${REDIS__LIVE_HOST:-localhost}
+      - REDIS__LIVE_PORT=${REDIS__LIVE_PORT:-6380}
     depends_on:
-      timescaledb:
+      timescaledb-testnet:
         condition: service_healthy
-      redis:
+      redis-testnet:
         condition: service_healthy
     volumes:
       - ./src:/app/src
@@ -43,10 +54,15 @@ services:
       retries: 3
       start_period: 10s
 
-  # TimescaleDB for market data storage
-  timescaledb:
+  # ============================================================================
+  # TimescaleDB — TESTNET stack (host port 5432).
+  # See ADR-006: POSTGRES_DB is the same on both stacks (trading_db);
+  # the host port is the operator-facing identity. No `_testnet` /
+  # `_live` suffix on the DB name — the topology IS the identity.
+  # ============================================================================
+  timescaledb-testnet:
     image: timescale/timescaledb:2.11.2-pg15
-    container_name: trading_db
+    container_name: trading_timescaledb_testnet
     ports:
       - "5432:5432"
     environment:
@@ -54,7 +70,7 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
     volumes:
-      - timescale_data:/var/lib/postgresql/data
+      - tsdb_testnet:/var/lib/postgresql/data
       - ./scripts/init_db.sql:/docker-entrypoint-initdb.d/init_db.sql
     networks:
       - trading_network
@@ -66,14 +82,41 @@ services:
       retries: 5
       start_period: 10s
 
-  # Redis for caching and pub/sub
-  redis:
+  # ============================================================================
+  # TimescaleDB — LIVE stack (host port 5433).
+  # ============================================================================
+  timescaledb-live:
+    image: timescale/timescaledb:2.11.2-pg15
+    container_name: trading_timescaledb_live
+    ports:
+      - "5433:5432"
+    environment:
+      POSTGRES_DB: trading_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      - tsdb_live:/var/lib/postgresql/data
+      - ./scripts/init_db.sql:/docker-entrypoint-initdb.d/init_db.sql
+    networks:
+      - trading_network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d trading_db"]
+      interval: 5s
+      timeout: 10s
+      retries: 5
+      start_period: 10s
+
+  # ============================================================================
+  # Redis — TESTNET stack (host port 6379).
+  # ============================================================================
+  redis-testnet:
     image: redis:7.2-alpine
-    container_name: trading_redis
+    container_name: trading_redis_testnet
     ports:
       - "6379:6379"
     volumes:
-      - redis_data:/data
+      - redis_testnet:/data
     networks:
       - trading_network
     restart: unless-stopped
@@ -85,7 +128,30 @@ services:
       retries: 5
       start_period: 5s
 
-  # Prometheus for metrics collection
+  # ============================================================================
+  # Redis — LIVE stack (host port 6380).
+  # ============================================================================
+  redis-live:
+    image: redis:7.2-alpine
+    container_name: trading_redis_live
+    ports:
+      - "6380:6379"
+    volumes:
+      - redis_live:/data
+    networks:
+      - trading_network
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 10s
+      retries: 5
+      start_period: 5s
+
+  # ============================================================================
+  # Prometheus for metrics collection (commented; enable per env).
+  # ============================================================================
   # prometheus:
   #   image: prom/prometheus:v2.47.2
   #   container_name: trading_prometheus
@@ -106,8 +172,8 @@ services:
   #   command:
   #     - '--config.file=/etc/prometheus/prometheus.yml'
   #     - '--storage.tsdb.path=/prometheus'
-  #     - '--web.console.libraries=/etc/prometheus/console_libraries'
-  #     - '--web.console.templates=/etc/prometheus/consoles'
+  #     - '--web.console.libraries=/usr/share/prometheus/console_libraries'
+  #     - '--web.console.templates=/usr/share/prometheus/consoles'
   #     - '--storage.tsdb.retention.time=200h'
   #     - '--web.enable-lifecycle'
 
@@ -130,8 +196,10 @@ services:
   #   restart: unless-stopped
 
 volumes:
-  timescale_data:
-  redis_data:
+  tsdb_testnet:
+  tsdb_live:
+  redis_testnet:
+  redis_live:
   prometheus_data:
   grafana_data:
 
