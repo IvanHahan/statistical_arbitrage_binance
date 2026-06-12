@@ -8,18 +8,18 @@ version: '3.9'
 
 services:
   # ============================================================================
-  # TimescaleDB - Time-series Database (Shared between Blue/Green)
+  # TimescaleDB - TESTNET stack (host port 5432; per ADR-006).
   # ============================================================================
-  timescaledb:
+  timescaledb-testnet:
     image: timescale/timescaledb:latest-pg15
-    container_name: trading-db-prod
+    container_name: trading-db-testnet-prod
     environment:
       POSTGRES_USER: trading
       POSTGRES_PASSWORD: ${DATABASE_PASSWORD}
-      POSTGRES_DB: trading_prod
+      POSTGRES_DB: ${DATABASE__TESTNET_DB_NAME}
       POSTGRES_INITDB_ARGS: "-c shared_preload_libraries=timescaledb"
     volumes:
-      - trading_db_data:/var/lib/postgresql/data
+      - trading_db_testnet_data:/var/lib/postgresql/data
       - ./scripts/init_db.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
     ports:
       - "5432:5432"
@@ -39,16 +39,73 @@ services:
         max-file: "3"
 
   # ============================================================================
-  # Redis - Cache & Event Streams (Shared between Blue/Green)
+  # TimescaleDB - LIVE stack (host port 5433; per ADR-006).
   # ============================================================================
-  redis:
+  timescaledb-live:
+    image: timescale/timescaledb:latest-pg15
+    container_name: trading-db-live-prod
+    environment:
+      POSTGRES_USER: trading
+      POSTGRES_PASSWORD: ${DATABASE_PASSWORD}
+      POSTGRES_DB: ${DATABASE__LIVE_DB_NAME}
+      POSTGRES_INITDB_ARGS: "-c shared_preload_libraries=timescaledb"
+    volumes:
+      - trading_db_live_data:/var/lib/postgresql/data
+      - ./scripts/init_db.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+    ports:
+      - "5433:5432"
+    networks:
+      - trading-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U trading"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    restart: always
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ============================================================================
+  # Redis - TESTNET stack (host port 6379; per ADR-006).
+  # ============================================================================
+  redis-testnet:
     image: redis:7.2-alpine
-    container_name: trading-cache-prod
+    container_name: trading-redis-testnet-prod
     command: redis-server --appendonly yes --appendfsync everysec
     volumes:
-      - trading_cache_data:/data
+      - trading_redis_testnet_data:/data
     ports:
       - "6379:6379"
+    networks:
+      - trading-net
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: always
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ============================================================================
+  # Redis - LIVE stack (host port 6380; per ADR-006).
+  # ============================================================================
+  redis-live:
+    image: redis:7.2-alpine
+    container_name: trading-redis-live-prod
+    command: redis-server --appendonly yes --appendfsync everysec
+    volumes:
+      - trading_redis_live_data:/data
+    ports:
+      - "6380:6379"
     networks:
       - trading-net
     healthcheck:
@@ -144,10 +201,21 @@ services:
       BINANCE_LIVE_API_SECRET: ${BINANCE_LIVE_API_SECRET}
       BINANCE_TESTNET: ${BINANCE_TESTNET}
       BINANCE_SDK: ${BINANCE_SDK}
-      DATABASE_URL: postgresql://trading:${DATABASE_PASSWORD}@timescaledb:5432/trading_prod
-      DATABASE_POOL_MIN: 5
-      DATABASE_POOL_MAX: 20
-      REDIS_URL: redis://redis:6379
+      # Per ADR-006 (T-020d): per-mode host/port pair; the runner
+      # flips the testnet flag on switch_mode and the active pair is
+      # what the app actually connects to.
+      DATABASE__TESTNET_HOST: timescaledb-testnet
+      DATABASE__TESTNET_PORT: "5432"
+      DATABASE__TESTNET_DB_NAME: ${DATABASE__TESTNET_DB_NAME}
+      DATABASE__LIVE_HOST: timescaledb-live
+      DATABASE__LIVE_PORT: "5432"
+      DATABASE__LIVE_DB_NAME: ${DATABASE__LIVE_DB_NAME}
+      DATABASE_USER: trading
+      DATABASE_PASSWORD: ${DATABASE_PASSWORD}
+      REDIS__TESTNET_HOST: redis-testnet
+      REDIS__TESTNET_PORT: "6379"
+      REDIS__LIVE_HOST: redis-live
+      REDIS__LIVE_PORT: "6379"
       PROMETHEUS_ENABLED: "true"
       DEPLOYMENT_ENV: production
       DEPLOYMENT_COLOR: blue
@@ -165,9 +233,9 @@ services:
       start_period: 40s
     restart: always
     depends_on:
-      timescaledb:
+      timescaledb-testnet:
         condition: service_healthy
-      redis:
+      redis-testnet:
         condition: service_healthy
     logging:
       driver: json-file
@@ -190,10 +258,18 @@ services:
       BINANCE_LIVE_API_SECRET: ${BINANCE_LIVE_API_SECRET}
       BINANCE_TESTNET: ${BINANCE_TESTNET}
       BINANCE_SDK: ${BINANCE_SDK}
-      DATABASE_URL: postgresql://trading:${DATABASE_PASSWORD}@timescaledb:5432/trading_prod
-      DATABASE_POOL_MIN: 5
-      DATABASE_POOL_MAX: 20
-      REDIS_URL: redis://redis:6379
+      DATABASE__TESTNET_HOST: timescaledb-testnet
+      DATABASE__TESTNET_PORT: "5432"
+      DATABASE__TESTNET_DB_NAME: ${DATABASE__TESTNET_DB_NAME}
+      DATABASE__LIVE_HOST: timescaledb-live
+      DATABASE__LIVE_PORT: "5432"
+      DATABASE__LIVE_DB_NAME: ${DATABASE__LIVE_DB_NAME}
+      DATABASE_USER: trading
+      DATABASE_PASSWORD: ${DATABASE_PASSWORD}
+      REDIS__TESTNET_HOST: redis-testnet
+      REDIS__TESTNET_PORT: "6379"
+      REDIS__LIVE_HOST: redis-live
+      REDIS__LIVE_PORT: "6379"
       PROMETHEUS_ENABLED: "true"
       DEPLOYMENT_ENV: production
       DEPLOYMENT_COLOR: green
@@ -211,9 +287,9 @@ services:
       start_period: 40s
     restart: always
     depends_on:
-      timescaledb:
+      timescaledb-testnet:
         condition: service_healthy
-      redis:
+      redis-testnet:
         condition: service_healthy
     logging:
       driver: json-file
@@ -254,14 +330,20 @@ services:
         max-file: "3"
 
 # ==============================================================================
-# Volumes - Persistent Data Storage
+# Volumes - Persistent Data Storage (per-mode; see ADR-006)
 # ==============================================================================
 volumes:
-  trading_db_data:
-    name: trading_db_data_prod
+  trading_db_testnet_data:
+    name: trading_db_testnet_data_prod
     driver: local
-  trading_cache_data:
-    name: trading_cache_data_prod
+  trading_db_live_data:
+    name: trading_db_live_data_prod
+    driver: local
+  trading_redis_testnet_data:
+    name: trading_redis_testnet_data_prod
+    driver: local
+  trading_redis_live_data:
+    name: trading_redis_live_data_prod
     driver: local
   trading_prometheus_data:
     name: trading_prometheus_data_prod
