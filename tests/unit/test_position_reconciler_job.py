@@ -6,25 +6,28 @@ Covers:
 - Metric surface: 4 metrics, correct labels, ``last_success_timestamp``
   only updated on clean runs.
 - Alert path: one message per run, formatted correctly, swallowed
-  Telegram transport errors, per-signature cooldown suppression and
-  expiry.
+  publisher errors, per-signature cooldown suppression and expiry.
 - Error containment: ``BinanceClientError`` and arbitrary exceptions
   must not propagate; the run is counted as ``result="error"`` and no
   alert is sent.
 - Re-entrancy: concurrent ``check()`` calls are coalesced.
 - ADR-004 § Decision 2: ``__init__`` refuses a ``PortfolioManager`` to
   prevent silent regression of the read path.
+- ADR-007: alerts are published on the ``telegram:notify`` stream via
+  ``src.utils.alerts.publish_alert``; the job no longer calls the
+  Telegram bot directly.
 
 The job's behaviour depends on ``reconcile`` (T-018a). The engine is
 not patched here — we feed it real inputs (small DB + small exchange
-slices) and assert on the side-effects (metrics + alert), not on the
-report contents (those are engine's responsibility and already covered
-in ``test_position_reconciler_engine.py``).
+slices) and assert on the side-effects (metrics + alert publish), not
+on the report contents (those are engine's responsibility and already
+covered in ``test_position_reconciler_engine.py``).
 """
 
 import asyncio
+import json
 from typing import List
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -33,6 +36,7 @@ from src.domain import (
     Position,
     PositionInfo,
     PositionLeg,
+    TelegramNotification,
 )
 from src.infra.exchange.binance_client import BinanceClientError
 from src.monitoring.metrics import (
@@ -48,6 +52,8 @@ from src.position_reconciler.models import (
     DiscrepancyType,
     ReconciliationReport,
 )
+from src.streams.listeners import StreamKey
+from src.streams.publisher import BasePublisher
 
 
 # ---------------------------------------------------------------------------
@@ -113,6 +119,13 @@ def _pos(symbol: str, side: str, qty: float) -> Position:
     )
 
 
+def _build_publisher() -> MagicMock:
+    """Mock publisher with a captured ``publish`` callable."""
+    publisher = MagicMock(spec=BasePublisher)
+    publisher.publish = AsyncMock(return_value="test-entry-id")
+    return publisher
+
+
 def _build_job(
     *,
     db_positions: List[Position] | None = None,
@@ -120,10 +133,13 @@ def _build_job(
     exchange_error: Exception | None = None,
     config: PositionReconcilerConfig | None = None,
     position_manager: object | None = None,
+    publisher: object | None = None,
 ) -> tuple:
     """Construct a job with mocked ``BasePositionManager`` + ``BinanceClient``.
 
-    Returns ``(job, position_manager_mock, exchange_client_mock)``.
+    Returns ``(job, position_manager_mock, exchange_client_mock, publisher_mock)``.
+    The publisher mock is the T-021 migration target — tests now assert on
+    ``publisher.publish`` instead of patching ``_notify_telegram``.
     """
     pm = position_manager if position_manager is not None else MagicMock()
     pm.get_all_active_positions = AsyncMock(return_value=db_positions or [])
@@ -137,12 +153,14 @@ def _build_job(
         )
 
     cfg = config or PositionReconcilerConfig()
+    pub = publisher if publisher is not None else _build_publisher()
     job = PositionReconcilerJob(
         position_manager=pm,
         exchange_client=exchange,
         config=cfg,
+        publisher=pub,
     )
-    return job, pm, exchange
+    return job, pm, exchange, pub
 
 
 def _metric_value(metric, **labels) -> float:
@@ -153,118 +171,121 @@ def _metric_value(metric, **labels) -> float:
         return 0.0
 
 
+def _published_notification(publisher: MagicMock, call_index: int = 0) -> TelegramNotification:
+    """Decode the ``data`` JSON on the i'th ``publisher.publish`` call."""
+    call = publisher.publish.await_args_list[call_index]
+    payload = call.args[1]
+    assert payload.get("data"), (
+        f"expected 'data' key in publish payload, got {payload!r}"
+    )
+    return TelegramNotification(**json.loads(payload["data"]))
+
+
 # ---------------------------------------------------------------------------
 # ADR-004 § Decision 2 — refuse PortfolioManager injection
 # ---------------------------------------------------------------------------
 
 
-def test_init_rejects_portfolio_manager():
-    """``__init__`` must reject a PortfolioManager to enforce ADR-004 § Decision 2.
-
-    ``PortfolioManager.get_all_active_positions()`` ultimately calls
-    ``BinanceClient.account_info()`` and aggregates PnL — exactly the
-    behaviour ADR-004 forbids for the reconciler read path.
-    """
+def test_init_refuses_portfolio_manager():
+    """The job's ``__init__`` must reject a ``PortfolioManager`` injection."""
     from src.portfolio_manager import PortfolioManager
 
-    fake_exchange = MagicMock()
-    fake_pm_inst = MagicMock(spec=PortfolioManager)
-    cfg = PositionReconcilerConfig()
-
-    with pytest.raises(TypeError, match="BasePositionManager"):
+    pm = MagicMock(spec=PortfolioManager)
+    exchange = MagicMock()
+    with pytest.raises(TypeError, match="PortfolioManager"):
         PositionReconcilerJob(
-            position_manager=fake_pm_inst,
-            exchange_client=fake_exchange,
-            config=cfg,
+            position_manager=pm,
+            exchange_client=exchange,
+            config=PositionReconcilerConfig(),
+            publisher=_build_publisher(),
         )
 
 
-def test_init_accepts_base_position_manager_subclass():
-    """A bare ``BasePositionManager`` subclass (not ``PortfolioManager``) is fine."""
+def test_init_refuses_portfolio_manager_subclass():
+    """Subclasses of ``PortfolioManager`` are also rejected."""
+    from src.portfolio_manager import PortfolioManager
+
+    class _SubPortfolioManager(PortfolioManager):
+        pass
+
+    pm = MagicMock(spec=_SubPortfolioManager)
+    exchange = MagicMock()
+    with pytest.raises(TypeError, match="PortfolioManager"):
+        PositionReconcilerJob(
+            position_manager=pm,
+            exchange_client=exchange,
+            config=PositionReconcilerConfig(),
+            publisher=_build_publisher(),
+        )
+
+
+def test_init_accepts_base_position_manager():
+    """A ``BasePositionManager`` is accepted without error."""
     from src.position_manager.base import BasePositionManager
 
-    class _FakePM(BasePositionManager):
-        async def create_position(self, signal, execution_result):
-            pass
-
-        async def get_positions(self, **kwargs):
-            return []
-
-        async def close_position(self, position_id, **kwargs):
-            return None
-
-        async def get_position_summary(self, position_id=None):
-            return {}
-
-        async def has_active_position(self, strategy_id):
-            return False
-
-        async def _persist_position_update(self, position):
-            pass
-
+    pm = MagicMock(spec=BasePositionManager)
+    exchange = MagicMock()
     job = PositionReconcilerJob(
-        position_manager=_FakePM(),
-        exchange_client=MagicMock(),
+        position_manager=pm,
+        exchange_client=exchange,
         config=PositionReconcilerConfig(),
+        publisher=_build_publisher(),
     )
-    assert isinstance(job.position_manager, BasePositionManager)
+    assert job.position_manager is pm
+    assert job.config is not None
 
 
 # ---------------------------------------------------------------------------
-# Clean / empty / perfect match
+# Happy path / no-op
 # ---------------------------------------------------------------------------
 
 
-def test_check_clean_run_returns_report():
-    """Empty DB + empty exchange → ``result=clean`` and report with 0 discrepancies."""
-    job, pm, exchange = _build_job()
+def test_check_clean_run_records_clean_metric_and_no_alert():
+    """A clean tick increments ``result=clean`` and never publishes."""
+    job, pm, exchange, publisher = _build_job()
 
     before_runs = _metric_value(position_reconciliation_runs_total, result="clean")
-
     report = asyncio.run(job.check())
 
     assert report is not None
     assert report.discrepancies == []
-    assert report.checked == 0
-
-    after_runs = _metric_value(position_reconciliation_runs_total, result="clean")
-    assert after_runs == before_runs + 1
+    assert (
+        _metric_value(position_reconciliation_runs_total, result="clean")
+        == before_runs + 1
+    )
     pm.get_all_active_positions.assert_awaited_once()
     exchange.account_info.assert_awaited_once()
+    publisher.publish.assert_not_awaited()
 
 
 def test_check_perfect_match_does_not_alert():
     """Identical DB and exchange positions → no alert, no discrepancy count."""
     db = [_pos("BTCUSDT", "LONG", 0.1)]
     ex = [_pi("BTCUSDT", 0.1)]
-    job, _, _ = _build_job(db_positions=db, exchange_positions=ex)
+    job, _, _, publisher = _build_job(db_positions=db, exchange_positions=ex)
 
-    with patch.object(
-        PositionReconcilerJob, "_notify_telegram", new=AsyncMock()
-    ) as notify:
-        report = asyncio.run(job.check())
+    report = asyncio.run(job.check())
 
     assert report is not None
     assert report.discrepancies == []
-    notify.assert_not_awaited()
+    publisher.publish.assert_not_awaited()
 
 
 def test_check_skips_flat_exchange_positions():
     """Binance reports ``position_amt=0`` for closed positions; engine skips them."""
     db = [_pos("BTCUSDT", "LONG", 0.1)]
     ex = [_pi("BTCUSDT", 0.0)]
-    job, _, _ = _build_job(db_positions=db, exchange_positions=ex)
+    job, _, _, publisher = _build_job(db_positions=db, exchange_positions=ex)
 
-    with patch.object(
-        PositionReconcilerJob, "_notify_telegram", new=AsyncMock()
-    ) as notify:
-        report = asyncio.run(job.check())
+    report = asyncio.run(job.check())
 
     assert report is not None
     assert any(
         d.type == DiscrepancyType.MISSING_ON_EXCHANGE for d in report.discrepancies
     )
-    notify.assert_awaited_once()
+    publisher.publish.assert_awaited_once()
+    n = _published_notification(publisher)
+    assert n.level == "warning"
 
 
 def test_check_handles_none_account_positions():
@@ -281,6 +302,7 @@ def test_check_handles_none_account_positions():
         position_manager=pm,
         exchange_client=exchange,
         config=PositionReconcilerConfig(),
+        publisher=_build_publisher(),
     )
 
     report = asyncio.run(job.check())
@@ -304,21 +326,19 @@ def test_check_mismatch_increments_mismatch_counter_and_alerts():
     """Single mismatch → result=discrepancies, alert sent, mismatch counter +1."""
     db = [_pos("BTCUSDT", "LONG", 1.0)]
     ex = [_pi("BTCUSDT", 0.5)]
-    job, _, _ = _build_job(db_positions=db, exchange_positions=ex)
+    job, _, _, publisher = _build_job(db_positions=db, exchange_positions=ex)
 
     before_mismatch = _expected_disc_value("mismatch")
     before_runs = _metric_value(
         position_reconciliation_runs_total, result="discrepancies"
     )
 
-    with patch.object(
-        PositionReconcilerJob, "_notify_telegram", new=AsyncMock()
-    ) as notify:
-        report = asyncio.run(job.check())
+    report = asyncio.run(job.check())
 
     assert report is not None
     assert any(d.type == DiscrepancyType.MISMATCH for d in report.discrepancies)
-    notify.assert_awaited_once()
+    publisher.publish.assert_awaited_once()
+    assert _published_notification(publisher).level == "warning"
     assert _expected_disc_value("mismatch") == before_mismatch + 1
     assert (
         _metric_value(position_reconciliation_runs_total, result="discrepancies")
@@ -329,22 +349,20 @@ def test_check_mismatch_increments_mismatch_counter_and_alerts():
 def test_check_orphan_increments_orphan_counter():
     db: List[Position] = []
     ex = [_pi("XRPUSDT", 10.0)]
-    job, _, _ = _build_job(db_positions=db, exchange_positions=ex)
+    job, _, _, _ = _build_job(db_positions=db, exchange_positions=ex)
 
     before = _expected_disc_value("orphan_on_exchange")
-    with patch.object(PositionReconcilerJob, "_notify_telegram", new=AsyncMock()):
-        asyncio.run(job.check())
+    asyncio.run(job.check())
     assert _expected_disc_value("orphan_on_exchange") == before + 1
 
 
 def test_check_missing_increments_missing_counter():
     db = [_pos("ETHUSDT", "SHORT", 0.5)]
     ex: List[PositionInfo] = []
-    job, _, _ = _build_job(db_positions=db, exchange_positions=ex)
+    job, _, _, _ = _build_job(db_positions=db, exchange_positions=ex)
 
     before = _expected_disc_value("missing_on_exchange")
-    with patch.object(PositionReconcilerJob, "_notify_telegram", new=AsyncMock()):
-        asyncio.run(job.check())
+    asyncio.run(job.check())
     assert _expected_disc_value("missing_on_exchange") == before + 1
 
 
@@ -352,18 +370,14 @@ def test_check_mixed_discrepancies_one_alert_with_all_entries():
     """Mixed run: 1 alert, multiple counter increments, all entries in the message."""
     db = [_pos("BTCUSDT", "LONG", 1.0), _pos("ETHUSDT", "SHORT", 0.5)]
     ex = [_pi("BTCUSDT", 0.5), _pi("XRPUSDT", 10.0)]
-    job, _, _ = _build_job(db_positions=db, exchange_positions=ex)
+    job, _, _, publisher = _build_job(db_positions=db, exchange_positions=ex)
 
-    captured: List[str] = []
+    asyncio.run(job.check())
 
-    async def _capture(msg: str) -> None:
-        captured.append(msg)
-
-    with patch.object(PositionReconcilerJob, "_notify_telegram", side_effect=_capture):
-        asyncio.run(job.check())
-
-    assert len(captured) == 1
-    body = captured[0]
+    publisher.publish.assert_awaited_once()
+    n = _published_notification(publisher)
+    assert n.level == "warning"
+    body = n.text
     assert "mismatch" in body
     assert "missing_on_exchange" in body
     assert "orphan_on_exchange" in body
@@ -376,20 +390,28 @@ def test_check_alert_message_includes_qty_payload():
     """The alert body must contain both ``db=`` and ``exchange=`` quantities."""
     db = [_pos("BTCUSDT", "LONG", 1.0)]
     ex = [_pi("BTCUSDT", 0.5)]
-    job, _, _ = _build_job(db_positions=db, exchange_positions=ex)
+    job, _, _, publisher = _build_job(db_positions=db, exchange_positions=ex)
 
-    captured: List[str] = []
+    asyncio.run(job.check())
 
-    async def _capture(msg: str) -> None:
-        captured.append(msg)
+    publisher.publish.assert_awaited_once()
+    body = _published_notification(publisher).text
+    assert "db=" in body
+    assert "exchange=" in body
+    assert "checked:" in body
 
-    with patch.object(PositionReconcilerJob, "_notify_telegram", side_effect=_capture):
-        asyncio.run(job.check())
 
-    assert len(captured) == 1
-    assert "db=" in captured[0]
-    assert "exchange=" in captured[0]
-    assert "checked:" in captured[0]
+def test_check_publishes_on_telegram_notify_stream():
+    """The published stream key is the binding ``telegram:notify``."""
+    db = [_pos("BTCUSDT", "LONG", 1.0)]
+    ex = [_pi("BTCUSDT", 0.5)]
+    job, _, _, publisher = _build_job(db_positions=db, exchange_positions=ex)
+
+    asyncio.run(job.check())
+
+    publisher.publish.assert_awaited_once()
+    call = publisher.publish.await_args
+    assert call.args[0] == StreamKey.TELEGRAM_NOTIFY
 
 
 # ---------------------------------------------------------------------------
@@ -403,17 +425,16 @@ def test_check_cooldown_suppresses_duplicate_alert():
     ex = [_pi("BTCUSDT", 0.5)]
 
     cfg = PositionReconcilerConfig(alert_cooldown_sec=300)
-    job, pm, exchange = _build_job(db_positions=db, exchange_positions=ex, config=cfg)
+    job, pm, exchange, publisher = _build_job(
+        db_positions=db, exchange_positions=ex, config=cfg
+    )
 
     pm.get_all_active_positions = AsyncMock(return_value=db)
     exchange.account_info = AsyncMock(return_value=_make_account(ex))
 
-    with patch.object(
-        PositionReconcilerJob, "_notify_telegram", new=AsyncMock()
-    ) as notify:
-        r1 = asyncio.run(job.check())
-        r2 = asyncio.run(job.check())
-    notify.assert_awaited_once()
+    r1 = asyncio.run(job.check())
+    r2 = asyncio.run(job.check())
+    publisher.publish.assert_awaited_once()
     assert r1 is not None and r2 is not None
 
 
@@ -423,7 +444,9 @@ def test_check_cooldown_expires_and_alert_fires_again():
     ex = [_pi("BTCUSDT", 0.5)]
 
     cfg = PositionReconcilerConfig(alert_cooldown_sec=10)
-    job, pm, exchange = _build_job(db_positions=db, exchange_positions=ex, config=cfg)
+    job, pm, exchange, publisher = _build_job(
+        db_positions=db, exchange_positions=ex, config=cfg
+    )
     pm.get_all_active_positions = AsyncMock(return_value=db)
     exchange.account_info = AsyncMock(return_value=_make_account(ex))
 
@@ -431,11 +454,8 @@ def test_check_cooldown_expires_and_alert_fires_again():
     # then expire the entry, then run.
     job._last_alert_ts[("mismatch", "BTCUSDT", "LONG")] = 0.0
 
-    with patch.object(
-        PositionReconcilerJob, "_notify_telegram", new=AsyncMock()
-    ) as notify:
-        asyncio.run(job.check())
-    assert notify.await_count == 1
+    asyncio.run(job.check())
+    assert publisher.publish.await_count == 1
 
 
 def test_check_cooldown_partial_some_signatures_suppressed():
@@ -452,7 +472,9 @@ def test_check_cooldown_partial_some_signatures_suppressed():
     ]
 
     cfg = PositionReconcilerConfig(alert_cooldown_sec=300)
-    job, pm, exchange = _build_job(db_positions=db, exchange_positions=ex, config=cfg)
+    job, pm, exchange, publisher = _build_job(
+        db_positions=db, exchange_positions=ex, config=cfg
+    )
     pm.get_all_active_positions = AsyncMock(return_value=db)
     exchange.account_info = AsyncMock(return_value=_make_account(ex))
 
@@ -463,11 +485,8 @@ def test_check_cooldown_partial_some_signatures_suppressed():
     job._last_alert_ts[("mismatch", "BTCUSDT", "LONG")] = now_ts
     job._last_alert_ts[("missing_on_exchange", "ETHUSDT", "SHORT")] = now_ts
 
-    with patch.object(
-        PositionReconcilerJob, "_notify_telegram", new=AsyncMock()
-    ) as notify:
-        asyncio.run(job.check())
-    notify.assert_awaited_once()
+    asyncio.run(job.check())
+    publisher.publish.assert_awaited_once()
     # Only the new signature (XRPUSDT) was credited; the two pre-seeded
     # timestamps must remain unchanged.
     assert job._last_alert_ts[("missing_on_exchange", "XRPUSDT", "LONG")] > 0
@@ -482,16 +501,13 @@ def test_check_cooldown_partial_some_signatures_suppressed():
 
 def test_check_binance_error_increments_error_counter_no_alert():
     """A ``BinanceClientError`` is contained; no alert, ``result=error``."""
-    job, _, _ = _build_job(
+    job, _, _, publisher = _build_job(
         exchange_error=BinanceClientError("rate limit"),
     )
 
     before_error = _metric_value(position_reconciliation_runs_total, result="error")
-    with patch.object(
-        PositionReconcilerJob, "_notify_telegram", new=AsyncMock()
-    ) as notify:
-        report = asyncio.run(job.check())
-    notify.assert_not_awaited()
+    report = asyncio.run(job.check())
+    publisher.publish.assert_not_awaited()
     assert report is None
     assert (
         _metric_value(position_reconciliation_runs_total, result="error")
@@ -503,34 +519,32 @@ def test_check_generic_exception_is_contained():
     """Any non-Binance exception must also be contained (logged, not raised)."""
     pm = MagicMock()
     pm.get_all_active_positions = AsyncMock(side_effect=RuntimeError("DB down"))
+    publisher = _build_publisher()
     job = PositionReconcilerJob(
         position_manager=pm,
         exchange_client=MagicMock(),
         config=PositionReconcilerConfig(),
+        publisher=publisher,
     )
 
-    with patch.object(
-        PositionReconcilerJob, "_notify_telegram", new=AsyncMock()
-    ) as notify:
-        report = asyncio.run(job.check())
-    notify.assert_not_awaited()
+    report = asyncio.run(job.check())
+    publisher.publish.assert_not_awaited()
     assert report is None
 
 
 def test_check_error_does_not_update_last_success_timestamp():
     """``last_success_timestamp`` must only update on a successful run (clean)."""
-    job, _, _ = _build_job(exchange_error=BinanceClientError("timeout"))
+    job, _, _, _ = _build_job(exchange_error=BinanceClientError("timeout"))
 
     before = position_reconciliation_last_success_timestamp._value.get()
-    with patch.object(PositionReconcilerJob, "_notify_telegram", new=AsyncMock()):
-        asyncio.run(job.check())
+    asyncio.run(job.check())
     after = position_reconciliation_last_success_timestamp._value.get()
     assert after == before  # unchanged
 
 
 def test_check_clean_updates_last_success_timestamp():
     """A clean run updates ``last_success_timestamp``."""
-    job, _, _ = _build_job()
+    job, _, _, _ = _build_job()
     before = position_reconciliation_last_success_timestamp._value.get()
     asyncio.run(job.check())
     after = position_reconciliation_last_success_timestamp._value.get()
@@ -565,6 +579,7 @@ def test_check_concurrent_call_is_skipped():
         position_manager=pm,
         exchange_client=exchange,
         config=PositionReconcilerConfig(),
+        publisher=_build_publisher(),
     )
 
     async def _run_concurrent():
@@ -582,22 +597,32 @@ def test_check_concurrent_call_is_skipped():
 
 
 # ---------------------------------------------------------------------------
-# Telegram transport errors
+# Publisher transport errors (T-021c — moved swallow from producer to
+# consumer, but cooldown credit still happens on producer-side failure
+# per the T-018 binding decision).
 # ---------------------------------------------------------------------------
 
 
-def test_check_telegram_transport_error_does_not_break_run():
-    """A failure in send_message is logged/swallowed; the run still returns a report."""
+def test_check_publisher_failure_does_not_break_run():
+    """A failure in publisher.publish is contained; the run still returns a report.
+
+    Per the T-018 binding decision (HANDOFF.md "Telegram transport error
+    containment"), cooldown is still credited on failure to prevent
+    spam when the bus is down. The next tick re-attempts.
+    """
     db = [_pos("BTCUSDT", "LONG", 1.0)]
     ex = [_pi("BTCUSDT", 0.5)]
-    job, _, _ = _build_job(db_positions=db, exchange_positions=ex)
+    publisher = _build_publisher()
+    publisher.publish = AsyncMock(side_effect=RuntimeError("redis down"))
+    job, _, _, _ = _build_job(
+        db_positions=db, exchange_positions=ex, publisher=publisher
+    )
 
-    with patch(
-        "src.position_reconciler.job.PositionReconcilerJob._notify_telegram",
-        new=AsyncMock(side_effect=RuntimeError("pyrogram offline")),
-    ):
-        report = asyncio.run(job.check())  # must not raise
+    report = asyncio.run(job.check())  # must not raise
     assert report is not None
+    assert report.discrepancies  # alert was attempted
+    # Cooldown timestamp was credited on the failure (T-018 invariant).
+    assert job._last_alert_ts[("mismatch", "BTCUSDT", "LONG")] > 0
 
 
 # ---------------------------------------------------------------------------
@@ -607,7 +632,7 @@ def test_check_telegram_transport_error_does_not_break_run():
 
 def test_check_duration_histogram_observes_value():
     """The duration histogram is observed on every run (success path)."""
-    job, _, _ = _build_job()
+    job, _, _, _ = _build_job()
     samples_before = list(position_reconciliation_duration_seconds.collect())[0].samples
     count_before = next(s.value for s in samples_before if s.name.endswith("_count"))
     asyncio.run(job.check())
@@ -623,7 +648,7 @@ def test_check_duration_histogram_observes_value():
 
 def test_format_alert_message_shape():
     """Sanity-check the alert body format."""
-    job, _, _ = _build_job()
+    job, _, _, _ = _build_job()
     report = ReconciliationReport(
         checked=2,
         discrepancies=[

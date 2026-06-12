@@ -8,11 +8,12 @@ Covers:
 - The scheduler registers ``job.check`` (not ``job.run`` or a wrapper).
 """
 
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 from src.position_reconciler.config import PositionReconcilerConfig
 from src.position_reconciler.job import PositionReconcilerJob
 from src.position_reconciler.scheduler import PositionReconcilerScheduler
+from src.streams.publisher import BasePublisher
 
 
 def _make_scheduler(enabled: bool = True, interval_sec: int = 300):
@@ -22,11 +23,14 @@ def _make_scheduler(enabled: bool = True, interval_sec: int = 300):
     pm = MagicMock()
     pm.get_all_active_positions = MagicMock()
     exchange = MagicMock()
+    publisher = MagicMock(spec=BasePublisher)
+    publisher.publish = AsyncMock(return_value="x")
 
     job = PositionReconcilerJob(
         position_manager=pm,
         exchange_client=exchange,
         config=PositionReconcilerConfig(),
+        publisher=publisher,
     )
     cfg = PositionReconcilerConfig(enabled=enabled, interval_sec=interval_sec)
     sched = PositionReconcilerScheduler(scheduler=aps, job=job, config=cfg)

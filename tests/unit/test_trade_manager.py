@@ -4,27 +4,34 @@ Tests cover:
 - Failed execution handling (NoneType regression)
 - Close failure cooldown to prevent death loops
 - Signal routing and position sync
-- Telegram notification on open/close execution failure
+- Operator alert on open/close execution failure (published on
+  ``telegram:notify`` stream per ADR-007)
 - Binance error-code extraction in failure alerts (T-016)
 """
 
 import json
-import sys
-import types
-from unittest.mock import ANY, AsyncMock
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
 import pytest_asyncio
 
-from src.domain import ExecutionResult, Order, Position, PositionLeg, Signal, TradeLeg
+from src.domain import (
+    ExecutionResult,
+    Order,
+    Position,
+    PositionLeg,
+    Signal,
+    TelegramNotification,
+    TradeLeg,
+)
 from src.execution import BaseExecutionEngine
 from src.position_manager import BasePositionManager
 from src.streams.consumer import BaseConsumer
+from src.streams.listeners import StreamKey
 from src.streams.publisher import BasePublisher
 from src.trade_manager import (
     TELEGRAM_MAX_MESSAGE_LENGTH,
-    TRADE_MANAGER_STREAM,
     TRADES_STREAM,
     CloseFailureRecord,
     TradeManager,
@@ -547,63 +554,62 @@ async def test_open_skipped_when_max_positions_reached(
 
 
 # ============================================================================
-# Test: Telegram Notification on Execution Failure
+# Test: Operator alert on execution failure (T-021 migration)
 # ============================================================================
 
 
-@pytest.fixture
-def mock_telegram_bot():
-    """Install a fake `src.telegram_bot.bot` module with a mock `trading_bot`.
+def _decode_alert(publisher: AsyncMock, call_index: int = 0) -> TelegramNotification:
+    """Decode the ``data`` JSON on the i'th ``publisher.publish`` call to
+    the ``telegram:notify`` stream."""
+    payload = publisher.publish.await_args_list[call_index].args[1]
+    return TelegramNotification(**json.loads(payload["data"]))
 
-    The trade manager imports `trading_bot` lazily inside `_notify_telegram`,
-    so we override `sys.modules` to point that import at our mock. Returns
-    the mock so tests can assert call counts and messages.
-    """
-    fake_bot = AsyncMock()
-    fake_module = types.ModuleType("src.telegram_bot.bot")
-    fake_module.trading_bot = fake_bot
-    return fake_bot, fake_module
+
+def _alert_calls(publisher: AsyncMock) -> list:
+    """All ``publisher.publish`` calls whose stream is ``telegram:notify``."""
+    return [
+        c
+        for c in publisher.publish.call_args_list
+        if c.args[0] == StreamKey.TELEGRAM_NOTIFY
+    ]
 
 
 @pytest.mark.asyncio
-async def test_failed_open_sends_telegram_notification(
+async def test_failed_open_publishes_alert_on_telegram_notify(
     trade_manager,
     sample_open_signal,
     failed_execution_result,
     mock_execution_engine,
-    monkeypatch,
-    mock_telegram_bot,
+    mock_publisher,
 ):
-    """Failed OPEN execution must trigger a Telegram notification."""
-    fake_bot, fake_module = mock_telegram_bot
-    monkeypatch.setitem(sys.modules, "src.telegram_bot.bot", fake_module)
+    """Failed OPEN execution must publish a Telegram alert (ADR-007)."""
     mock_execution_engine.execute = AsyncMock(return_value=failed_execution_result)
 
     await trade_manager.on_trade_signal(sample_open_signal)
 
-    fake_bot.bot.send_message.assert_awaited_once()
-    kwargs = fake_bot.bot.send_message.await_args.kwargs
-    assert "Position Open Failed" in kwargs["text"]
-    assert sample_open_signal.strategy in kwargs["text"]
-    assert "BTCUSDT" in kwargs["text"]
-    assert "ETHUSDT" in kwargs["text"]
-    assert sample_open_signal.id in kwargs["text"]
-    assert "APIError" in kwargs["text"]
+    calls = _alert_calls(mock_publisher)
+    assert len(calls) == 1
+    n = TelegramNotification(**json.loads(calls[0].args[1]["data"]))
+    assert n.level == "error"
+    body = n.text
+    assert "Position Open Failed" in body
+    assert sample_open_signal.strategy in body
+    assert "BTCUSDT" in body
+    assert "ETHUSDT" in body
+    assert sample_open_signal.id in body
+    assert "APIError" in body
 
 
 @pytest.mark.asyncio
-async def test_failed_close_sends_telegram_notification(
+async def test_failed_close_publishes_alert_on_telegram_notify(
     trade_manager,
     sample_close_signal,
     failed_execution_result,
     mock_execution_engine,
     mock_position_manager,
-    monkeypatch,
-    mock_telegram_bot,
+    mock_publisher,
 ):
-    """Failed CLOSE execution must trigger a Telegram notification."""
-    fake_bot, fake_module = mock_telegram_bot
-    monkeypatch.setitem(sys.modules, "src.telegram_bot.bot", fake_module)
+    """Failed CLOSE execution must publish a Telegram alert (ADR-007)."""
     mock_position_manager.get_all_active_positions = AsyncMock(
         return_value=[
             Position(
@@ -635,27 +641,27 @@ async def test_failed_close_sends_telegram_notification(
 
     await trade_manager.on_trade_signal(sample_close_signal)
 
-    fake_bot.bot.send_message.assert_awaited_once()
-    kwargs = fake_bot.bot.send_message.await_args.kwargs
-    assert "Position Close Failed" in kwargs["text"]
-    assert "test-position-id" in kwargs["text"]
+    calls = _alert_calls(mock_publisher)
+    assert len(calls) == 1
+    n = TelegramNotification(**json.loads(calls[0].args[1]["data"]))
+    assert n.level == "error"
+    body = n.text
+    assert "Position Close Failed" in body
+    assert "test-position-id" in body
     # failure #1/3 should appear in the message
-    assert "Failure #1/3" in kwargs["text"]
+    assert "Failure #1/3" in body
 
 
 @pytest.mark.asyncio
-async def test_successful_execution_does_not_notify_telegram(
+async def test_successful_execution_does_not_publish_alert(
     trade_manager,
     sample_open_signal,
     filled_execution_result,
     mock_execution_engine,
     mock_position_manager,
-    monkeypatch,
-    mock_telegram_bot,
+    mock_publisher,
 ):
-    """Successful execution must NOT trigger a Telegram failure notification."""
-    fake_bot, fake_module = mock_telegram_bot
-    monkeypatch.setitem(sys.modules, "src.telegram_bot.bot", fake_module)
+    """Successful execution must NOT publish a Telegram alert."""
     mock_execution_engine.execute = AsyncMock(return_value=filled_execution_result)
     mock_position_manager.create_position = AsyncMock(
         return_value=Position(
@@ -669,22 +675,19 @@ async def test_successful_execution_does_not_notify_telegram(
 
     await trade_manager.on_trade_signal(sample_open_signal)
 
-    fake_bot.bot.send_message.assert_not_called()
+    _alert_calls(mock_publisher) == []  # no alert calls
 
 
 @pytest.mark.asyncio
-async def test_cooldown_skipped_signal_does_not_notify_telegram(
+async def test_cooldown_skipped_signal_does_not_publish_alert(
     trade_manager,
     sample_close_signal,
     failed_execution_result,
     mock_execution_engine,
     mock_position_manager,
-    monkeypatch,
-    mock_telegram_bot,
+    mock_publisher,
 ):
-    """Signals skipped by the close cooldown must NOT notify (no execution happened)."""
-    fake_bot, fake_module = mock_telegram_bot
-    monkeypatch.setitem(sys.modules, "src.telegram_bot.bot", fake_module)
+    """Signals skipped by the close cooldown must NOT publish (no execution happened)."""
     mock_position_manager.get_all_active_positions = AsyncMock(
         return_value=[
             Position(
@@ -709,26 +712,31 @@ async def test_cooldown_skipped_signal_does_not_notify_telegram(
     # Drive 3 failures to enter cooldown
     for _ in range(3):
         await trade_manager.on_trade_signal(sample_close_signal)
-    assert fake_bot.bot.send_message.await_count == 3
+    assert len(_alert_calls(mock_publisher)) == 3
 
     # 4th attempt should be skipped (cooldown), no notification
     await trade_manager.on_trade_signal(sample_close_signal)
-    assert fake_bot.bot.send_message.await_count == 3
+    assert len(_alert_calls(mock_publisher)) == 3
 
 
 @pytest.mark.asyncio
-async def test_telegram_send_failure_does_not_crash_trade_manager(
+async def test_alert_publish_failure_does_not_crash_trade_manager(
     trade_manager,
     sample_open_signal,
     failed_execution_result,
     mock_execution_engine,
-    monkeypatch,
-    mock_telegram_bot,
+    mock_publisher,
 ):
-    """Telegram transport errors must be swallowed and not break the trade loop."""
-    fake_bot, fake_module = mock_telegram_bot
-    monkeypatch.setitem(sys.modules, "src.telegram_bot.bot", fake_module)
-    fake_bot.bot.send_message.side_effect = RuntimeError("telegram offline")
+    """A failure in publisher.publish must not break the trade loop.
+
+    ``on_trade_signal`` already wraps its body in a top-level
+    ``try/except Exception`` (so the consumer doesn't see crashes on
+    bus-down). The test asserts the loop survives and the publish
+    was attempted. The T-018 binding decision (cooldown credit on
+    transport failure) is enforced in PositionReconcilerJob, not
+    TradeManager.
+    """
+    mock_publisher.publish = AsyncMock(side_effect=RuntimeError("bus down"))
     mock_execution_engine.execute = AsyncMock(return_value=failed_execution_result)
 
     # Must not raise
@@ -793,6 +801,10 @@ class TestNotifyExecutionFailureErrorCode:
     """Snapshot tests for the Telegram alert body emitted by
     `_notify_execution_failure`, covering the three documented Binance codes
     (`-2019`, `-4164`, `-2027`) and the no-code regression path.
+
+    T-021 migration: the body is captured from the
+    ``telegram:notify`` stream publish call (not a mocked
+    ``trading_bot.bot.send_message``).
     """
 
     @staticmethod
@@ -822,11 +834,9 @@ class TestNotifyExecutionFailureErrorCode:
 
     @pytest.mark.asyncio
     async def test_alert_body_for_code_minus_2019(
-        self, trade_manager, monkeypatch, mock_telegram_bot
+        self, trade_manager, mock_publisher
     ):
         """Insufficient-margin failure (-2019) appends `[code=-2019]`."""
-        fake_bot, fake_module = mock_telegram_bot
-        monkeypatch.setitem(sys.modules, "src.telegram_bot.bot", fake_module)
         signal = self._build_signal()
         result = self._failed_result(
             "futures_create_order failed after 3 attempts: "
@@ -836,7 +846,7 @@ class TestNotifyExecutionFailureErrorCode:
         await trade_manager._notify_execution_failure(signal, result)
 
         expected = (
-            "\u274c Position Open Failed\n\n"
+            "❌ Position Open Failed\n\n"
             "Strategy: pairs_strategy\n"
             "Symbols (2): CHRUSDT, ONEUSDT\n"
             "Signal ID: snapshot-signal\n"
@@ -844,18 +854,19 @@ class TestNotifyExecutionFailureErrorCode:
             "APIError(code=-2019): Margin is insufficient."
             " [code=-2019]"
         )
-        fake_bot.bot.send_message.assert_awaited_once()
-        body = fake_bot.bot.send_message.await_args.kwargs["text"]
+        calls = _alert_calls(mock_publisher)
+        assert len(calls) == 1
+        n = TelegramNotification(**json.loads(calls[0].args[1]["data"]))
+        assert n.level == "error"
+        body = n.text
         assert body == expected
         assert len(body) <= TELEGRAM_MAX_MESSAGE_LENGTH
 
     @pytest.mark.asyncio
     async def test_alert_body_for_code_minus_4164(
-        self, trade_manager, monkeypatch, mock_telegram_bot
+        self, trade_manager, mock_publisher
     ):
         """Min-notional failure (-4164) appends `[code=-4164]` suffix."""
-        fake_bot, fake_module = mock_telegram_bot
-        monkeypatch.setitem(sys.modules, "src.telegram_bot.bot", fake_module)
         signal = self._build_signal()
         result = self._failed_result(
             "APIError(code=-4164): Order's notional must be no smaller than 5"
@@ -865,7 +876,7 @@ class TestNotifyExecutionFailureErrorCode:
         await trade_manager._notify_execution_failure(signal, result)
 
         expected = (
-            "\u274c Position Open Failed\n\n"
+            "❌ Position Open Failed\n\n"
             "Strategy: pairs_strategy\n"
             "Symbols (2): CHRUSDT, ONEUSDT\n"
             "Signal ID: snapshot-signal\n"
@@ -873,18 +884,19 @@ class TestNotifyExecutionFailureErrorCode:
             "than 5 (unless you choose reduce only)."
             " [code=-4164]"
         )
-        fake_bot.bot.send_message.assert_awaited_once()
-        body = fake_bot.bot.send_message.await_args.kwargs["text"]
+        calls = _alert_calls(mock_publisher)
+        assert len(calls) == 1
+        n = TelegramNotification(**json.loads(calls[0].args[1]["data"]))
+        assert n.level == "error"
+        body = n.text
         assert body == expected
         assert len(body) <= TELEGRAM_MAX_MESSAGE_LENGTH
 
     @pytest.mark.asyncio
     async def test_alert_body_for_code_minus_2027(
-        self, trade_manager, monkeypatch, mock_telegram_bot
+        self, trade_manager, mock_publisher
     ):
         """Per-symbol cap failure (-2027) appends `[code=-2027]` suffix."""
-        fake_bot, fake_module = mock_telegram_bot
-        monkeypatch.setitem(sys.modules, "src.telegram_bot.bot", fake_module)
         signal = self._build_signal()
         result = self._failed_result(
             "APIError(code=-2027): Exceeded the maximum allowable position"
@@ -894,7 +906,7 @@ class TestNotifyExecutionFailureErrorCode:
         await trade_manager._notify_execution_failure(signal, result)
 
         expected = (
-            "\u274c Position Open Failed\n\n"
+            "❌ Position Open Failed\n\n"
             "Strategy: pairs_strategy\n"
             "Symbols (2): CHRUSDT, ONEUSDT\n"
             "Signal ID: snapshot-signal\n"
@@ -902,55 +914,61 @@ class TestNotifyExecutionFailureErrorCode:
             "position at current leverage."
             " [code=-2027]"
         )
-        fake_bot.bot.send_message.assert_awaited_once()
-        body = fake_bot.bot.send_message.await_args.kwargs["text"]
+        calls = _alert_calls(mock_publisher)
+        assert len(calls) == 1
+        n = TelegramNotification(**json.loads(calls[0].args[1]["data"]))
+        assert n.level == "error"
+        body = n.text
         assert body == expected
         assert len(body) <= TELEGRAM_MAX_MESSAGE_LENGTH
 
     @pytest.mark.asyncio
     async def test_alert_body_without_code_is_unchanged(
-        self, trade_manager, monkeypatch, mock_telegram_bot
+        self, trade_manager, mock_publisher
     ):
         """Regression guard: when no `code=` token is present, no suffix is
         appended and the message keeps its original shape."""
-        fake_bot, fake_module = mock_telegram_bot
-        monkeypatch.setitem(sys.modules, "src.telegram_bot.bot", fake_module)
         signal = self._build_signal()
         result = self._failed_result("connection refused")
 
         await trade_manager._notify_execution_failure(signal, result)
 
         expected = (
-            "\u274c Position Open Failed\n\n"
+            "❌ Position Open Failed\n\n"
             "Strategy: pairs_strategy\n"
             "Symbols (2): CHRUSDT, ONEUSDT\n"
             "Signal ID: snapshot-signal\n"
             "Error: connection refused"
         )
-        fake_bot.bot.send_message.assert_awaited_once()
-        body = fake_bot.bot.send_message.await_args.kwargs["text"]
+        calls = _alert_calls(mock_publisher)
+        assert len(calls) == 1
+        n = TelegramNotification(**json.loads(calls[0].args[1]["data"]))
+        assert n.level == "error"
+        body = n.text
         assert body == expected
         assert "[code=" not in body
         assert len(body) <= TELEGRAM_MAX_MESSAGE_LENGTH
 
     @pytest.mark.asyncio
     async def test_alert_body_truncated_when_error_exceeds_telegram_limit(
-        self, trade_manager, monkeypatch, mock_telegram_bot
+        self, trade_manager, mock_publisher
     ):
         """A pathological multi-kilobyte error must be truncated to the
-        Telegram limit before sending. Defensive: should never trigger for
-        real Binance errors but guarantees we never raise on send_message."""
-        fake_bot, fake_module = mock_telegram_bot
-        monkeypatch.setitem(sys.modules, "src.telegram_bot.bot", fake_module)
+        Telegram limit before publishing. Defensive: should never trigger
+        for real Binance errors but guarantees we never publish an
+        oversize message."""
         signal = self._build_signal()
         # Build an error body that on its own exceeds 4096 chars
         result = self._failed_result("X" * (TELEGRAM_MAX_MESSAGE_LENGTH + 500))
 
         await trade_manager._notify_execution_failure(signal, result)
 
-        body = fake_bot.bot.send_message.await_args.kwargs["text"]
+        calls = _alert_calls(mock_publisher)
+        assert len(calls) == 1
+        n = TelegramNotification(**json.loads(calls[0].args[1]["data"]))
+        body = n.text
         assert len(body) <= TELEGRAM_MAX_MESSAGE_LENGTH
-        assert body.endswith("\u2026")  # truncation marker
+        assert body.endswith("…")  # truncation marker
 
     @pytest.mark.asyncio
     async def test_close_failure_alert_appends_code_before_failure_count(
@@ -960,14 +978,11 @@ class TestNotifyExecutionFailureErrorCode:
         failed_execution_result,
         mock_execution_engine,
         mock_position_manager,
-        monkeypatch,
-        mock_telegram_bot,
+        mock_publisher,
     ):
         """For a CLOSE failure with an APIError code and a tracked failure
         record, the alert must include both `[code=-NNNN]` (on the Error
         line) and `Failure #X/Y` (on its own line below)."""
-        fake_bot, fake_module = mock_telegram_bot
-        monkeypatch.setitem(sys.modules, "src.telegram_bot.bot", fake_module)
         mock_position_manager.get_all_active_positions = AsyncMock(
             return_value=[
                 Position(
@@ -991,7 +1006,10 @@ class TestNotifyExecutionFailureErrorCode:
 
         await trade_manager.on_trade_signal(sample_close_signal)
 
-        body = fake_bot.bot.send_message.await_args.kwargs["text"]
+        calls = _alert_calls(mock_publisher)
+        assert len(calls) == 1
+        n = TelegramNotification(**json.loads(calls[0].args[1]["data"]))
+        body = n.text
         assert "[code=-2027]" in body
         assert "Failure #1/3" in body
         assert body.index("[code=-2027]") < body.index("Failure #1/3")

@@ -32,6 +32,8 @@ from src.position_reconciler.engine import (
 from src.position_reconciler.models import ReconciliationReport
 from src.position_manager.base import BasePositionManager
 from src.portfolio_manager import PortfolioManager
+from src.streams.publisher import BasePublisher
+from src.utils.alerts import publish_alert
 from src.utils.logging import logger
 
 
@@ -61,10 +63,13 @@ class PositionReconcilerJob:
         position_manager: BasePositionManager,
         exchange_client: BinanceClient,
         config: PositionReconcilerConfig,
+        *,
+        publisher: BasePublisher,
     ) -> None:
         self._position_manager = position_manager
         self._exchange_client = exchange_client
         self._config = config
+        self._publisher = publisher
         self._lock = asyncio.Lock()
         self._last_alert_ts: Dict[Tuple[str, str, str], float] = {}
 
@@ -215,10 +220,20 @@ class PositionReconcilerJob:
             return
 
         try:
-            await self._notify_telegram(self._format_alert_message(report))
+            await publish_alert(
+                self._publisher,
+                self._format_alert_message(report),
+                level="warning",
+            )
         except Exception:  # noqa: BLE001
+            # The publish to Redis Streams failed (bus down). The
+            # alert is not in the stream; the consumer never sees
+            # it. The T-018 binding decision still holds: credit
+            # the cooldown on failure so we don't immediately retry
+            # and spam when the bus is down. The next tick (5 min
+            # later) re-attempts.
             logger.debug(
-                "PositionReconcilerJob: Telegram send failed; "
+                "PositionReconcilerJob: alert publish failed; "
                 "cooldown still credited so we don't spam"
             )
         for d in creditable:
@@ -242,22 +257,3 @@ class PositionReconcilerJob:
                 f"db={d.db_qty} exchange={d.exchange_qty}"
             )
         return "\n".join(lines)
-
-    @staticmethod
-    async def _notify_telegram(msg: str) -> None:
-        """Best-effort Telegram send; transport errors are swallowed.
-
-        Mirrors ``pair_discovery.job._notify_telegram`` and
-        ``trade_manager._notify_telegram``. We do not propagate
-        exceptions because a failed alert must not fail the
-        reconciliation tick.
-        """
-        try:
-            from src.telegram_bot.bot import trading_bot
-
-            await trading_bot.bot.send_message(
-                chat_id=trading_bot.config.chat_id,
-                text=msg,
-            )
-        except Exception:
-            logger.debug("PositionReconcilerJob: Telegram notification failed")

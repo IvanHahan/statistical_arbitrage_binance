@@ -13,6 +13,7 @@ from src.position_manager import BasePositionManager
 from src.streams.consumer import BaseConsumer
 from src.streams.listeners import TradeSignalListener
 from src.streams.publisher import BasePublisher
+from src.utils.alerts import publish_alert
 
 TELEGRAM_MAX_MESSAGE_LENGTH = 4096
 
@@ -418,19 +419,7 @@ class TradeManager(TradeSignalListener):
         if len(msg) > TELEGRAM_MAX_MESSAGE_LENGTH:
             msg = msg[: TELEGRAM_MAX_MESSAGE_LENGTH - 1] + "…"
 
-        await self._notify_telegram(msg)
-
-    async def _notify_telegram(self, msg: str) -> None:
-        """Send a message via the Telegram bot, swallowing errors gracefully."""
-        try:
-            from src.telegram_bot.bot import trading_bot
-
-            await trading_bot.bot.send_message(
-                chat_id=trading_bot.config.chat_id,
-                text=msg,
-            )
-        except Exception:
-            logger.debug("Failed to send Telegram notification")
+        await publish_alert(self.publisher, msg, level="error")
 
 
 _trade_manager: TradeManager = None

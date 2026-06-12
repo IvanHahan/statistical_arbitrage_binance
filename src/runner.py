@@ -272,11 +272,13 @@ class Runner:
 
         # Position reconciler (detect + alert only; see ADR-004). Reads
         # via the BasePositionManager (NOT PortfolioManager — that would
-        # double the Binance API weight per tick).
+        # double the Binance API weight per tick). Publishes operator
+        # alerts to the telegram:notify stream (ADR-007).
         self.position_reconciler = PositionReconcilerJob(
             position_manager=self.position_manager,
             exchange_client=self.exchange_client,
             config=self.config.position_reconciler,
+            publisher=self.publisher,
         )
         self.position_reconciler_scheduler = PositionReconcilerScheduler(
             scheduler=self.scheduler,

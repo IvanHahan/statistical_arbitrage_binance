@@ -22,6 +22,7 @@ from src.pair_discovery.engine import (
 )
 from src.pair_discovery.models import DiscoveredPair
 from src.streams.publisher import BasePublisher
+from src.utils.alerts import publish_alert
 from src.utils.logging import logger
 
 
@@ -79,10 +80,12 @@ class PairDiscoveryJob:
 
         async with self._lock:
             logger.info(f"PairDiscoveryJob starting for '{self.strategy_name}'")
-            await self._notify_telegram(
+            await publish_alert(
+                self.publisher,
                 f"🔍 Pair Discovery Started\n\n"
                 f"Strategy: {self.strategy_name}\n"
-                f"Scanning universe for cointegrated pairs..."
+                f"Scanning universe for cointegrated pairs...",
+                level="info",
             )
 
             await self._run_discovery()
@@ -242,25 +245,11 @@ class PairDiscoveryJob:
         pairs_str = ", ".join([f"{dp['pair'][0]}/{dp['pair'][1]}" for dp in selected])
         logger.info(f"Strategy '{self.strategy_name}' updated with pairs: {pairs_str}")
 
-        await self._notify_telegram(
+        await publish_alert(
+            self.publisher,
             f"🔍 Pair Discovery Completed\n\n"
             f"Strategy: {self.strategy_name}\n"
             f"Pairs found: {len(selected)}\n"
-            f"{pairs_str}"
+            f"{pairs_str}",
+            level="info",
         )
-
-    # ------------------------------------------------------------------
-    # Helpers
-    # ------------------------------------------------------------------
-
-    async def _notify_telegram(self, msg: str) -> None:
-        """Send a message via the Telegram bot, swallowing errors gracefully."""
-        try:
-            from src.telegram_bot.bot import trading_bot
-
-            await trading_bot.bot.send_message(
-                chat_id=trading_bot.config.chat_id,
-                text=msg,
-            )
-        except Exception:
-            logger.debug("Failed to send Telegram notification")
