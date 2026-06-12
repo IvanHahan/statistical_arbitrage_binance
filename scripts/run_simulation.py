@@ -28,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.execution import BaseExecutionEngine, create_execution_engine
 from src.infra.db import DatabasePool
-from src.infra.exchange import BinanceClient, BinanceWebSocketClientOff
+from src.infra.exchange import BinanceClient, BinanceWebSocketClient
 from src.infra.redis_client import RedisClient
 from src.market_collector import MarketDataCollector
 from src.monitoring import metrics
@@ -92,7 +92,7 @@ class SimulationRunner:
 
         # Initialize Binance client if execution engine requires real exchange interaction
         if self.config.execution.execution_mode == "exchange":
-            self.binance_client = BinanceClient(self.config.binance_rest)
+            self.binance_client = BinanceClient(self.config.binance)
             logger.info("Binance REST client initialized for exchange execution")
 
         # Initialize position manager using factory function
@@ -121,7 +121,7 @@ class SimulationRunner:
         )
 
         # Initialize market data collector
-        self.exchange_ws_client = BinanceWebSocketClientOff(self.config.binance)
+        self.exchange_ws_client = BinanceWebSocketClient(self.config.binance)
         self.market_collector = MarketDataCollector(
             self.config.market_collector,
             self.exchange_ws_client,
@@ -156,7 +156,7 @@ class SimulationRunner:
         # Initialize execution engine using factory function
         self.execution_engine = create_execution_engine(
             config=self.config.execution,
-            client=self.binance_client or BinanceClient(self.config.binance_rest),
+            client=self.binance_client or BinanceClient(self.config.binance),
             position_manager=self.position_manager,
             consumer=RedisStreamConsumer(self.redis, process_latest_only=False),
             publisher=RedisPublisher(self.redis),

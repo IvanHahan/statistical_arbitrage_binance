@@ -305,6 +305,25 @@ class PairsStrategy(
         self._last_entry_time.pop(pair, None)
         self.last_log_time.pop(pair, None)
 
+    def _cleanup_expired_pairs(self) -> None:
+        """Mark pairs whose ``expires_at`` has passed as OBSOLETE.
+
+        Called from ``update_pairs()`` and entry evaluation so that expiry
+        is enforced even when no new discovery results arrive.
+        """
+        now = datetime.now(timezone.utc)
+        for pair, state in self._pairs.items():
+            if (
+                state.status == PairStatus.ACTIVE
+                and state.expires_at is not None
+                and now >= state.expires_at
+            ):
+                state.status = PairStatus.OBSOLETE
+                logger.info(
+                    f"Pair {pair[0]}/{pair[1]} expired at {state.expires_at}, "
+                    f"marked OBSOLETE"
+                )
+
     async def _get_all_active_position_pairs(self) -> set[tuple[str, str]]:
         """Return all unique pairs from active positions for this strategy.
 
@@ -589,11 +608,12 @@ class PairsStrategy(
                 expires_at=dp.expires_at,
             )
 
-        # Mark undiscovered pairs as obsolete
+        # Mark undiscovered or expired pairs as obsolete
         for pair in current_pairs - discovered_set:
             if self._pairs[pair].status == PairStatus.ACTIVE:
                 self._pairs[pair].status = PairStatus.OBSOLETE
                 self._pairs[pair].expires_at = datetime.now(timezone.utc)
+        self._cleanup_expired_pairs()
 
         active_count = sum(
             1 for s in self._pairs.values() if s.status == PairStatus.ACTIVE
@@ -647,6 +667,9 @@ class PairsStrategy(
     async def process_pair(self, pair: tuple[str, str]) -> None:
         """Process a single trading pair: analyze spread and manage positions."""
         try:
+            # Ensure pair state reflects expiry before managing exits/entries.
+            self._cleanup_expired_pairs()
+
             # Step 1: Get OHLC-average prices for spread analysis
             prices1, prices2 = self._get_avg_prices(pair)
             current_price1 = self.price_trackers[pair[0]].current_candle.close
@@ -882,13 +905,14 @@ class PairsStrategy(
         else:
             return None  # Z-score not extreme enough
 
-        # Criterion 2: Check if pair is obsolete (exit-only)
+        # Criterion 2: Check if pair is obsolete or expired (exit-only)
+        self._cleanup_expired_pairs()
         state = self._pairs.get(pair)
-        if state and state.status == PairStatus.OBSOLETE:
+        if state is not None and state.status == PairStatus.OBSOLETE:
             self._log_throttled(
                 pair,
                 "entry_eval",
-                f"Pair {pair[0]}/{pair[1]} obsolete, skipping entry",
+                f"Pair {pair[0]}/{pair[1]} obsolete/expired, skipping entry",
             )
             return None
 

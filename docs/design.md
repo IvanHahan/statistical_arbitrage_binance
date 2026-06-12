@@ -1355,7 +1355,7 @@ statistical_arbitrage_binance/
 │   │   ├── redis_client.py     # Redis connection & stream operations
 │   │   └── exchange/
 │   │       ├── binance_client.py        # Binance REST client (python-binance)
-│   │       ├── binance_ws_client_off.py # Binance WebSocket client
+│   │       ├── binance_ws_client.py   # Binance WebSocket client (renamed from binance_ws_client_off.py in T-019c, see ADR-005)
 │   │       ├── utils.py        # RateLimiter, CircuitBreaker, RetryConfig
 │   │       └── __init__.py     # Global client instances
 │   │

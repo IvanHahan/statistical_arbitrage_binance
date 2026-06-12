@@ -8,7 +8,7 @@ from typing import Awaitable, Callable, Dict, List, Optional, Set
 from pydantic import BaseModel
 
 from src.domain import TickData
-from src.infra.exchange import BinanceWebSocketClientOff
+from src.infra.exchange import BinanceWebSocketClient
 from src.monitoring.metrics import market_data_ticks_received
 from src.position_manager.base import BasePositionManager
 from src.strategies.base_strategy import BaseStrategy
@@ -33,7 +33,7 @@ class MarketDataCollector:
     def __init__(
         self,
         config: MarketCollectorConfig,
-        exchange_client: BinanceWebSocketClientOff,
+        exchange_client: BinanceWebSocketClient,
         publisher: Optional[BasePublisher] = None,
         position_manager: Optional[BasePositionManager] = None,
         strategies: Optional[Dict[str, BaseStrategy]] = None,

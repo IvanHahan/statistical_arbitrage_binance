@@ -15,10 +15,12 @@ Keeps:
 
 import asyncio
 import re
+import socket
 import time
 from decimal import Decimal
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional
 
+import aiohttp
 from binance import AsyncClient
 from binance.exceptions import BinanceAPIException
 from pydantic_settings import BaseSettings
@@ -85,15 +87,24 @@ _NON_RETRYABLE_CLIENT_CODES: frozenset[int] = frozenset(
 
 
 class BinanceClientConfig(BaseSettings):
-    """Configuration settings for BinanceClient.
+    """Configuration settings for BinanceClient (REST + WebSocket).
 
-    Environment variables:
-        BINANCE_TESTNET_API_KEY: API key for testnet
+    Single source of truth for both the REST client and the WebSocket
+    client. Holds credentials, mode flag, SDK selection, and the
+    rate-limit / retry / circuit-breaker knobs consumed by the REST
+    client. See ADR-005 for the rationale (replaces the prior
+    ``BinanceClientConfig`` + ``BinanceRestClientConfig`` split, which
+    forced lockstep mutation of two configs on every mode switch).
+
+    Environment variables (via ``pydantic-settings``):
+        BINANCE_TESTNET_API_KEY: API key for testnet (top-level field)
         BINANCE_TESTNET_API_SECRET: API secret for testnet
         BINANCE_LIVE_API_KEY: API key for live/mainnet
         BINANCE_LIVE_API_SECRET: API secret for live/mainnet
         BINANCE_TESTNET: Set to "true" to use testnet credentials and endpoints
         BINANCE_SDK: "futures" or "spot" (default: "futures")
+        BINANCE_RATE_LIMIT_CONFIG__LIMIT_PER_MINUTE: nested knob example
+            (rate_limit_config.limit_per_minute via env_nested_delimiter "__")
     """
 
     testnet_api_key: str = ""
@@ -102,9 +113,13 @@ class BinanceClientConfig(BaseSettings):
     live_api_secret: str = ""
     testnet: bool = True
     sdk: str = "futures"  # 'futures' or 'spot'
+    rate_limit_config: RateLimitConfig = RateLimitConfig()
+    retry_config: RetryConfig = RetryConfig()
+    circuit_breaker_config: CircuitBreakerConfig = CircuitBreakerConfig()
 
     class Config:
         env_prefix = "binance_"
+        env_nested_delimiter = "__"
 
     @property
     def api_key(self) -> str:
@@ -118,9 +133,15 @@ class BinanceClientConfig(BaseSettings):
 
 
 class BinanceRestClientConfig(BinanceClientConfig):
-    rate_limit_config: RateLimitConfig = RateLimitConfig()
-    retry_config: RetryConfig = RetryConfig()
-    circuit_breaker_config: CircuitBreakerConfig = CircuitBreakerConfig()
+    """Backwards-compat alias for the collapsed unified config.
+
+    ADR-005 unifies ``BinanceClientConfig`` (used by the WS client) and
+    ``BinanceRestClientConfig`` (used by the REST client) into a single
+    config. This alias keeps the old name importable for any
+    downstream consumer that still references it.
+    """
+
+    pass
 
 
 def _to_snake_case(name: str) -> str:
@@ -136,6 +157,22 @@ def _normalize_keys(data: Any) -> Any:
     if isinstance(data, list):
         return [_normalize_keys(i) for i in data]
     return data
+
+
+def _is_placeholder_api_secret(value: str) -> bool:
+    """Return True if the supplied credential looks like a template placeholder.
+
+    Placeholders are empty strings or anything starting with ``your_``
+    (case-insensitive). Templates such as
+    ``BINANCE_TESTNET_API_KEY=your_api_key_here`` are the canonical
+    examples — they pass a naive truthiness check but would still be
+    rejected by Binance. The guard in :class:`BinanceClient.__init__`
+    funnels through here so the rule is one place. See ADR-005 §
+    Decision 2.
+    """
+    if not value:
+        return True
+    return value.strip().lower().startswith("your_")
 
 
 def _precision_from_step(step: str) -> int:
@@ -191,10 +228,18 @@ def _parse_notional_filter(filters: List[Dict[str, Any]]) -> Optional[NotionalFi
 class BinanceClient:
     """Async Binance Futures client using python-binance. Returns domain models."""
 
-    def __init__(self, config: BinanceRestClientConfig):
+    def __init__(self, config: "BinanceClientConfig | BinanceRestClientConfig"):
         self.config = config
-        if not config.api_key or not config.api_secret:
-            raise ValueError("API key and secret key are required")
+        if _is_placeholder_api_secret(config.api_key) or _is_placeholder_api_secret(
+            config.api_secret
+        ):
+            raise ValueError(
+                "Binance API key and secret are required and must not be the "
+                "template placeholder ('your_*' or empty). "
+                "Set BINANCE_TESTNET_API_KEY / BINANCE_LIVE_API_KEY and "
+                "BINANCE_TESTNET_API_SECRET / BINANCE_LIVE_API_SECRET to "
+                "real values. See ADR-005 § Decision 2."
+            )
         self.rate_limiter = RateLimiter(config.rate_limit_config)
         self.circuit_breaker = CircuitBreaker(config.circuit_breaker_config)
         self.__client: Optional[AsyncClient] = None
@@ -203,24 +248,19 @@ class BinanceClient:
 
     def _get_client(self) -> AsyncClient:
         if self.__client is None:
+            # Use the threaded resolver with IPv4 only to avoid intermittent
+            # aiodns/IPv6 timeouts on some environments (e.g., macOS resolving
+            # testnet.binancefuture.com).
+            connector = aiohttp.TCPConnector(
+                resolver=aiohttp.ThreadedResolver(), family=socket.AF_INET
+            )
             self.__client = AsyncClient(
                 api_key=self.config.api_key,
                 api_secret=self.config.api_secret,
                 testnet=self.config.testnet,
+                session_params={"connector": connector},
             )
         return self.__client
-
-    async def set_testnet(self, testnet: bool) -> None:
-        """Switch between testnet and live mode.
-
-        Closes the existing client connection so the next API call
-        recreates the AsyncClient with the new testnet setting.
-        """
-        if self.config.testnet == testnet:
-            return
-        await self.close()
-        self.config.testnet = testnet
-        logger.info(f"BinanceClient switched to {'testnet' if testnet else 'LIVE'}")
 
     async def close(self) -> None:
         """Close the underlying HTTP session."""
@@ -612,7 +652,12 @@ class BinanceClient:
             lambda: self._get_client().futures_account(),
             weight=5,
         )
-        return AccountInfo(**data)
+        positions_raw = data.get("positions", []) if isinstance(data, dict) else []
+        positions = (
+            [_parse_position_info(p) for p in positions_raw] if positions_raw else None
+        )
+        account_data = {k: v for k, v in data.items() if k != "positions"}
+        return AccountInfo(**account_data, positions=positions)
 
     async def get_symbol_info(self, symbol: str) -> SymbolInfo:
         """Get trading rules and metadata for a symbol."""
@@ -866,7 +911,11 @@ def _parse_position_info(data: Dict[str, Any]) -> PositionInfo:
         mark_price=float(data.get("mark_price", 0)),
         position_amt=float(data.get("position_amt", 0)),
         position_side=data.get("position_side", "BOTH"),
-        un_realized_profit=float(data.get("un_realized_profit", 0)),
+        un_realized_profit=float(
+            data.get("un_realized_profit")
+            if "un_realized_profit" in data
+            else data.get("unrealized_profit", 0)
+        ),
         update_time=int(data.get("update_time", 0)),
     )
 

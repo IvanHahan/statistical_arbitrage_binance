@@ -237,7 +237,7 @@ async def handle_help(client: Client, message: Message) -> None:
 async def handle_menu(client: Client, message: Message) -> None:
     """Show persistent keyboard for main actions."""
     runner = get_runner()
-    testnet = runner.config.binance.testnet if runner else True
+    testnet = runner.mode.testnet if runner else True
     await message.reply_text("Main menu:", reply_markup=get_main_keyboard(testnet))
 
 
@@ -547,7 +547,7 @@ async def handle_status_risk_button(client: Client, message: Message) -> None:
 async def handle_back_button(client: Client, message: Message) -> None:
     """Handle Back button to return to main keyboard."""
     runner = get_runner()
-    testnet = runner.config.binance.testnet if runner else True
+    testnet = runner.mode.testnet if runner else True
     await message.reply_text(
         "Main Menu",
         reply_markup=get_main_keyboard(testnet),
@@ -561,7 +561,7 @@ async def handle_mode_status(client: Client, message: Message) -> None:
         await message.reply_text("Runner not initialized.")
         return
 
-    testnet = runner.config.binance.testnet
+    testnet = runner.mode.testnet
     label = _get_mode_label(testnet)
     db_name = runner.config.database.name
     redis_db = runner.config.redis.db
@@ -577,22 +577,22 @@ async def handle_switch_mode(client: Client, message: Message) -> None:
         await message.reply_text("Runner not initialized.")
         return
 
-    current_testnet = runner.config.binance.testnet
-    new_mode = not current_testnet
+    current_testnet = runner.mode.testnet
+    new_testnet = not current_testnet
 
     await message.reply_text(
-        f"Switching from {_get_mode_label(current_testnet)} to {_get_mode_label(new_mode)}..."
+        f"Switching from {_get_mode_label(current_testnet)} to {_get_mode_label(new_testnet)}..."
     )
 
     try:
-        success = await runner.switch_mode(new_mode)
+        success = await runner.switch_mode(new_testnet)
         if success:
-            label = _get_mode_label(new_mode)
+            label = _get_mode_label(new_testnet)
             await message.reply_text(
                 f"✅ Switched to {label} mode.\n"
                 f"Database: {runner.config.database.name}\n"
                 f"Redis DB: {runner.config.redis.db}",
-                reply_markup=get_main_keyboard(new_mode),
+                reply_markup=get_main_keyboard(new_testnet),
             )
         else:
             await message.reply_text(

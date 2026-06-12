@@ -4,7 +4,7 @@ from .binance_client import (
     BinanceClientError,
     BinanceRestClientConfig,
 )
-from .binance_ws_client_off import BinanceWebSocketClient as BinanceWebSocketClientOff
+from .binance_ws_client import BinanceWebSocketClient
 from .utils import (
     CircuitBreaker,
     CircuitBreakerConfig,
@@ -15,45 +15,13 @@ from .utils import (
 
 __all__ = [
     "BinanceClient",
+    "BinanceWebSocketClient",
     "CircuitBreaker",
     "CircuitBreakerConfig",
     "RateLimitConfig",
     "RateLimiter",
     "RetryConfig",
     "BinanceClientError",
-    "BinanceWebSocketClientOff",
     "BinanceClientConfig",
     "BinanceRestClientConfig",
 ]
-
-
-_binance_rest_client: BinanceClient = None
-
-
-def get_binance_rest_client() -> BinanceClient:
-    """Get the global Binance REST client instance."""
-    return _binance_rest_client
-
-
-def init_binance_rest_client(
-    config: BinanceClientConfig = BinanceClientConfig(),
-) -> None:
-    """Initialize the global Binance REST client instance."""
-    global _binance_rest_client
-    _binance_rest_client = BinanceClient(config=config)
-
-
-_binance_ws_client: BinanceWebSocketClientOff = None
-
-
-def get_binance_ws_client() -> BinanceWebSocketClientOff:
-    """Get the global Binance WebSocket client instance."""
-    return _binance_ws_client
-
-
-def init_binance_ws_client(
-    config: BinanceClientConfig = BinanceClientConfig(),
-) -> None:
-    """Initialize the global Binance WebSocket client instance."""
-    global _binance_ws_client
-    _binance_ws_client = BinanceWebSocketClientOff(config=config)

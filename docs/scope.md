@@ -158,6 +158,44 @@ Extend the Statistical Arbitrage Trading Bot with advanced multivariate statisti
 
 ---
 
+## Switching Modes (Testnet ↔ Live)
+
+The trading bot runs against either Binance testnet or live. The
+mode is selected by the `BINANCE_TESTNET` environment variable and
+flipped at runtime via the Telegram `/mode` command (or
+`Runner.switch_mode()` programmatically).
+
+**Configuration contract** (binding — see ADR-005 § Decision 1):
+- `Settings.binance` is the single source of truth. There is no
+  `Settings.binance_rest`; a separate field is structurally forbidden.
+- All credentials live in `Settings.binance`:
+  `testnet_api_key`, `testnet_api_secret`, `live_api_key`,
+  `live_api_secret`. The active key pair is selected by the `testnet`
+  boolean (property `api_key` / `api_secret`).
+- Env-var naming uses pydantic-settings'
+  `env_prefix = "binance_"` (so top-level fields are
+  `BINANCE_TESTNET_API_KEY`, `BINANCE_LIVE_API_KEY`, etc.) plus
+  `env_nested_delimiter = "__"` (so sub-fields of nested configs are
+  `BINANCE_RATE_LIMIT_CONFIG__LIMIT_PER_MINUTE`).
+  Legacy names (`BINANCE_API_KEY`, `BINANCE_SECRET_KEY`,
+  `BINANCE_API_SECRET`, `BINANCE_USE_TESTNET`) are **not**
+  recognised and produce silent no-ops if set.
+- The credential guard rejects empty strings and `your_*` placeholders
+  at `BinanceClient.__init__` time. A bot started against a template
+  `.env` file must fail fast, not silently authenticate to nothing.
+- Switching modes serialises on `Runner._mode_lock`. A
+  same-value call is a no-op that never takes the lock; a
+  different-value call from a concurrent caller raises `RunnerBusy`
+  rather than racing on shared component state.
+
+**Why this is in scope:** every other section of this document
+assumes the bot can run in either mode without operator-side
+ceremony. The current implementation has four independent defects
+that block that (see TRACKER T-019a-f + ADR-005 for the full list).
+The contract above is the acceptance criteria for closing the gap.
+
+---
+
 ## Success Definition (End-of-Scope Validation)
 
 A successful completion of this scope means:

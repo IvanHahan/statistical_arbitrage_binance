@@ -14,16 +14,26 @@ load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 
 # Use testnet credentials for both testnet and live fields in integration tests.
 # We always keep testnet=True so tests never hit the real live exchange.
+#
+# Env-var binding (see ADR-005 § Decision 4): BinanceClientConfig uses
+# `env_prefix = "binance_"` plus `env_nested_delimiter = "__"`, so the
+# canonical names are BINANCE_TESTNET_API_KEY (top-level) and
+# BINANCE_RATE_LIMIT_CONFIG__LIMIT_PER_MINUTE (nested). The earlier
+# `.env.template` and `.env.*.tmpl` files used different names
+# (BINANCE_API_KEY, BINANCE_USE_TESTNET, BINANCE_API_SECRET) that
+# never bound; the legacy BINANCE_TESTNET_API_KEY shape is the
+# canonical top-level form, and the developer's existing .env
+# continues to work without a rename.
 TESTNET_API_KEY = os.getenv("BINANCE_TESTNET_API_KEY", "")
 TESTNET_API_SECRET = os.getenv("BINANCE_TESTNET_API_SECRET", "")
 
-from src.execution import ExecutionConfig, ExecutionEngine
+from src.execution import ExecutionConfig, create_execution_engine
 from src.infra.exchange import BinanceClient
 from src.infra.exchange.binance_client import (
     BinanceClientConfig,
     BinanceRestClientConfig,
 )
-from src.infra.exchange.binance_ws_client_off import BinanceWebSocketClient
+from src.infra.exchange.binance_ws_client import BinanceWebSocketClient
 from src.infra.exchange.utils import CircuitBreakerConfig, RateLimitConfig, RetryConfig
 from src.infra.redis_client import RedisClient
 from src.market_collector import MarketDataCollector
@@ -114,11 +124,12 @@ async def market_collector(binance_ws_client):
     """Create a collector instance for testing."""
     from src.market_collector import MarketCollectorConfig
 
-    config = MarketCollectorConfig(symbols=["BTCUSDT", "ETHUSDT"])
+    config = MarketCollectorConfig()
     collector = MarketDataCollector(
         config=config,
         exchange_client=binance_ws_client,
     )
+    collector.symbols = ["BTCUSDT", "ETHUSDT"]
     yield collector
     # Cleanup
     if collector.is_running:
@@ -153,12 +164,13 @@ async def market_collector_with_asyncio_publisher(
     """Create a collector instance for testing."""
     from src.market_collector import MarketCollectorConfig
 
-    config = MarketCollectorConfig(symbols=["BTCUSDT", "ETHUSDT"])
+    config = MarketCollectorConfig()
     collector = MarketDataCollector(
         config=config,
         exchange_client=binance_ws_client,
         publisher=asyncio_market_publisher,
     )
+    collector.symbols = ["BTCUSDT", "ETHUSDT"]
     yield collector
     # Cleanup
     await collector.stop()
@@ -200,14 +212,16 @@ async def pair_strategy(
     position_manager,
 ):
     """Create a PairsStrategy instance for testing."""
+    from datetime import datetime, timedelta, timezone
+
+    from src.pair_discovery.models import DiscoveredPair
     from src.strategies.pair_strategy import PairsStrategy, PairsStrategyConfig
 
     config = PairsStrategyConfig(
-        zscore_entry=-1.0,
+        zscore_entry=0.01,
         zscore_exit=-1.0,
         min_correlation=-1.0,
-        commission_rate=0.0,
-        min_profit_margin_pct=0.0,
+        min_spread_pct=0.0,
         price_tracker=PriceTrackerConfig(lookback_period=3, tick_accumulation_sec=0.1),
     )
     strategy = PairsStrategy(
@@ -215,6 +229,23 @@ async def pair_strategy(
         consumer=AsyncQueueConsumer(asyncio_market_publisher.queues),
         publisher=asyncio_strategy_publisher,
         position_manager=position_manager,
+    )
+    now = datetime.now(timezone.utc)
+    await strategy.update_pairs(
+        [
+            DiscoveredPair(
+                pair=("BTCUSDT", "ETHUSDT"),
+                correlation=0.9,
+                adf_pvalue=0.01,
+                half_life_hours=10.0,
+                current_zscore=0.0,
+                hedge_ratio=1.0,
+                avg_spread=0.0,
+                discovered_at=now,
+                expires_at=now + timedelta(hours=24),
+                lookback_days=1,
+            )
+        ]
     )
     yield strategy
     strategy.stop_listening()
@@ -239,14 +270,15 @@ async def trade_manager(
 
 
 @pytest_asyncio.fixture
-async def execution_engine(
-    testnet_binance_futures_client,
-):
-    """Create an ExecutionEngine instance for testing."""
+async def execution_engine():
+    """Create a paper ExecutionEngine instance for testing.
 
-    engine = ExecutionEngine(
-        client=testnet_binance_futures_client,
+    Uses paper trading so the integration test exercises the full signal
+    flow without placing real orders on the exchange.
+    """
+    engine = create_execution_engine(
         config=ExecutionConfig(
+            execution_mode="paper",
             client_type="futures",
             leverage_ratio=1.0,
             margin_mode="ISOLATED",

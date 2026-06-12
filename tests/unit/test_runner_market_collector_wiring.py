@@ -28,7 +28,6 @@ def _build_runner_with_mocks():
     runner.config.execution = MagicMock()
     runner.config.trade_manager = MagicMock()
     runner.config.binance = MagicMock()
-    runner.config.binance_rest = MagicMock()
     runner.config.database = MagicMock()
     runner.config.redis = MagicMock()
     runner.config.strategies = {}
