@@ -2,188 +2,174 @@
 
 **Session Date:** 2026-06-12 (continued)
 **Time Budget:** rest of day; ≤1-day slice per sub-task per methodology §2/§3
-**Session Goal:** Land T-020a–f on `infra/t-020-two-stack-testnet-live` in ≤1-day slices per sub-task; this session does T-020a (compose + Makefile) and T-020b (per-mode config fields) as the first two slices. T-020c–f may bleed into follow-up sessions per methodology §3.
+**Session Goal:** Land T-021 planning slice (ADR-007 + TRACKER + DESIGN + HANDOFF); no code changes this session. Pickup next session ships T-021a–d in 4 commits on `refactor/t-021-telegram-notify-stream`. T-020 PR is still the carry-over deliverable from the previous session.
 
 ---
 
 ## Active Tasks for This Session
 
-### T-020 — [infra] Two-stack testnet/live infrastructure (implementation)
+### T-021 — [refactor] Outbound operator notifications via `telegram:notify` Redis Stream (PLANNING ONLY, this session)
 
-**From tracker.md:** full spec is in `docs/TRACKER.md` T-020 entry; ADR-006
-binds the topology; this todo is the per-sub-task order and acceptance
-checklist for the implementation.
+**From tracker.md:** full spec is in `docs/TRACKER.md` T-021 entry; ADR-007 binds the architectural decision; this todo is the per-sub-task order and acceptance checklist for the implementation.
 
-**Sub-task order for this session (per ≤1-day-slice rule):**
+**Sub-task order for next session (per ≤1-day-slice rule):**
 
-1. **T-020a — `docker-compose.yml` + `Makefile` split** (independent of code; do first)
-   - 4 services in `docker-compose.yml`: `timescaledb-testnet` (5432), `timescaledb-live` (5433), `redis-testnet` (6379), `redis-live` (6380)
-   - 4 named volumes: `tsdb_testnet`, `tsdb_live`, `redis_testnet`, `redis_live`
-   - `app` service resolves `DATABASE_HOST` / `DATABASE_PORT` / `REDIS_HOST` / `REDIS_PORT` from env (testnet-side defaults), no hard-coded `timescaledb` / `redis` references
-   - Both TimescaleDB containers use `POSTGRES_DB=trading_db` (host differs, not name)
-   - New Makefile targets: `docker-up-testnet` / `docker-up-live` / `docker-up-both` / `docker-down-testnet` / `docker-down-live` / `docker-down-both` / `db-reset-testnet` / `db-reset-live`; default `make docker-up` brings up testnet
-   - Validate with `docker compose config` (no actual container start needed for syntax check)
-2. **T-020b — `DatabaseConfig` + `RedisConfig` per-mode fields** (depends on T-020a env-var shape; share commit)
-   - `DatabaseConfig`: add `testnet_host` / `testnet_port` / `testnet_db_name` / `live_host` / `live_port` / `live_db_name` + `testnet: bool = True`; existing `host` / `port` / `name` / `url` / `async_url` become derived `@property` views
-   - `RedisConfig`: add `testnet_host` / `testnet_port` / `live_host` / `live_port` + `testnet: bool = True`; existing `host` / `port` / `url` become derived `@property` views; keep `db` as-is (single logical db within a mode)
-   - Env binding uses `env_nested_delimiter = "__"` (from ADR-005 § Decision 2) — `DATABASE__TESTNET_HOST`, `DATABASE__LIVE_HOST`, `REDIS__TESTNET_HOST`, `REDIS__LIVE_HOST`, etc.
-   - Update 3 test call sites + 1 script call site that use the old kwarg shape: `tests/integration/conftest.py:90`, `tests/integration/test_streams_integration.py:64,420`, `scripts/example_position_crud.py:20`
-3. **T-020c — `Runner.switch_mode` flips host/port, not name** (depends on T-019 PR merge to avoid `src/runner.py` conflicts; **MUST verify T-019 PR #56 is merged on `main` first**)
-   - Drop `self._base_db_name = config.database.name` from `Runner.__init__`
-   - Drop the two mutation lines in `switch_mode` (lines 496–498): `database.name = f"{_base_db_name}_{env}"` and `redis.db = 0/1`
-   - Replace with `self.config.database.testnet = testnet` and `self.config.redis.testnet = testnet`
-   - Move `self.mode = new_mode` AFTER the new connection is verified alive (SELECT 1 / PING round-trip); rollback on failure
-   - Post-switch log includes resolved host/port
-   - Update `handle_mode_status` (handlers.py:564–571) to surface host/port
-4. **T-020d — Env-var templates + test conftest**
-   - `.env.template` adds per-mode env-var pairs with comment block
-   - `.env.staging.tmpl` + `.env.production.tmpl` add the same with mode-appropriate defaults
-   - `docker-compose.prod.yml` blue + green env blocks switch to env-driven host/port (or keep `DATABASE_URL` and document the override)
-   - `tests/conftest.py` + `tests/integration/conftest.py` set the new env vars in `test_env`
-5. **T-020e — `tests/unit/test_runner_switch_mode.py` extension**
-   - Drop the `database.name` assertion (lines 232–266 obsolete)
-   - Assert `runner.config.database.testnet` / `runner.config.redis.testnet` instead
-   - Add 3 new cases: host/port flip, log content, connect-failure rollback
-6. **T-020f — Validation + docs**
+1. **T-021a — Stream key + Pydantic model + listener mixin + `publish_alert` helper** (additive, safe; commit 1; no PR-worthy change yet)
+   - `src/streams/listeners.py`: add `StreamKey.TELEGRAM_NOTIFY = "telegram:notify"` + `TelegramNotificationListener` mixin (mirrors `TradeSignalListener` / `ExecutedTradesListener`)
+   - `src/domain.py`: add `TelegramNotification(BaseModel)` with `text: str` and `level: Literal["info","warning","error"] = "info"`
+   - `src/utils/alerts.py` (new): `async def publish_alert(publisher, text, level="info")` — one-line wrapper around `publisher.publish(StreamKey.TELEGRAM_NOTIFY, {"data": TelegramNotification(text=text, level=level).model_dump_json()})`
+   - `tests/unit/test_publish_alert.py` (new): round-trip test asserting the published payload shape
+2. **T-021b — Telegram bot consumer wiring** (additive, safe; commit 2; no PR-worthy change yet)
+   - `src/telegram_bot/bot.py::_setup_consumer`: register a second `register_callback(StreamKey.TELEGRAM_NOTIFY, self.on_telegram_notification, parser=lambda data: TelegramNotification(**json.loads(data["data"])))` alongside the existing `TRADES_STREAM` registration
+   - `src/telegram_bot/bot.py::on_telegram_notification(notification)`: send `notification.text` via `self.bot.send_message(chat_id=self.config.chat_id, ...)`; swallow transport errors with the existing `logger.debug(...)` pattern
+   - `tests/unit/test_telegram_bot_consumer.py` (new): wiring test asserting the bot's `_setup_consumer` registers a callback on `StreamKey.TELEGRAM_NOTIFY` with the right parser
+3. **T-021c — Delete the three `_notify_telegram` helpers; replace the three call sites with `publish_alert`** (breaking, **PR-worthy**; commit 3)
+   - `src/trade_manager.py`: delete `_notify_telegram` (lines 423-433); replace the one call site (in `_notify_execution_failure`, line 421) with `await publish_alert(self.publisher, msg, level="error")`
+   - `src/pair_discovery/job.py`: delete `_notify_telegram` (lines 256-266); replace the call sites with `await publish_alert(self.publisher, msg, level="info"|"warning")`
+   - `src/position_reconciler/job.py`: delete `_notify_telegram` (lines 246-263); replace the call sites similarly
+   - Update the three pre-existing test files (`tests/unit/test_trade_manager.py`, `tests/unit/test_pair_discovery.py`, `tests/integration/test_position_reconciler_integration.py`) to the publisher-capture style — assert on the published `TelegramNotification` payload instead of mocking `trading_bot.bot.send_message`
+   - Pre-flight: `rg "from src\.telegram_bot\.bot import" --type=py` should return exactly one match in `src/` after this sub-task (`main.py:13`)
+4. **T-021d — Validation + docs** (commit 4; merge commit on green)
    - `make lint && make type-check && make test-unit && make test-integration` all green
-   - Coverage ≥80% on changed lines
-   - SCOPE.md "Switching Modes" section extension
-   - DESIGN.md § 11 (project tree) per-mode infra sub-section
-   - HANDOFF.md refresh
-   - TRACKER.md v1.14
+   - Coverage ≥80 % on changed lines (SCOPE SLO)
+   - DESIGN § 6 stream table row already added this session (planning); HANDOFF/TRACKER refresh post-merge
+   - Pre-flight greps: `rg "_notify_telegram" --type=py` empty in `src/`; `rg "from src\.telegram_bot\.bot import" --type=py` returns the single `main.py` match
 
-**Acceptance (full criteria; from TRACKER.md T-020):**
-- `docker-compose.yml` defines 4 services with correct host ports + 4 volumes
-- `app` service env-driven (no hard-coded service names)
-- `DatabaseConfig` + `RedisConfig` carry per-mode pairs + `testnet: bool` flag; `host` / `port` / `url` derived
-- `Runner.switch_mode` flips the flag (not name/index); connect failure rolls back
-- `handle_mode_status` surfaces host/port
-- Env templates + conftest set per-mode vars
-- `test_runner_switch_mode.py` extended with 3 new cases
+**Acceptance (full criteria; from TRACKER.md T-021):**
+- `StreamKey.TELEGRAM_NOTIFY = "telegram:notify"` defined in `src/streams/listeners.py`
+- `TelegramNotification` Pydantic model in `src/domain.py` with `text` and `level`
+- `TelegramNotificationListener` mixin in `src/streams/listeners.py`
+- `src/utils/alerts.py::publish_alert(publisher, text, level="info")` helper
+- `TelegramBot._setup_consumer` registers the new callback
+- `TelegramBot.on_telegram_notification` is the only place that calls `self.bot.send_message(...)` for alerts
+- Three `_notify_telegram` methods deleted; three call sites replaced with `publish_alert`
+- Three lazy `from src.telegram_bot.bot import trading_bot` imports gone; pre-flight `rg "from src\.telegram_bot\.bot import"` returns exactly one match (`main.py:13`)
+- New unit tests: `test_publish_alert.py` round-trip; `test_telegram_bot_consumer.py` wiring; 3 test files updated to publisher-capture style
 - `make lint && make type-check && make test-unit && make test-integration` all green
-- Coverage ≥80% on changed lines
-- Manual smoke (operator): `make docker-up-both`, start app, `/mode` from Telegram, confirm `docker ps` shows the container switch
+- Coverage ≥80 % on changed lines
+- `docs/design.md` § 6 row already added (this planning slice); TRACKER / HANDOFF updated post-merge
 
 **Session-specific notes:**
-- T-019 PR #56 already merged to `main` (verified: `2c0c97f` is the merge commit); T-020c is unblocked.
-- Branch: `infra/t-020-two-stack-testnet-live` (already created off `origin/main` at `2c0c97f`; T-020a–e ship on this branch, T-020f is the merge commit on green).
-- Existing `DatabaseConfig`/`RedisConfig` callers using old kwargs: 3 test sites + 1 script site. They all need to be updated to the new shape OR use a thin back-compat shim that maps old kwargs to testnet-side per-mode fields. **Decision (operator confirm needed):** update the 4 call sites to the new shape (clean, but breaks the "BinanceRestClientConfig" back-compat pattern that T-019 used). Alternative: keep `host` / `port` / `name` as primary fields and add per-mode fields as the "advanced" surface. ADR-006 § Decision 2 chose the derived-property approach; back-compat shim contradicts the decision. **Default plan: update the 4 call sites; flag this as a breaking change in the commit message + HANDOFF Risks.**
-- The new `testnet: bool` field is mutable on a config object; runner is the only legitimate writer. Code-review hygiene: any read site that does `cfg.testnet = False` outside the runner is a bug. Document in HANDOFF.
-- Connect-failure rollback changes the contract of `switch_mode`: it can now raise (the underlying `asyncpg.PostgresError` or `redis.exceptions.ConnectionError`) on the path that previously silently returned `True`. Telegram handler at `handlers.py:602` already catches `Exception` and replies with the error string; no change needed there. Unit tests must cover the rollback case.
+- T-021a and T-021b are additive and safe (no call-site changes); can be committed without PR review.
+- T-021c is the breaking sub-task; this is the PR-worthy commit.
+- T-021d is the merge commit on green.
+- Branch: `refactor/t-021-telegram-notify-stream` (TBD; cut from `main` after T-020 PR is merged to avoid `src/runner.py` conflict risk on the test side).
+- Independent of T-019 and T-020. T-019 is ✅ (PR #56 merged). T-020 is at 🔵 95 % (T-020f pending). T-020's switch_mode rewrite touches `src/runner.py`; T-021 does not touch `src/runner.py` at all, so the two PRs can be in flight simultaneously.
+- Risk: the new `StreamKey.TELEGRAM_NOTIFY` constant is added in T-021a; if a future contributor races a `TelegramBot` change between T-021b and T-021c, the callback is registered but no producer publishes yet. Low risk; the testnet stream is empty until T-021c ships the first producer.
 
-**Expected progress this session:**
-- T-020a ✅ (compose + Makefile) — first commit
-- T-020b ✅ (config fields) — second commit
-- T-020c ✅ (runner flip) — third commit, **if** time permits; otherwise T-020c + d + e + f = next session
-- T-020d ⏸ carry-over
-- T-020e ⏸ carry-over
-- T-020f ⏸ carry-over
+**Expected progress this session (this planning slice, already done):**
+- ✅ ADR-007 created at `docs/adrs/adr-007-telegram-notify-stream.md` (~330 LOC, binding per methodology §14)
+- ✅ TRACKER v1.15 — T-021 added to Active Tasks (4 sub-tasks T-021a–d); T-022/023/024 added to Backlog
+- ✅ DESIGN § 0 Decision Log gains ADR-007 row; § 6 stream table gains `telegram:notify` row; DESIGN bumped to v2.7
+- ✅ HANDOFF refreshed per §4 schema — new Active Task entry (T-021 at ⚪ 0 %), 4 new Decisions Made entries (ADR-007 binding, swallow moves to consumer, T-022/023/024 non-binding, level-is-metadata), 4 new Risks & Unknowns entries (reorder, level metadata, T-022/023/024 evidence, T-024 Path A vs B), Next Steps reprioritised with T-021 at the top, Status Summary gains T-021 row
+- ⏸ No code changes yet. Branch cut, T-021a/b/c/d commits, and PR push happen in the next session.
 
 ---
 
 ## Session Priorities
 
 **Must complete (P0):**
-- T-020a — `docker-compose.yml` split + `Makefile` targets. Validated with `docker compose config`. **Time-box: 30 min.**
-- T-020b — `DatabaseConfig` + `RedisConfig` per-mode fields + update 4 callers. Unit tests still green. **Time-box: 45 min.**
+- T-021 planning slice: ADR-007 + TRACKER + DESIGN + HANDOFF refreshed per methodology §4/§14. **Status: ✅ done this session.**
 
-**Should complete (P1):**
-- T-020c — `Runner.switch_mode` host/port flip + rollback + log + handlers update. Unit tests still green. **Time-box: 60 min.**
+**Should complete next session (P1):**
+- T-021a (stream key + Pydantic model + listener mixin + `publish_alert` helper). **Time-box: 30 min.**
+- T-021b (bot consumer wiring). **Time-box: 30 min.**
 
-**Could complete if time (P2):**
-- T-020d — env templates + conftest. **Time-box: 30 min.**
-- T-020e — test extension. **Time-box: 30 min.**
-- T-020f — validation + docs. **Time-box: 45 min.**
+**Could complete next session (P2):**
+- T-021c (delete 3 `_notify_telegram` helpers, replace 3 call sites, update 3 test files). **Time-box: 60 min.**
+
+**Could complete if time (P3):**
+- T-021d (validation + docs + PR push). **Time-box: 45 min.**
 
 **Anti-patterns to avoid (per methodology §11):**
-- ❌ Bundling T-020a + b + c into one commit (mixed scope; per git-workflow skill: "Mixing refactor + feature in the same commit").
-- ❌ Skipping the connect-failure rollback test "because it's hard to mock" (it's the new safety contract; a test that doesn't exercise it is a test that doesn't catch a regression).
-- ❌ Leaving the `db` field on `RedisConfig` as a multi-mode knob (it's a within-mode logical db, not a cross-mode identifier; the topology decision in ADR-006 already rules out cross-mode db-index splits).
-- ❌ Editing ADR-006 mid-session to back-rationalize a code change (methodology §14 violation; if a design decision needs to change, write a new ADR that supersedes).
+- ❌ Bundling T-021a + b + c into one commit (mixed scope; per git-workflow skill: "Mixing refactor + feature in the same commit").
+- ❌ Skipping the wiring test for T-021b "because it's just `register_callback`" — it's the test that catches a future regression where someone drops the new callback.
+- ❌ Putting the best-effort `try/except: logger.debug(...)` swallow back in the producers after T-021c — that contradicts ADR-007 § Decision 2.
+- ❌ Editing ADR-007 mid-implementation to back-rationalize a code change (methodology §14 violation; if a design decision needs to change, write a new ADR that supersedes).
+- ❌ Opening the PR before T-021c lands — T-021a and T-021b are additive; the breaking change is in T-021c.
 
 ---
 
 ## Context for This Session
 
-**What happened last session (planning slice):**
-- T-020 planning slice shipped: TRACKER v1.13 + ADR-006 + todo + HANDOFF. No code changes.
-- T-019 PR #56 merged to `main` (commit `2c0c97f`); T-020c is unblocked.
-- `infra/t-020-two-stack-testnet-live` branch created from `origin/main`, T-020 planning commit `c375de2` pushed, PR not yet opened.
+**What happened last session (T-020 close-out + planning):**
+- T-020 implementation slice shipped (T-020a–e code-complete; T-020f validation + docs done in this session too). Branch `infra/t-020-two-stack-testnet-live` carries 3 commits (planning + T-020a+b+c+e + T-020d) on top of `origin/main` at `2c0c97f`. PR is the only remaining gate.
+- T-019 PR #56 already merged to `main` (`2c0c97f`); T-019 is ✅.
+- 580/580 unit tests pass; 1 pre-existing test failure (`test_consumer_group_isolation`) is unrelated to T-020.
+
+**What this session's audit surfaced:**
+- 2026-06-12 audit (run alongside the T-020 close-out) found four structural issues orthogonal to T-020. T-021 binds the fix for finding 1 (the duplicated `_notify_telegram` direct calls); T-022/023/024 are non-binding cleanup for findings 2-4. See TRACKER T-021 / T-022 / T-023 / T-024 for the full entries.
 
 **Current blockers/dependencies:**
-- None for T-020a + b. T-020c is unblocked by the T-019 PR merge.
+- None for T-021. T-022/023/024 are follow-up cleanup tasks.
 
 **Environment notes:**
-- Local docker daemon assumed running; `docker compose version` should be v2.x.
-- Branch is at `c375de2` (planning commit) on top of `origin/main` (`2c0c97f`).
-- `tests/conftest.py:31-40` currently sets `DATABASE_HOST=localhost` + `DATABASE_NAME=test_trading_db` + `BINANCE_TESTNET=true`. T-020d adds the per-mode pair.
+- Local docker daemon assumed running; Redis is **not** running in this dev environment (the pre-existing `test_consumer_group_isolation` failure is the symptom).
+- Branch state: T-021 planning slice is on `main` via the docs updates; no code branch yet.
+- `tests/conftest.py:31-40` currently sets `DATABASE_HOST=localhost` + `DATABASE_NAME=test_trading_db` + `BINANCE_TESTNET=true`. No change needed for T-021.
 
 ---
 
 ## Success Criteria for This Session
 
 By end of session, we should have:
-- [ ] T-020a commit on branch: `docker-compose.yml` with 4 services + 4 volumes, `Makefile` with new targets, `docker compose config` exits 0
-- [ ] T-020b commit on branch: `DatabaseConfig` + `RedisConfig` per-mode fields, 4 callers updated, all unit tests pass
-- [ ] T-020c commit on branch: `Runner.switch_mode` host/port flip, rollback on connect failure, `handle_mode_status` updated, all unit tests pass
-- [ ] `make lint && make type-check && make test-unit` all green at session end
+- [x] ADR-007 created at `docs/adrs/adr-007-telegram-notify-stream.md` (binding per methodology §14)
+- [x] TRACKER v1.15 with T-021 in Active Tasks (4 sub-tasks), T-022/023/024 in Backlog
+- [x] DESIGN § 0 Decision Log + § 6 stream table updated; DESIGN bumped to v2.7
+- [x] HANDOFF refreshed per methodology §4 (Active Task, Decisions Made, Risks, Next Steps, Status Summary)
 
 If we don't complete everything:
-- Minimum viable progress: T-020a + T-020b land; T-020c is next session's first task. T-020d + e + f are follow-up sessions.
+- N/A — the planning slice is the session's deliverable and is complete.
 
 ---
 
 ## Time Boxing
 
-**Estimated breakdown:**
-- T-020a (compose + Makefile): ~30 min
-- T-020b (config fields): ~45 min
-- T-020c (runner flip + handlers): ~60 min
-- T-020d (env templates + conftest): ~30 min
-- T-020e (test extension): ~30 min
-- T-020f (validation + docs): ~45 min
+**Estimated breakdown (for next session's implementation slice):**
+- T-021a (stream key + Pydantic model + listener mixin + helper): ~30 min
+- T-021b (bot consumer wiring): ~30 min
+- T-021c (delete 3 helpers + replace 3 call sites + update 3 test files): ~60 min
+- T-021d (validation + docs + PR push): ~45 min
 - Buffer for cross-doc consistency + commit/push: ~30 min
-
-**Total:** ~270 min (~4.5 hours). Realistic: T-020a + b + c in this session; T-020d + e + f in follow-up sessions.
+- **Total:** ~195 min (~3.25 hours). Realistic in a single session.
 
 ---
 
 ## Notes & Reminders
 
-**Before starting (done):**
-- [x] Read HANDOFF, TRACKER, ADR-006, todo, compose, Makefile, configs, conftest, switch_mode test, runner, handlers, env templates
+**Before starting (this session, done):**
+- [x] Read HANDOFF, TRACKER, ADR-006, todo, design §6 stream table, src/streams/listeners.py, src/telegram_bot/bot.py, src/trade_manager.py, src/pair_discovery/job.py, src/position_reconciler/job.py
 - [x] Confirmed T-019 PR #56 is merged on `main` (`2c0c97f`)
-- [x] Confirmed branch `infra/t-020-two-stack-testnet-live` is at `c375de2` on top of `origin/main`
-- [x] Identified the 4 call sites that need updating for the new config shape
+- [x] Confirmed T-020 branch is at `c375de2` + `64407a4` + `64a5b6c` (3 commits) on top of `origin/main`; PR push is the only remaining gate
+- [x] Confirmed the four audit findings (3 lazy `_notify_telegram` direct calls + 1 keyboards import + 1 event_bus dead package + 1 symbol_registry gap)
 
-**During session:**
-- [ ] T-020a commit: `infra(t-020a): split docker-compose into per-mode stacks`
-- [ ] T-020b commit: `infra(t-020b): per-mode host/port pairs on DatabaseConfig + RedisConfig`
-- [ ] T-020c commit: `refactor(t-020c): Runner.switch_mode flips host/port, not name`
-- [ ] Update HANDOFF.md inline as sub-tasks land; final refresh at session end
-- [ ] Track evidence per sub-task in this todo + the PR description
+**During session (this session, done):**
+- [x] ADR-007 written: binding, immutable per methodology §14, captures the `telegram:notify` stream + `TelegramNotification` model + listener mixin + `publish_alert` helper + single-consumer pattern + deletion of the 3 helpers + reorder risk accepted + rejected Notifier-injection / pub-sub / stream-consolidation alternatives
+- [x] TRACKER T-021 added (Active, ⚪ 0%) with 4 sub-tasks T-021a–d; T-022/023/024 added (Backlog, ⚪ 0%)
+- [x] DESIGN Decision Log + § 6 stream table + version bump
+- [x] HANDOFF refresh per §4 schema
 
-**After session:**
-- [ ] Generate Closing Report (methodology §12)
-- [ ] HANDOFF.md updated with T-020a–c evidence
-- [ ] TRACKER.md updated (T-020 status bumped; sub-tasks a–c marked 🔵, d–f still ⚪)
-- [ ] Push branch to origin; open / refresh the PR
+**After session (this session, done):**
+- [x] Planning slice committed (in-memory only; no branch)
+- [x] No PR push this session (T-021 is a planning slice; no code changes)
+- [x] No git operations needed this session
 
 ---
 
 ## Relationship to Other Documents
 
-- **tracker.md** — T-020 status, sub-tasks a–f, v1.14 changelog row (T-020a–c)
-- **handoff.md** — Active Task = T-020, Decisions Made cites ADR-006, Risks has the 4 new entries
-- **design.md** — T-020f updates § 11 (project tree) with per-mode infra sub-section
-- **scope.md** — T-020f extends "Switching Modes" section
+- **tracker.md** — T-021 status (⚪ 0%), sub-tasks a–d, v1.15 changelog row; T-022/023/024 in Backlog
+- **handoff.md** — Active Task = T-021, Decisions Made cites ADR-007, Risks has 4 new entries, Next Steps reprioritised, Status Summary gains T-021 row
+- **design.md** — § 0 Decision Log gains ADR-007 row; § 6 stream table gains `telegram:notify` row; version bumped to v2.7
+- **adrs/adr-007-telegram-notify-stream.md** — Binding ADR (methodology §14)
 - **methodology §3, §4, §5, §6, §14** — session protocol, handoff schema, task format, DoD gates, ADRs
 
 ---
 
 ## Changelog
 
-| Date       | Changes                                                                                                          | Author |
-|------------|-------------------------------------------------------------------------------------------------------------------|--------|
-| 2026-06-12 | Initial todo.md for T-020 planning slice (committed in `c375de2`)                                                | Dev    |
-| 2026-06-12 | Implementation-session todo: T-020a → b → c (this session); T-020d → e → f (follow-up sessions per ≤1-day rule)  | Dev    |
+| Date       | Version | Changes                                                                                                          | Author |
+|------------|---------|-------------------------------------------------------------------------------------------------------------------|--------|
+| 2026-06-12 | 1.0     | Initial todo.md for T-020 planning slice (committed in `c375de2`)                                                | Dev    |
+| 2026-06-12 | 1.1     | Implementation-session todo: T-020a → b → c → d → e → f                                                          | Dev    |
+| 2026-06-12 | 1.2     | T-021 planning slice todo: ADR-007 + TRACKER T-021/022/023/024 + DESIGN §6 + HANDOFF refreshed; no code this session, T-021 implementation is next session | Dev    |
