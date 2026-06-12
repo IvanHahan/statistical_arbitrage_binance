@@ -15,10 +15,12 @@ Keeps:
 
 import asyncio
 import re
+import socket
 import time
 from decimal import Decimal
 from typing import Any, Callable, Dict, List, Optional
 
+import aiohttp
 from binance import AsyncClient
 from binance.exceptions import BinanceAPIException
 from pydantic_settings import BaseSettings
@@ -246,10 +248,17 @@ class BinanceClient:
 
     def _get_client(self) -> AsyncClient:
         if self.__client is None:
+            # Use the threaded resolver with IPv4 only to avoid intermittent
+            # aiodns/IPv6 timeouts on some environments (e.g., macOS resolving
+            # testnet.binancefuture.com).
+            connector = aiohttp.TCPConnector(
+                resolver=aiohttp.ThreadedResolver(), family=socket.AF_INET
+            )
             self.__client = AsyncClient(
                 api_key=self.config.api_key,
                 api_secret=self.config.api_secret,
                 testnet=self.config.testnet,
+                session_params={"connector": connector},
             )
         return self.__client
 
