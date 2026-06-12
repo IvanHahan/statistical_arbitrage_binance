@@ -415,3 +415,17 @@ class ExchangeInfo(BaseModel):
     server_time: int
     symbols: List[ExchangeSymbol]
     rate_limits: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+class TelegramNotification(BaseModel):
+    """Operator-facing alert published on the ``telegram:notify`` stream.
+
+    Carries the rendered alert ``text`` and a ``level`` discriminator
+    (``"info"`` / ``"warning"`` / ``"error"``) for future routing
+    (e.g. errors to on-call, info to dev chat). The level is metadata
+    only; rendering happens in the producer and the bot sends the
+    text verbatim. See ADR-007.
+    """
+
+    text: str
+    level: Literal["info", "warning", "error"] = "info"
