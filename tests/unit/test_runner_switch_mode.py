@@ -1,4 +1,5 @@
-"""Unit tests for ``Runner.switch_mode`` (T-019d + T-020c) and the ``Mode`` enum.
+"""Unit tests for ``Runner.switch_mode`` (T-019d + T-020c)
+and the ``Mode`` enum.
 
 Covers the contract from ADR-005 § Decision 3 and ADR-006 § Decision 3:
 - Same-value calls are a no-op (no lock taken).
@@ -67,7 +68,9 @@ class TestRunnerBusy:
 
     def test_can_be_raised_and_caught(self):
         with pytest.raises(RunnerBusy, match="already switching"):
-            raise RunnerBusy("Runner is already switching mode; current=testnet")
+            raise RunnerBusy(
+                "Runner is already switching mode; current=testnet"
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -89,8 +92,6 @@ def _build_runner_for_switch_mode(initial_testnet: bool = True):
     a failure path can swap the mock's return value / side effect.
     """
     with patch("src.runner.Runner.__init__", lambda self, config: None):
-        from src.runner import Runner
-
         runner = Runner(MagicMock())
 
     # Per ADR-006 § Decision 2 the testnet flag is a real field; the
@@ -114,7 +115,9 @@ def _build_runner_for_switch_mode(initial_testnet: bool = True):
 
     # Position manager stub
     runner.position_manager = MagicMock()
-    runner.position_manager.get_all_active_positions = AsyncMock(return_value=[])
+    runner.position_manager.get_all_active_positions = AsyncMock(
+        return_value=[]
+    )
 
     # Strategies stub (empty)
     runner.strategies = {}
@@ -154,7 +157,9 @@ def _patch_init_clients_successful(runner):
         patch("src.runner.init_redis", MagicMock(return_value=redis_client))
     )
     stack.enter_context(patch("src.runner.BinanceClient", MagicMock()))
-    stack.enter_context(patch("src.runner.BinanceWebSocketClient", MagicMock()))
+    stack.enter_context(
+        patch("src.runner.BinanceWebSocketClient", MagicMock())
+    )
     return stack
 
 
@@ -169,7 +174,7 @@ class TestSwitchModeSameValue:
         assert result is True
         runner.stop.assert_not_called()
         runner.start.assert_not_called()
-        runner.config.binance.testnet = True  # unchanged
+        assert runner.config.binance.testnet is True  # unchanged
 
     def test_same_value_does_not_take_lock(self):
         runner = _build_runner_for_switch_mode(initial_testnet=True)
@@ -556,7 +561,10 @@ class TestSwitchModeConnectFailureRollback:
         async def go():
             with ExitStack() as stack:
                 stack.enter_context(
-                    patch("src.runner.init_db", MagicMock(return_value=db_pool))
+                    patch(
+                        "src.runner.init_db",
+                        MagicMock(return_value=db_pool),
+                    )
                 )
                 stack.enter_context(
                     patch(
@@ -564,7 +572,9 @@ class TestSwitchModeConnectFailureRollback:
                         MagicMock(return_value=redis_client),
                     )
                 )
-                stack.enter_context(patch("src.runner.BinanceClient", MagicMock()))
+                stack.enter_context(
+                    patch("src.runner.BinanceClient", MagicMock())
+                )
                 stack.enter_context(
                     patch("src.runner.BinanceWebSocketClient", MagicMock())
                 )
@@ -603,7 +613,10 @@ class TestSwitchModeConnectFailureRollback:
         async def go():
             with ExitStack() as stack:
                 stack.enter_context(
-                    patch("src.runner.init_db", MagicMock(return_value=db_pool))
+                    patch(
+                        "src.runner.init_db",
+                        MagicMock(return_value=db_pool),
+                    )
                 )
                 stack.enter_context(
                     patch(
@@ -611,7 +624,9 @@ class TestSwitchModeConnectFailureRollback:
                         MagicMock(return_value=redis_client),
                     )
                 )
-                stack.enter_context(patch("src.runner.BinanceClient", MagicMock()))
+                stack.enter_context(
+                    patch("src.runner.BinanceClient", MagicMock())
+                )
                 stack.enter_context(
                     patch("src.runner.BinanceWebSocketClient", MagicMock())
                 )
