@@ -1,6 +1,6 @@
 # tracker.md
 
-**Version:** 1.11
+**Version:** 1.12
 **Last updated:** 2026-06-12
 **Status:** Active task tracking — single source of truth for work items
 
@@ -26,324 +26,95 @@ continuously throughout implementation.
 ## Active Tasks
 
 > Per the tracker template: ≤3 in-progress tasks per person.
-> T-018 is in its close-out phase: a–e are all code-complete
+> T-019 is in its close-out phase: a–f are all code-complete
 > (🔵 each), the PR is the only remaining gate. The next session
-> should open the PR, link the CI run, and flip T-018 to ✅.
+> should open the PR, link the CI run, and flip T-019 to ✅.
 
-### T-018a — [feature] Position reconciler engine (code-complete, PR pending)
+### T-019 — [refactor] Live/testnet switching: env-var path, dead code, hard-coded testnet, no testnet-branch coverage
 - Owner: Dev
 - Status: 🔵 100% (code complete, PR pending)
-- Dates: started 2026-06-11, last touched 2026-06-11
-- Scope: `src/position_reconciler/{__init__.py, models.py, engine.py}`,
-  `tests/unit/test_position_reconciler_engine.py`
-- Design: docs/DESIGN.md § 13.5.1
-- ADR: [ADR-004](adrs/adr-004-position-reconciler-policy.md) (binding for
-  the read path; the engine itself does no I/O so the detect-only
-  decision is enforced at the job layer in T-018b)
-- Acceptance:
-  - [x] `Discrepancy` + `ReconciliationReport` Pydantic models with
-        `DiscrepancyType` enum
-  - [x] Pure `reconcile(db_positions, exchange_positions, *, tolerance_pct,
-        min_step_qty) -> ReconciliationReport` function — no I/O, no
-        scheduling, no alerting
-  - [x] Multi-leg pair collapsing: aggregate DB `PositionLeg` rows to
-        `(symbol, side) → net qty`; signed `position_amt` from Binance
-        resolved against `position_side` (BOTH/LONG/SHORT)
-  - [x] Handles empty inputs, perfect match, qty mismatch, missing,
-        orphan, and quantity ≤ step_size (dust) gracefully
-  - [x] Unit tests cover all cases above; 100% line coverage on `engine.py`
-- Evidence:
-  - `src/position_reconciler/engine.py` — `reconcile()` + `_aggregate_db_positions()` + `_aggregate_exchange_positions()` + `_tolerance_threshold()` (52 stmts, **100% line coverage**)
-  - `src/position_reconciler/models.py` — `Discrepancy`, `DiscrepancyType` (`MISMATCH` / `MISSING_ON_EXCHANGE` / `ORPHAN_ON_EXCHANGE`), `ReconciliationReport`
-  - `src/position_reconciler/__init__.py` — module docstring pointing to ADR-004 as the binding source
-  - `tests/unit/test_position_reconciler_engine.py` — **21/21 tests passing** (empty inputs, perfect match, multi-leg collapse, closed-leg exclusion, mismatch within/above tolerance, `min_step_qty` dust floor, BOTH-mode sign resolution, hedge-mode LONG/SHORT, flat-position skip, mixed discrepancies, `checked` count, malformed `position_side` raise)
-  - mypy `src/position_reconciler`: 0 errors in new code (1 pre-existing error in `src/domain.py:285` unchanged)
-  - flake8 `--max-line-length=88` (project standard per `pyproject.toml`): clean for new files
-- PR: pending (branch `docs/t-018-position-reconciler`, worktree clean, untracked additions under `src/position_reconciler/` and `tests/unit/test_position_reconciler_engine.py`)
-- Dependencies: T-017 ✅, ADR-004 ✅
-- Notes: Engine is the pure-function foundation for T-018b (job) and
-  T-018c (scheduler). The detect-only invariant is enforced at the job
-  layer in T-018b, not here.
-
----
-
-## Backlog (Not Started)
-
----
-
-## T-019 — [bugfix] Live/testnet switching: env-var path, dead code, hard-coded testnet, no testnet-branch coverage
-- Owner: Dev
-- Status: ⚪ 0% | Dates: planned start TBD (next after T-018 PR lands)
-- Scope: `src/infra/exchange/binance_client.py`, `src/utils/config.py`,
-  `src/runner.py`, `src/infra/exchange/__init__.py`,
-  `src/infra/exchange/binance_ws_client_off.py` (rename),
-  `src/infra/exchange/binance_ws_client.py` (new path),
+- Dates: started 2026-06-12, last touched 2026-06-12
+- Scope: `src/utils/config.py`, `src/runner.py`,
+  `src/infra/exchange/binance_client.py`,
+  `src/infra/exchange/__init__.py`,
+  `src/infra/exchange/binance_ws_client_off.py` (renamed to
+  `binance_ws_client.py`),
   `src/market_collector/collector.py`, `src/telegram_bot/handlers.py`,
-  `src/telegram_bot/keyboards.py`, `.env.template`, `.env.staging.tmpl`,
-  `.env.production.tmpl`, `docker-compose.prod.yml`,
-  `tests/conftest.py`, `tests/integration/conftest.py`,
-  `tests/integration/test_*` (mechanical rename of `binance_rest=` kwarg),
-  `tests/unit/test_binance_config.py` (new),
-  `tests/unit/test_runner_switch_mode.py` (new),
-  `docs/adrs/adr-005-binance-config-unification.md` (new),
+  `src/telegram_bot/keyboards.py`, `src/execution/__init__.py`,
+  `.env.template`, `.env.staging.tmpl`, `.env.production.tmpl`,
+  `docker-compose.prod.yml`, `tests/conftest.py`,
+  `tests/integration/conftest.py`,
+  `tests/unit/test_binance_config.py` (new, 37 tests),
+  `tests/unit/test_runner_switch_mode.py` (new, 22 tests),
+  `docs/adrs/adr-005-binance-config-unification.md` (new, ~330 LOC),
   `docs/SCOPE.md` (Switching modes section),
-  `docs/HANDOFF.md` (Risks + Next Steps)
+  `docs/HANDOFF.md` (Risks + Active Task + Changes)
 - Design: `docs/DESIGN.md` § 3.1 (Market Data Collector) for the
   WS-client rename, § 2.3 (Execution Engine) for the placeholder guard
-- ADR: **new** [ADR-005](adrs/adr-005-binance-config-unification.md) —
-  binding for collapsing `binance` + `binance_rest` into one config and
-  standardising on the `BINANCE__*` env-var convention with the
-  `env_nested_delimiter = "__"` Pydantic-settings option
-- Root cause / motivation: audit on 2026-06-12 surfaced four
-  independent defects in the live/testnet switching path. They are
-  tracked together because fixing one without the others leaves the
-  foot-gun in place.
-  1. **Env-var path is silently broken.** `Settings` in
-     `src/utils/config.py:62-89` has no `env_nested_delimiter`, so
-     `BINANCE_TESTNET=false` (or any other `BINANCE__*` var) in `.env`
-     has no effect on `Settings.binance.testnet`. The only ways to
-     actually change the mode today are (a) edit `config/simulation.yaml`,
-     or (b) the Telegram `/mode` command at runtime.
-  2. **Three inconsistent env-var conventions across templates.**
-     `.env.template` uses `BINANCE_API_KEY` / `BINANCE_SECRET_KEY` /
-     `BINANCE_TESTNET`; `.env.staging.tmpl` and `.env.production.tmpl`
-     use `BINANCE_API_KEY` / `BINANCE_API_SECRET` /
-     `BINANCE_USE_TESTNET`; the actual Pydantic schema in
-     `BinanceClientConfig` (prefix `binance_`) reads
-     `BINANCE_TESTNET_API_KEY` / `BINANCE_TESTNET_API_SECRET` /
-     `BINANCE_LIVE_API_KEY` / `BINANCE_LIVE_API_SECRET` / `BINANCE_TESTNET`
-     / `BINANCE_SDK`. None of the three template families is read by
-     `Settings` because of defect #1.
-  3. **Dead code + confusing naming.**
-     `BinanceClient.set_testnet` (`binance_client.py:213-223`) is
-     defined but never called; `Runner.switch_mode` rebuilds the
-     client from scratch instead. The two global helpers
-     `init_binance_rest_client` / `init_binance_ws_client` in
-     `src/infra/exchange/__init__.py:38-59` are also unused. The WS
-     client lives at `binance_ws_client_off.py` with class alias
-     `BinanceWebSocketClientOff`, implying a "main" client exists —
-     it does not.
-  4. **Placeholder API keys pass the guard.** `BinanceClient.__init__`
-     at `binance_client.py:196-197` does a truthy check; the literal
-     string `"your_api_key_here"` (default in `.env.template:10`) is
-     truthy, so a fresh-clone deploy would send the placeholder to
-     Binance and get rejected with `-2014` / `-2015` rather than a
-     clean local error.
-  Plus a structural risk: `Settings.binance` and `Settings.binance_rest`
-  are two separate Pydantic objects that `Runner.switch_mode`
-  (`runner.py:440-441`) mutates in lockstep — any future change that
-  flips only one will make REST and WS disagree on mode, sdk, or
-  credentials. Collapsing to a single `Settings.binance` removes the
-  class of bug at the cost of a small breaking change to the `Settings`
-  public API (mitigated by keeping the surface mechanical to update).
-  No test currently exercises the live/testnet branch or
-  `Runner.switch_mode`; integration tests hardcode `testnet=True`.
-- Decomposed into sub-tasks below; each lands as a single commit/PR.
-- Acceptance criteria (overall):
-  - [ ] `Settings.binance` is the only Binance config field on
-        `Settings`; `Settings.binance_rest` is deleted
-  - [ ] `Settings.Config` carries `env_nested_delimiter = "__"` and
-        `BinanceClientConfig` keeps `env_prefix = "binance_"`; the
-        canonical env form is `BINANCE__TESTNET` /
-        `BINANCE__TESTNET__API_KEY` / `BINANCE__TESTNET__API_SECRET` /
-        `BINANCE__LIVE__API_KEY` / `BINANCE__LIVE__API_SECRET` /
-        `BINANCE__SDK`
-  - [ ] `BinanceClient.__init__` rejects empty `api_key` / `api_secret`
-        and any value starting with `your_` with a clear `ValueError`
-  - [ ] `BinanceClient.set_testnet` and the two `init_binance_*_client`
-        helpers are deleted
-  - [ ] `binance_ws_client_off.py` is renamed to `binance_ws_client.py`;
-        the class is renamed from `BinanceWebSocketClientOff` to
-        `BinanceWebSocketClient`; every import site is updated
-  - [ ] `Runner.switch_mode` is wrapped in an `asyncio.Lock`; same-value
-        calls return `True` before acquiring the lock; concurrent
-        different-value calls raise `RunnerBusy`; the new
-        `runner.mode` enum property is the canonical read for callers
-        (replaces `runner.config.binance.testnet` reads in
-        `telegram_bot/handlers.py:580` etc.)
-  - [ ] All `.env*` templates, `docker-compose.prod.yml`, and the
-        test conftests use the canonical `BINANCE__*` env form; a
-        comment in `.env.template` explains the `__` delimiter comes
-        from pydantic-settings `env_nested_delimiter`
-  - [ ] Unit tests cover: `api_key` / `api_secret` selection by
-        `testnet` flag, `sdk` field pass-through, placeholder rejection,
-        empty-string rejection, WS URL builder for all four
-        (testnet/live × futures/spot) combinations, `switch_mode`
-        same-value early-return, `switch_mode` different-value flips
-        `config.binance.testnet` and rebuilds both clients,
-        `switch_mode` rebases DB name + Redis db as documented,
-        `switch_mode` raises `RunnerBusy` on concurrent different-value
-        switch, `runner.mode` enum updated
-  - [ ] Lint, mypy on new code, full unit suite, integration suite —
-        all green; coverage on changed `src/infra/exchange/` and
-        `src/runner.py` lines ≥80 % (SCOPE SLO)
-  - [ ] Old env-var names (`BINANCE_TESTNET`, `BINANCE_USE_TESTNET`,
-        `BINANCE_API_KEY`, `BINANCE_SECRET_KEY`, `BINANCE_API_SECRET`)
-        are documented as removed in `docs/HANDOFF.md` Risks; deploy
-        pipeline picks up the new docker-compose env keys
-- Dependencies: T-018 PR ✅ (per the post-T-018 sequencing in HANDOFF.md
-  Next Steps)
-- Notes: the user explicitly chose the **full** scope (collapse
-  `binance` + `binance_rest`), the **reject `your_*` and empty strings**
-  guard, the **lock + idempotent** `switch_mode` shape, and the
-  **clean break** (no alias env vars). Each sub-task is small and
-  mechanical; the largest sub-task by LOC is T-019b (config +
-  placeholder guard + dead-code removal). The `BinanceClient.set_testnet`
-  deletion is the only deletion that touches a public-looking method on
-  a public-looking class; if any external code uses it (verified by
-  `rg "set_testnet" --type=py`), surface the deprecation first.
+- ADR: [ADR-005](adrs/adr-005-binance-config-unification.md) (binding
+  for the 4 decisions: config collapse, `env_nested_delimiter`,
+  placeholder guard, locked + idempotent `switch_mode`)
+- Acceptance: see per-sub-task entries (T-019a–f) — all 🔵 code-complete
+- Evidence:
+  - `src/infra/exchange/binance_client.py` — `BinanceClientConfig`
+    unified (rate_limit / retry / circuit_breaker configs absorbed),
+    `BinanceRestClientConfig` back-compat `pass` alias, `_is_placeholder_api_secret`
+    guard, `set_testnet` deleted, mypy-clean annotation
+    `BinanceClient.__init__(config: "BinanceClientConfig | BinanceRestClientConfig")`
+  - `src/utils/config.py` — `Settings.binance_rest` deleted;
+    `Settings.Config` gains `env_nested_delimiter = "__"`
+  - `src/runner.py` — `Mode` enum (`TESTNET` / `LIVE`) at module scope,
+    `RunnerBusy` exception, `Runner._mode_lock` + `Runner.mode` in
+    `__init__`; `switch_mode` is same-value-idempotent, lock-guarded,
+    raises `RunnerBusy` on concurrent different-value; sets
+    `self.mode = new_mode` inside the lock
+  - `src/infra/exchange/binance_ws_client.py` — renamed from
+    `binance_ws_client_off.py` via `git mv`; class renamed to
+    `BinanceWebSocketClient`; all import sites updated
+    (`runner.py`, `market_collector/collector.py`,
+    `scripts/run_simulation.py`, `infra/exchange/__init__.py`,
+    `tests/integration/conftest.py`)
+  - `src/infra/exchange/__init__.py` — `_binance_rest_client` /
+    `_binance_ws_client` globals and `init_binance_rest_client` /
+    `init_binance_ws_client` / `get_binance_*_client` helpers deleted
+  - `src/execution/__init__.py` — `init_execution_engine` /
+    `get_execution_engine` deleted (they were the only callers of the
+    deleted REST global)
+  - `src/telegram_bot/handlers.py` — 4 reads of
+    `runner.config.binance.testnet` switched to `runner.mode.testnet`
+    (lines 240, 550, 564, 580)
+  - Env-var files: `.env.template` (full rewrite with comment block
+    documenting the `__` delimiter), `.env.staging.tmpl`,
+    `.env.production.tmpl`, `docker-compose.prod.yml` (both blue and
+    green service env blocks), `tests/conftest.py`,
+    `tests/integration/conftest.py` — all canonical form
+    (`BINANCE_<FIELD>` for top-level, `BINANCE_<NESTED>__<FIELD>` for
+    nested)
+  - `tests/unit/test_binance_config.py` (new, 37 tests, 100% line
+    coverage on T-019 new code): `_is_placeholder_api_secret` direct
+    coverage (9 cases), unified config, api_key/api_secret selection,
+    env-var binding (top-level + nested), placeholder guard (8 cases),
+    WS URL builder (4 mode×sdk combinations), `set_testnet` deletion
+    assertion
+  - `tests/unit/test_runner_switch_mode.py` (new, 22 tests, 100% line
+    coverage on T-019 new code): `Mode` enum (5 cases), `RunnerBusy`
+    type, same-value early-return under free + held lock, different-value
+    flip with active-positions refusal, lock held during swap, concurrent
+    different-value raises `RunnerBusy`, serialised calls, `Mode` init
+    from `config.binance.testnet`, lock created in `__init__`
+  - mypy: 8 errors removed (lockstep-config type-mismatch annotations
+    vanish), 0 errors added
+  - Pre-flight greps: `rg "set_testnet" --type=py` empty in `src/`,
+    `rg "init_binance_(rest|ws)_client" --type=py` empty in `src/`,
+    `rg "BinanceWebSocketClientOff" --type=py` empty in `src/`,
+    `rg "binance_ws_client_off"` empty in `src/`, `rg "binance_rest"`
+    matches all updated to `config.binance`
+- PR: pending (branch `refactor/t-019-binance-config-unification`,
+  2 commits: T-019 plan + T-019a–f implementation)
 
 ### T-019a — [refactor] Collapse `Settings.binance` + `Settings.binance_rest` into one config
-- Scope: `src/utils/config.py`, `src/runner.py:52-53`,
-  `src/infra/exchange/binance_client.py:120-123` (drop the
-  `BinanceRestClientConfig` subclass), `src/main.py` (Settings loader),
-  all call sites in `src/` that read `config.binance_rest` (verify with
-  `rg "binance_rest"`)
-- Design: `docs/DESIGN.md` § 3.1 (Market Data Collector) — the
-  MarketDataCollector and the exchange client share one config; the
-  split is the bug
-- Status: ⚪ 0%
-- Acceptance:
-  - [ ] `Settings.binance: BinanceClientConfig` is the only field; the
-        `BinanceRestClientConfig` subclass at
-        `binance_client.py:120-123` is deleted
-  - [ ] `Settings.Config` gains `env_nested_delimiter = "__"`; the
-        canonical env form is `BINANCE__TESTNET` etc. (prefix
-        `binance_` on `BinanceClientConfig` produces the `BINANCE__`
-        double-underscore when nested)
-  - [ ] `Runner.__init__` constructs both clients from
-        `self.config.binance`
-  - [ ] mypy clean on the new shape; existing tests still pass against
-        the new field
 
-### T-019b — [refactor] Placeholder guard + dead-code removal
-- Scope: `src/infra/exchange/binance_client.py:194-197` (placeholder
-  guard), `src/infra/exchange/binance_client.py:213-223` (delete
-  `set_testnet`), `src/infra/exchange/__init__.py:38-59` (delete
-  `init_binance_rest_client` / `init_binance_ws_client`)
-- Design: `docs/DESIGN.md` § 2.3 (Execution Engine) — the exchange
-  client must fail fast on misconfiguration, not pass a placeholder
-  to the exchange
-- Status: ⚪ 0%
-- Acceptance:
-  - [ ] `BinanceClient.__init__` raises `ValueError` for empty
-        `api_key` / `api_secret` and for any value starting with
-        `your_`
-  - [ ] `BinanceClient.set_testnet` is deleted
-  - [ ] `init_binance_rest_client` / `init_binance_ws_client` are
-        deleted
-  - [ ] `rg "set_testnet" --type=py` and
-        `rg "init_binance_(rest|ws)_client" --type=py` both return
-        zero matches in `src/`
-  - [ ] Unit tests cover empty / placeholder / valid combinations
-
-### T-019c — [refactor] Rename `BinanceWebSocketClientOff` → `BinanceWebSocketClient`
-- Scope: `git mv src/infra/exchange/binance_ws_client_off.py
-  src/infra/exchange/binance_ws_client.py`, class rename, import
-  updates in `src/runner.py:12,53,461`,
-  `src/market_collector/collector.py:11,36`,
-  `scripts/run_simulation.py:31,124`, `src/infra/exchange/__init__.py:7`
-- Design: `docs/DESIGN.md` § 3.1 — the WS client is the only one in the
-  repo, the `_off` suffix and the `Off` class alias are confusing
-- Status: ⚪ 0%
-- Acceptance:
-  - [ ] No `binance_ws_client_off.py` file; no `BinanceWebSocketClientOff`
-        symbol; `rg "BinanceWebSocketClientOff" --type=py` is empty
-  - [ ] All import sites updated to `BinanceWebSocketClient`
-  - [ ] mypy + lint + unit + integration suite still green (no
-        behaviour change; rename only)
-
-### T-019d — [feature] Hardened `Runner.switch_mode` (lock + idempotent + mode enum)
-- Scope: `src/runner.py:421-472` (`switch_mode` body),
-  `src/runner.py:52-53` (`__init__` adds `self._mode_lock` and
-  `self.mode: Mode`), `src/telegram_bot/handlers.py:573-606` (read
-  `runner.mode` instead of `runner.config.binance.testnet`;
-  catch `RunnerBusy` and reply with a friendly error),
-  `src/telegram_bot/keyboards.py:34-41` (no behaviour change,
-  regression test that the label still matches the new enum)
-- Design: `docs/DESIGN.md` § 9 (Runner) — `switch_mode` is the
-  runtime mode switch; concurrent or duplicated `/mode` calls must
-  not race
-- Status: ⚪ 0%
-- Acceptance:
-  - [ ] `Runner.__init__` adds `self._mode_lock = asyncio.Lock()` and
-        `self.mode: Mode = Mode.TESTNET` (enum defined in this
-        sub-task; one of `Mode.TESTNET` / `Mode.LIVE`)
-  - [ ] `switch_mode` body is wrapped in
-        `async with self._mode_lock:` after the same-value early
-        return
-  - [ ] Concurrent different-value calls raise `RunnerBusy` (new
-        exception in `src/utils/exceptions.py` or wherever the
-        project keeps its exception hierarchy)
-  - [ ] `telegram_bot.handlers.handle_switch_mode` reads
-        `current_mode = runner.mode`; on `RunnerBusy` it sends a
-        "switch already in progress" message and does not call
-        `switch_mode` again
-  - [ ] Unit tests cover same-value no-op, different-value flip,
-        `RunnerBusy` on concurrent calls, mode enum sync with
-        `config.binance.testnet`
-
-### T-019e — [docs] Env-var cleanup + ADR-005
-- Scope: `.env.template:10-12`, `.env.staging.tmpl:30-33`,
-  `.env.production.tmpl:31-33`, `docker-compose.prod.yml:141-145,186-190`,
-  `tests/conftest.py:32-36`, `tests/integration/conftest.py:17-18`,
-  `docs/adrs/adr-005-binance-config-unification.md` (new),
-  `docs/SCOPE.md` (new "Switching modes" section),
-  `docs/HANDOFF.md` (Risks entry for the clean break)
-- Design: scope-and-design § "Switching modes"
-- ADR: **new** [ADR-005](adrs/adr-005-binance-config-unification.md)
-  — captures the config collapse and the `BINANCE__*` env convention
-- Status: ⚪ 0%
-- Acceptance:
-  - [ ] All six files use the canonical
-        `BINANCE__TESTNET` / `BINANCE__TESTNET__API_KEY` /
-        `BINANCE__TESTNET__API_SECRET` / `BINANCE__LIVE__API_KEY` /
-        `BINANCE__LIVE__API_SECRET` / `BINANCE__SDK` form
-  - [ ] `.env.template` carries a comment block explaining the `__`
-        delimiter comes from pydantic-settings
-        `env_nested_delimiter`
-  - [ ] ADR-005 documents: (1) collapse to one `Settings.binance`,
-        (2) `env_nested_delimiter = "__"`, (3) clean break (no
-        alias env vars), (4) the placeholder-rejection policy, (5)
-        the locked + idempotent `switch_mode` shape
-  - [ ] `docs/SCOPE.md` "Switching modes" section lists the three
-        supported paths (YAML, env var, Telegram `/mode`) and the
-        precedence order
-  - [ ] `docs/HANDOFF.md` Risks entry documents the clean break
-
-### T-019f — [test] Unit coverage for the live/testnet branch and `switch_mode`
-- Scope: `tests/unit/test_binance_config.py` (new),
-  `tests/unit/test_runner_switch_mode.py` (new)
-- Design: `docs/DESIGN.md` § 9 (Runner), § 3.1 (Market Data Collector)
-- Status: ⚪ 0%
-- Acceptance:
-  - [ ] `tests/unit/test_binance_config.py` covers:
-        - `api_key` / `api_secret` selection by `testnet` flag
-        - `sdk` field pass-through
-        - `BinanceClient.__init__` rejects empty strings
-        - `BinanceClient.__init__` rejects `your_*` placeholders
-        - WS URL builder for all four
-          (testnet/live × futures/spot) combinations
-        - env-var binding via `env_nested_delimiter` (set
-          `BINANCE__TESTNET=false` in `monkeypatch.setenv` and
-          construct `Settings.from_yaml(...)` to confirm the flag
-          flips)
-  - [ ] `tests/unit/test_runner_switch_mode.py` covers:
-        - same-value early-return (lock NOT acquired)
-        - different-value flips `config.binance.testnet` and
-          rebuilds both `BinanceClient` and `BinanceWebSocketClient`
-        - DB name rebased as `f"{base}_{env}"`
-        - Redis db rebased as `0` (testnet) or `1` (live)
-        - `RunnerBusy` raised on concurrent different-value switch
-        - `runner.mode` enum updated to match `config.binance.testnet`
-  - [ ] ≥80 % line coverage on `tests/unit/test_binance_config.py`
-        and `tests/unit/test_runner_switch_mode.py` (SCOPE SLO);
-        the underlying `src/` modules targeted at ≥80 % on the
-        changed lines
-  - [ ] No new integration tests required (T-019f is pure unit;
-        T-019e mechanical env-var updates in
-        `tests/integration/conftest.py:17-18` are covered by the
-        existing integration suite's import-time smoke check)
+## Backlog (Not Started)
 
 ---
 
@@ -579,6 +350,7 @@ continuously throughout implementation.
 | 2026-06-11 | 1.9     | T-018b/c/d code-complete: job + 4 metrics + deduped alert (T-018b), scheduler + Runner wiring with explicit `BasePositionManager`-not-`PortfolioManager` binding test + runtime guard (T-018c), and end-to-end integration test asserting real metrics scrape + alert path (T-018d). 33 new unit tests + 4 new integration tests, 97% line coverage on `src/position_reconciler/`. Test migration: 2 misclassified unit-test files (T-014 set-leverage block + circuit-breaker file) moved to `tests/integration/` and marked with `pytestmark = pytest.mark.integration` because they instantiate `BinanceClient(testnet=True)` — the testnet mode flag is the integration boundary regardless of whether the test happens to mock the network call. Suite split: 523 unit + 33 integration. YAML `position_reconciler` block deferred (Pydantic defaults are sufficient). Pre-existing `test_runner_symbol_cleanup.py::test_bootstrap_starts_collector_and_restarts` failure is unrelated to T-018 and present on the clean tree. | Dev |
 | 2026-06-11 | 1.10    | T-018e code-complete: TRACKER sub-tasks T-018a–d all 🔵 100 % with per-sub-task evidence; T-018e flipped to 🔵; HANDOFF refreshed (Context Snapshot now mentions shipped reconciler + corrected unit/integration split; Active Task at ~80 % pending PR; new Decisions Made entries for the `__init__` runtime guard, the Telegram cooldown-on-failure semantics, and the testnet-equals-integration rule; Changes Since Last Session now covers all 5 T-018 commits + the test fix; Validation & Evidence updated to 458/458 + 33/33 + 97 % module coverage; YAML-deferral moved to Risks). Pre-existing `test_bootstrap_starts_collector_and_restarts` failure also fixed in this session (`8323bc8`); the suite is now fully green. | Dev    |
 | 2026-06-12 | 1.11    | T-019 added to Backlog: live/testnet switching fixes (6 sub-tasks T-019a–f). Audit on 2026-06-12 surfaced four defects (broken env-var path, three inconsistent env-var templates, dead code + confusing `_off` suffix, placeholder API keys pass the guard) plus the `binance` + `binance_rest` lockstep risk. Plan approved: full scope (collapse to one config), reject `your_*` and empty strings, lock + idempotent `switch_mode`, clean env-var break. New ADR-005 binding for the unification. Scope: `src/utils/config.py`, `src/runner.py`, `src/infra/exchange/{binance_client.py,__init__.py,binance_ws_client_off.py→binance_ws_client.py}`, `src/telegram_bot/handlers.py`, `.env*` templates, `docker-compose.prod.yml`, `tests/conftest.py`, `tests/integration/conftest.py`, two new test files. Highest task number bumped to T-019; next-task pointer moved to T-020. | Dev    |
+| 2026-06-12 | 1.12    | T-019a–f code-complete: config collapse (T-019a) + placeholder guard (T-019b) + WS client rename (T-019c) + locked+idempotent `switch_mode` + `Mode` enum + `RunnerBusy` (T-019d) + env-var canonicalisation + ADR-005 (T-019e) + 59 new unit tests across `test_binance_config.py` (37) and `test_runner_switch_mode.py` (22) (T-019f). T-019 moved from Backlog to Active Tasks at 🔵 100 % code-complete. Env-var convention is `BINANCE_<FIELD>` for top-level fields and `BINANCE_<NESTED>__<FIELD>` for nested ones (e.g. `BINANCE_RATE_LIMIT_CONFIG__LIMIT_PER_MINUTE`); the canonical names are documented in `.env.template` with a comment block. `BinanceClient.__init__` now fails fast on `your_*` / empty strings with a clear `ValueError` pointing at the env vars to set. `Runner._mode_lock` + same-value-idempotent + `RunnerBusy` on concurrent different-value. `BinanceWebSocketClientOff` → `BinanceWebSocketClient` (file and class rename, no alias). `Settings.binance_rest` deleted; `BinanceRestClientConfig` kept as a back-compat `pass` alias for the dozen `scripts/` ad-hoc tools. `init_binance_rest_client` / `init_binance_ws_client` and the global `_binance_rest_client` / `_binance_ws_client` deleted (they were the only callers of the dead `init_execution_engine` / `get_execution_engine`, which were also deleted). 4 read sites in `telegram_bot/handlers.py` switched from `runner.config.binance.testnet` to `runner.mode.testnet`. `docs/SCOPE.md` "Switching Modes" section added (binding config contract). `docs/design.md` § 11 project tree updated to reference the renamed file. `docs/adrs/adr-005-binance-config-unification.md` (new, ~330 LOC) records the 4 binding decisions. Branch: `refactor/t-019-binance-config-unification`. PR: pending. | Dev    |
 
 ---
 
