@@ -126,6 +126,8 @@ def test_market_collector_restart_scheduled():
 
     runner.market_collector = MagicMock()
     runner.market_collector.restart = MagicMock()
+    runner.position_reconciler_scheduler = MagicMock()
+    runner.position_reconciler_scheduler.start = MagicMock()
 
     with (
         patch.object(runner, "_setup", AsyncMock()),
@@ -135,15 +137,22 @@ def test_market_collector_restart_scheduled():
 
         asyncio.run(runner._schedule())
 
-    runner.scheduler.add_job.assert_called_once()
-    call_args = runner.scheduler.add_job.call_args
-    assert call_args[0][0] == runner.market_collector.restart
-    assert call_args[1]["id"] == "market_collector_restart"
+    # The collector restart is one of the scheduled jobs (others may
+    # be added by other components, e.g. the position reconciler).
+    call_args_list = runner.scheduler.add_job.call_args_list
+    collector_calls = [
+        c for c in call_args_list if c[0][0] == runner.market_collector.restart
+    ]
+    assert (
+        len(collector_calls) == 1
+    ), "Runner._schedule() did not register the market_collector.restart job"
+    assert collector_calls[0][1]["id"] == "market_collector_restart"
+    # The reconciler scheduler must also be started (T-018c).
+    runner.position_reconciler_scheduler.start.assert_called_once()
 
 
 def test_market_collector_stop_called_in_stop_services():
-    """``Runner.stop_services`` must call ``market_collector.stop()``.
-    """
+    """``Runner.stop_services`` must call ``market_collector.stop()``."""
     runner = _build_runner_with_mocks()
 
     runner.market_collector = MagicMock()

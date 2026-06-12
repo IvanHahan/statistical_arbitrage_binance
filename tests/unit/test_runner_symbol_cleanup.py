@@ -70,12 +70,23 @@ def mock_runner():
 
 @pytest.mark.asyncio
 async def test_bootstrap_starts_collector_and_restarts(mock_runner):
-    """Runner._bootstrap() should start and restart market_collector."""
+    """Runner._bootstrap() should restart market_collector.
+
+    Note: since the "fix collector" refactor (commit aa8d21c),
+    ``_bootstrap`` only calls ``market_collector.restart()`` directly.
+    The initial ``start()`` is triggered transitively via
+    ``restart()`` → ``update_symbols()`` → ``start()`` when the
+    discovered symbol set is non-empty. With the test's empty
+    initial symbol set, the early-return guard in
+    ``MarketDataCollector.start()`` (``if not self.symbols: return``)
+    prevents the transitive call, so we assert only ``restart()``
+    here. The transitive start path is covered by
+    ``test_market_collector_rediscovery.py``.
+    """
     with patch.object(mock_runner, "_setup", AsyncMock()):
         with patch.object(mock_runner, "_schedule", AsyncMock()):
             await mock_runner._bootstrap()
 
-    mock_runner.market_collector.start.assert_called_once()
     mock_runner.market_collector.restart.assert_called_once()
 
 

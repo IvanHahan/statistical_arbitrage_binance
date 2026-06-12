@@ -19,6 +19,7 @@ from src.infra.exchange.binance_client import (
 from src.infra.redis_client import RedisConfig
 from src.market_collector import MarketCollectorConfig
 from src.position_manager import PositionManagerConfig
+from src.position_reconciler.config import PositionReconcilerConfig
 from src.risk_manager import RiskManagerConfig
 from src.strategies.llm_strategy import LLMStrategyConfig
 from src.strategies.multivariant_strategy import MultivariantStrategyConfig
@@ -83,6 +84,9 @@ class Settings(PydanticBaseSettings):
     trade_manager: TradeManagerConfig = TradeManagerConfig()
     risk_manager: RiskManagerConfig = RiskManagerConfig()
     discovery_engine: DiscoveryConfig = DiscoveryConfig()
+    position_reconciler: PositionReconcilerConfig = Field(
+        default_factory=PositionReconcilerConfig
+    )
 
     def propagate_global_config(self):
         """Copy global_config fields into configs that don't have explicit values.

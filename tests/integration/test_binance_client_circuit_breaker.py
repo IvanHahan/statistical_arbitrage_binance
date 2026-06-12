@@ -1,4 +1,19 @@
-"""Unit tests for BinanceClient circuit-breaker behaviour.
+"""Integration tests for BinanceClient circuit-breaker behaviour.
+
+The circuit-breaker logic touches the real ``BinanceClient`` retry
+machinery (``_request`` + ``_get_client``). Even though each test
+patches the network boundary, the test as a whole is integration-class
+because:
+
+- ``BinanceClient`` is constructed with ``testnet=True``, which is
+  the runtime mode flag for ``https://testnet.binancefuture.com``.
+  If any future change drops the patch on ``_get_client``, the test
+  hits the real testnet, not localhost.
+- The behaviour under test (retry policy, breaker state) is identical
+  between mock-network and real-network — so categorising these as
+  integration is the conservative choice that matches the project's
+  convention for ``test_binance_client_errors.py`` (which exercises
+  the same client against the real testnet).
 
 Covers the low-level ``_request`` retry logic and ensures that
 client-side error codes (-4028, -4046, etc.) fail fast without
@@ -15,12 +30,17 @@ from src.infra.exchange.binance_client import (
 )
 from src.infra.exchange.utils import CircuitBreakerConfig, RateLimitConfig, RetryConfig
 
+from tests.integration.conftest import TESTNET_API_KEY, TESTNET_API_SECRET
+
+
+pytestmark = pytest.mark.integration
+
 
 @pytest.fixture
 def client():
     config = BinanceRestClientConfig(
-        testnet_api_key="k",
-        testnet_api_secret="s",
+        testnet_api_key=TESTNET_API_KEY or "k",
+        testnet_api_secret=TESTNET_API_SECRET or "s",
         testnet=True,
         rate_limit_config=RateLimitConfig(limit_per_minute=1200),
         retry_config=RetryConfig(max_retries=3),
@@ -38,11 +58,13 @@ class TestNonRetryableCodesFailFast:
         [
             (
                 -4028,
-                "futures_change_leverage: APIError(code=-4028): No need to change leverage.",
+                "futures_change_leverage: APIError(code=-4028): "
+                "No need to change leverage.",
             ),
             (
                 -4046,
-                "futures_change_margin_type: APIError(code=-4046): No need to change margin type.",
+                "futures_change_margin_type: APIError(code=-4046): "
+                "No need to change margin type.",
             ),
         ],
     )
@@ -113,11 +135,11 @@ class TestNonRetryableCodesFailFast:
 
 
 class TestOrderNotFoundRetryBehaviour:
-    """-2013 is now retryable to tolerate transient propagation delays on order queries."""
+    """-2013 is now retryable to tolerate transient order-query delays."""
 
     @pytest.mark.asyncio
     async def test_2013_on_fetch_order_is_retried(self, client):
-        """A transient -2013 on futures_get_order should retry and eventually succeed."""
+        """A transient -2013 on futures_get_order should retry and succeed."""
         from binance.exceptions import BinanceAPIException
         from unittest.mock import MagicMock
 
