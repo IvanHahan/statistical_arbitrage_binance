@@ -1,9 +1,10 @@
 import asyncio
+import json
 
 import pytest
 
 from src.domain import Signal
-from src.execution import ExecutionEngine
+from src.execution import BaseExecutionEngine
 from src.market_collector import MarketDataCollector
 from src.strategies.pair_strategy import PairsStrategy
 from src.trade_manager import TradeManager
@@ -14,7 +15,7 @@ class TestCollectorStrategyEngine:
     async def test_full_cycle(
         self,
         market_collector_with_asyncio_publisher: MarketDataCollector,
-        execution_engine: ExecutionEngine,
+        execution_engine: BaseExecutionEngine,
         trade_manager: TradeManager,
         pair_strategy: PairsStrategy,
     ):
@@ -36,12 +37,14 @@ class TestCollectorStrategyEngine:
 
         open_event = asyncio.Event()
 
-        def callback(signal: Signal):
+        async def callback(signal: Signal):
             if signal.signal_type == "OPEN":
                 open_event.set()
 
         trade_manager.consumer.register_callback(
-            f"signals:{pair_strategy.strategy_name}", callback
+            f"signals:{pair_strategy.strategy_name}",
+            callback,
+            parser=lambda data: Signal(**json.loads(data["data"])),
         )
 
         # Allow time for an OPEN signal to be generated and flow through

@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import numpy as np
 import pytest
+import pytest_asyncio
 
 from src.domain import TickData
 from src.market_collector import MarketCollectorConfig, MarketDataCollector
@@ -121,25 +122,26 @@ def mock_position_manager():
 
 @pytest.fixture
 def market_collector(mock_ws_client, market_publisher):
-    config = MarketCollectorConfig(symbols=["BTCUSDT", "ETHUSDT"])
+    config = MarketCollectorConfig()
     collector = MarketDataCollector(
         config=config,
         exchange_client=mock_ws_client,
         publisher=market_publisher,
     )
+    collector.symbols = ["BTCUSDT", "ETHUSDT"]
     return collector
 
 
-@pytest.fixture
-def pair_strategy(market_publisher, strategy_publisher, mock_position_manager):
+@pytest_asyncio.fixture
+async def pair_strategy(market_publisher, strategy_publisher, mock_position_manager):
+    from datetime import datetime, timedelta, timezone
+
     config = PairsStrategyConfig(
-        pairs=[("BTCUSDT", "ETHUSDT")],
         price_tracker={"lookback_period": 5, "tick_accumulation_sec": 1},
         zscore_entry=2.0,
         zscore_exit=0.5,
         min_correlation=0.5,
-        commission_rate=0.0005,
-        min_profit_margin_pct=0.001,
+        min_spread_pct=0.0,
     )
     consumer = AsyncQueueConsumer(market_publisher.queues)
     strategy = PairsStrategy(
@@ -147,6 +149,23 @@ def pair_strategy(market_publisher, strategy_publisher, mock_position_manager):
         position_manager=mock_position_manager,
         publisher=strategy_publisher,
         consumer=consumer,
+    )
+    now = datetime.now(timezone.utc)
+    await strategy.update_pairs(
+        [
+            DiscoveredPair(
+                pair=("BTCUSDT", "ETHUSDT"),
+                correlation=0.85,
+                adf_pvalue=0.02,
+                half_life_hours=12.0,
+                current_zscore=0.0,
+                hedge_ratio=1.0,
+                avg_spread=0.0,
+                discovered_at=now,
+                expires_at=now + timedelta(hours=24),
+                lookback_days=30,
+            )
+        ]
     )
     return strategy
 
@@ -212,7 +231,7 @@ async def test_collector_restarts_and_strategy_receives_new_symbol_ticks(
             lookback_days=30,
         ),
     ]
-    pair_strategy.update_pairs(discovered)
+    await pair_strategy.update_pairs(discovered)
 
     assert ("BTCUSDT", "SOLUSDT") in pair_strategy.pairs
     assert "SOLUSDT" in pair_strategy.price_trackers
@@ -236,12 +255,13 @@ async def test_collector_restarts_and_strategy_receives_new_symbol_ticks(
 @pytest.mark.asyncio
 async def test_collector_update_symbols_idempotent(mock_ws_client, market_publisher):
     """Calling update_symbols multiple times does not leak connections."""
-    config = MarketCollectorConfig(symbols=["BTCUSDT"])
+    config = MarketCollectorConfig()
     collector = MarketDataCollector(
         config=config,
         exchange_client=mock_ws_client,
         publisher=market_publisher,
     )
+    collector.symbols = ["BTCUSDT"]
 
     await collector.start()
     await asyncio.sleep(0.2)
@@ -291,7 +311,7 @@ async def test_strategy_on_tick_called_after_pair_update(
             lookback_days=30,
         ),
     ]
-    pair_strategy.update_pairs(discovered)
+    await pair_strategy.update_pairs(discovered)
 
     # Wait for ticks
     await asyncio.sleep(0.6)
