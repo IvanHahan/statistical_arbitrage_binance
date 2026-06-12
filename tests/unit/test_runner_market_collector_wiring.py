@@ -152,10 +152,12 @@ def test_market_collector_restart_scheduled():
 
 def test_market_collector_stop_called_in_stop_services():
     """``Runner.stop_services`` must call ``market_collector.stop()``."""
+    from unittest.mock import AsyncMock
+
     runner = _build_runner_with_mocks()
 
     runner.market_collector = MagicMock()
-    runner.market_collector.stop = MagicMock()
+    runner.market_collector.stop = AsyncMock()
     runner.risk_manager = MagicMock()
     runner.risk_manager.stop_listening = MagicMock()
     runner.trade_manager = MagicMock()
@@ -169,4 +171,33 @@ def test_market_collector_stop_called_in_stop_services():
 
     asyncio.run(runner.stop_services())
 
-    runner.market_collector.stop.assert_called_once()
+    runner.market_collector.stop.assert_awaited_once()
+
+
+def test_market_collector_stop_awaited_in_stop_services():
+    """T-020 regression: ``MarketDataCollector.stop`` is an ``async def`` coroutine;
+    ``Runner.stop_services`` must ``await`` it. With a sync ``MagicMock`` the prior
+    test passes either way (the call is recorded), so this test uses ``AsyncMock``
+    and asserts the coroutine was awaited — not just created. If a future change
+    drops the ``await``, ``AsyncMock.assert_awaited_once()`` fails with
+    'A coroutine was never awaited' before the warning can ever reach the logs.
+    """
+    from unittest.mock import AsyncMock
+
+    runner = _build_runner_with_mocks()
+    runner.market_collector = MagicMock()
+    runner.market_collector.stop = AsyncMock()
+    runner.risk_manager = MagicMock()
+    runner.risk_manager.stop_listening = MagicMock()
+    runner.trade_manager = MagicMock()
+    runner.trade_manager.stop_listening = MagicMock()
+
+    with patch("src.runner.Runner.__init__", lambda self, config: None):
+        from src.runner import Runner
+
+        Runner.stop_services = Runner.stop_services
+    import asyncio
+
+    asyncio.run(runner.stop_services())
+
+    runner.market_collector.stop.assert_awaited_once()
