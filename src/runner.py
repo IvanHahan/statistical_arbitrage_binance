@@ -78,19 +78,88 @@ class RunnerBusy(Exception):
     pass
 
 
+class _CoreResources:
+    """Bundle of external-dependency objects owned by ``Runner``.
+
+    Returned by ``Runner._build_core_resources``; fields are plain
+    attributes with no behaviour. Keeps ``__init__`` and ``switch_mode``
+    in lockstep without introducing a new public type.
+    """
+
+    __slots__ = (
+        "db",
+        "redis",
+        "exchange_client",
+        "exchange_ws_client",
+        "scheduler",
+        "process_pool",
+    )
+
+    def __init__(
+        self,
+        db: Any,
+        redis: Any,
+        exchange_client: Any,
+        exchange_ws_client: Any,
+        scheduler: AsyncIOScheduler,
+        process_pool: ProcessPoolExecutor,
+    ) -> None:
+        self.db = db
+        self.redis = redis
+        self.exchange_client = exchange_client
+        self.exchange_ws_client = exchange_ws_client
+        self.scheduler = scheduler
+        self.process_pool = process_pool
+
+
 class Runner:
     def __init__(self, config: Settings):
         self.config = config
         self.mode: Mode = Mode.from_testnet(config.binance.testnet)
         self._mode_lock = asyncio.Lock()
 
-        # Core resources (external dependencies)
-        self.db = init_db(config.database)
-        self.redis = init_redis(config.redis)
-        self.exchange_client = BinanceClient(config.binance)
-        self.exchange_ws_client = BinanceWebSocketClient(config.binance)
+        core = self._build_core_resources(config)
+        self.db = core.db
+        self.redis = core.redis
+        self.exchange_client = core.exchange_client
+        self.exchange_ws_client = core.exchange_ws_client
+        self.scheduler = core.scheduler
+        self.process_pool = core.process_pool
 
-        # Components (created in _setup)
+        self._reset_components()
+
+    # ------------------------------------------------------------------
+    # Construction helpers
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _build_core_resources(config: Settings) -> _CoreResources:
+        """Construct the external-dependency objects (DB pool, Redis,
+        exchange REST + WS clients, scheduler, process pool).
+
+        Used both by ``__init__`` and by ``switch_mode`` so the two paths
+        stay in lockstep. Returns a small namespace; caller assigns onto
+        ``self``. The returned objects are not yet connected — call
+        ``db.initialize()`` / ``redis.connect()`` before use (see
+        ``start()``).
+        """
+        return _CoreResources(
+            db=init_db(config.database),
+            redis=init_redis(config.redis),
+            exchange_client=BinanceClient(config.binance),
+            exchange_ws_client=BinanceWebSocketClient(config.binance),
+            scheduler=AsyncIOScheduler(),
+            process_pool=ProcessPoolExecutor(max_workers=2),
+        )
+
+    def _reset_components(self) -> None:
+        """Reset all component-level attributes to their pre-``_setup`` state.
+
+        ``_setup`` is the single creator of these objects. Calling this
+        before re-running ``_setup`` (e.g. from ``switch_mode``) guarantees
+        a clean rebuild with no leftover references to the old mode's
+        containers or exchange client.
+        """
         self.position_manager = None
         self.market_collector = None
         self.strategies: Dict[str, BaseStrategy] = {}
@@ -99,15 +168,7 @@ class Runner:
         self.portfolio_manager = None
         self.discovered_pair_crud = None
         self.publisher = None
-
-        # Scheduler and process pool
-        self.scheduler = AsyncIOScheduler()
-        self.process_pool = ProcessPoolExecutor(max_workers=2)
-
-        # Discovery scheduler (created in _setup)
         self.discovery_scheduler = None
-
-        # Position reconciler (created in _setup; see ADR-004)
         self.position_reconciler = None
         self.position_reconciler_scheduler = None
 
@@ -512,10 +573,13 @@ class Runner:
             self.config.binance.testnet = testnet
 
             # Re-init core resources against the new mode's container
-            self.db = init_db(self.config.database)
-            self.redis = init_redis(self.config.redis)
-            self.exchange_client = BinanceClient(self.config.binance)
-            self.exchange_ws_client = BinanceWebSocketClient(self.config.binance)
+            core = self._build_core_resources(self.config)
+            self.db = core.db
+            self.redis = core.redis
+            self.exchange_client = core.exchange_client
+            self.exchange_ws_client = core.exchange_ws_client
+            self.scheduler = core.scheduler
+            self.process_pool = core.process_pool
 
             # Connect-verify: round-trip a SELECT 1 / PING against the
             # new container BEFORE committing the mode flip. On failure
@@ -557,18 +621,7 @@ class Runner:
             self.mode = new_mode
 
             # Reset component references so _setup() recreates them
-            self.position_manager = None
-            self.market_collector = None
-            self.strategies = {}
-            self.risk_manager = None
-            self.trade_manager = None
-            self.portfolio_manager = None
-            self.discovered_pair_crud = None
-            self.discovery_scheduler = None
-            self.position_reconciler = None
-            self.position_reconciler_scheduler = None
-            self.scheduler = AsyncIOScheduler()
-            self.process_pool = ProcessPoolExecutor(max_workers=2)
+            self._reset_components()
 
             await self.start()
 
