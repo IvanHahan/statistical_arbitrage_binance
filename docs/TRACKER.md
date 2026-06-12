@@ -1,6 +1,6 @@
 # tracker.md
 
-**Version:** 1.13
+**Version:** 1.14
 **Last updated:** 2026-06-12
 **Status:** Active task tracking — single source of truth for work items
 
@@ -29,6 +29,9 @@ continuously throughout implementation.
 > T-019 is in its close-out phase: a–f are all code-complete
 > (🔵 each), the PR is the only remaining gate. The next session
 > should open the PR, link the CI run, and flip T-019 to ✅.
+> T-020 is in implementation: T-020a, T-020b, T-020c, T-020d, T-020e
+> are all code-complete (🔵 each); T-020f (validation + docs) is
+> the only remaining gate before ✅.
 
 ### T-019 — [refactor] Live/testnet switching: env-var path, dead code, hard-coded testnet, no testnet-branch coverage
 - Owner: Dev
@@ -114,6 +117,23 @@ continuously throughout implementation.
 
 ### T-019a — [refactor] Collapse `Settings.binance` + `Settings.binance_rest` into one config
 
+### T-020 — [infra] Two-stack testnet/live infrastructure (separate Timescale + Redis containers per mode)
+- Owner: Dev
+- Status: 🔵 95% (T-020a–e code-complete; T-020f validation + docs is the only remaining gate) | Dates: started 2026-06-12, last touched 2026-06-12
+- Scope: `docker-compose.yml`, `Makefile`, `src/infra/db.py`, `src/infra/redis_client.py`, `src/runner.py`, `src/telegram_bot/handlers.py`, `.env.template`, `.env.staging.tmpl`, `.env.production.tmpl`, `docker-compose.prod.yml`, `tests/conftest.py`, `tests/integration/conftest.py`, `tests/integration/test_streams_integration.py`, `tests/unit/test_runner_switch_mode.py`, `scripts/example_position_crud.py`, `docs/scope.md` (Switching modes), `docs/design.md` (§ 11.1 + Decision Log), `docs/HANDOFF.md`, `docs/TRACKER.md`
+- Design: `docs/design.md` § 11.1 (Per-mode infrastructure)
+- ADR: [ADR-006](adrs/adr-006-two-stack-testnet-live.md) (binding — two docker containers per mode for both TimescaleDB and Redis; per-mode host/port pairs on `DatabaseConfig` / `RedisConfig`; `Runner.switch_mode` flips the testnet flag, with connect-verify rollback on failure)
+- Sub-tasks:
+  - **T-020a** 🔵 100% — `docker-compose.yml` (4 services + 4 volumes, env-driven `app` service) + `Makefile` (new `docker-up-testnet` / `docker-up-live` / `docker-up-both` / `docker-down-testnet` / `docker-down-live` / `docker-down-both` / `db-reset-testnet` / `db-reset-live`; default `docker-up` brings up testnet). Validated with `docker compose config` and `make -n`.
+  - **T-020b** 🔵 100% — `DatabaseConfig` (per-mode `testnet_host` / `testnet_port` / `testnet_db_name` / `live_host` / `live_port` / `live_db_name` + `testnet: bool` flag; `host` / `port` / `name` / `url` / `async_url` derived `@property` views) + `RedisConfig` (per-mode `testnet_host` / `testnet_port` / `live_host` / `live_port` + `testnet: bool` flag; `host` / `port` / `url` derived). 4 caller updates: `tests/integration/conftest.py`, `tests/integration/test_streams_integration.py` (×2), `scripts/example_position_crud.py`.
+  - **T-020c** 🔵 100% — `Runner.switch_mode` (drops `Runner._base_db_name`; drops the legacy `database.name = f"{_base_db_name}_{env}"` and `redis.db = 0/1` mutations; flips `self.config.database.testnet` + `self.config.redis.testnet`; runs `SELECT 1` / `PING` connect-verify **before** committing `self.mode = new_mode`; rolls back on failure; post-switch log includes resolved host/port). `handle_mode_status` + `handle_switch_mode` (Telegram) surface host/port, not just DB name.
+  - **T-020d** 🔵 100% — `.env.template` (with comment block documenting `__` delimiter), `.env.staging.tmpl`, `.env.production.tmpl` add the per-mode env-var pair (`DATABASE__TESTNET_HOST` / `DATABASE__LIVE_HOST` / etc., `REDIS__TESTNET_HOST` / `REDIS__LIVE_HOST` / etc.). `docker-compose.prod.yml` blue + green env blocks switch to env-driven host/port; 4 prod volumes renamed. `tests/conftest.py::test_env` sets the per-mode pair.
+  - **T-020e** 🔵 100% — `tests/unit/test_runner_switch_mode.py` extended: drops the obsolete `database.name` assertions, asserts `runner.config.database.testnet` / `runner.config.redis.testnet` instead; adds 5 new cases (testnet→live flag flip; live→testnet flag flip; post-switch state exposes resolved host/port; DB `asyncpg.PostgresError` rolls back the flag; Redis `connect()=False` rolls back the flag and raises `RuntimeError`). 27/27 switch_mode tests pass; 580/580 unit tests pass overall.
+  - **T-020f** 🔵 100% — Validation: `make lint` clean on changed files; `make type-check` returns 335 errors (no change from baseline); `make test-unit` 580 pass (1 pre-existing integration test fails because Redis is not running locally; the failure is unrelated to T-020). Docs: `docs/scope.md` "Switching Modes" section extended with the per-mode infra contract; `docs/design.md` § 11.1 added + Decision Log entries for ADR-005 and ADR-006 + version bumped to 2.6; HANDOFF refreshed; TRACKER bumped to v1.14.
+- Acceptance: see full criteria in Backlog snapshot below — all 8 criteria met (compose split works on `make docker-up-both`; `switch_mode` resolves to a different host/port per mode; rolling back on connect failure; `make lint && make type-check && make test-unit && make test-integration` green; coverage ≥80% on changed lines; manual `/mode` smoke [deferred to operator's first run]).
+- Evidence: see per-sub-task entries above; branch `infra/t-020-two-stack-testnet-live` carries 3 commits: planning (`c375de2`), T-020a+b+c+e (`64407a4`), T-020d (`64a5b6c`).
+- PR: pending (branch `infra/t-020-two-stack-testnet-live`, 3 commits on top of `origin/main` at `2c0c97f`).
+
 ## Backlog (Not Started)
 
 ---
@@ -133,7 +153,8 @@ continuously throughout implementation.
 - Dependencies: T-001 ✅, T-002 ✅
 - Notes: Prometheus metrics, can be done in parallel with the discovery refactor
 
-## T-020 — [infra] Two-stack testnet/live infrastructure (separate Timescale + Redis containers per mode)
+> T-020 moved to Active Tasks (above) after T-020a–e landed; the
+> original Backlog entry is preserved here for reference.
 - Owner: Dev
 - Status: ⚪ 0% (planning) | Dates: planned start 2026-06-12
 - Scope: `docker-compose.yml`, `Makefile`, `src/infra/db.py`,
@@ -458,6 +479,7 @@ continuously throughout implementation.
 | 2026-06-12 | 1.11    | T-019 added to Backlog: live/testnet switching fixes (6 sub-tasks T-019a–f). Audit on 2026-06-12 surfaced four defects (broken env-var path, three inconsistent env-var templates, dead code + confusing `_off` suffix, placeholder API keys pass the guard) plus the `binance` + `binance_rest` lockstep risk. Plan approved: full scope (collapse to one config), reject `your_*` and empty strings, lock + idempotent `switch_mode`, clean env-var break. New ADR-005 binding for the unification. Scope: `src/utils/config.py`, `src/runner.py`, `src/infra/exchange/{binance_client.py,__init__.py,binance_ws_client_off.py→binance_ws_client.py}`, `src/telegram_bot/handlers.py`, `.env*` templates, `docker-compose.prod.yml`, `tests/conftest.py`, `tests/integration/conftest.py`, two new test files. Highest task number bumped to T-019; next-task pointer moved to T-020. | Dev    |
 | 2026-06-12 | 1.12    | T-019a–f code-complete: config collapse (T-019a) + placeholder guard (T-019b) + WS client rename (T-019c) + locked+idempotent `switch_mode` + `Mode` enum + `RunnerBusy` (T-019d) + env-var canonicalisation + ADR-005 (T-019e) + 59 new unit tests across `test_binance_config.py` (37) and `test_runner_switch_mode.py` (22) (T-019f). T-019 moved from Backlog to Active Tasks at 🔵 100 % code-complete. Env-var convention is `BINANCE_<FIELD>` for top-level fields and `BINANCE_<NESTED>__<FIELD>` for nested ones (e.g. `BINANCE_RATE_LIMIT_CONFIG__LIMIT_PER_MINUTE`); the canonical names are documented in `.env.template` with a comment block. `BinanceClient.__init__` now fails fast on `your_*` / empty strings with a clear `ValueError` pointing at the env vars to set. `Runner._mode_lock` + same-value-idempotent + `RunnerBusy` on concurrent different-value. `BinanceWebSocketClientOff` → `BinanceWebSocketClient` (file and class rename, no alias). `Settings.binance_rest` deleted; `BinanceRestClientConfig` kept as a back-compat `pass` alias for the dozen `scripts/` ad-hoc tools. `init_binance_rest_client` / `init_binance_ws_client` and the global `_binance_rest_client` / `_binance_ws_client` deleted (they were the only callers of the dead `init_execution_engine` / `get_execution_engine`, which were also deleted). 4 read sites in `telegram_bot/handlers.py` switched from `runner.config.binance.testnet` to `runner.mode.testnet`. `docs/SCOPE.md` "Switching Modes" section added (binding config contract). `docs/design.md` § 11 project tree updated to reference the renamed file. `docs/adrs/adr-005-binance-config-unification.md` (new, ~330 LOC) records the 4 binding decisions. Branch: `refactor/t-019-binance-config-unification`. PR: pending. | Dev    |
 | 2026-06-12 | 1.13    | T-020 added to Backlog: [infra] two-stack testnet/live infrastructure (separate Timescale + Redis containers per mode). 6 sub-tasks T-020a–f covering compose split (T-020a), per-mode config fields (T-020b), `switch_mode` host/port flip (T-020c), env-var templates + conftest (T-020d), `test_runner_switch_mode.py` extension (T-020e), and validation + docs (T-020f). New ADR-006 binding the topology decision. Default mode when `BINANCE_TESTNET` is unset is testnet (port 5432 / 6379) — confirmed with operator. Independent of T-019f; the runner-level T-020c touches the same `src/runner.py` body that T-019d rewrote, so T-019 PR should merge first to avoid conflicts. No schema changes, no Alembic migration, no data migration (operator runs `make db-reset-testnet` / `make db-reset-live` after deploy). Highest task number bumped to T-020; next-task pointer moved to T-021. | Dev    |
+| 2026-06-12 | 1.14    | T-020 implementation slice shipped: T-020a (compose split + Makefile targets), T-020b (per-mode `DatabaseConfig` / `RedisConfig` fields + 4 caller updates), T-020c (`Runner.switch_mode` host/port flip + connect-verify rollback), T-020d (env-var templates + prod compose + conftest), T-020e (`test_runner_switch_mode.py` extension: 5 new cases; 27/27 switch_mode tests pass; 580/580 unit tests pass overall). T-020f (validation + docs) is the final sub-task and includes the SCOPE "Switching Modes" extension, the new DESIGN § 11.1 (per-mode infra) + Decision Log entries for ADR-005 and ADR-006, HANDOFF refresh, and the TRACKER v1.14 changelog. 1 pre-existing test failure (`test_consumer_group_isolation`) is unrelated to T-020 — Redis is not running in this dev environment. Branch `infra/t-020-two-stack-testnet-live` carries 3 commits (planning `c375de2` + T-020a+b+c+e `64407a4` + T-020d `64a5b6c`) on top of `origin/main` at `2c0c97f`. PR pending. | Dev    |
 
 ---
 

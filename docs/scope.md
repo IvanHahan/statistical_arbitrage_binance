@@ -188,6 +188,47 @@ flipped at runtime via the Telegram `/mode` command (or
   different-value call from a concurrent caller raises `RunnerBusy`
   rather than racing on shared component state.
 
+**Per-mode infrastructure** (binding — see ADR-006):
+- The local docker-compose defines four services — `timescaledb-testnet`
+  (host port 5432), `timescaledb-live` (host port 5433), `redis-testnet`
+  (host port 6379), `redis-live` (host port 6380) — so testnet and live
+  share no PostgreSQL cluster and no `redis-server` process. A
+  `FLUSHDB` typo or a misbehaving migration in one mode can no
+  longer affect the other. The DB-name suffix trick
+  (`trading_testnet` / `trading_live`) is **gone**; the topology is
+  the identity. `POSTGRES_DB` is the same on both TimescaleDB
+  containers (`trading_db`); the host port differs.
+- `DatabaseConfig` and `RedisConfig` carry explicit per-mode pairs
+  (`testnet_host` / `testnet_port` / `testnet_db_name` /
+  `live_host` / `live_port` / `live_db_name` and
+  `testnet_host` / `testnet_port` / `live_host` / `live_port`
+  respectively) plus a `testnet: bool` flag the runner flips on
+  `Runner.switch_mode`. The existing `host` / `port` / `name` /
+  `url` attributes are derived `@property` views that read from
+  the active pair. The runner is the only legitimate writer of
+  the flag. Env-var binding uses the project-wide
+  `env_nested_delimiter = "__"` (ADR-005 § Decision 2): the
+  canonical names are `DATABASE__TESTNET_HOST`,
+  `DATABASE__LIVE_HOST`, `REDIS__TESTNET_HOST`, `REDIS__LIVE_HOST`,
+  etc.
+- `Runner.switch_mode` flips the `testnet` flag on both configs
+  (host/port follows from the derived properties), then runs a
+  `SELECT 1` / `PING` round-trip against the new container
+  **before** committing `self.mode = new_mode`. A connect failure
+  rolls the flag back to its previous value, closes the
+  half-initialised pool, and re-raises the underlying
+  `asyncpg.PostgresError` / `redis.exceptions.ConnectionError` so
+  the Telegram `handle_switch_mode` handler can surface a clear
+  error. The runner is left on the previous mode (the old
+  container's resources are still available; a follow-up
+  `Runner.start()` re-opens them).
+- Default mode is **testnet** when `BINANCE_TESTNET` is unset.
+  `DatabaseConfig()` / `RedisConfig()` with no env vars connect to
+  `localhost:5432` / `localhost:6379` (the local testnet stack).
+  The operator opts into live by setting `BINANCE_TESTNET=false`
+  AND ensuring the live stack is up (`make docker-up-live`). This
+  was confirmed with the operator on 2026-06-12.
+
 **Why this is in scope:** every other section of this document
 assumes the bot can run in either mode without operator-side
 ceremony. The current implementation has four independent defects
