@@ -2,6 +2,7 @@
 
 import asyncio
 from concurrent.futures import ProcessPoolExecutor
+from enum import Enum
 from typing import Any, Dict, List, Optional
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -9,7 +10,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from src.data_operations.discovered_pairs import DiscoveredPairCRUD
 from src.execution import create_execution_engine
 from src.infra.db import init_db
-from src.infra.exchange import BinanceClient, BinanceWebSocketClientOff
+from src.infra.exchange import BinanceClient, BinanceWebSocketClient
 from src.infra.redis_client import init_redis
 from src.market_collector import MarketDataCollector
 from src.pair_discovery.engine import PairDiscoveryEngine
@@ -41,16 +42,54 @@ from src.utils.config import Settings
 from src.utils.logging import logger
 
 
+class Mode(Enum):
+    """Runner operating mode.
+
+    Mirrors the active testnet flag on ``Settings.binance`` and is the
+    single read-site for mode-aware UI (Telegram keyboards, status
+    commands). See ADR-005 § Decision 3.
+    """
+
+    TESTNET = "testnet"
+    LIVE = "live"
+
+    @property
+    def testnet(self) -> bool:
+        """Back-compat boolean read for the WS URL builder and old call sites."""
+        return self is Mode.TESTNET
+
+    @property
+    def db_suffix(self) -> str:
+        return self.value
+
+    @classmethod
+    def from_testnet(cls, testnet: bool) -> "Mode":
+        return cls.TESTNET if testnet else cls.LIVE
+
+
+class RunnerBusy(Exception):
+    """Raised when ``Runner.switch_mode`` is invoked while another
+    different-value mode switch is in progress.
+
+    Same-value calls short-circuit before acquiring the lock and never
+    raise this. See ADR-005 § Decision 3.
+    """
+
+    pass
+
+
 class Runner:
     def __init__(self, config: Settings):
         self.config = config
         self._base_db_name = config.database.name
+        self.mode: Mode = Mode.from_testnet(config.binance.testnet)
+        self._mode_lock = asyncio.Lock()
 
         # Core resources (external dependencies)
         self.db = init_db(config.database)
         self.redis = init_redis(config.redis)
-        self.exchange_client = BinanceClient(config.binance_rest)
-        self.exchange_ws_client = BinanceWebSocketClientOff(config.binance)
+        self.exchange_client = BinanceClient(config.binance)
+        self.exchange_ws_client = BinanceWebSocketClient(config.binance)
 
         # Components (created in _setup)
         self.position_manager = None
@@ -419,57 +458,77 @@ class Runner:
         logger.info("Runner fully stopped.")
 
     async def switch_mode(self, testnet: bool) -> bool:
-        """Switch between testnet and live trading modes."""
-        if self.config.binance.testnet == testnet:
+        """Switch between testnet and live trading modes.
+
+        Idempotent on same-value (no-op, returns ``True`` without taking
+        the lock). Different-value switches serialise on ``_mode_lock``;
+        a concurrent different-value call raises ``RunnerBusy`` instead
+        of corrupting shared state. See ADR-005 § Decision 3.
+        """
+        new_mode = Mode.from_testnet(testnet)
+        if self.mode is new_mode:
+            logger.debug(f"switch_mode({testnet}): no-op, already in {self.mode.value}")
             return True
 
-        active = await self.position_manager.get_all_active_positions()
-        if active:
-            logger.warning(
-                f"Refusing mode switch: {len(active)} active position(s) open"
+        if self._mode_lock.locked():
+            raise RunnerBusy(
+                f"Runner is already switching mode; current={self.mode.value}, "
+                f"requested={new_mode.value}"
             )
-            return False
 
-        running = [name for name, s in self.strategies.items() if s.is_listening]
+        async with self._mode_lock:
+            # Re-check inside the lock: a same-value call may have
+            # arrived while we waited and already returned True.
+            if self.mode is new_mode:
+                return True
 
-        await self.stop()
+            active = await self.position_manager.get_all_active_positions()
+            if active:
+                logger.warning(
+                    f"Refusing mode switch: {len(active)} active position(s) open"
+                )
+                return False
 
-        env = "testnet" if testnet else "live"
-        self.config.database.name = f"{self._base_db_name}_{env}"
-        self.config.redis.db = 0 if testnet else 1
-        self.config.binance.testnet = testnet
-        self.config.binance_rest.testnet = testnet
+            running = [name for name, s in self.strategies.items() if s.is_listening]
 
-        # Reset component references so _setup() recreates them
-        self.position_manager = None
-        self.market_collector = None
-        self.strategies = {}
-        self.risk_manager = None
-        self.trade_manager = None
-        self.portfolio_manager = None
-        self.discovered_pair_crud = None
-        self.discovery_scheduler = None
-        self.position_reconciler = None
-        self.position_reconciler_scheduler = None
-        self.scheduler = AsyncIOScheduler()
-        self.process_pool = ProcessPoolExecutor(max_workers=2)
+            await self.stop()
 
-        # Re-init core resources
-        self.db = init_db(self.config.database)
-        self.redis = init_redis(self.config.redis)
-        self.exchange_client = BinanceClient(self.config.binance_rest)
-        self.exchange_ws_client = BinanceWebSocketClientOff(self.config.binance)
+            env = new_mode.db_suffix
+            self.config.database.name = f"{self._base_db_name}_{env}"
+            self.config.redis.db = 0 if testnet else 1
+            self.config.binance.testnet = testnet
+            self.mode = new_mode
 
-        await self.start()
+            # Reset component references so _setup() recreates them
+            self.position_manager = None
+            self.market_collector = None
+            self.strategies = {}
+            self.risk_manager = None
+            self.trade_manager = None
+            self.portfolio_manager = None
+            self.discovered_pair_crud = None
+            self.discovery_scheduler = None
+            self.position_reconciler = None
+            self.position_reconciler_scheduler = None
+            self.scheduler = AsyncIOScheduler()
+            self.process_pool = ProcessPoolExecutor(max_workers=2)
 
-        for name in running:
-            await self.start_strategy(name)
+            # Re-init core resources
+            self.db = init_db(self.config.database)
+            self.redis = init_redis(self.config.redis)
+            self.exchange_client = BinanceClient(self.config.binance)
+            self.exchange_ws_client = BinanceWebSocketClient(self.config.binance)
 
-        logger.info(
-            f"Switched to {env} mode "
-            f"(DB={self.config.database.name}, Redis DB={self.config.redis.db})"
-        )
-        return True
+            await self.start()
+
+            for name in running:
+                await self.start_strategy(name)
+
+            logger.info(
+                f"Switched to {env} mode "
+                f"(DB={self.config.database.name}, Redis DB={self.config.redis.db})"
+            )
+            return True
 
 
 _runner: Optional[Runner] = None

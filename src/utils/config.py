@@ -12,10 +12,7 @@ from pydantic_settings import BaseSettings as PydanticBaseSettings
 
 from src.execution import ExecutionConfig
 from src.infra.db import DatabaseConfig
-from src.infra.exchange.binance_client import (
-    BinanceClientConfig,
-    BinanceRestClientConfig,
-)
+from src.infra.exchange.binance_client import BinanceClientConfig
 from src.infra.redis_client import RedisConfig
 from src.market_collector import MarketCollectorConfig
 from src.position_manager import PositionManagerConfig
@@ -72,7 +69,6 @@ class Settings(PydanticBaseSettings):
     redis: RedisConfig = RedisConfig()
     market_collector: MarketCollectorConfig = MarketCollectorConfig()
     binance: BinanceClientConfig = BinanceClientConfig()
-    binance_rest: BinanceRestClientConfig = BinanceRestClientConfig()
     strategies: dict = {
         "pairs_strategy": PairsStrategyConfig(),
         "multivariant_strategy": MultivariantStrategyConfig(),
@@ -87,6 +83,9 @@ class Settings(PydanticBaseSettings):
     position_reconciler: PositionReconcilerConfig = Field(
         default_factory=PositionReconcilerConfig
     )
+
+    class Config:
+        env_nested_delimiter = "__"
 
     def propagate_global_config(self):
         """Copy global_config fields into configs that don't have explicit values.

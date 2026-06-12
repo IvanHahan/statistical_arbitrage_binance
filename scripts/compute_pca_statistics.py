@@ -677,11 +677,11 @@ async def main():
 
     # Override testnet if specified
     if args.testnet:
-        settings.binance_rest.testnet = True
+        settings.binance.testnet = True
 
     # Initialize client
     try:
-        client = BinanceClient(settings.binance_rest)
+        client = BinanceClient(settings.binance)
     except ValueError as e:
         logger.error(f"Failed to initialize Binance client: {e}")
         return 1

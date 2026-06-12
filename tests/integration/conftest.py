@@ -14,6 +14,16 @@ load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 
 # Use testnet credentials for both testnet and live fields in integration tests.
 # We always keep testnet=True so tests never hit the real live exchange.
+#
+# Env-var binding (see ADR-005 § Decision 4): BinanceClientConfig uses
+# `env_prefix = "binance_"` plus `env_nested_delimiter = "__"`, so the
+# canonical names are BINANCE_TESTNET_API_KEY (top-level) and
+# BINANCE_RATE_LIMIT_CONFIG__LIMIT_PER_MINUTE (nested). The earlier
+# `.env.template` and `.env.*.tmpl` files used different names
+# (BINANCE_API_KEY, BINANCE_USE_TESTNET, BINANCE_API_SECRET) that
+# never bound; the legacy BINANCE_TESTNET_API_KEY shape is the
+# canonical top-level form, and the developer's existing .env
+# continues to work without a rename.
 TESTNET_API_KEY = os.getenv("BINANCE_TESTNET_API_KEY", "")
 TESTNET_API_SECRET = os.getenv("BINANCE_TESTNET_API_SECRET", "")
 
@@ -23,7 +33,7 @@ from src.infra.exchange.binance_client import (
     BinanceClientConfig,
     BinanceRestClientConfig,
 )
-from src.infra.exchange.binance_ws_client_off import BinanceWebSocketClient
+from src.infra.exchange.binance_ws_client import BinanceWebSocketClient
 from src.infra.exchange.utils import CircuitBreakerConfig, RateLimitConfig, RetryConfig
 from src.infra.redis_client import RedisClient
 from src.market_collector import MarketDataCollector
