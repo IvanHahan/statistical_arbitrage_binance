@@ -8,7 +8,7 @@ End-to-end run of:
         ├── BinanceClient.account_info (mocked)
         ├── reconcile() (real, from T-018a)
         ├── Prometheus metrics (real REGISTRY)
-        └── Telegram send_message (mocked at the Pyrogram boundary)
+        └── publisher.publish (mocked; ADR-007 stream)
 
 Binance is the only network boundary the reconciler touches; we mock
 it with realistic ``AccountInfo`` payloads and assert the full chain
@@ -20,8 +20,9 @@ Gated by the ``integration`` marker per DESIGN § 13.5.4.
 """
 
 import asyncio
+import json
 from typing import List
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -32,10 +33,13 @@ from src.domain import (
     Position,
     PositionInfo,
     PositionLeg,
+    TelegramNotification,
 )
 from src.position_reconciler.config import PositionReconcilerConfig
 from src.position_reconciler.job import PositionReconcilerJob
 from src.position_reconciler.scheduler import PositionReconcilerScheduler
+from src.streams.listeners import StreamKey
+from src.streams.publisher import BasePublisher
 
 
 pytestmark = pytest.mark.integration
@@ -103,15 +107,22 @@ def _pos(symbol: str, side: str, qty: float) -> Position:
     )
 
 
+def _build_publisher() -> MagicMock:
+    publisher = MagicMock(spec=BasePublisher)
+    publisher.publish = AsyncMock(return_value="test-entry-id")
+    return publisher
+
+
 def _build(
     *,
     db_positions: List[Position],
     exchange_positions: List[PositionInfo],
     config: PositionReconcilerConfig | None = None,
+    publisher: object | None = None,
 ):
     """Build a real (job, scheduler) pair with mocked exchange + PM.
 
-    Returns ``(aps, job, scheduler, position_manager, exchange)``.
+    Returns ``(aps, job, scheduler, position_manager, exchange, publisher)``.
     """
     pm = MagicMock()
     pm.get_all_active_positions = AsyncMock(return_value=db_positions)
@@ -120,14 +131,21 @@ def _build(
     exchange.account_info = AsyncMock(return_value=_make_account(exchange_positions))
 
     cfg = config or PositionReconcilerConfig()
+    pub = publisher if publisher is not None else _build_publisher()
     job = PositionReconcilerJob(
         position_manager=pm,
         exchange_client=exchange,
         config=cfg,
+        publisher=pub,
     )
     aps = AsyncIOScheduler()
     scheduler = PositionReconcilerScheduler(scheduler=aps, job=job, config=cfg)
-    return aps, job, scheduler, pm, exchange
+    return aps, job, scheduler, pm, exchange, pub
+
+
+def _decode_publish(publisher: MagicMock, call_index: int = 0) -> TelegramNotification:
+    payload = publisher.publish.await_args_list[call_index].args[1]
+    return TelegramNotification(**json.loads(payload["data"]))
 
 
 # ---------------------------------------------------------------------------
@@ -138,25 +156,22 @@ def _build(
 @pytest.mark.asyncio
 async def test_scheduler_fires_job_and_records_clean_metrics():
     """Full chain: scheduler fires, job runs, clean result appears in metrics."""
-    aps, job, scheduler, pm, _exchange = _build(
+    aps, job, scheduler, pm, _exchange, publisher = _build(
         db_positions=[],
         exchange_positions=[],
         config=PositionReconcilerConfig(interval_sec=1),
     )
-    with patch.object(
-        PositionReconcilerJob, "_notify_telegram", new=AsyncMock()
-    ) as notify:
-        aps.start()
-        scheduler.start()
-        # Force the first tick by calling the job directly. The interval
-        # path is covered by ``test_scheduler_disabled_does_not_fire``
-        # and the design; we want a fast, deterministic test of the
-        # wiring chain here.
-        await job.check()
-        await asyncio.sleep(0.05)
-        scheduler.stop()
-        aps.shutdown(wait=False)
-    notify.assert_not_awaited()
+    aps.start()
+    scheduler.start()
+    # Force the first tick by calling the job directly. The interval
+    # path is covered by ``test_scheduler_disabled_does_not_fire``
+    # and the design; we want a fast, deterministic test of the
+    # wiring chain here.
+    await job.check()
+    await asyncio.sleep(0.05)
+    scheduler.stop()
+    aps.shutdown(wait=False)
+    publisher.publish.assert_not_awaited()
 
     body = generate_latest(REGISTRY).decode()
     assert "position_reconciliation_runs_total" in body
@@ -165,30 +180,30 @@ async def test_scheduler_fires_job_and_records_clean_metrics():
 
 @pytest.mark.asyncio
 async def test_scheduler_fires_job_and_alerts_on_real_discrepancy():
-    """Full chain: scheduler fires, job runs, alert goes out on a real mismatch."""
+    """Full chain: scheduler fires, job runs, alert is published on a real mismatch."""
     db = [_pos("BTCUSDT", "LONG", 1.0)]
     ex = [_pi("BTCUSDT", 0.5)]
-    aps, job, scheduler, pm, _exchange = _build(
+    aps, job, scheduler, pm, _exchange, publisher = _build(
         db_positions=db,
         exchange_positions=ex,
         config=PositionReconcilerConfig(alert_cooldown_sec=0, interval_sec=1),
     )
 
-    captured: List[str] = []
+    aps.start()
+    scheduler.start()
+    await job.check()
+    await asyncio.sleep(0.05)
+    scheduler.stop()
+    aps.shutdown(wait=False)
 
-    async def _capture(msg: str) -> None:
-        captured.append(msg)
-
-    with patch.object(PositionReconcilerJob, "_notify_telegram", side_effect=_capture):
-        aps.start()
-        scheduler.start()
-        await job.check()
-        await asyncio.sleep(0.05)
-        scheduler.stop()
-        aps.shutdown(wait=False)
-
-    assert len(captured) >= 1
-    body = captured[0]
+    assert publisher.publish.await_count >= 1
+    # First (and only) call is the alert; later calls would be the
+    # scheduled "clean" check, which we don't care about.
+    first_call = publisher.publish.await_args_list[0]
+    assert first_call.args[0] == StreamKey.TELEGRAM_NOTIFY
+    n = _decode_publish(publisher, call_index=0)
+    assert n.level == "warning"
+    body = n.text
     assert "[mismatch]" in body
     assert "BTCUSDT" in body
 
@@ -210,19 +225,18 @@ async def test_engine_receives_real_db_and_exchange_payloads():
         _pi("ETHUSDT", 0.0),  # missing on exchange (flat)
         _pi("XRPUSDT", 100.0),  # orphan
     ]
-    aps, job, scheduler, pm, _exchange = _build(
+    aps, job, scheduler, pm, _exchange, _publisher = _build(
         db_positions=db,
         exchange_positions=ex,
         config=PositionReconcilerConfig(alert_cooldown_sec=0, interval_sec=1),
     )
 
-    with patch.object(PositionReconcilerJob, "_notify_telegram", new=AsyncMock()):
-        aps.start()
-        scheduler.start()
-        await job.check()
-        await asyncio.sleep(0.05)
-        scheduler.stop()
-        aps.shutdown(wait=False)
+    aps.start()
+    scheduler.start()
+    await job.check()
+    await asyncio.sleep(0.05)
+    scheduler.stop()
+    aps.shutdown(wait=False)
 
     metrics_body = generate_latest(REGISTRY).decode()
     assert "position_reconciliation_discrepancies_total" in metrics_body
@@ -233,7 +247,7 @@ async def test_engine_receives_real_db_and_exchange_payloads():
 @pytest.mark.asyncio
 async def test_scheduler_disabled_does_not_fire():
     """``config.enabled=False`` short-circuits the scheduler; no runs, no metrics."""
-    aps, job, scheduler, pm, exchange = _build(
+    aps, job, scheduler, pm, exchange, publisher = _build(
         db_positions=[_pos("BTCUSDT", "LONG", 1.0)],
         exchange_positions=[_pi("BTCUSDT", 0.5)],
         config=PositionReconcilerConfig(
@@ -241,13 +255,10 @@ async def test_scheduler_disabled_does_not_fire():
         ),
     )
 
-    with patch.object(
-        PositionReconcilerJob, "_notify_telegram", new=AsyncMock()
-    ) as notify:
-        aps.start()
-        result = scheduler.start()
-        assert result is None
-        await asyncio.sleep(0.2)
-        aps.shutdown(wait=False)
-    notify.assert_not_awaited()
+    aps.start()
+    result = scheduler.start()
+    assert result is None
+    await asyncio.sleep(0.2)
+    aps.shutdown(wait=False)
+    publisher.publish.assert_not_awaited()
     pm.get_all_active_positions.assert_not_awaited()

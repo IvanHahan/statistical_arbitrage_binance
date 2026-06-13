@@ -21,7 +21,7 @@ from abc import ABC, abstractmethod
 from datetime import datetime
 from typing import Set, cast
 
-from src.domain import Position, Signal, TickData
+from src.domain import Position, Signal, TelegramNotification, TickData
 
 
 # ---------------------------------------------------------------------------
@@ -48,6 +48,11 @@ def parse_position(raw: dict) -> Position:
 def parse_signal(raw: dict) -> Signal:
     """Parse raw stream payload into Signal."""
     return Signal(**json.loads(raw["data"]))
+
+
+def parse_telegram_notification(raw: dict) -> TelegramNotification:
+    """Parse raw stream payload into a TelegramNotification."""
+    return TelegramNotification(**json.loads(raw["data"]))
 
 
 def parse_json_data(raw: dict) -> dict:
@@ -126,6 +131,7 @@ class StreamKey:
     POSITIONS_CLOSED = "positions:closed"
     POSITIONS_CLOSED_STRATEGY = "positions:closed:{strategy}"
     SIGNALS = "signals:{strategy}"
+    TELEGRAM_NOTIFY = "telegram:notify"
 
     @classmethod
     def market_data(cls, symbol: str) -> str:
@@ -241,4 +247,21 @@ class TradeSignalListener(ABC):
 
     async def on_trade_signal(self, signal: Signal) -> None:
         """Called with a parsed Signal from the trade_on_demand stream."""
+        pass
+
+
+class TelegramNotificationListener(ABC):
+    """Mixin for components that consume parsed TelegramNotification.
+
+    The single in-tree consumer is the Telegram bot
+    (src/telegram_bot/bot.py::TelegramBot.on_telegram_notification).
+    See ADR-007 for the binding design: outbound operator alerts
+    travel on the ``telegram:notify`` Redis Stream and the bot is
+    the sole consumer.
+    """
+
+    async def on_telegram_notification(
+        self, notification: TelegramNotification
+    ) -> None:
+        """Override to handle inbound notifications."""
         pass

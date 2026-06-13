@@ -5,12 +5,18 @@ from typing import Optional
 
 from pyrogram import Client, filters
 
-from src.domain import Position
+from src.domain import Position, TelegramNotification
 from src.infra.redis_client import get_redis_client
 from src.runner import get_runner
 from src.streams.consumer import RedisStreamConsumer
+from src.streams.listeners import (
+    StreamKey,
+    TelegramNotificationListener,
+    parse_telegram_notification,
+)
 from src.trade_manager import TRADES_STREAM
 from src.utils.config import TelegramConfig
+from src.utils.logging import logger
 
 from .discovery_handlers import handle_discover_pairs, handle_discover_pairs_button
 from .handlers import (
@@ -67,8 +73,16 @@ from .keyboards import (
 )
 
 
-class TelegramBot:
-    """Telegram trading bot with strategy management capabilities."""
+class TelegramBot(TelegramNotificationListener):
+    """Telegram trading bot with strategy management capabilities.
+
+    The bot is the sole consumer of the ``telegram:notify`` stream
+    (ADR-007): ``_setup_consumer`` registers a second callback on
+    that stream, and ``on_telegram_notification`` is the only place
+    in ``src/`` that calls ``self.bot.send_message(...)`` for
+    outbound operator alerts. Transport failures are swallowed here
+    so a Telegram outage cannot break the trade loop.
+    """
 
     def __init__(self, config: TelegramConfig):
         self.config = config
@@ -159,6 +173,26 @@ class TelegramBot:
         message = format_position_message(position)
         await self.bot.send_message(chat_id=self.config.chat_id, text=message)
 
+    async def on_telegram_notification(
+        self, notification: TelegramNotification
+    ) -> None:
+        """Handle an outbound operator alert from the ``telegram:notify`` stream.
+
+        The bot is the single consumer; producers (TradeManager,
+        PairDiscoveryJob, PositionReconcilerJob) publish via
+        ``src.utils.alerts.publish_alert`` and never call the bot
+        directly. Transport failures (network down, rate-limited,
+        etc.) are logged at DEBUG and swallowed so a Telegram outage
+        does not propagate into the trade loop — the alert is already
+        in the stream for replay.
+        """
+        try:
+            await self.bot.send_message(
+                chat_id=self.config.chat_id, text=notification.text
+            )
+        except Exception:  # noqa: BLE001
+            logger.debug("Failed to send Telegram notification")
+
     async def _handle_start(self, client: Client, message) -> None:
         """Start the trading bot and all its components."""
         await message.reply_text("Starting bot...")
@@ -180,6 +214,11 @@ class TelegramBot:
             TRADES_STREAM,
             self.on_position_update,
             parser=lambda data: Position(**json.loads(data["data"])),
+        )
+        self.consumer.register_callback(
+            StreamKey.TELEGRAM_NOTIFY,
+            self.on_telegram_notification,
+            parser=parse_telegram_notification,
         )
 
     async def startup(self) -> None:

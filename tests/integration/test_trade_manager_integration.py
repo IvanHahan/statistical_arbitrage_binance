@@ -2,12 +2,12 @@
 
 Tests the full signal flow from publisher → consumer → trade manager,
 including failed execution handling and close failure cooldown.
+T-021: alerts are published on the ``telegram:notify`` stream; the
+Telegram bot is the sole consumer (ADR-007).
 """
 
 import asyncio
 import json
-import sys
-import types
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -15,10 +15,19 @@ from uuid import uuid4
 import pytest
 import pytest_asyncio
 
-from src.domain import ExecutionResult, Order, Position, PositionLeg, Signal, TradeLeg
+from src.domain import (
+    ExecutionResult,
+    Order,
+    Position,
+    PositionLeg,
+    Signal,
+    TelegramNotification,
+    TradeLeg,
+)
 from src.execution import BaseExecutionEngine
 from src.position_manager import BasePositionManager
 from src.streams.consumer import AsyncQueueConsumer
+from src.streams.listeners import StreamKey
 from src.streams.publisher import AsyncQueuePublisher
 from src.trade_manager import (
     TELEGRAM_MAX_MESSAGE_LENGTH,
@@ -536,26 +545,37 @@ def _make_failed_result_with_error(signal_id, error_msg):
 
 @pytest_asyncio.fixture
 async def telegram_bot_mock():
-    """Fake `src.telegram_bot.bot` module with a mock `trading_bot`."""
-    fake_bot = AsyncMock()
-    fake_module = types.ModuleType("src.telegram_bot.bot")
-    fake_module.trading_bot = fake_bot
-    return fake_bot, fake_module
+    """Deprecated under T-021; retained for backward-compat shim.
+    Tests should now use ``trades_publisher.queues`` to read the
+    published ``telegram:notify`` payload. Kept as a no-op so legacy
+    tests don't fail with a fixture-not-found error.
+    """
+    return None, None
+
+
+async def _drain_alert(trades_publisher, timeout: float = 1.0) -> TelegramNotification:
+    """Pop the next ``telegram:notify`` payload off the in-process queue."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while loop.time() < deadline:
+        queue = trades_publisher.queues.get(StreamKey.TELEGRAM_NOTIFY)
+        if queue is None or queue.empty():
+            await asyncio.sleep(0.02)
+            continue
+        payload = await queue.get()
+        return TelegramNotification(**json.loads(payload["data"]["data"]))
+    raise AssertionError("no telegram:notify payload published within timeout")
 
 
 @pytest.mark.asyncio
 async def test_open_failure_alert_includes_error_code(
     trade_manager,
     signal_publisher,
+    trades_publisher,
     mock_execution_engine,
     mock_position_manager,
-    monkeypatch,
-    telegram_bot_mock,
 ):
     """T-016: OPEN failure alert must include the Binance error code."""
-    fake_bot, fake_module = telegram_bot_mock
-    monkeypatch.setitem(sys.modules, "src.telegram_bot.bot", fake_module)
-
     signal = make_open_signal()
     mock_execution_engine.execute = AsyncMock(
         return_value=_make_failed_result_with_error(
@@ -567,25 +587,21 @@ async def test_open_failure_alert_includes_error_code(
     trade_manager.register_strategies(["pairs_strategy"])
     await _publish_and_wait(trade_manager, signal_publisher, signal)
 
-    fake_bot.bot.send_message.assert_awaited_once()
-    body = fake_bot.bot.send_message.await_args.kwargs["text"]
-    assert "[code=-2019]" in body
-    assert len(body) <= TELEGRAM_MAX_MESSAGE_LENGTH
+    n = await _drain_alert(trades_publisher)
+    assert n.level == "error"
+    assert "[code=-2019]" in n.text
+    assert len(n.text) <= TELEGRAM_MAX_MESSAGE_LENGTH
 
 
 @pytest.mark.asyncio
 async def test_close_failure_alert_includes_error_code(
     trade_manager,
     signal_publisher,
+    trades_publisher,
     mock_execution_engine,
     mock_position_manager,
-    monkeypatch,
-    telegram_bot_mock,
 ):
     """T-016: CLOSE failure alert must include the Binance error code."""
-    fake_bot, fake_module = telegram_bot_mock
-    monkeypatch.setitem(sys.modules, "src.telegram_bot.bot", fake_module)
-
     position_id = "pos-with-code"
     signal = make_close_signal(position_id)
 
@@ -618,25 +634,21 @@ async def test_close_failure_alert_includes_error_code(
     trade_manager.register_strategies(["pairs_strategy"])
     await _publish_and_wait(trade_manager, signal_publisher, signal)
 
-    fake_bot.bot.send_message.assert_awaited_once()
-    body = fake_bot.bot.send_message.await_args.kwargs["text"]
-    assert "[code=-4164]" in body
-    assert len(body) <= TELEGRAM_MAX_MESSAGE_LENGTH
+    n = await _drain_alert(trades_publisher)
+    assert n.level == "error"
+    assert "[code=-4164]" in n.text
+    assert len(n.text) <= TELEGRAM_MAX_MESSAGE_LENGTH
 
 
 @pytest.mark.asyncio
 async def test_alert_without_error_code_has_no_suffix(
     trade_manager,
     signal_publisher,
+    trades_publisher,
     mock_execution_engine,
     mock_position_manager,
-    monkeypatch,
-    telegram_bot_mock,
 ):
     """T-016: When no error code is present, no suffix is appended."""
-    fake_bot, fake_module = telegram_bot_mock
-    monkeypatch.setitem(sys.modules, "src.telegram_bot.bot", fake_module)
-
     signal = make_open_signal()
     mock_execution_engine.execute = AsyncMock(
         return_value=_make_failed_result_with_error(signal.id, "connection refused")
@@ -645,7 +657,7 @@ async def test_alert_without_error_code_has_no_suffix(
     trade_manager.register_strategies(["pairs_strategy"])
     await _publish_and_wait(trade_manager, signal_publisher, signal)
 
-    fake_bot.bot.send_message.assert_awaited_once()
-    body = fake_bot.bot.send_message.await_args.kwargs["text"]
-    assert "[code=" not in body
-    assert len(body) <= TELEGRAM_MAX_MESSAGE_LENGTH
+    n = await _drain_alert(trades_publisher)
+    assert n.level == "error"
+    assert "[code=" not in n.text
+    assert len(n.text) <= TELEGRAM_MAX_MESSAGE_LENGTH
