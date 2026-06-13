@@ -6,22 +6,21 @@ from concurrent.futures import ProcessPoolExecutor
 from enum import Enum
 from typing import Any, Dict, List, Optional, Set
 
-from apscheduler.schedulers.asyncio import AsyncIOScheduler
-
 from src.data_operations.discovered_pairs import DiscoveredPairCRUD
 from src.execution import create_execution_engine
 from src.infra.db import init_db
 from src.infra.exchange import BinanceClient, BinanceWebSocketClient
 from src.infra.redis_client import init_redis
 from src.market_collector import MarketDataCollector
+from src.market_collector.jobs import MarketCollectorRestartJob
 from src.pair_discovery.engine import PairDiscoveryEngine
+from src.pair_discovery.job import PairDiscoveryJob
 from src.pair_discovery.models import DiscoveredPair
-from src.pair_discovery.scheduler import DiscoveryScheduler
 from src.portfolio_manager import PortfolioManager
 from src.position_manager import init_position_manager
 from src.position_reconciler.job import PositionReconcilerJob
-from src.position_reconciler.scheduler import PositionReconcilerScheduler
 from src.risk_manager import RiskManager
+from src.scheduler.scheduler import Scheduler
 from src.strategies import get_strategy_class
 from src.strategies.base_strategy import BaseStrategy
 from src.strategies.multivariant_strategy import MultivariantStrategy
@@ -114,7 +113,7 @@ class _CoreResources:
         redis: Any,
         exchange_client: Any,
         exchange_ws_client: Any,
-        scheduler: AsyncIOScheduler,
+        scheduler: Scheduler,
         process_pool: ProcessPoolExecutor,
     ) -> None:
         self.db = db
@@ -155,13 +154,17 @@ class Runner:
         ``self``. The returned objects are not yet connected — call
         ``db.initialize()`` / ``redis.connect()`` before use (see
         ``start()``).
+
+        The ``Scheduler`` is built empty here; jobs are constructed in
+        ``_setup`` and passed via ``Scheduler.add_job``. ADR-008 D5:
+        Runner is the only point that knows the job list.
         """
         return _CoreResources(
             db=init_db(config.database),
             redis=init_redis(config.redis),
             exchange_client=BinanceClient(config.binance),
             exchange_ws_client=BinanceWebSocketClient(config.binance),
-            scheduler=AsyncIOScheduler(),
+            scheduler=Scheduler(),
             process_pool=ProcessPoolExecutor(max_workers=2),
         )
 
@@ -181,9 +184,14 @@ class Runner:
         self.portfolio_manager = None
         self.discovered_pair_crud = None
         self.publisher = None
-        self.discovery_scheduler = None
-        self.position_reconciler = None
-        self.position_reconciler_scheduler = None
+        # ``pair_discovery_job`` is the only job the runner holds a
+        # direct reference to — its ``set_strategy`` /
+        # ``clear_strategy`` mutators are called from
+        # ``start_strategy`` / ``pause_strategy`` (ADR-008 D3). The
+        # other jobs (market-collector restart, position reconciler)
+        # are owned by the Scheduler; access them via
+        # ``self.scheduler.jobs`` if needed.
+        self.pair_discovery_job: Optional[PairDiscoveryJob] = None
 
     # ------------------------------------------------------------------
     # Public lifecycle
@@ -263,12 +271,40 @@ class Runner:
         # Discovered pairs CRUD
         self.discovered_pair_crud = DiscoveredPairCRUD(self.db)
 
-        # Discovery scheduler
-        self.discovery_scheduler = DiscoveryScheduler(
-            scheduler=self.scheduler,
-            db_pool=self.db,
-            publisher=self.publisher,
+        # ------------------------------------------------------------------
+        # Scheduled jobs (T-025; see ADR-008)
+        # ------------------------------------------------------------------
+        # The runner is the only point that knows the job list (ADR-008 D5).
+        # Each job is constructed with the deps it needs and registered
+        # with the unified ``Scheduler`` below. New scheduled work is a
+        # 1-class change: subclass ``BaseJob``, set the three required
+        # attrs, implement ``run()``, register here.
+
+        # 1. Market collector restart — canonical "add a new job" example
+        #    (ADR-008 D4). Replaces the inline apscheduler.add_job call
+        #    that previously lived in ``_schedule``. The local var
+        #    goes out of scope after registration; the Scheduler is
+        #    the sole owner (the job is reachable via
+        #    ``self.scheduler.jobs`` if needed).
+        market_collector_restart_job = MarketCollectorRestartJob(
+            collector=self.market_collector,
+            interval_sec=self.config.market_collector.rediscover_interval_sec,
+        )
+        self.scheduler.add_job(market_collector_restart_job)
+
+        # 2. Pair discovery — singleton (ADR-008 D3); strategy is
+        #    late-bound by ``start_strategy("pairs_strategy")`` /
+        #    ``pause_strategy("pairs_strategy")``. The discovery run
+        #    itself is a no-op when no strategy is bound. The runner
+        #    holds the only direct reference because the strategy
+        #    injection mutators are called from the strategy
+        #    lifecycle hooks (the Scheduler is the tick-loop owner
+        #    but it does not bind the strategy).
+        self.pair_discovery_job = PairDiscoveryJob(
+            strategy_name="pairs_strategy",
             exchange_client=self.exchange_client,
+            publisher=self.publisher,
+            db_pool=self.db,
             process_pool=self.process_pool,
             fallback_symbols=[
                 "BTCUSDT",
@@ -282,22 +318,20 @@ class Runner:
             ],
             discovery_config=self.config.discovery_engine,
         )
+        self.scheduler.add_job(self.pair_discovery_job)
 
-        # Position reconciler (detect + alert only; see ADR-004). Reads
-        # via the BasePositionManager (NOT PortfolioManager — that would
-        # double the Binance API weight per tick). Publishes operator
-        # alerts to the telegram:notify stream (ADR-007).
-        self.position_reconciler = PositionReconcilerJob(
+        # 3. Position reconciler (detect + alert only; see ADR-004).
+        #    Reads via the BasePositionManager (NOT PortfolioManager —
+        #    that would double the Binance API weight per tick).
+        #    Publishes operator alerts to the telegram:notify stream
+        #    (ADR-007). Local var; the Scheduler owns the reference.
+        position_reconciler_job = PositionReconcilerJob(
             position_manager=self.position_manager,
             exchange_client=self.exchange_client,
             config=self.config.position_reconciler,
             publisher=self.publisher,
         )
-        self.position_reconciler_scheduler = PositionReconcilerScheduler(
-            scheduler=self.scheduler,
-            job=self.position_reconciler,
-            config=self.config.position_reconciler,
-        )
+        self.scheduler.add_job(position_reconciler_job)
 
         # --- ALL callback registrations happen HERE at the end ---
         self._register_all_callbacks()
@@ -376,16 +410,16 @@ class Runner:
     # ------------------------------------------------------------------
 
     async def _schedule(self):
-        """Start trade manager, risk manager, symbol registry, and scheduled jobs."""
+        """Start trade manager, risk manager, and the unified Scheduler.
+
+        T-025: the inline ``apscheduler.add_job`` for the market-collector
+        restart and the ``position_reconciler_scheduler.start()`` call
+        are gone. The ``Scheduler`` owns the shared ``AsyncIOScheduler``
+        privately; the three jobs were already registered in ``_setup``;
+        ``start()`` registers each enabled job with APScheduler and
+        starts the inner scheduler.
+        """
         self.scheduler.start()
-        self.scheduler.add_job(
-            self.market_collector.restart,
-            "interval",
-            seconds=self.config.market_collector.rediscover_interval_sec,
-            id="market_collector_restart",
-            replace_existing=True,
-        )
-        self.position_reconciler_scheduler.start()
         logger.info("Core services started (no strategies).")
 
     # ------------------------------------------------------------------
@@ -446,7 +480,11 @@ class Runner:
         if isinstance(strategy, MultivariantStrategy):
             await strategy.load_pca_statistics()
 
-        await self.discovery_scheduler.start(name, strategy)
+        # Late-bind the strategy to the singleton PairDiscoveryJob
+        # (ADR-008 D3). The job's ``enabled`` becomes True when the
+        # bound strategy's ``pair_source.auto_select`` is True.
+        if name == "pairs_strategy":
+            self.pair_discovery_job.set_strategy(strategy)
         logger.info(f"Strategy '{name}' started.")
 
     async def start_all_strategies(self):
@@ -464,7 +502,8 @@ class Runner:
             if isinstance(strategy, MultivariantStrategy):
                 await strategy.load_pca_statistics()
 
-            await self.discovery_scheduler.start(name, strategy)
+            if name == "pairs_strategy":
+                self.pair_discovery_job.set_strategy(strategy)
             logger.info(f"Strategy '{name}' started.")
 
     async def pause_strategy(self, name: str):
@@ -472,13 +511,18 @@ class Runner:
         if strategy:
             strategy.stop_listening()
 
-        self.discovery_scheduler.stop(name)
+        # Unbind the strategy from the singleton PairDiscoveryJob
+        # (ADR-008 D3). The job's ``run()`` is a no-op when no
+        # strategy is bound; the Scheduler still ticks but does
+        # nothing.
+        if name == "pairs_strategy":
+            self.pair_discovery_job.clear_strategy()
 
     async def pause_all_strategies(self):
         for s in self.strategies.values():
             s.stop_listening()
 
-        self.discovery_scheduler.stop_all()
+        self.pair_discovery_job.clear_strategy()
 
     # ------------------------------------------------------------------
     # Manual pair discovery
@@ -509,7 +553,7 @@ class Runner:
     # ------------------------------------------------------------------
 
     async def stop(self):
-        self.scheduler.shutdown(wait=False)
+        self.scheduler.stop()
         self.process_pool.shutdown(wait=True)
         await self.pause_all_strategies()
         await self.stop_services()

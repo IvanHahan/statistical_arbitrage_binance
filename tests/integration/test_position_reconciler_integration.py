@@ -2,8 +2,8 @@
 
 End-to-end run of:
 
-    PositionReconcilerScheduler (real)
-    └── PositionReconcilerJob.check (real)
+    Scheduler (real, owns a private AsyncIOScheduler)
+    └── PositionReconcilerJob.run (real)
         ├── BasePositionManager.get_all_active_positions (mocked)
         ├── BinanceClient.account_info (mocked)
         ├── reconcile() (real, from T-018a)
@@ -37,7 +37,7 @@ from src.domain import (
 )
 from src.position_reconciler.config import PositionReconcilerConfig
 from src.position_reconciler.job import PositionReconcilerJob
-from src.position_reconciler.scheduler import PositionReconcilerScheduler
+from src.scheduler.scheduler import Scheduler
 from src.streams.listeners import StreamKey
 from src.streams.publisher import BasePublisher
 
@@ -139,7 +139,7 @@ def _build(
         publisher=pub,
     )
     aps = AsyncIOScheduler()
-    scheduler = PositionReconcilerScheduler(scheduler=aps, job=job, config=cfg)
+    scheduler = Scheduler(jobs=[job], apscheduler=aps)
     return aps, job, scheduler, pm, exchange, pub
 
 
@@ -156,12 +156,11 @@ def _decode_publish(publisher: MagicMock, call_index: int = 0) -> TelegramNotifi
 @pytest.mark.asyncio
 async def test_scheduler_fires_job_and_records_clean_metrics():
     """Full chain: scheduler fires, job runs, clean result appears in metrics."""
-    aps, job, scheduler, pm, _exchange, publisher = _build(
+    _aps, job, scheduler, _pm, _exchange, publisher = _build(
         db_positions=[],
         exchange_positions=[],
         config=PositionReconcilerConfig(interval_sec=1),
     )
-    aps.start()
     scheduler.start()
     # Force the first tick by calling the job directly. The interval
     # path is covered by ``test_scheduler_disabled_does_not_fire``
@@ -170,7 +169,6 @@ async def test_scheduler_fires_job_and_records_clean_metrics():
     await job.check()
     await asyncio.sleep(0.05)
     scheduler.stop()
-    aps.shutdown(wait=False)
     publisher.publish.assert_not_awaited()
 
     body = generate_latest(REGISTRY).decode()
@@ -183,18 +181,16 @@ async def test_scheduler_fires_job_and_alerts_on_real_discrepancy():
     """Full chain: scheduler fires, job runs, alert is published on a real mismatch."""
     db = [_pos("BTCUSDT", "LONG", 1.0)]
     ex = [_pi("BTCUSDT", 0.5)]
-    aps, job, scheduler, pm, _exchange, publisher = _build(
+    _aps, job, scheduler, _pm, _exchange, publisher = _build(
         db_positions=db,
         exchange_positions=ex,
         config=PositionReconcilerConfig(alert_cooldown_sec=0, interval_sec=1),
     )
 
-    aps.start()
     scheduler.start()
     await job.check()
     await asyncio.sleep(0.05)
     scheduler.stop()
-    aps.shutdown(wait=False)
 
     assert publisher.publish.await_count >= 1
     # First (and only) call is the alert; later calls would be the
@@ -225,18 +221,16 @@ async def test_engine_receives_real_db_and_exchange_payloads():
         _pi("ETHUSDT", 0.0),  # missing on exchange (flat)
         _pi("XRPUSDT", 100.0),  # orphan
     ]
-    aps, job, scheduler, pm, _exchange, _publisher = _build(
+    _aps, job, scheduler, _pm, _exchange, _publisher = _build(
         db_positions=db,
         exchange_positions=ex,
         config=PositionReconcilerConfig(alert_cooldown_sec=0, interval_sec=1),
     )
 
-    aps.start()
     scheduler.start()
     await job.check()
     await asyncio.sleep(0.05)
     scheduler.stop()
-    aps.shutdown(wait=False)
 
     metrics_body = generate_latest(REGISTRY).decode()
     assert "position_reconciliation_discrepancies_total" in metrics_body
@@ -247,7 +241,7 @@ async def test_engine_receives_real_db_and_exchange_payloads():
 @pytest.mark.asyncio
 async def test_scheduler_disabled_does_not_fire():
     """``config.enabled=False`` short-circuits the scheduler; no runs, no metrics."""
-    aps, job, scheduler, pm, exchange, publisher = _build(
+    _aps, job, scheduler, pm, _exchange, publisher = _build(
         db_positions=[_pos("BTCUSDT", "LONG", 1.0)],
         exchange_positions=[_pi("BTCUSDT", 0.5)],
         config=PositionReconcilerConfig(
@@ -255,10 +249,8 @@ async def test_scheduler_disabled_does_not_fire():
         ),
     )
 
-    aps.start()
-    result = scheduler.start()
-    assert result is None
+    scheduler.start()
     await asyncio.sleep(0.2)
-    aps.shutdown(wait=False)
+    scheduler.stop()
     publisher.publish.assert_not_awaited()
     pm.get_all_active_positions.assert_not_awaited()

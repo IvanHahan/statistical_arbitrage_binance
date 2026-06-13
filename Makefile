@@ -45,13 +45,13 @@ install-dev:
 
 # Testing
 test:
-	pytest tests/ -v
+	pytest tests/unit/ tests/integration/ -v
 
 test-cov:
 	pytest tests/ -v --cov=src --cov-report=html --cov-report=term
 
 test-unit:
-	pytest tests/ -v -m "not integration"
+	pytest tests/unit/ -v
 
 test-integration:
 	pytest tests/ -v -m "integration"
