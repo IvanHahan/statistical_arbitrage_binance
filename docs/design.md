@@ -1388,9 +1388,6 @@ statistical_arbitrage_binance/
 │   │   ├── keyboards.py        # Inline keyboards
 │   │   └── __init__.py
 │   │
-│   ├── event_bus/              # LEGACY in-process bus (currently dead code)
-│   │   └── __init__.py         # Imports `from .bus import EventBus` — bus.py is missing
-│   │
 │   └── utils/                  # Utilities
 │       ├── config.py           # Settings & YAML loading
 │       ├── logging.py          # Async logging setup

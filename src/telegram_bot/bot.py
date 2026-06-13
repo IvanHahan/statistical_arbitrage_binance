@@ -1,7 +1,7 @@
 """Telegram bot interface using Pyrogram."""
 
 import json
-from typing import Optional
+from typing import Any, Optional
 
 from pyrogram import Client, filters
 
@@ -235,6 +235,28 @@ class TelegramBot(TelegramNotificationListener):
             await self.bot.stop()
 
 
-# Module-level instance and startup function for backward compatibility
+# Module-level instance and startup function for backward compatibility.
+# ``trading_bot`` is constructed lazily on first attribute access (PEP 562)
+# so that importing this module does not require real Telegram credentials
+# in the env. Tests that exercise ``TelegramBot`` directly build their own
+# instances via ``_build_bot`` in test_telegram_bot_consumer.py.
 config = TelegramConfig()
-trading_bot = TelegramBot(config)
+_trading_bot_instance: Optional["TelegramBot"] = None
+
+
+def __getattr__(name: str) -> Any:
+    """PEP 562 module-level lazy attribute access.
+
+    Constructs the ``TelegramBot`` on first access of ``trading_bot`` so
+    that ``from src.telegram_bot.bot import trading_bot`` does not
+    instantiate a real ``pyrogram.Client`` at import time (which would
+    fail loudly when the env vars carry the placeholder values from
+    ``.env.template``). The instance is cached for the lifetime of the
+    process.
+    """
+    global _trading_bot_instance
+    if name == "trading_bot":
+        if _trading_bot_instance is None:
+            _trading_bot_instance = TelegramBot(config)
+        return _trading_bot_instance
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

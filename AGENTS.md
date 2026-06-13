@@ -62,7 +62,6 @@ src/
 ├── llm/                 OpenAI client + parsers (LLM-assisted signal)
 ├── news/                RSS + tweet ingestion
 ├── monitoring/          Prometheus metric definitions
-├── event_bus/           LEGACY in-process bus (see anti-patterns)
 └── utils/               config, logging, exceptions
 tests/
 ├── unit/                per-module unit tests
@@ -113,7 +112,7 @@ active work see `docs/TRACKER.md`; for session-to-session continuity see `docs/H
 - Modifying position state outside the Position Manager.
 - Catching exceptions broadly in execution without logging and re-raising or routing to the risk manager.
 - Marking a TRACKER task ✅ without the full evidence chain (PR + CI run + coverage % per methodology §6).
-- Re-introducing a working `src/event_bus/bus.py` (the `event_bus/` package is currently dead code — do not bring it back without an ADR).
+- Re-introducing a `src/event_bus/` package (removed in T-023; bring it back only with a new ADR that supersedes that decision).
 
 ## Skills that auto-load
 - `methodology` — process SSOT (DoD, handoff, PR checklist, branching, coverage) + templates
