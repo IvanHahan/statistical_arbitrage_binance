@@ -1,7 +1,6 @@
 """Market Data Collector for real-time WebSocket price feed ingestion."""
 
 import asyncio
-import json
 from datetime import datetime, timezone
 from typing import Awaitable, Callable, Dict, List, Optional, Set
 
@@ -142,11 +141,7 @@ class MarketDataCollector:
             logger.debug("Symbol restart: no change")
 
     async def update_symbols(self, symbols: list[str]) -> None:
-        """Update the symbol list and restart the WebSocket connection.
-
-        Publishes ``symbols:added`` and ``symbols:removed`` events when
-        the subscription set changes.
-        """
+        """Update the symbol list and restart the WebSocket connection."""
         added = set(symbols) - set(self.symbols)
         removed = set(self.symbols) - set(symbols)
 
@@ -157,11 +152,6 @@ class MarketDataCollector:
         self.symbols = symbols
         logger.info(f"Updated symbols to: {symbols}")
         await self.start()
-
-        if added:
-            await self._publish_symbol_event("symbols:added", added)
-        if removed:
-            await self._publish_symbol_event("symbols:removed", removed)
 
         if added or removed:
             logger.info(
@@ -178,29 +168,6 @@ class MarketDataCollector:
         """Remove symbols from the current subscription list."""
         remaining = [s for s in self.symbols if s not in symbols]
         asyncio.create_task(self.update_symbols(remaining))
-
-    # ------------------------------------------------------------------
-    # Symbol set change helpers
-    # ------------------------------------------------------------------
-
-    async def _publish_symbol_event(self, stream: str, symbols: Set[str]) -> None:
-        """Publish a symbol change event to Redis Streams."""
-        payload = json.dumps({"symbols": sorted(symbols)})
-        try:
-            if self.publisher:
-                await self.publisher.publish(stream, {"data": payload})
-        except Exception as e:
-            logger.error(f"Failed to publish to {stream}: {e}")
-
-    async def on_symbols_added(self, symbols: Set[str]) -> None:
-        """Handle symbols entering the canonical set."""
-        if symbols:
-            self.add_symbols(list(symbols))
-
-    async def on_symbols_removed(self, symbols: Set[str]) -> None:
-        """Handle symbols leaving the canonical set."""
-        if symbols:
-            self.remove_symbols(list(symbols))
 
     async def _on_ticker_update(self, symbol: str, ticker: Dict) -> None:
         try:

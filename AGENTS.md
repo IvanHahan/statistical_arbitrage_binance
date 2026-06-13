@@ -55,7 +55,6 @@ src/
 ├── streams/             Redis Streams publisher/consumer + parsers + stream-key constants
 ├── position_manager/    Stateful: hybrid (Redis live + PostgreSQL persist) + in-memory
 ├── risk_manager/        Stateful: stop-loss / take-profit / trailing / timeout
-├── symbol_registry/     Stateful: canonical symbol set, publishes symbols:added/removed
 ├── telegram_bot/        Stateless: operator UI (commands, keyboards, discovery flow)
 ├── infra/               exchange (binance), db (asyncpg pool), redis_client
 ├── data_operations/     DB CRUD: discovered_pairs, positions
@@ -113,6 +112,7 @@ active work see `docs/TRACKER.md`; for session-to-session continuity see `docs/H
 - Catching exceptions broadly in execution without logging and re-raising or routing to the risk manager.
 - Marking a TRACKER task ✅ without the full evidence chain (PR + CI run + coverage % per methodology §6).
 - Re-introducing a `src/event_bus/` package (removed in T-023; bring it back only with a new ADR that supersedes that decision).
+- Re-introducing a `src/symbol_registry/` package or the orphan `symbols:added` / `symbols:removed` streams (removed in T-024 Path B; bring them back only with a new ADR that supersedes the T-024 decision).
 
 ## Skills that auto-load
 - `methodology` — process SSOT (DoD, handoff, PR checklist, branching, coverage) + templates

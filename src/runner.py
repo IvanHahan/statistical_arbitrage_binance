@@ -1,9 +1,10 @@
 """FastAPI application entry point with health check endpoint."""
 
 import asyncio
+import json
 from concurrent.futures import ProcessPoolExecutor
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
@@ -33,7 +34,6 @@ from src.streams.listeners import (
     parse_discovered_pairs_event,
     parse_position,
     parse_signal,
-    parse_symbol_event,
     parse_tick_data,
 )
 from src.streams.publisher import RedisPublisher
@@ -76,6 +76,19 @@ class RunnerBusy(Exception):
     """
 
     pass
+
+
+def _parse_symbols_payload(raw: dict) -> Set[str]:
+    """Parse a ``{"symbols": [...]}`` payload into a set.
+
+    Local helper retained for the one remaining consumer of the
+    symbols-payload shape (``SYMBOLS_UNTRADEABLE`` from
+    ``trade_manager``). The ``parse_symbol_event`` shared parser was
+    removed in T-024 (Path B) along with the orphan
+    ``symbols:added`` / ``symbols:removed`` streams.
+    """
+    payload = json.loads(raw["data"])
+    return set(payload.get("symbols", []))
 
 
 class _CoreResources:
@@ -303,22 +316,12 @@ class Runner:
             parser=parse_signal,
         )
 
-        # --- RiskManager — unified market data stream + symbol events ---
+        # --- RiskManager — unified market data stream ---
         rm_consumer = self.risk_manager.consumer
         rm_consumer.register_callback(
             StreamKey.MARKET_DATA_ALL,
             self.risk_manager.on_tick,
             parser=parse_tick_data,
-        )
-        rm_consumer.register_callback(
-            StreamKey.SYMBOLS_ADDED,
-            self.risk_manager.on_symbols_added,
-            parser=parse_symbol_event,
-        )
-        rm_consumer.register_callback(
-            StreamKey.SYMBOLS_REMOVED,
-            self.risk_manager.on_symbols_removed,
-            parser=parse_symbol_event,
         )
 
         # --- Strategies — symbol events + extra streams ---
@@ -350,7 +353,7 @@ class Runner:
                 sc.register_callback(
                     StreamKey.SYMBOLS_UNTRADEABLE,
                     strategy.on_symbols_untradeable,
-                    parser=parse_symbol_event,
+                    parser=_parse_symbols_payload,
                 )
 
     # ------------------------------------------------------------------
@@ -361,14 +364,10 @@ class Runner:
         """Start market collector and bootstrap downstream components."""
         await self.market_collector.restart()
 
-        # Bootstrap RiskManager with the initial symbol set directly.
-        # MarketCollector restart() may have published stream events,
-        # but RiskManager's consumer is not yet started, so we call
-        # the handler directly to avoid a race.
-        initial_symbols = set(self.market_collector.symbols)
-        if initial_symbols:
-            await self.risk_manager.on_symbols_added(initial_symbols)
-
+        # RiskManager gets its initial symbol set via the lazy tracker
+        # creation in on_tick (see RiskManager:on_tick). No bootstrap
+        # stream event needed — the unified market_data:all stream
+        # carries the symbols the first time they tick.
         self.trade_manager.start_listening()
         self.risk_manager.start_listening()
 

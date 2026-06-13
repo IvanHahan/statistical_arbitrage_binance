@@ -22,15 +22,11 @@ def mock_runner():
         # Mock market collector
         runner.market_collector = AsyncMock()
         runner.market_collector.symbols = []
-        runner.market_collector.on_symbols_added = AsyncMock()
-        runner.market_collector.on_symbols_removed = AsyncMock()
         runner.market_collector.start = AsyncMock()
         runner.market_collector.restart = AsyncMock()
 
         # Mock risk manager
         runner.risk_manager = AsyncMock()
-        runner.risk_manager.on_symbols_added = AsyncMock()
-        runner.risk_manager.on_symbols_removed = AsyncMock()
         runner.risk_manager.consumer = MagicMock()
         runner.risk_manager.consumer.register_callback = MagicMock()
         runner.risk_manager.start_listening = MagicMock()
@@ -82,37 +78,23 @@ async def test_bootstrap_starts_collector_and_restarts(mock_runner):
     prevents the transitive call, so we assert only ``restart()``
     here. The transitive start path is covered by
     ``test_market_collector_rediscovery.py``.
+
+    T-024 (Path B): _bootstrap no longer calls
+    ``risk_manager.on_symbols_added(initial_symbols)`` — the
+    ``symbols:added`` / ``symbols:removed`` streams and the
+    ``SymbolEventListener`` mixin are gone. RiskManager's
+    on_tick lazily creates price trackers from the unified
+    market_data:all stream, so the bootstrap is a clean
+    start_listening() call with no initial symbol pre-seeding.
     """
     with patch.object(mock_runner, "_setup", AsyncMock()):
         with patch.object(mock_runner, "_schedule", AsyncMock()):
             await mock_runner._bootstrap()
 
     mock_runner.market_collector.restart.assert_called_once()
-
-
-@pytest.mark.asyncio
-async def test_bootstrap_calls_risk_manager_with_initial_symbols(mock_runner):
-    """Runner._bootstrap() should call risk_manager.on_symbols_added directly."""
-    mock_runner.market_collector.symbols = ["BTCUSDT", "ETHUSDT"]
-
-    with patch.object(mock_runner, "_setup", AsyncMock()):
-        with patch.object(mock_runner, "_schedule", AsyncMock()):
-            await mock_runner._bootstrap()
-
-    mock_runner.risk_manager.on_symbols_added.assert_called_once()
-    symbols = mock_runner.risk_manager.on_symbols_added.call_args[0][0]
-    assert symbols == {"BTCUSDT", "ETHUSDT"}
-
-
-@pytest.mark.asyncio
-async def test_bootstrap_no_handlers_when_empty(mock_runner):
-    """When symbol set is empty, no risk_manager handler calls should be made."""
-    mock_runner.market_collector.symbols = []
-
-    with patch.object(mock_runner, "_setup", AsyncMock()):
-        with patch.object(mock_runner, "_schedule", AsyncMock()):
-            await mock_runner._bootstrap()
-
+    # T-024 invariant: bootstrap does not push symbols into
+    # RiskManager; the lazy tracker creation path handles the
+    # first tick.
     mock_runner.risk_manager.on_symbols_added.assert_not_called()
 
 
@@ -122,7 +104,13 @@ async def test_bootstrap_no_handlers_when_empty(mock_runner):
 
 
 def test_register_all_callbacks_registers_on_risk_manager(mock_runner):
-    """_register_all_callbacks should register unified stream and symbol events.
+    """_register_all_callbacks should register the unified market_data:all
+    stream on RiskManager.
+
+    T-024 (Path B): the ``symbols:added`` / ``symbols:removed``
+    stream registrations are gone. The mixin and the orphan
+    parser were removed. RiskManager relies on lazy tracker
+    creation in ``on_tick`` to pick up symbols on first tick.
     """
     from src.runner import Runner
 
@@ -132,8 +120,9 @@ def test_register_all_callbacks_registers_on_risk_manager(mock_runner):
     calls = mock_runner.risk_manager.consumer.register_callback.call_args_list
     stream_keys = {call[0][0] for call in calls}
     assert "market_data:all" in stream_keys
-    assert "symbols:added" in stream_keys
-    assert "symbols:removed" in stream_keys
+    # T-024 invariant: the two orphan stream keys are gone.
+    assert "symbols:added" not in stream_keys
+    assert "symbols:removed" not in stream_keys
 
 
 def test_register_all_callbacks_registers_trade_manager(mock_runner):

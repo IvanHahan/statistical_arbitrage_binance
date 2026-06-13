@@ -90,13 +90,15 @@ def test_market_collector_restart_called_in_bootstrap():
 
     ``restart()`` computes the initial active symbol set and starts
     the WebSocket via ``update_symbols()`` when symbols are present.
+
+    T-024 (Path B): the bootstrap no longer calls
+    ``risk_manager.on_symbols_added`` — that mixin is gone.
+    RiskManager's on_tick creates price trackers lazily.
     """
     runner = _build_runner_with_mocks()
 
     runner.market_collector = MagicMock()
     runner.market_collector.symbols = []
-    runner.market_collector.on_symbols_added = AsyncMock()
-    runner.market_collector.on_symbols_removed = AsyncMock()
     runner.market_collector.restart = AsyncMock()
 
     runner.risk_manager = MagicMock()
@@ -117,6 +119,7 @@ def test_market_collector_restart_called_in_bootstrap():
         asyncio.run(runner._bootstrap())
 
     runner.market_collector.restart.assert_called_once()
+    runner.risk_manager.on_symbols_added.assert_not_called()
 
 
 def test_market_collector_restart_scheduled():

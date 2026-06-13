@@ -34,12 +34,6 @@ def parse_tick_data(raw: dict) -> TickData:
     return TickData(**json.loads(raw["data"]))
 
 
-def parse_symbol_event(raw: dict) -> Set[str]:
-    """Parse raw stream payload into a set of symbols."""
-    payload = json.loads(raw["data"])
-    return set(payload.get("symbols", []))
-
-
 def parse_position(raw: dict) -> Position:
     """Parse raw stream payload into Position."""
     return Position(**json.loads(raw["data"]))
@@ -119,8 +113,6 @@ class StreamKey:
 
     MARKET_DATA = "market_data:{symbol}"
     MARKET_DATA_ALL = "market_data:all"
-    SYMBOLS_ADDED = "symbols:added"
-    SYMBOLS_REMOVED = "symbols:removed"
     SYMBOLS_UNTRADEABLE = "symbols:untradeable"
     PAIRS_UPDATED = "pairs:updated"
     PAIRS_DELETED = "pairs:deleted"
@@ -169,18 +161,6 @@ class TickListener(ABC):
 
     async def on_tick(self, tick: TickData) -> None:
         """Called with a parsed TickData. Override to handle ticks."""
-        pass
-
-
-class SymbolEventListener(ABC):
-    """Mixin for components that react to symbol registry changes."""
-
-    async def on_symbols_added(self, symbols: Set[str]) -> None:
-        """Called when symbols enter the canonical set."""
-        pass
-
-    async def on_symbols_removed(self, symbols: Set[str]) -> None:
-        """Called when symbols leave the canonical set."""
         pass
 
 
