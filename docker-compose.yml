@@ -30,6 +30,8 @@ services:
       - REDIS__TESTNET_PORT=${REDIS__TESTNET_PORT:-6379}
       - REDIS__LIVE_HOST=${REDIS__LIVE_HOST:-localhost}
       - REDIS__LIVE_PORT=${REDIS__LIVE_PORT:-6380}
+      - DATABASE_USER=${DATABASE_USER:-postgres}
+      - DATABASE_PASSWORD=${DATABASE_PASSWORD:-postgres}
     depends_on:
       timescaledb-testnet:
         condition: service_healthy
