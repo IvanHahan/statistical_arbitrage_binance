@@ -61,9 +61,6 @@ strategies:
     pair_source:
       type: discovered
       auto_select: true
-      universe: top100
-      lookback_days: 30
-      expiry_factor: 0.3
     price_tracker:
       tick_accumulation_sec: 30
       lookback_period: 1000
@@ -85,7 +82,10 @@ discovery_engine:
   timeframe: "1h"
   batch_size: 1000
   semaphore_limit: 5
+  check_interval_sec: 900
+  universe: top100
   universe_top_k: 100
+  lookback_days: 30
 
 trade_manager:
   max_positions: 12

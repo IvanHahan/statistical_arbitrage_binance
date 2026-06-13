@@ -70,4 +70,7 @@ discovery_engine:
   timeframe: "1h"
   batch_size: 1000
   semaphore_limit: 5
+  check_interval_sec: 900
+  universe: top100
   universe_top_k: 100
+  lookback_days: 30

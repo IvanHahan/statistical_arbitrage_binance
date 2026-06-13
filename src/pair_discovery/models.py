@@ -64,19 +64,76 @@ class DiscoveredPair:
 
 
 class DiscoveryConfig(BaseModel):
-    """Configuration for pair discovery."""
+    """Configuration for pair discovery.
+
+    Owns both the statistical thresholds (used by the engine's pure
+    analysis functions) and the discovery-job-side knobs (used by
+    :class:`PairDiscoveryJob` for the scheduled auto-discovery loop).
+    The split between this config and the strategy-side
+    :class:`PairSourceConfig` is the ADR-009 D4 decision: the job
+    no longer reads from the strategy's pair source; everything the
+    job needs lives here.
+    """
+
+    # ------------------------------------------------------------------
+    # Statistical thresholds (engine-side)
+    # ------------------------------------------------------------------
 
     min_correlation: float = 0.5
     max_adf_pvalue: float = 0.05
     min_half_life_hours: float = 2.0
     max_half_life_hours: float = 30.0
-    expiry_factor: float = 0.3
-    max_pairs: int = 10
+    expiry_factor: float = Field(
+        default=0.3,
+        description=(
+            "Multiplier on the lookback window used to compute the "
+            "persisted expires_at timestamp for each discovered pair."
+        ),
+    )
+    max_pairs: int = Field(
+        default=30,
+        description=(
+            "Maximum number of pairs to persist and publish per "
+            "discovery run. Matches the in-repo YAML override."
+        ),
+        ge=1,
+    )
     timeframe: str = "1h"
     batch_size: int = 1000
     semaphore_limit: int = Field(default=5, description="Max concurrent OHLCV fetches")
+
+    # ------------------------------------------------------------------
+    # Discovery-job-side knobs (PairDiscoveryJob-side; ADR-009 D4)
+    # ------------------------------------------------------------------
+
+    check_interval_sec: int = Field(
+        default=900,
+        description=(
+            "Auto-discovery interval in seconds. Read by "
+            "PairDiscoveryJob.interval_sec (the BaseJob APScheduler "
+            "trigger value)."
+        ),
+        gt=0,
+    )
+    universe: list[str] | str = Field(
+        default="top100",
+        description=(
+            "Either a literal list of symbols or a 'top<N>' string for "
+            "top-N by 24h quote volume."
+        ),
+    )
     universe_top_k: int = Field(
         default=100,
-        description="Number of top-volume symbols to use when universe is 'top'",
+        description=(
+            "Number of top-volume symbols to use when ``universe`` is "
+            "a 'top<N>' string."
+        ),
         ge=2,
+    )
+    lookback_days: int = Field(
+        default=30,
+        description=(
+            "Historical lookback window in days for the OHLCV fetch."
+        ),
+        gt=0,
     )

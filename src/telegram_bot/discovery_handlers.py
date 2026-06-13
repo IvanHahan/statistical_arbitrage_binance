@@ -250,14 +250,22 @@ async def _handle_confirm_pairs(
         if not strategy:
             raise ValueError(f"Strategy '{session.strategy_name}' not found")
 
+        # T-026 / ADR-009: the manual discovery job no longer takes a
+        # ``strategy=`` arg — the job is decoupled from the strategy.
+        # ``publish_results`` persists + publishes the ``pairs:updated``
+        # + ``discovery:completed`` events; the strategy (which is
+        # already in ``runner.strategies`` and registered as a
+        # ``pairs:updated`` consumer) handles the keep/obsolete
+        # decision in ``update_pairs``.
         job = PairDiscoveryJob(
             strategy_name=session.strategy_name,
-            strategy=strategy,
             exchange_client=runner.exchange_client,
             publisher=runner.publisher,
             db_pool=runner.db,
             process_pool=runner.process_pool,
+            crud=runner.discovered_pair_crud,
             fallback_symbols=runner.config.market_collector.symbols,
+            discovery_config=runner.config.discovery_engine,
         )
         selected_dicts = [dp.to_dict() for dp in selected]
         await job.publish_results(selected_dicts)
