@@ -1164,6 +1164,19 @@ class PairsStrategy(
             for sym in self.price_trackers
         }
 
+        # Per-pair history accumulation progress (completed candles vs lookback).
+        pair_history_progress = {}
+        for pair in self.pairs:
+            progress: Dict[str, Dict[str, int]] = {}
+            for symbol in pair:
+                tracker = self.price_trackers.get(symbol)
+                if tracker is not None:
+                    progress[symbol] = {
+                        "accumulated": len(tracker.candles),
+                        "needed": tracker.lookback_period,
+                    }
+            pair_history_progress[pair] = progress
+
         return {
             "strategy": self.strategy_name,
             "is_listening": self.is_listening,
@@ -1196,6 +1209,7 @@ class PairsStrategy(
                 symbol: len(tracker.candles) > 0
                 for symbol, tracker in self.price_trackers.items()
             },
+            "pair_history_progress": pair_history_progress,
             "last_tick_per_symbol": last_tick_per_symbol,
         }
 

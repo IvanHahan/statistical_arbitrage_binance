@@ -21,6 +21,24 @@ from .keyboards import (
 )
 
 
+def _strategy_states(runner) -> dict[str, bool]:
+    """Build the ``{strategy_name: is_listening}`` mapping for the
+    strategies keyboard.
+
+    Reads the live ``runner.strategies`` dict exactly once per call and
+    returns a snapshot of each strategy's ``is_listening`` flag. Empty
+    when ``runner`` is None or has no strategies.
+
+    Used by all ``get_strategies_keyboard`` call sites in this module
+    to keep the keyboard builder pure (T-022 cleanup).
+    """
+    strategies = getattr(runner, "strategies", None) or {}
+    return {
+        name: bool(getattr(strat, "is_listening", False))
+        for name, strat in strategies.items()
+    }
+
+
 def format_position_message(position: Position) -> str:
     """Format a position update as a readable message, with different info for open/closed."""
     is_open = position.status.lower() == "open"
@@ -310,7 +328,10 @@ async def handle_strategies_button(client: Client, message: Message) -> None:
             line += f" ({extra_info})"
         lines.append(line)
 
-    await message.reply_text("\n".join(lines), reply_markup=get_strategies_keyboard())
+    await message.reply_text(
+        "\n".join(lines),
+        reply_markup=get_strategies_keyboard(_strategy_states(runner)),
+    )
 
 
 async def handle_start_all_button(client: Client, message: Message) -> None:
@@ -399,7 +420,6 @@ async def handle_status_collector_button(client: Client, message: Message) -> No
         "📡 Market Collector Status",
         f"{status_emoji} {'Running' if running else 'Stopped'} | {conn_emoji} {connection.title()}",
         f"Symbols: {len(metrics.get('symbols', []))}",
-        f"Total ticks received: {metrics.get('total_ticks_received', 0)}",
     ]
 
     last_update_ms = metrics.get("last_update_ms")
@@ -480,6 +500,25 @@ async def handle_status_strategy_button(client: Client, message: Message) -> Non
                             lines.append(f"    • {pair_str} — active (no expiry)")
                     else:
                         lines.append(f"    • {pair_str} — expired (exit only)")
+
+            # Per-pair history accumulation progress
+            history_progress = metrics.get("pair_history_progress", {})
+            if history_progress:
+                lines.append("  ")
+                lines.append("  History progress:")
+                for pair in pairs:
+                    progress = history_progress.get(pair, {})
+                    sym1, sym2 = pair
+                    p1 = progress.get(sym1, {})
+                    p2 = progress.get(sym2, {})
+                    acc1 = p1.get("accumulated", 0)
+                    need1 = p1.get("needed", 0)
+                    acc2 = p2.get("accumulated", 0)
+                    need2 = p2.get("needed", 0)
+                    lines.append(
+                        f"    • {sym1}/{sym2}: "
+                        f"{sym1} {acc1}/{need1}, {sym2} {acc2}/{need2}"
+                    )
 
             # Per-symbol last tick times
             last_ticks = metrics.get("last_tick_per_symbol", {})
@@ -820,7 +859,7 @@ async def _handle_close_position_callback(
             reply_markup=(
                 get_positions_keyboard(positions)
                 if positions
-                else get_strategies_keyboard()
+                else get_strategies_keyboard(_strategy_states(get_runner()))
             ),
         )
     except Exception as e:
@@ -839,7 +878,7 @@ async def _handle_close_all_positions_callback(
 
         await callback_query.edit_message_text(
             "✅ All positions have been closed.",
-            reply_markup=get_strategies_keyboard(),
+            reply_markup=get_strategies_keyboard(_strategy_states(get_runner())),
         )
     except Exception as e:
         logger.error(f"Failed to close all positions: {e}")
@@ -874,7 +913,7 @@ async def _handle_close_profitable_positions_callback(
             reply_markup=(
                 get_positions_keyboard(positions)
                 if positions
-                else get_strategies_keyboard()
+                else get_strategies_keyboard(_strategy_states(get_runner()))
             ),
         )
     except Exception as e:
@@ -894,7 +933,7 @@ async def _handle_get_positions_callback(callback_query: CallbackQuery) -> None:
         keyboard = get_positions_keyboard(positions)
     else:
         new_text = "No active positions."
-        keyboard = get_strategies_keyboard()
+        keyboard = get_strategies_keyboard(_strategy_states(get_runner()))
 
     message = callback_query.message
     current_text = message.text if message else None
@@ -936,13 +975,13 @@ async def _handle_start_strategy_callback(
         await runner.start_strategy(name)
         await callback_query.edit_message_text(
             f"✅ Strategy '{name}' started.",
-            reply_markup=get_strategies_keyboard(),
+            reply_markup=get_strategies_keyboard(_strategy_states(runner)),
         )
     except Exception as e:
         logger.error(f"Failed to start strategy '{name}': {e}")
         await callback_query.edit_message_text(
             f"⚠️ Failed to start '{name}': {e}",
-            reply_markup=get_strategies_keyboard(),
+            reply_markup=get_strategies_keyboard(_strategy_states(runner)),
         )
 
 
@@ -957,13 +996,13 @@ async def _handle_pause_strategy_callback(
         await runner.pause_strategy(name)
         await callback_query.edit_message_text(
             f"🛑 Strategy '{name}' paused.",
-            reply_markup=get_strategies_keyboard(),
+            reply_markup=get_strategies_keyboard(_strategy_states(runner)),
         )
     except Exception as e:
         logger.error(f"Failed to pause strategy '{name}': {e}")
         await callback_query.edit_message_text(
             f"⚠️ Failed to pause '{name}': {e}",
-            reply_markup=get_strategies_keyboard(),
+            reply_markup=get_strategies_keyboard(_strategy_states(runner)),
         )
 
 
@@ -975,13 +1014,13 @@ async def _handle_start_all_callback(callback_query: CallbackQuery, runner) -> N
         await runner.start_all_strategies()
         await callback_query.edit_message_text(
             "✅ All strategies started.",
-            reply_markup=get_strategies_keyboard(),
+            reply_markup=get_strategies_keyboard(_strategy_states(runner)),
         )
     except Exception as e:
         logger.error(f"Failed to start all strategies: {e}")
         await callback_query.edit_message_text(
             f"⚠️ Failed to start all strategies: {e}",
-            reply_markup=get_strategies_keyboard(),
+            reply_markup=get_strategies_keyboard(_strategy_states(runner)),
         )
 
 
@@ -993,11 +1032,11 @@ async def _handle_pause_all_callback(callback_query: CallbackQuery, runner) -> N
         await runner.pause_all_strategies()
         await callback_query.edit_message_text(
             "🛑 All strategies paused.",
-            reply_markup=get_strategies_keyboard(),
+            reply_markup=get_strategies_keyboard(_strategy_states(runner)),
         )
     except Exception as e:
         logger.error(f"Failed to pause all strategies: {e}")
         await callback_query.edit_message_text(
             f"⚠️ Failed to pause all strategies: {e}",
-            reply_markup=get_strategies_keyboard(),
+            reply_markup=get_strategies_keyboard(_strategy_states(runner)),
         )

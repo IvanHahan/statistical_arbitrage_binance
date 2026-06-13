@@ -1,5 +1,7 @@
 """Keyboard builders for Telegram bot."""
 
+from typing import Dict
+
 from pyrogram.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -8,7 +10,6 @@ from pyrogram.types import (
 )
 
 from src.domain import Position
-from src.runner import get_runner
 
 # Persistent keyboard button texts
 BTN_POSITIONS = "📊 Positions"
@@ -53,11 +54,23 @@ def get_main_keyboard(testnet: bool = True) -> ReplyKeyboardMarkup:
     )
 
 
-def get_strategies_keyboard() -> InlineKeyboardMarkup:
-    """Build inline keyboard with Start/Pause buttons for individual strategies."""
-    runner = get_runner()
+def get_strategies_keyboard(
+    strategy_states: Dict[str, bool],
+) -> InlineKeyboardMarkup:
+    """Build inline keyboard with Start/Pause buttons for individual strategies.
 
-    if not runner or not getattr(runner, "strategies", None):
+    Pure function — takes the strategy state mapping as an argument and
+    does not reach into the runner. The mapping is
+    ``{strategy_name: is_listening}``. An empty mapping yields a single
+    "No strategies available" no-op button.
+
+    The caller (``telegram_bot/handlers.py``) reads ``runner.strategies``
+    once and passes the mapping in. This keeps the keyboard builder
+    decoupled from the runner (T-022 cleanup: shrinks the
+    ``telegram_bot → runner`` import edge and makes the function
+    unit-testable without setting up a runner).
+    """
+    if not strategy_states:
         return InlineKeyboardMarkup(
             [
                 [InlineKeyboardButton("No strategies available", callback_data="noop")],
@@ -68,8 +81,8 @@ def get_strategies_keyboard() -> InlineKeyboardMarkup:
     any_active = False
     any_paused = False
 
-    for name, strat in runner.strategies.items():
-        is_active = getattr(strat, "is_listening", False)
+    for name, is_listening in strategy_states.items():
+        is_active = bool(is_listening)
         any_active = any_active or is_active
         any_paused = any_paused or (not is_active)
 

@@ -1,7 +1,6 @@
 """Market Data Collector for real-time WebSocket price feed ingestion."""
 
 import asyncio
-import json
 from datetime import datetime, timezone
 from typing import Awaitable, Callable, Dict, List, Optional, Set
 
@@ -142,11 +141,7 @@ class MarketDataCollector:
             logger.debug("Symbol restart: no change")
 
     async def update_symbols(self, symbols: list[str]) -> None:
-        """Update the symbol list and restart the WebSocket connection.
-
-        Publishes ``symbols:added`` and ``symbols:removed`` events when
-        the subscription set changes.
-        """
+        """Update the symbol list and restart the WebSocket connection."""
         added = set(symbols) - set(self.symbols)
         removed = set(self.symbols) - set(symbols)
 
@@ -157,11 +152,6 @@ class MarketDataCollector:
         self.symbols = symbols
         logger.info(f"Updated symbols to: {symbols}")
         await self.start()
-
-        if added:
-            await self._publish_symbol_event("symbols:added", added)
-        if removed:
-            await self._publish_symbol_event("symbols:removed", removed)
 
         if added or removed:
             logger.info(
@@ -179,33 +169,9 @@ class MarketDataCollector:
         remaining = [s for s in self.symbols if s not in symbols]
         asyncio.create_task(self.update_symbols(remaining))
 
-    # ------------------------------------------------------------------
-    # Symbol set change helpers
-    # ------------------------------------------------------------------
-
-    async def _publish_symbol_event(self, stream: str, symbols: Set[str]) -> None:
-        """Publish a symbol change event to Redis Streams."""
-        payload = json.dumps({"symbols": sorted(symbols)})
-        try:
-            if self.publisher:
-                await self.publisher.publish(stream, {"data": payload})
-        except Exception as e:
-            logger.error(f"Failed to publish to {stream}: {e}")
-
-    async def on_symbols_added(self, symbols: Set[str]) -> None:
-        """Handle symbols entering the canonical set."""
-        if symbols:
-            self.add_symbols(list(symbols))
-
-    async def on_symbols_removed(self, symbols: Set[str]) -> None:
-        """Handle symbols leaving the canonical set."""
-        if symbols:
-            self.remove_symbols(list(symbols))
-
     async def _on_ticker_update(self, symbol: str, ticker: Dict) -> None:
         try:
             tick = self._parse_ticker(symbol, ticker)
-            self.metrics.total_ticks_received += 1
             now = datetime.now(timezone.utc)
             self.metrics.last_update_timestamp = now
             self._last_tick_per_symbol[symbol] = now
@@ -254,12 +220,6 @@ class MarketDataCollector:
 
     def get_metrics(self) -> Dict:
         """Get collector metrics and health status."""
-        if self.metrics.total_ticks_received > 0:
-            completeness = (
-                self.metrics.total_ticks_stored / self.metrics.total_ticks_received
-            )
-            self.metrics.data_completeness_percent = completeness * 100
-
         if self.metrics.last_update_timestamp:
             now = datetime.now(timezone.utc)
             delta = now - self.metrics.last_update_timestamp
@@ -277,10 +237,6 @@ class MarketDataCollector:
         return {
             "running": self.is_running,
             "symbols": self.symbols,
-            "total_ticks_received": self.metrics.total_ticks_received,
-            "total_ticks_stored": self.metrics.total_ticks_stored,
-            "total_anomalies_detected": self.metrics.total_anomalies_detected,
-            "data_completeness_percent": self.metrics.data_completeness_percent,
             "connection_state": self.metrics.connection_state,
             "uptime_seconds": self.metrics.uptime_seconds,
             "last_update_ms": self.metrics.last_update_ms,

@@ -11,10 +11,7 @@ from src.monitoring.metrics import risk_force_close_signals
 from src.position_manager.base import BasePositionManager
 from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig
 from src.streams.consumer import BaseConsumer
-from src.streams.listeners import (
-    SymbolEventListener,
-    TickListener,
-)
+from src.streams.listeners import TickListener
 from src.streams.publisher import BasePublisher
 from src.utils.logging import logger
 
@@ -37,7 +34,7 @@ class RiskManagerConfig(BaseModel):
     price_tracker: PriceTrackerConfig = PriceTrackerConfig()
 
 
-class RiskManager(TickListener, SymbolEventListener):
+class RiskManager(TickListener):
 
     def __init__(
         self,
@@ -128,18 +125,6 @@ class RiskManager(TickListener, SymbolEventListener):
         self.is_listening = False
         self.consumer.stop()
         logger.info("RiskManager stopped")
-
-    # ------------------------------------------------------------------
-    # Symbol set change handlers
-    # ------------------------------------------------------------------
-
-    async def on_symbols_added(self, symbols: Set[str]) -> None:
-        """Handle symbols entering the canonical set."""
-        self.add_symbols(list(symbols))
-
-    async def on_symbols_removed(self, symbols: Set[str]) -> None:
-        """Handle symbols leaving the canonical set."""
-        self.remove_symbols(list(symbols))
 
     # ------------------------------------------------------------------
     # Market data handlers

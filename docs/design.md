@@ -431,7 +431,6 @@ Single source of truth for positions with in-memory cache and PostgreSQL persist
 | `positions:closed:{strategy}` | `TradeManager` | Per-strategy listeners (e.g. PairsStrategy) | `Position` |
 | `pairs:updated` | `PairDiscoveryJob` | `PairsStrategy` | `{strategy_name, pairs: [DiscoveredPair]}` |
 | `discovery:completed` | `PairDiscoveryJob` | `SymbolRegistry` | `{strategy_names: [str]}` |
-| `symbols:added` / `symbols:removed` | `SymbolRegistry` | `MarketDataCollector`, strategies | `{symbols: [str]}` |
 
 **Market Data** (`market_data:{symbol}`):
 ```json
@@ -1342,9 +1341,6 @@ statistical_arbitrage_binance/
 │   │   ├── listeners.py        # StreamKey, parse_* helpers, listener mixins
 │   │   └── __init__.py
 │   │
-│   ├── symbol_registry/        # Stateful: canonical symbol set + delta publishing
-│   │   └── registry.py
-│   │
 │   ├── risk_manager/           # Stateful: stop-loss / trailing / take-profit / timeout
 │   │   └── manager.py
 │   │
@@ -1388,9 +1384,6 @@ statistical_arbitrage_binance/
 │   │   ├── keyboards.py        # Inline keyboards
 │   │   └── __init__.py
 │   │
-│   ├── event_bus/              # LEGACY in-process bus (currently dead code)
-│   │   └── __init__.py         # Imports `from .bus import EventBus` — bus.py is missing
-│   │
 │   └── utils/                  # Utilities
 │       ├── config.py           # Settings & YAML loading
 │       ├── logging.py          # Async logging setup
@@ -1414,7 +1407,6 @@ statistical_arbitrage_binance/
     │   ├── test_risk_manager.py
     │   ├── test_runner_market_collector_wiring.py
     │   ├── test_runner_symbol_cleanup.py
-    │   ├── test_symbol_registry.py
     │   ├── test_telegram_status.py
     │   ├── test_trade_manager.py
     │   ├── test_trend_strategy.py
@@ -1490,7 +1482,6 @@ the derived properties only.
 | `execution/` | Atomic multi-leg order execution (exchange + paper) | No |
 | `trade_manager.py` | Signal validation, execution routing, position sync | No |
 | `pair_discovery/` | Pair discovery engine + scheduled PairDiscoveryJob | No |
-| `symbol_registry/` | Canonical symbol set, delta publishing | Yes |
 | `risk_manager/` | Stop-loss, trailing stop, take-profit, timeout monitoring | Yes |
 | `portfolio_manager.py` | PnL aggregation per strategy and symbol | No |
 | `position_manager/` | Position lifecycle, P&L tracking (hybrid Redis+PG) | Yes |
