@@ -22,19 +22,40 @@ Public API:
   - :meth:`remove_job` — idempotent; swallows
     :class:`apscheduler.jobstores.base.JobLookupError`. Useful for
     tests; not on the runner's hot path.
+  - :meth:`get_job_status` — introspection: list every configured job
+    with its registration state, next run time, and last run time.
+  - :attr:`started` — read-only view of the scheduler lifecycle state.
 """
 
 from __future__ import annotations
 
 import logging
-from typing import Iterable, List, Optional
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Dict, Iterable, List, Optional
 
+from apscheduler.events import (  # type: ignore[import-untyped]
+    EVENT_JOB_EXECUTED,
+    JobExecutionEvent,
+)
 from apscheduler.jobstores.base import JobLookupError  # type: ignore[import-untyped]
 from apscheduler.schedulers.asyncio import AsyncIOScheduler  # type: ignore[import-untyped]
 
 from src.scheduler.base import BaseJob
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class SchedulerJobStatus:
+    """Snapshot of a single configured job for operator introspection."""
+
+    job_id: str
+    interval_sec: float
+    enabled: bool
+    registered: bool
+    next_run_time: Optional[datetime]
+    last_run_at: Optional[datetime]
 
 
 class Scheduler:
@@ -49,6 +70,7 @@ class Scheduler:
         self._aps: AsyncIOScheduler = apscheduler or AsyncIOScheduler()
         self._jobs: List[BaseJob] = list(jobs) if jobs is not None else []
         self._started: bool = False
+        self._last_run_at: Dict[str, datetime] = {}
 
     # ------------------------------------------------------------------
     # Job list
@@ -76,6 +98,11 @@ class Scheduler:
     # Lifecycle
     # ------------------------------------------------------------------
 
+    @property
+    def started(self) -> bool:
+        """Return whether the scheduler has been started."""
+        return self._started
+
     def start(self) -> None:
         """Start the inner ``AsyncIOScheduler`` and register every enabled job.
 
@@ -89,9 +116,7 @@ class Scheduler:
             return
         for job in self._jobs:
             if not job.enabled:
-                logger.info(
-                    "Scheduler: skipping disabled job '%s'", job.job_id
-                )
+                logger.info("Scheduler: skipping disabled job '%s'", job.job_id)
                 continue
             interval = job.interval_sec
             if not isinstance(interval, (int, float)) or interval <= 0:
@@ -112,6 +137,7 @@ class Scheduler:
                 job.job_id,
                 interval,
             )
+        self._aps.add_listener(self._on_job_executed, EVENT_JOB_EXECUTED)
         self._aps.start()
         self._started = True
 
@@ -123,8 +149,15 @@ class Scheduler:
         """
         if not self._started:
             return
+        try:
+            self._aps.remove_listener(self._on_job_executed)
+        except Exception:  # noqa: BLE001
+            # Best-effort: some APScheduler versions raise if the
+            # scheduler is already shutting down.
+            pass
         self._aps.shutdown(wait=False)
         self._started = False
+        self._last_run_at.clear()
         for job in self._jobs:
             try:
                 # teardown is best-effort; we don't await because
@@ -141,3 +174,46 @@ class Scheduler:
             self._aps.remove_job(job_id)
         except JobLookupError:
             pass
+
+    # ------------------------------------------------------------------
+    # Introspection
+    # ------------------------------------------------------------------
+
+    def get_job_status(self) -> List[SchedulerJobStatus]:
+        """Return a status snapshot for every configured job.
+
+        The list follows the order in which jobs were added. For each
+        job we report the configured interval, whether it is enabled,
+        whether it is currently registered with the inner
+        ``AsyncIOScheduler``, its next scheduled run time, and the
+        last time APScheduler fired its ``EVENT_JOB_EXECUTED`` event.
+        """
+        statuses: List[SchedulerJobStatus] = []
+        for job in self._jobs:
+            aps_job = self._aps.get_job(job.job_id)
+            registered = aps_job is not None
+            next_run_time: Optional[datetime] = None
+            if aps_job is not None:
+                next_run_time = aps_job.next_run_time
+            statuses.append(
+                SchedulerJobStatus(
+                    job_id=job.job_id,
+                    interval_sec=float(job.interval_sec),
+                    enabled=bool(job.enabled),
+                    registered=registered,
+                    next_run_time=next_run_time,
+                    last_run_at=self._last_run_at.get(job.job_id),
+                )
+            )
+        return statuses
+
+    # ------------------------------------------------------------------
+    # APScheduler event listeners
+    # ------------------------------------------------------------------
+
+    def _on_job_executed(self, event: JobExecutionEvent) -> None:
+        """Record the last successful execution timestamp per job."""
+        job_id = getattr(event, "job_id", None)
+        if not isinstance(job_id, str):
+            return
+        self._last_run_at[job_id] = datetime.now(timezone.utc)

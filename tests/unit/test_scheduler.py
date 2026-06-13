@@ -139,10 +139,14 @@ def test_start_skips_disabled_jobs():
 
 def test_start_rejects_invalid_interval_sec():
     """``interval_sec`` must be a positive number."""
-    sched = Scheduler(jobs=[_make_job("bad", interval_sec=0.0)], apscheduler=MagicMock())
+    sched = Scheduler(
+        jobs=[_make_job("bad", interval_sec=0.0)], apscheduler=MagicMock()
+    )
     with pytest.raises(ValueError, match="invalid interval_sec"):
         sched.start()
-    sched = Scheduler(jobs=[_make_job("bad", interval_sec=-1.0)], apscheduler=MagicMock())
+    sched = Scheduler(
+        jobs=[_make_job("bad", interval_sec=-1.0)], apscheduler=MagicMock()
+    )
     with pytest.raises(ValueError, match="invalid interval_sec"):
         sched.start()
 
@@ -257,7 +261,106 @@ def test_start_calls_setup_on_each_job():
 
 
 # ----------------------------------------------------------------------
-# 5. Privacy — no public access to the inner APScheduler
+# 6. Introspection — started / get_job_status / last-run tracking
+# ----------------------------------------------------------------------
+
+
+def test_started_property_reflects_lifecycle():
+    """``started`` is False before start and True after start."""
+    sched = Scheduler(jobs=[_make_job("a", 60.0)], apscheduler=MagicMock())
+    assert sched.started is False
+    sched.start()
+    assert sched.started is True
+    sched.stop()
+    assert sched.started is False
+
+
+def test_get_job_status_returns_expected_fields():
+    """``get_job_status()`` surfaces interval, enabled, registration, and times."""
+    from datetime import datetime, timezone
+
+    next_run = datetime(2026, 6, 13, 12, 0, 0, tzinfo=timezone.utc)
+    aps_job = MagicMock()
+    aps_job.next_run_time = next_run
+
+    def _get_job(job_id: str):
+        return aps_job if job_id == "enabled_job" else None
+
+    aps = MagicMock()
+    aps.get_job.side_effect = _get_job
+
+    jobs = [
+        _make_job("enabled_job", 300.0),
+        _make_job("disabled_job", 900.0, enabled=False),
+    ]
+    sched = Scheduler(jobs=jobs, apscheduler=aps)
+    sched.start()
+    statuses = sched.get_job_status()
+
+    assert len(statuses) == 2
+    enabled_status = statuses[0]
+    assert enabled_status.job_id == "enabled_job"
+    assert enabled_status.interval_sec == 300.0
+    assert enabled_status.enabled is True
+    assert enabled_status.registered is True
+    assert enabled_status.next_run_time == next_run
+    assert enabled_status.last_run_at is None
+
+    disabled_status = statuses[1]
+    assert disabled_status.job_id == "disabled_job"
+    assert disabled_status.enabled is False
+    # Disabled jobs are not registered with APScheduler.
+    assert disabled_status.registered is False
+    assert disabled_status.next_run_time is None
+
+
+def test_get_job_status_marks_unregistered_when_job_missing_from_aps():
+    """If APScheduler does not know the job id, registered is False."""
+    aps = MagicMock()
+    aps.get_job.return_value = None
+    sched = Scheduler(jobs=[_make_job("orphan", 60.0)], apscheduler=aps)
+    sched.start()
+    status = sched.get_job_status()[0]
+    assert status.registered is False
+    assert status.next_run_time is None
+
+
+def test_event_listener_records_last_run_at():
+    """Firing the APScheduler executed listener records a timestamp."""
+    sched = Scheduler(jobs=[_make_job("a", 60.0)], apscheduler=MagicMock())
+    sched.start()
+
+    listener = sched._aps.add_listener.call_args[0][0]
+    event = MagicMock()
+    event.job_id = "a"
+    listener(event)
+
+    assert "a" in sched._last_run_at
+    last_run = sched._last_run_at["a"]
+    from datetime import datetime, timezone
+
+    now = datetime.now(timezone.utc)
+    assert (now - last_run).total_seconds() < 1.0
+
+    status = sched.get_job_status()[0]
+    assert status.last_run_at == last_run
+
+
+def test_stop_clears_last_run_at_and_removes_listener():
+    """``stop()`` removes the event listener and drops last-run state."""
+    sched = Scheduler(jobs=[_make_job("a", 60.0)], apscheduler=MagicMock())
+    sched.start()
+    listener = sched._aps.add_listener.call_args[0][0]
+    listener(MagicMock(job_id="a"))
+    assert "a" in sched._last_run_at
+
+    sched.stop()
+    assert sched._last_run_at == {}
+    sched._aps.remove_listener.assert_called_once_with(listener)
+
+
+# ----------------------------------------------------------------------
+# 7. Privacy — no public access to the inner APScheduler
 # ----------------------------------------------------------------------
 
 
