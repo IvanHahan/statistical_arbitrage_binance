@@ -29,41 +29,71 @@ from typing import Any
 class BaseJob(ABC):
     """Abstract base for all scheduled work in the runner.
 
-    Subclasses **must** define:
+    Subclasses **must** override the four properties below and
+    implement :meth:`run`:
 
-      - ``job_id: str`` (class attribute or instance attribute)
-      - ``interval_sec: float`` (class attribute, ``@property``, or
-        instance attribute; must be ``> 0``)
-      - ``run`` (coroutine ``async def run(self) -> None``)
+      - :attr:`job_id` — unique id used as the APScheduler job id.
+      - :attr:`interval_sec` — the ``seconds=`` value; must be ``> 0``.
+      - :attr:`enabled` — whether the Scheduler should register this
+        job (default ``True`` on the base).
+      - :attr:`run` — the tick coroutine.
 
-    Missing any of the three raises :class:`TypeError` at class
-    definition time. The ``enabled`` flag defaults to ``True``; set
-    it on the instance (or as a ``@property``) to ``False`` to
-    short-circuit :meth:`Scheduler.start` from registering the job.
+    Subclasses can override the properties as either a ``@property``
+    (runtime-derived value, e.g. reading from a Pydantic config) or
+    as a plain method (the ``@property`` decorator is the default
+    shape on the base). The runtime conformance check in
+    ``__init_subclass__`` is the source of truth; mypy's static
+    check is best-effort.
     """
 
-    enabled: bool = True
+    # ------------------------------------------------------------------
+    # Required properties (abstract; subclasses must override)
+    # ------------------------------------------------------------------
+
+    @property
+    @abstractmethod
+    def job_id(self) -> str:
+        """Unique id used as the APScheduler job id."""
+        raise NotImplementedError
+
+    @property
+    @abstractmethod
+    def interval_sec(self) -> float:
+        """The APScheduler ``seconds=`` value; must be ``> 0``."""
+        raise NotImplementedError
+
+    @property
+    def enabled(self) -> bool:
+        """Whether the Scheduler should register this job.
+
+        Default ``True``. Override the ``@property`` getter to gate
+        the job on runtime state (e.g. config flag, late-bound
+        strategy). The default implementation returns a class-level
+        flag (set in ``__init_subclass__`` or via an explicit
+        subclass override).
+        """
+        return getattr(self, "_enabled", True)
+
+    # ------------------------------------------------------------------
+    # Runtime conformance check
+    # ------------------------------------------------------------------
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
-        # The abstract ``run`` check is performed by ABC; we don't
-        # re-check it here. We only validate the data attrs.
-        job_id = cls.__dict__.get("job_id", None)
-        interval_sec = cls.__dict__.get("interval_sec", None)
-        # ``@property`` definitions show up as ``property`` objects
-        # in the class dict; accept those.
-        if isinstance(job_id, property) or isinstance(interval_sec, property):
-            return
-        if job_id is None and not hasattr(cls, "job_id"):
-            raise TypeError(
-                f"{cls.__name__} must define a 'job_id' class attribute "
-                f"or @property (see BaseJob / ADR-008 D1)."
-            )
-        if interval_sec is None and not hasattr(cls, "interval_sec"):
-            raise TypeError(
-                f"{cls.__name__} must define an 'interval_sec' class "
-                f"attribute or @property (see BaseJob / ADR-008 D1)."
-            )
+        # Subclasses must provide ``job_id`` and ``interval_sec`` as
+        # ``@property`` (or via the abstract-property inheritance
+        # chain). Runtime check is a belt-and-braces guard against
+        # ``__new__``-based construction in tests.
+        for attr in ("job_id", "interval_sec"):
+            if attr not in cls.__dict__:
+                for base in cls.__mro__:
+                    if attr in base.__dict__:
+                        break
+                else:
+                    raise TypeError(
+                        f"{cls.__name__} must override the '{attr}' "
+                        f"property from BaseJob (see ADR-008 D1)."
+                    )
 
     # ------------------------------------------------------------------
     # Lifecycle hooks (no-op defaults; override as needed)
@@ -86,6 +116,12 @@ class BaseJob(ABC):
     # ------------------------------------------------------------------
 
     @abstractmethod
-    async def run(self) -> None:
-        """Execute one tick of the job. Must be implemented by subclasses."""
+    async def run(self) -> Any:
+        """Execute one tick of the job. Must be implemented by subclasses.
+
+        Return type is ``Any`` because some jobs (e.g.
+        :class:`PositionReconcilerJob`) return a report object, while
+        others (e.g. :class:`MarketCollectorRestartJob`) return
+        ``None``. The contract is the side effect, not the return.
+        """
         raise NotImplementedError

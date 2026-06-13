@@ -36,7 +36,9 @@ class MarketCollectorRestartJob(BaseJob):
             ``config.market_collector.rediscover_interval_sec``.
     """
 
-    job_id: str = "market_collector_restart"
+    @property
+    def job_id(self) -> str:
+        return "market_collector_restart"
 
     def __init__(
         self,

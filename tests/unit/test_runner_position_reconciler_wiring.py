@@ -56,29 +56,29 @@ def _build_runner_with_mocks(position_manager=None, portfolio_manager=None):
     runner.redis = MagicMock()
     runner.exchange_client = MagicMock()
     runner.exchange_ws_client = MagicMock()
-    runner.scheduler = MagicMock()
+    # T-025: scheduler is a real ``Scheduler`` instance with a
+    # mocked inner ``AsyncIOScheduler``.
+    from src.scheduler.scheduler import Scheduler
+
+    runner.scheduler = Scheduler()
+    runner.scheduler._aps = MagicMock()
     runner.process_pool = MagicMock()
 
     # Return a factory that captures the kwargs of the constructed job.
     captured: dict = {}
+    captured_job: list = []
 
     def fake_job_factory(*args, **kwargs):
         captured.update(kwargs)
         job = MagicMock()
         job.config = MagicMock()
+        captured_job.append(job)
         return job
-
-    def fake_scheduler_factory(*args, **kwargs):
-        sched = MagicMock()
-        return sched
 
     pm_factory = patch("src.runner.init_position_manager", MagicMock(return_value=pm))
     pf_factory = patch("src.runner.PortfolioManager", MagicMock(return_value=pf))
     job_factory = patch(
         "src.runner.PositionReconcilerJob", side_effect=fake_job_factory
-    )
-    sched_factory = patch(
-        "src.runner.PositionReconcilerScheduler", side_effect=fake_scheduler_factory
     )
 
     return (
@@ -86,11 +86,11 @@ def _build_runner_with_mocks(position_manager=None, portfolio_manager=None):
         pm,
         pf,
         captured,
+        captured_job,
         (
             pm_factory,
             pf_factory,
             job_factory,
-            sched_factory,
         ),
     )
 
@@ -102,14 +102,13 @@ def test_runner_wires_position_manager_not_portfolio_manager_to_reconciler():
     ``BasePositionManager``-shaped object the runner instantiated)
     and **not** the portfolio_manager.
     """
-    runner, pm, pf, captured, factories = _build_runner_with_mocks()
+    runner, pm, pf, captured, captured_job, factories = _build_runner_with_mocks()
 
-    pm_factory, pf_factory, job_factory, sched_factory = factories
+    pm_factory, pf_factory, job_factory = factories
     with (
         pm_factory,
         pf_factory,
         job_factory,
-        sched_factory,
         patch("src.runner.RedisStreamConsumer", MagicMock()),
         patch("src.runner.RedisPublisher", MagicMock()),
         patch("src.runner.get_strategy_class", MagicMock()),
@@ -118,7 +117,6 @@ def test_runner_wires_position_manager_not_portfolio_manager_to_reconciler():
         patch("src.runner.create_execution_engine", MagicMock()),
         patch("src.runner.init_trade_manager", MagicMock()),
         patch("src.runner.DiscoveredPairCRUD", MagicMock()),
-        patch("src.runner.DiscoveryScheduler", MagicMock()),
         patch.object(runner, "_register_all_callbacks", lambda: None),
     ):
         import asyncio
@@ -140,18 +138,26 @@ def test_runner_wires_position_manager_not_portfolio_manager_to_reconciler():
         "via BasePositionManager, not PortfolioManager."
     )
     assert "exchange_client" in captured
+    assert "position_manager" in captured
+    assert captured["position_manager"] is pm
+    assert "exchange_client" in captured
     assert "config" in captured
 
 
 def test_runner_assigns_position_reconciler_attributes():
-    """After ``_setup``, the reconciler and scheduler attributes are populated."""
-    runner, pm, pf, captured, factories = _build_runner_with_mocks()
-    pm_factory, pf_factory, job_factory, sched_factory = factories
+    """After ``_setup``, the reconciler attribute is populated.
+
+    T-025: the runner no longer holds a separate
+    ``position_reconciler_scheduler`` wrapper; the
+    ``PositionReconcilerJob`` is registered with the unified
+    ``Scheduler`` instead.
+    """
+    runner, pm, pf, captured, captured_job, factories = _build_runner_with_mocks()
+    pm_factory, pf_factory, job_factory = factories
     with (
         pm_factory,
         pf_factory,
         job_factory,
-        sched_factory,
         patch("src.runner.RedisStreamConsumer", MagicMock()),
         patch("src.runner.RedisPublisher", MagicMock()),
         patch("src.runner.get_strategy_class", MagicMock()),
@@ -160,25 +166,30 @@ def test_runner_assigns_position_reconciler_attributes():
         patch("src.runner.create_execution_engine", MagicMock()),
         patch("src.runner.init_trade_manager", MagicMock()),
         patch("src.runner.DiscoveredPairCRUD", MagicMock()),
-        patch("src.runner.DiscoveryScheduler", MagicMock()),
         patch.object(runner, "_register_all_callbacks", lambda: None),
     ):
         import asyncio
 
         asyncio.run(runner._setup())
 
-    assert runner.position_reconciler is not None
-    assert runner.position_reconciler_scheduler is not None
+    # The captured factory output is registered with the Scheduler
+    # (the job is the test's MagicMock stand-in, not a real
+    # PositionReconcilerJob — that's why we don't use isinstance).
+    assert len(captured_job) == 1
+    assert captured["position_manager"] is pm
+    assert captured_job[0] in runner.scheduler.jobs
 
 
-def test_runner_schedule_starts_reconciler_scheduler():
-    """``_schedule()`` must call ``position_reconciler_scheduler.start()``."""
-    runner, _, _, _, _ = _build_runner_with_mocks()
-    runner.scheduler = MagicMock()
+def test_runner_schedule_starts_unified_scheduler():
+    """``_schedule()`` must call the unified ``Scheduler.start()``.
+
+    T-025: the per-job ``PositionReconcilerScheduler`` wrapper is
+    gone. The single ``scheduler.start()`` call registers every
+    enabled ``BaseJob`` and starts the inner ``AsyncIOScheduler``.
+    """
+    runner, _, _, _, _, _ = _build_runner_with_mocks()
     runner.market_collector = MagicMock()
     runner.market_collector.restart = MagicMock()
-    runner.position_reconciler_scheduler = MagicMock()
-    runner.position_reconciler_scheduler.start = MagicMock()
 
     with (
         patch.object(runner, "_setup", AsyncMock()),
@@ -188,4 +199,4 @@ def test_runner_schedule_starts_reconciler_scheduler():
 
         asyncio.run(runner._schedule())
 
-    runner.position_reconciler_scheduler.start.assert_called_once()
+    runner.scheduler._aps.start.assert_called_once()

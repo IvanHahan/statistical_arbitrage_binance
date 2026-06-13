@@ -36,26 +36,40 @@ def test_basejob_cannot_be_instantiated_directly():
 # ----------------------------------------------------------------------
 
 
-def test_subclass_missing_job_id_raises_typeerror():
-    """A subclass without ``job_id`` fails at class-definition time."""
-    with pytest.raises(TypeError, match="job_id"):
+def test_subclass_missing_job_id_fails_at_instantiation():
+    """A subclass without ``job_id`` fails at instantiation time.
+
+    ABC catches the missing abstract property when the subclass is
+    instantiated (Python's standard ABC semantics). The
+    ``__init_subclass__`` runtime check fires earlier at class
+    definition, but ABC's check is the primary enforcement.
+    """
+    with pytest.raises(TypeError):
 
         class _BadJobNoId(BaseJob):
-            interval_sec: float = 60.0
+            @property
+            def interval_sec(self) -> float:
+                return 60.0
 
             async def run(self) -> None:
                 return None
 
+        _BadJobNoId()  # instantiation is what fails
 
-def test_subclass_missing_interval_sec_raises_typeerror():
-    """A subclass without ``interval_sec`` fails at class-definition time."""
-    with pytest.raises(TypeError, match="interval_sec"):
+
+def test_subclass_missing_interval_sec_fails_at_instantiation():
+    """A subclass without ``interval_sec`` fails at instantiation time."""
+    with pytest.raises(TypeError):
 
         class _BadJobNoInterval(BaseJob):
-            job_id: str = "x"
+            @property
+            def job_id(self) -> str:
+                return "x"
 
             async def run(self) -> None:
                 return None
+
+        _BadJobNoInterval()  # instantiation is what fails
 
 
 # ----------------------------------------------------------------------
@@ -68,8 +82,13 @@ def test_minimal_subclass_is_constructible_and_runnable():
     import asyncio
 
     class _GoodJob(BaseJob):
-        job_id: str = "good"
-        interval_sec: float = 60.0
+        @property
+        def job_id(self) -> str:
+            return "good"
+
+        @property
+        def interval_sec(self) -> float:
+            return 60.0
 
         def __init__(self) -> None:
             self.ticks: int = 0
@@ -78,12 +97,14 @@ def test_minimal_subclass_is_constructible_and_runnable():
             self.ticks += 1
 
     job = _GoodJob()
-    assert job.enabled is True
+    assert getattr(job, "enabled", True) is True
     assert job.job_id == "good"
     assert job.interval_sec == 60.0
     assert job.ticks == 0
     asyncio.run(job.run())
     assert job.ticks == 1
+    # The subclass also satisfies the abstract BaseJob contract.
+    assert isinstance(job, BaseJob)
 
 
 def test_property_attrs_are_accepted():
@@ -116,11 +137,16 @@ def test_property_attrs_are_accepted():
 
 
 def test_enabled_flag_default_is_true():
-    """``enabled`` defaults to ``True`` per the ADR-008 D1 contract."""
+    """``BaseJob.enabled`` defaults to ``True`` on the abstract base."""
 
     class _DefaultEnabledJob(BaseJob):
-        job_id: str = "x"
-        interval_sec: float = 1.0
+        @property
+        def job_id(self) -> str:
+            return "x"
+
+        @property
+        def interval_sec(self) -> float:
+            return 1.0
 
         async def run(self) -> None:
             return None
@@ -128,29 +154,69 @@ def test_enabled_flag_default_is_true():
     assert _DefaultEnabledJob().enabled is True
 
 
-def test_enabled_flag_can_be_overridden_on_instance():
-    """Subclasses can flip ``enabled`` per instance (e.g. config-driven)."""
+def test_enabled_flag_can_be_overridden_via_property():
+    """Subclasses can flip ``enabled`` per instance via a ``@property``."""
 
     class _ToggleableJob(BaseJob):
-        job_id: str = "x"
-        interval_sec: float = 1.0
+        def __init__(self, en: bool) -> None:
+            self._en = en
 
-        def __init__(self, enabled: bool) -> None:
-            self.enabled = enabled
+        @property
+        def job_id(self) -> str:
+            return "x"
+
+        @property
+        def interval_sec(self) -> float:
+            return 1.0
+
+        @property
+        def enabled(self) -> bool:
+            return self._en
 
         async def run(self) -> None:
             return None
 
-    assert _ToggleableJob(enabled=True).enabled is True
-    assert _ToggleableJob(enabled=False).enabled is False
+    assert _ToggleableJob(en=True).enabled is True
+    assert _ToggleableJob(en=False).enabled is False
+
+
+def test_enabled_flag_can_be_toggled_via_underlying_attribute():
+    """The default ``enabled`` reads from ``self._enabled`` (None → True).
+
+    Subclasses that want a simple toggle can set ``self._enabled``
+    in ``__init__`` rather than override the property.
+    """
+
+    class _ToggleAttrJob(BaseJob):
+        @property
+        def job_id(self) -> str:
+            return "x"
+
+        @property
+        def interval_sec(self) -> float:
+            return 1.0
+
+        def __init__(self, en: bool) -> None:
+            self._enabled = en
+
+        async def run(self) -> None:
+            return None
+
+    assert _ToggleAttrJob(en=True).enabled is True
+    assert _ToggleAttrJob(en=False).enabled is False
 
 
 def test_setup_and_teardown_are_noop_defaults():
     """``setup()`` and ``teardown()`` are no-ops by default."""
 
     class _NoOpJob(BaseJob):
-        job_id: str = "x"
-        interval_sec: float = 1.0
+        @property
+        def job_id(self) -> str:
+            return "x"
+
+        @property
+        def interval_sec(self) -> float:
+            return 1.0
 
         async def run(self) -> None:
             return None

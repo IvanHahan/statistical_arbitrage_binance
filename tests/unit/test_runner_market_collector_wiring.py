@@ -3,6 +3,12 @@
 Catches the bug where the runner instantiated ``MarketDataCollector``
 without ``position_manager`` or ``strategies``, so the collector could
 not compute the active symbol set on restart().
+
+T-025 update: the runner no longer builds ``DiscoveryScheduler`` or
+``PositionReconcilerScheduler``; the restart job is the new
+``MarketCollectorRestartJob`` registered with the unified
+``Scheduler``. The patches in ``_build_runner_with_mocks`` no longer
+need to mock the deleted schedulers.
 """
 
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -30,13 +36,21 @@ def _build_runner_with_mocks():
     runner.config.binance = MagicMock()
     runner.config.database = MagicMock()
     runner.config.redis = MagicMock()
+    runner.config.discovery_engine = MagicMock()
+    runner.config.position_reconciler = MagicMock()
     runner.config.strategies = {}
 
     runner.db = MagicMock()
     runner.redis = MagicMock()
     runner.exchange_client = MagicMock()
     runner.exchange_ws_client = MagicMock()
-    runner.scheduler = MagicMock()
+    # T-025: scheduler is a real ``Scheduler`` instance with a
+    # mocked inner ``AsyncIOScheduler`` so add_job / start are
+    # observable but APScheduler is not actually started.
+    from src.scheduler.scheduler import Scheduler
+
+    runner.scheduler = Scheduler()
+    runner.scheduler._aps = MagicMock()
     runner.process_pool = MagicMock()
 
     return runner
@@ -70,7 +84,6 @@ def test_market_collector_built_with_required_kwargs():
         patch("src.runner.init_trade_manager", MagicMock()),
         patch("src.runner.PortfolioManager", MagicMock()),
         patch("src.runner.DiscoveredPairCRUD", MagicMock()),
-        patch("src.runner.DiscoveryScheduler", MagicMock()),
         patch.object(runner, "_register_all_callbacks", lambda: None),
     ):
         import asyncio
@@ -123,13 +136,17 @@ def test_market_collector_restart_called_in_bootstrap():
 
 
 def test_market_collector_restart_scheduled():
-    """``Runner._schedule`` must register the collector restart job."""
+    """``Runner._schedule`` must register the collector restart job.
+
+    T-025: the restart job is now :class:`MarketCollectorRestartJob`
+    registered with the unified ``Scheduler``. The single
+    ``scheduler.start()`` call replaces the previous inline
+    ``add_job`` + the position-reconciler scheduler start.
+    """
     runner = _build_runner_with_mocks()
 
     runner.market_collector = MagicMock()
     runner.market_collector.restart = MagicMock()
-    runner.position_reconciler_scheduler = MagicMock()
-    runner.position_reconciler_scheduler.start = MagicMock()
 
     with (
         patch.object(runner, "_setup", AsyncMock()),
@@ -139,18 +156,51 @@ def test_market_collector_restart_scheduled():
 
         asyncio.run(runner._schedule())
 
-    # The collector restart is one of the scheduled jobs (others may
-    # be added by other components, e.g. the position reconciler).
-    call_args_list = runner.scheduler.add_job.call_args_list
-    collector_calls = [
-        c for c in call_args_list if c[0][0] == runner.market_collector.restart
+    # The unified scheduler must have been started exactly once.
+    runner.scheduler._aps.start.assert_called_once()
+
+
+def test_market_collector_restart_job_registered_in_setup():
+    """``Runner._setup`` registers :class:`MarketCollectorRestartJob` with the unified scheduler.
+
+    T-025: this is the canonical "add a new job" example. The
+    restart job replaces the previous inline
+    ``scheduler.add_job(market_collector.restart, ...)`` call in
+    ``_schedule``.
+    """
+    runner = _build_runner_with_mocks()
+
+    fake_collector = MagicMock()
+    fake_collector.config = MagicMock()
+    fake_collector.restart = MagicMock()
+
+    with (
+        patch("src.runner.MarketDataCollector", return_value=fake_collector),
+        patch("src.runner.init_position_manager", MagicMock()),
+        patch("src.runner.RedisStreamConsumer", MagicMock()),
+        patch("src.runner.RedisPublisher", MagicMock()),
+        patch("src.runner.get_strategy_class", MagicMock()),
+        patch("src.runner.RiskManager", MagicMock()),
+        patch("src.runner.create_execution_engine", MagicMock()),
+        patch("src.runner.init_trade_manager", MagicMock()),
+        patch("src.runner.PortfolioManager", MagicMock()),
+        patch("src.runner.DiscoveredPairCRUD", MagicMock()),
+        patch.object(runner, "_register_all_callbacks", lambda: None),
+    ):
+        import asyncio
+
+        asyncio.run(runner._setup())
+
+    # The MarketCollectorRestartJob is registered with the unified
+    # Scheduler; the runner does not hold a direct reference (the
+    # Scheduler is the sole owner per ADR-008 D2).
+    from src.market_collector.jobs import MarketCollectorRestartJob
+
+    restart_jobs = [
+        j for j in runner.scheduler.jobs if isinstance(j, MarketCollectorRestartJob)
     ]
-    assert (
-        len(collector_calls) == 1
-    ), "Runner._schedule() did not register the market_collector.restart job"
-    assert collector_calls[0][1]["id"] == "market_collector_restart"
-    # The reconciler scheduler must also be started (T-018c).
-    runner.position_reconciler_scheduler.start.assert_called_once()
+    assert len(restart_jobs) == 1
+    assert restart_jobs[0].interval_sec == 300
 
 
 def test_market_collector_stop_called_in_stop_services():

@@ -29,8 +29,8 @@ from __future__ import annotations
 import logging
 from typing import Iterable, List, Optional
 
-from apscheduler.jobstores.base import JobLookupError
-from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from apscheduler.jobstores.base import JobLookupError  # type: ignore[import-untyped]
+from apscheduler.schedulers.asyncio import AsyncIOScheduler  # type: ignore[import-untyped]
 
 from src.scheduler.base import BaseJob
 
@@ -93,23 +93,24 @@ class Scheduler:
                     "Scheduler: skipping disabled job '%s'", job.job_id
                 )
                 continue
-            if not isinstance(job.interval_sec, (int, float)) or job.interval_sec <= 0:
+            interval = job.interval_sec
+            if not isinstance(interval, (int, float)) or interval <= 0:
                 raise ValueError(
                     f"Scheduler: job '{job.job_id}' has invalid "
-                    f"interval_sec={job.interval_sec!r}; must be > 0"
+                    f"interval_sec={interval!r}; must be > 0"
                 )
             job.setup()
             self._aps.add_job(
                 job.run,
                 trigger="interval",
-                seconds=float(job.interval_sec),
+                seconds=float(interval),
                 id=job.job_id,
                 replace_existing=True,
             )
             logger.info(
                 "Scheduler: registered job '%s' every %ss",
                 job.job_id,
-                job.interval_sec,
+                interval,
             )
         self._aps.start()
         self._started = True

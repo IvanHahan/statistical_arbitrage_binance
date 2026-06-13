@@ -45,17 +45,13 @@ def _make_job(
     interval_sec: float = 60.0,
     enabled: bool = True,
 ) -> BaseJob:
-    """Build a minimal ``BaseJob`` subclass for tests.
-
-    Uses ``@property`` so ``__init_subclass__`` validation passes
-    (the props are defined at class-creation time).
-    """
+    """Build a minimal ``BaseJob`` subclass for tests."""
 
     class _Job(BaseJob):
         def __init__(self, jid: str, secs: float, en: bool) -> None:
             self._job_id = jid
             self._interval_sec = secs
-            self.enabled = en
+            self._enabled = en
 
         @property
         def job_id(self) -> str:
@@ -64,6 +60,10 @@ def _make_job(
         @property
         def interval_sec(self) -> float:
             return self._interval_sec
+
+        @property
+        def enabled(self) -> bool:
+            return self._enabled
 
         async def run(self) -> None:
             return None
@@ -236,7 +236,6 @@ def test_start_calls_setup_on_each_job():
         def __init__(self) -> None:
             self._job_id = "hooked"
             self._interval_sec = 60.0
-            self.enabled = True
 
         @property
         def job_id(self) -> str:

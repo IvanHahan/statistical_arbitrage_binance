@@ -52,8 +52,14 @@ class TestPositionReconcilerJobConforms:
         assert issubclass(PositionReconcilerJob, BaseJob)
 
     def test_job_id_is_position_reconciler(self):
-        """The class-level job_id matches the Scheduler id."""
-        assert PositionReconcilerJob.job_id == "position_reconciler"
+        """The job_id property returns the Scheduler id."""
+        pm = _fake_position_manager()
+        ec = MagicMock()
+        cfg = PositionReconcilerConfig()
+        job = PositionReconcilerJob(
+            position_manager=pm, exchange_client=ec, config=cfg, publisher=_fake_publisher()
+        )
+        assert job.job_id == "position_reconciler"
 
     def test_interval_sec_reads_from_config(self):
         """``interval_sec`` is a @property that reads from the config."""
@@ -142,8 +148,9 @@ class TestPairDiscoveryJobConforms:
         assert issubclass(PairDiscoveryJob, BaseJob)
 
     def test_job_id_is_pair_discovery(self):
-        """The class-level job_id matches the Scheduler id."""
-        assert PairDiscoveryJob.job_id == "pair_discovery"
+        """The job_id property returns the Scheduler id."""
+        job = PairDiscoveryJob()
+        assert job.job_id == "pair_discovery"
 
 
 class TestPairDiscoveryJobLateBinding:
@@ -225,8 +232,10 @@ class TestMarketCollectorRestartJobConforms:
         assert issubclass(MarketCollectorRestartJob, BaseJob)
 
     def test_job_id_is_market_collector_restart(self):
-        """The class-level job_id matches the Scheduler id."""
-        assert MarketCollectorRestartJob.job_id == "market_collector_restart"
+        """The job_id property returns the Scheduler id."""
+        collector = MagicMock(spec=MarketDataCollector)
+        job = MarketCollectorRestartJob(collector=collector, interval_sec=60)
+        assert job.job_id == "market_collector_restart"
 
     def test_interval_sec_is_injected(self):
         """``interval_sec`` is the value passed at construction."""

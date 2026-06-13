@@ -44,7 +44,9 @@ class PairDiscoveryJob(BaseJob):
     is a no-op when no strategy is bound.
     """
 
-    job_id: str = "pair_discovery"
+    @property
+    def job_id(self) -> str:
+        return "pair_discovery"
 
     def __init__(
         self,
@@ -55,7 +57,7 @@ class PairDiscoveryJob(BaseJob):
         db_pool: Optional[DatabasePool] = None,
         process_pool: Optional[ProcessPoolExecutor] = None,
         fallback_symbols: Optional[List[str]] = None,
-        discovery_config: DiscoveryConfig = None,
+        discovery_config: Optional[DiscoveryConfig] = None,
     ):
         super().__init__()
         self.strategy_name = strategy_name
@@ -86,7 +88,7 @@ class PairDiscoveryJob(BaseJob):
         ``start_strategy("pairs_strategy")``.
         """
         self._strategy = strategy
-        self.pair_source = strategy.config.pair_source
+        self.pair_source = strategy.config.pair_source  # type: ignore[attr-defined]
         self.lookback_days = self.pair_source.lookback_days
         self.max_pairs = self.discovery_config.max_pairs
 
@@ -96,7 +98,7 @@ class PairDiscoveryJob(BaseJob):
         Called by the runner's ``pause_strategy("pairs_strategy")``.
         """
         self._strategy = None
-        self.pair_source = None  # type: ignore[assignment]
+        self.pair_source = None
 
     @property
     def strategy(self) -> Optional[BaseStrategy]:
@@ -150,6 +152,15 @@ class PairDiscoveryJob(BaseJob):
             return
 
         async with self._lock:
+            # After ``_should_run()`` returns True the deps are
+            # guaranteed set (``set_strategy`` refreshed them).
+            # The assertions are belt-and-braces for the type
+            # checker; they never fire in practice.
+            assert self.publisher is not None
+            assert self.exchange_client is not None
+            assert self.db_pool is not None
+            assert self.process_pool is not None
+            assert self.pair_source is not None
             logger.info(f"PairDiscoveryJob starting for '{self.strategy_name}'")
             await publish_alert(
                 self.publisher,
@@ -167,6 +178,8 @@ class PairDiscoveryJob(BaseJob):
 
     async def _run_discovery(self) -> None:
         """Fetch data, analyze, and publish results."""
+        assert self.exchange_client is not None
+        assert self.process_pool is not None
         universe = await self._resolve_universe()
         if len(universe) < 2:
             logger.warning(f"Universe too small for '{self.strategy_name}'")
@@ -242,7 +255,8 @@ class PairDiscoveryJob(BaseJob):
 
         # Run only when there are no ACTIVE pairs (all are obsolete or empty)
         return not any(
-            state.status == "active" for state in self._strategy._pairs.values()
+            state.status == "active"
+            for state in self._strategy._pairs.values()  # type: ignore[attr-defined]
         )
 
     # ------------------------------------------------------------------
@@ -266,6 +280,7 @@ class PairDiscoveryJob(BaseJob):
                 if match
                 else getattr(self.pair_source, "universe_top_k", 20)
             )
+            assert self.exchange_client is not None
             try:
                 symbols = await get_top_symbols_by_volume(self.exchange_client, k=k)
                 if symbols:
@@ -290,6 +305,8 @@ class PairDiscoveryJob(BaseJob):
         strategy knows about the pair but the symbol set (derived from
         DB state) is out of sync.
         """
+        assert self.db_pool is not None
+        assert self.publisher is not None
         crud = DiscoveredPairCRUD(self.db_pool)
         try:
             discovered_pairs = [DiscoveredPair.from_dict(dp) for dp in selected]

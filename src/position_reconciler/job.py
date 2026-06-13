@@ -65,7 +65,9 @@ class PositionReconcilerJob(BaseJob):
     coalesced via an :class:`asyncio.Lock` (second caller is a no-op).
     """
 
-    job_id: str = "position_reconciler"
+    @property
+    def job_id(self) -> str:
+        return "position_reconciler"
 
     def __init__(
         self,
