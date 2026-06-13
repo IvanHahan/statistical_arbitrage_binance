@@ -1,6 +1,6 @@
 # tracker.md
 
-**Version:** 1.17
+**Version:** 1.18
 **Last updated:** 2026-06-13
 **Status:** Active task tracking — single source of truth for work items
 
@@ -33,6 +33,38 @@ continuously throughout implementation.
 > `2c0c97f`); T-020 ✅ merged (PR #57, `ae296e6e`).
 
 ## Backlog (Not Started)
+
+---
+
+## T-025 — [refactor] Unified scheduler abstraction (BaseJob + Scheduler) (2026-06-13)
+- Owner: Dev
+- Status: 🔵 5% (planning slice, this session — ADR + TRACKER entry; implementation pending) | Dates: this session
+- Scope: new `src/scheduler/` package (`base.py::BaseJob`, `scheduler.py::Scheduler`); `src/pair_discovery/job.py` (singleton + `set_strategy` / `clear_strategy`); `src/position_reconciler/job.py` (subclass `BaseJob`); new `src/market_collector/jobs.py::MarketCollectorRestartJob`; `src/runner.py` (build jobs in `_setup`, register with `Scheduler`, drop the two `*_scheduler.py` wrappers and the inline `add_job` call); delete `src/pair_discovery/scheduler.py` and `src/position_reconciler/scheduler.py`; tests under `tests/unit/test_scheduler.py`, `tests/unit/test_base_job.py`; test migration for the runner-wiring tests + the reconciler integration test; `AGENTS.md` + `docs/design.md` updates; new `docs/adrs/adr-008-unified-scheduler.md` (binding).
+- Design: `docs/design.md` § 13 (Scheduling)
+- Decision: **BaseJob interface is minimal** (D1: `job_id` + `interval_sec` + `enabled` + `async run`); **Scheduler owns `AsyncIOScheduler` privately** (D2); **PairDiscoveryJob is a singleton with late-bound strategy** (D3); **MarketCollectorRestartJob is the canonical "add a new job" example** (D4); **Runner is the only point that knows the job list** (D5). → **Recorded as [ADR-008](adrs/adr-008-unified-scheduler.md) (T-025 planning); immutable per methodology §14.** Re-introducing per-strategy discovery (multi-instance `PairDiscoveryJob`) is a new ADR that supersedes ADR-008 D3.
+- Sub-tasks:
+  - **T-025a** — new `src/scheduler/` package: `base.py::BaseJob` (abstract `run`, class-level attrs, `__init_subclass__` validation) + `scheduler.py::Scheduler` (private `AsyncIOScheduler`, idempotent `start` / `stop`, `add_job` / `remove_job`). Tests: `tests/unit/test_base_job.py` (~3 conformance tests), `tests/unit/test_scheduler.py` (~6 behaviour tests using a fake `BaseJob`).
+  - **T-025b** — migrate the three jobs: `PositionReconcilerJob(BaseJob)` (`job_id="position_reconciler"`, `interval_sec` from `config.interval_sec`, `enabled` from `config.enabled`, `run` body = current `check` body); `PairDiscoveryJob(BaseJob)` (singleton; `set_strategy` / `clear_strategy`; `run` early-returns when no strategy bound; `__init__` strategy arg becomes optional); new `MarketCollectorRestartJob(BaseJob)` (`job_id="market_collector_restart"`, `interval_sec` from `config.market_collector.rediscover_interval_sec`, `run` = `await self._collector.restart()`).
+  - **T-025c** — `Runner` wiring: `_build_core_resources` builds `Scheduler()` instead of `AsyncIOScheduler()`; `_setup` constructs the three jobs and passes them to `Scheduler(jobs=[...])`; `_schedule` calls `self.scheduler.start()` (replaces the 3-line `start` + `add_job` block); `stop` calls `self.scheduler.stop()`; `switch_mode` rebuilds the `Scheduler` (same path as today). `start_strategy("pairs_strategy")` calls `self.pair_discovery_job.set_strategy(strategy)`; `pause_strategy("pairs_strategy")` calls `self.pair_discovery_job.clear_strategy()`. The two `*_scheduler.py` imports + the `start_all_strategies` / `pause_all_strategies` discovery wiring are deleted.
+  - **T-025d** — deletions + docs: delete `src/pair_discovery/scheduler.py` + `src/position_reconciler/scheduler.py`; migrate `tests/unit/test_position_reconciler_scheduler.py` cases into `test_scheduler.py` + `test_base_job.py`; update `tests/integration/test_position_reconciler_integration.py` to use `Scheduler(jobs=[...], apscheduler=aps)`; drop the `patch("src.runner.DiscoveryScheduler", ...)` and `patch("src.runner.PositionReconcilerScheduler", ...)` lines from the two runner-wiring tests. `AGENTS.md` (repo layout + Stack line); `docs/design.md` § 11 + § 13.5.3 + Decision Log (ADR-008 row); drop § 13.5.3 "mirrors the `DiscoveryScheduler` pattern" line.
+  - **T-025e** — validation: `make lint && make type-check && make test-unit && make test-integration`. Coverage ≥80% on new code per AGENTS.md / SCOPE SLO.
+- Acceptance criteria:
+  - [ ] `src/scheduler/base.py::BaseJob` is the single contract; `__init_subclass__` rejects subclasses missing `job_id`, `interval_sec`, or `run`.
+  - [ ] `src/scheduler/scheduler.py::Scheduler` owns the `AsyncIOScheduler` privately; `start()` is idempotent; `add_job()` appends; `stop()` calls `shutdown(wait=False)`; `remove_job()` swallows `JobNotFoundError`.
+  - [ ] `Scheduler` accepts an external `AsyncIOScheduler` via constructor kwarg for tests; no public accessor.
+  - [ ] `PositionReconcilerJob(BaseJob)`, `PairDiscoveryJob(BaseJob)`, and `MarketCollectorRestartJob(BaseJob)` all register via the `Scheduler`; no job writes to APScheduler directly.
+  - [ ] `PairDiscoveryJob.set_strategy` and `clear_strategy` work; `run()` is a no-op when no strategy is bound.
+  - [ ] `Runner._schedule` is one line (`self.scheduler.start()`).
+  - [ ] `src/pair_discovery/scheduler.py` and `src/position_reconciler/scheduler.py` are deleted; `rg "DiscoveryScheduler|PositionReconcilerScheduler" src/` returns zero matches outside docstrings.
+  - [ ] `rg "from src.pair_discovery.scheduler" src/ tests/` returns zero matches; `rg "from src.position_reconciler.scheduler" src/ tests/` returns zero matches.
+  - [ ] `make test-unit`: 542/542 pass baseline + new scheduler/base-job tests.
+  - [ ] `make test-integration`: 33/33 pass baseline + reconciler integration test migrated to `Scheduler`.
+  - [ ] `make type-check`: no new errors introduced.
+  - [ ] `make lint`: pre-existing E501 issues only; new code is flake8-clean.
+  - [ ] `AGENTS.md` (Stack + Repo layout) + `docs/design.md` § 11 + § 13.5.3 + Decision Log updated to reference the new abstraction and ADR-008.
+- Evidence: branch `refactor/t-025-unified-scheduler` cut from `main` at `3da89a7`; ADR-008 file path; per-commit test count + coverage % in the T-025e commit.
+- Dependencies: T-022/023/024 ✅ (cleaned up dead code that would otherwise have collided with the new abstraction).
+- Notes: This task is non-binding cleanup in spirit (no new scheduled work, no behaviour change to the three jobs' I/O bodies) but binding in shape (ADR-008 is the source of truth for the scheduler abstraction; new jobs MUST conform to `BaseJob` and register via `Scheduler`).
 
 ---
 
@@ -245,8 +277,8 @@ T-014/015/016 is preserved above; everything earlier is summarised.
 
 ## Task Numbering
 
-**Current highest number:** T-024
-**Next task:** T-025
+**Current highest number:** T-025
+**Next task:** T-026
 
 ---
 
@@ -277,6 +309,8 @@ T-014/015/016 is preserved above; everything earlier is summarised.
 | 2026-06-13 | 1.17    | **T-022/023/024 code-complete** (3 commits on `cleanup/t-022-023-024`, cut from `main` at `8a2ee6d`): T-023 (`fa4e802`) — delete `src/event_bus/` outright (operator overrode the original "stub" plan with a more aggressive delete; the package cannot be imported, so the anti-pattern cannot be accidentally used). AGENTS.md + design.md § 11 repo tree updated; new anti-pattern rule forbids re-introduction. **T-023 bonus:** `src/telegram_bot/bot.py` no longer constructs a real `pyrogram.Client` at import time. Previously `trading_bot = TelegramBot(config)` ran at module load, crashing `from src.telegram_bot import trading_bot` when env vars carried placeholder values. Fix is a PEP 562 module-level `__getattr__`: `trading_bot` is built on first attribute access and cached. `src/telegram_bot/__init__.py` no longer re-exports the instance (it forced eager construction); `main.py` is unchanged. This unblocks `make test-unit` collection (the `test_telegram_bot_consumer.py` collection error from the clean main is gone). T-022 (`bc9d3fe`) — `get_strategies_keyboard` is now pure: takes `strategy_states: dict[str, bool]` as an argument. `src/telegram_bot/keyboards.py` no longer imports from `src.runner`. 14 call sites in `handlers.py` updated to pass `_strategy_states(runner)` (new local helper). 9 new pure-function unit tests in `tests/unit/test_telegram_bot_keyboards.py` (including a static guard that the keyboard module does not re-export runner symbols). T-024 (`77e6f4a`) — Path B: delete the orphan `symbols:added` / `symbols:removed` stream plumbing. `StreamKey.SYMBOLS_ADDED` / `SYMBOLS_REMOVED` + `parse_symbol_event` + `SymbolEventListener` mixin deleted. `RiskManager` no longer inherits `SymbolEventListener`; `MarketDataCollector` no longer publishes the orphan streams; `runner._register_all_callbacks` no longer registers them; the bootstrap `on_symbols_added` pre-seed call is gone (lazy `on_tick` tracker creation handles first-tick symbols). 5 tests in `tests/unit/test_market_collector_symbol_events.py` deleted; `test_runner_symbol_cleanup.py` tightened to 5 tests (was 7); `test_runner_market_collector_wiring.py` updated. One local helper kept: `src/runner.py::_parse_symbols_payload` for the surviving `SYMBOLS_UNTRADEABLE` consumer. `docs/design.md` § 6 stream table drops the two rows; § 11 project tree drops the `symbol_registry/` entry; module map + test-tree block updated. `AGENTS.md` repo layout drops `symbol_registry/`; new anti-pattern rule forbids re-introduction. **Validation:** `make test-unit` 542/542 pass (was 540 baseline; T-022 +9, T-024 -7 = +2 net); `make type-check` 332 errors (was 336 baseline; T-024 removed 4); `make lint` pre-existing E501 issues only (no new errors). Net diff: +228 / -277 LOC (T-024 alone is -195 LOC). Branch `cleanup/t-022-023-024` ready for review; 3 commits on top of `origin/main` at `8a2ee6d`. PR push is the only remaining gate before flipping all three to ✅. | Dev    |
 
 ---
+
+| 2026-06-13 | 1.18    | **T-025 planning slice** (this session, `refactor/t-025-unified-scheduler` cut from `main` at `3da89a7`): planning docs only — `docs/adrs/adr-008-unified-scheduler.md` (new, ~340 LOC) records the 6 binding decisions: (D1) `BaseJob` interface = `job_id` + `interval_sec` + `enabled` + `async run`; (D2) `Scheduler` owns `AsyncIOScheduler` privately; (D3) `PairDiscoveryJob` is a singleton with late-bound strategy (per-strategy re-introduction is a new ADR); (D4) `MarketCollectorRestartJob` is the canonical "add a new job" example; (D5) `Runner` is the only point that knows the job list; (D6) deletions. TRACKER T-025 entry sized to 5 sub-tasks (T-025a–e) for the implementation slice; current state is planning docs (🔵 5%), implementation pending. | Dev    |
 
 ## Relationship to Other Documents
 

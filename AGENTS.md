@@ -16,7 +16,7 @@
 - **Event bus:** Redis Streams (`src/streams/`)
 - **Storage:** PostgreSQL 15 via asyncpg (source of truth) + Redis (live PnL, ephemeral state)
 - **Exchange:** Binance Futures via `python-binance` `AsyncClient` + custom WS client
-- **Scheduling:** APScheduler `AsyncIOScheduler` (in `src/runner.py`) + `ProcessPoolExecutor` for CPU-bound analysis
+- **Scheduling:** APScheduler `AsyncIOScheduler` owned by `src/scheduler/Scheduler` (Runner is the only point that registers jobs; new scheduled work subclasses `BaseJob`); `ProcessPoolExecutor` for CPU-bound analysis
 - **Web:** FastAPI on `main.py` (port 8000; `/health`, `/metrics`, `/ready`)
 - **Migrations:** Alembic (`alembic/`)
 - **Monitoring:** Prometheus counters/gauges/histograms in `src/monitoring/metrics.py`
@@ -44,14 +44,15 @@ Run `make test-integration` if you touched `src/streams/`, `src/execution/`,
 ```
 src/
 ├── main.py              FastAPI entry point
-├── runner.py            Orchestrator: APScheduler + ProcessPoolExecutor + lifecycle
+├── runner.py            Orchestrator: ProcessPoolExecutor + lifecycle; registers jobs with the Scheduler
+├── scheduler/           BaseJob + Scheduler (unified scheduler abstraction, see ADR-008)
 ├── domain.py            Pydantic models (Signal, Position, Order, TickData, …)
 ├── trade_manager.py     Signal → execution → position sync
 ├── portfolio_manager.py PnL aggregation per strategy/symbol
 ├── market_collector/    Stateless: Binance WS ingestion, tick validation, publishing
 ├── strategies/          Stateless: pair, multivariant (PCA), trend, llm, price_tracker
 ├── execution/           Stateless: atomic multi-leg orders (exchange + paper)
-├── pair_discovery/      engine + job (ProcessPoolExecutor) + scheduler + models
+├── pair_discovery/      engine + job (ProcessPoolExecutor) + models
 ├── streams/             Redis Streams publisher/consumer + parsers + stream-key constants
 ├── position_manager/    Stateful: hybrid (Redis live + PostgreSQL persist) + in-memory
 ├── risk_manager/        Stateful: stop-loss / take-profit / trailing / timeout
@@ -113,6 +114,8 @@ active work see `docs/TRACKER.md`; for session-to-session continuity see `docs/H
 - Marking a TRACKER task ✅ without the full evidence chain (PR + CI run + coverage % per methodology §6).
 - Re-introducing a `src/event_bus/` package (removed in T-023; bring it back only with a new ADR that supersedes that decision).
 - Re-introducing a `src/symbol_registry/` package or the orphan `symbols:added` / `symbols:removed` streams (removed in T-024 Path B; bring them back only with a new ADR that supersedes the T-024 decision).
+- Bypassing `src/scheduler/Scheduler` to write directly to `AsyncIOScheduler` (ADR-008 D2: `Scheduler` is the single writer; new scheduled work goes through `BaseJob` + `Scheduler`).
+- Re-introducing a per-strategy `PairDiscoveryJob` surface (multi-instance `Dict[str, PairDiscoveryJob]`; removed in T-025 / ADR-008 D3 — `PairDiscoveryJob` is a singleton with late-bound strategy; bring back only with a new ADR that supersedes ADR-008 D3).
 
 ## Skills that auto-load
 - `methodology` — process SSOT (DoD, handoff, PR checklist, branching, coverage) + templates

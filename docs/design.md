@@ -2,7 +2,7 @@
 
 **Project:** Statistical Arbitrage Trading Bot (Binance)
 **Version:** 2.7
-**Last Updated:** 2026-06-12
+**Last Updated:** 2026-06-13
 
 ---
 
@@ -22,6 +22,7 @@ update this log.
 | [ADR-005](adrs/adr-005-binance-config-unification.md) | Binance config unification (single `Settings.binance`, `env_nested_delimiter = "__"`, placeholder guard, locked + idempotent `switch_mode`) | Accepted |
 | [ADR-006](adrs/adr-006-two-stack-testnet-live.md) | Two-stack testnet/live infrastructure (separate Docker containers per mode; per-mode host/port pairs on `DatabaseConfig` / `RedisConfig`; `Runner.switch_mode` flips host/port, not name) | Accepted |
 | [ADR-007](adrs/adr-007-telegram-notify-stream.md) | Outbound operator notifications travel via the `telegram:notify` Redis Stream (single consumer = the Telegram bot); deletes the three duplicated `_notify_telegram` direct-call helpers in `trade_manager` / `pair_discovery.job` / `position_reconciler.job` | Accepted |
+| [ADR-008](adrs/adr-008-unified-scheduler.md) | Unified scheduler abstraction — one `BaseJob` + one `Scheduler` (private `AsyncIOScheduler`); `PairDiscoveryJob` is a singleton with late-bound strategy; new scheduled work subclasses `BaseJob` and registers via `Scheduler` | Accepted |
 
 ---
 
@@ -1272,7 +1273,7 @@ config/
 
 ## 11. Project Structure
 
-> Reflects the live tree as of 2026-06-03. Drift between this section and the filesystem
+> Reflects the live tree as of 2026-06-13 (T-025). Drift between this section and the filesystem
 > is a process bug — file a tracker task to fix it on the next destructive refresh.
 
 ```
@@ -1298,7 +1299,10 @@ statistical_arbitrage_binance/
 │   └── show_positions.sql, show_position_legs.sql
 ├── src/
 │   ├── main.py                 # FastAPI entry point (port 8000)
-│   ├── runner.py               # Orchestrator: APScheduler + ProcessPoolExecutor + lifecycle
+│   ├── runner.py               # Orchestrator: ProcessPoolExecutor + lifecycle; registers jobs with the Scheduler
+│   ├── scheduler/              # Unified scheduling abstraction (T-025; see ADR-008)
+│   │   ├── base.py             # BaseJob: job_id + interval_sec + enabled + async run
+│   │   └── scheduler.py        # Scheduler: owns AsyncIOScheduler privately; start/stop/add_job/remove_job
 │   ├── domain.py               # Domain models (Signal, Position, Order, TickData, …)
 │   ├── trade_manager.py        # Signal → execution → position sync
 │   ├── portfolio_manager.py    # PnL aggregation per strategy/symbol
@@ -1306,7 +1310,8 @@ statistical_arbitrage_binance/
 │   ├── market_collector/       # Stateless: WebSocket market data ingestion
 │   │   ├── collector.py
 │   │   ├── data_model.py       # TickData, CollectorMetrics
-│   │   └── data_validator.py   # Anomaly detection
+│   │   ├── data_validator.py   # Anomaly detection
+│   │   └── jobs.py             # MarketCollectorRestartJob (BaseJob) — periodic restart() (T-025)
 │   │
 │   ├── strategies/             # Stateless: signal generation
 │   │   ├── base_strategy.py    # Abstract base
@@ -1326,14 +1331,12 @@ statistical_arbitrage_binance/
 │   ├── pair_discovery/         # Pair discovery engine + scheduled job
 │   │   ├── engine.py           # PairDiscoveryEngine + pure analysis functions
 │   │   ├── models.py           # DiscoveredPair, DiscoveryConfig
-│   │   ├── job.py              # PairDiscoveryJob: full discovery flow
-│   │   └── scheduler.py        # APScheduler wiring for auto-discovery
+│   │   └── job.py              # PairDiscoveryJob: full discovery flow; singleton with late-bound strategy (T-025)
 │   │
 │   ├── position_reconciler/    # DB ↔ Binance open-position sync check (T-018)
 │   │   ├── engine.py           # Pure reconcile() function + ReconciliationReport
-│   │   ├── job.py              # Async check() pulling PositionManager + BinanceClient
-│   │   ├── models.py           # Discrepancy, ReconciliationReport, DiscrepancyType
-│   │   └── scheduler.py        # APScheduler wiring (5-min interval, configurable)
+│   │   ├── job.py              # PositionReconcilerJob: async check() pulling PositionManager + BinanceClient
+│   │   └── models.py           # Discrepancy, ReconciliationReport, DiscrepancyType
 │   │
 │   ├── streams/                # Redis Streams abstractions + shared parsers
 │   │   ├── publisher.py        # BasePublisher, RedisPublisher
@@ -1628,39 +1631,75 @@ sends alerts.
 - The Redis live-PnL layer is **not** read; only DB and Binance matter
   for reconciliation.
 
-### 13.5.3 Scheduler (`src/position_reconciler/scheduler.py`) + Runner wiring
+### 13.5.3 Unified scheduler abstraction (`src/scheduler/`) — T-025; binding (see ADR-008)
 
-Mirrors the `DiscoveryScheduler` pattern
-(`src/pair_discovery/scheduler.py`):
+All scheduled work in the runner goes through one abstraction. The
+`AsyncIOScheduler` is owned privately by `Scheduler`; no other code
+in the project calls `add_job` or `remove_job` on it directly.
 
-- `PositionReconcilerScheduler(scheduler, job, config)` — thin wrapper
-  around the shared `AsyncIOScheduler`.
-- `start()` calls `scheduler.add_job(job.check, "interval",
-  seconds=config.interval_sec, id="position_reconciler",
-  replace_existing=True)`.
-- `stop()` removes the job; idempotent.
-- `enabled: bool` flag on the config short-circuits scheduling entirely
-  (for environments where Binance read-only state is not available, e.g.
-  local dev with no API key).
+`src/scheduler/base.py::BaseJob` — abstract contract every job implements:
+- `job_id: str` — unique within the runner; used as the APScheduler job id.
+- `interval_sec: float` — `> 0`; validated in `__init_subclass__`.
+- `enabled: bool = True` — short-circuits `Scheduler.start()` from registering.
+- `async def run(self) -> None` — the tick body. Abstract.
+- Optional `async def setup(self)` / `async def teardown(self)` — no-op defaults.
+
+`src/scheduler/scheduler.py::Scheduler`:
+- Owns one `apscheduler.schedulers.asyncio.AsyncIOScheduler` as a private
+  attribute. Constructor accepts an optional external `apscheduler` kwarg
+  for tests that need a real instance; no public accessor.
+- `add_job(job: BaseJob) -> None` — appends to the internal job list.
+- `start() -> None` — idempotent. First call starts the inner
+  `AsyncIOScheduler` and registers every `enabled` job via
+  `apscheduler.add_job(job.run, "interval", seconds=job.interval_sec,
+  id=job.job_id, replace_existing=True)`. Subsequent calls are no-ops.
+- `stop() -> None` — calls `apscheduler.shutdown(wait=False)`. After
+  `stop()`, the `Scheduler` is one-shot; re-create it for a fresh
+  `start()`.
+- `remove_job(job_id: str) -> None` — idempotent; swallows
+  `JobNotFoundError`. Useful for tests; not on the runner's hot path.
+
+Conforming jobs (all `BaseJob` subclasses):
+- `src/market_collector/jobs.py::MarketCollectorRestartJob` —
+  `job_id="market_collector_restart"`, `interval_sec` from
+  `config.market_collector.rediscover_interval_sec`, `run` = `await
+  self._collector.restart()`. Canonical "add a new job" example
+  (ADR-008 D4).
+- `src/pair_discovery/job.py::PairDiscoveryJob` — `job_id="pair_discovery"`,
+  `interval_sec` from `strategy.config.pair_source.check_interval_sec`,
+  **singleton** with late-bound strategy. The runner calls
+  `set_strategy(strategy)` in `start_strategy` and `clear_strategy()` in
+  `pause_strategy`; `run()` is a no-op when no strategy is bound
+  (ADR-008 D3). Re-introducing per-strategy discovery (multi-instance)
+  is a new ADR.
+- `src/position_reconciler/job.py::PositionReconcilerJob` —
+  `job_id="position_reconciler"`, `interval_sec` from
+  `config.position_reconciler.interval_sec`, `enabled` from
+  `config.position_reconciler.enabled`, `run` body = the previous
+  `check()` body (T-018).
 
 Runner integration (`src/runner.py`):
-- In `_setup()`, after `init_position_manager(...)`, construct the job:
-  ```python
-  self.position_reconciler = PositionReconcilerJob(
-      position_manager=self.position_manager,
-      exchange_client=self.exchange_client,
-      config=self.config.position_reconciler,
-  )
-  self.position_reconciler_scheduler = PositionReconcilerScheduler(
-      scheduler=self.scheduler,
-      job=self.position_reconciler,
-      config=self.config.position_reconciler,
-  )
-  ```
-- In `_schedule()`, after `self.scheduler.start()`, call
-  `self.position_reconciler_scheduler.start()`.
-- `stop()` and `switch_mode()` rely on the shared `AsyncIOScheduler`
-  shutdown to clean up; no extra wiring needed.
+- `_build_core_resources` builds `Scheduler()` instead of an
+  `AsyncIOScheduler` directly.
+- `_setup` constructs the three jobs and passes them to
+  `self.scheduler = Scheduler(jobs=[...])`. The two `*_scheduler.py`
+  wrappers (deleted in T-025) and the inline `add_job` call in
+  `_schedule` (also deleted) are gone.
+- `_schedule` is one line: `self.scheduler.start()`.
+- `stop()` calls `self.scheduler.stop()` (replaces the previous
+  `scheduler.shutdown(wait=False)`).
+- `switch_mode` rebuilds the `Scheduler` against the new mode's
+  resources; the three jobs are reconstructed and re-registered
+  against the new `Scheduler`.
+- `start_strategy("pairs_strategy")` calls
+  `self.pair_discovery_job.set_strategy(strategy)`.
+- `pause_strategy("pairs_strategy")` calls
+  `self.pair_discovery_job.clear_strategy()`.
+
+The two `*_scheduler.py` files (`src/pair_discovery/scheduler.py` and
+`src/position_reconciler/scheduler.py`) and the inline market-collector
+`add_job` call are deleted. There is one scheduler abstraction in the
+project, in `src/scheduler/`.
 
 Config (`src/utils/config.py` + YAML):
 ```yaml
@@ -1680,12 +1719,16 @@ position_reconciler:
 - `tests/unit/test_position_reconciler_job.py` — mocked
   `BasePositionManager` + `BinanceClient`; assert metric labels, alert
   formatting, cooldown, error containment.
-- `tests/unit/test_position_reconciler_scheduler.py` — APScheduler
-  registration / teardown.
+- `tests/unit/test_base_job.py` — BaseJob conformance (`__init_subclass__`
+  validation; `run` abstract; etc.).
+- `tests/unit/test_scheduler.py` — `Scheduler` behaviour using a fake
+  `BaseJob` (start idempotency, enabled short-circuit, add_job/remove_job
+  lifecycle, stop calls shutdown).
 - `tests/integration/test_position_reconciler_integration.py` — gated
-  by `integration` marker; end-to-end run with the real job and mocked
-  exchanges, asserting metrics scrape cleanly and the alert path fires
-  only on real discrepancies.
+  by `integration` marker; end-to-end run with the real job and a real
+  `AsyncIOScheduler` injected via `Scheduler(jobs=[...], apscheduler=aps)`,
+  asserting metrics scrape cleanly and the alert path fires only on
+  real discrepancies.
 
 ### 13.5.5 Known follow-ups (NOT in scope of T-018)
 
@@ -1723,6 +1766,7 @@ position_reconciler:
 | 2026-06-11 | 2.4     | Added § 13.5 Position Reconciler (engine / job / scheduler / config / tests) and the `position_reconciler/` package entry in § 11 for TRACKER T-018; documents the deliberate `PositionManager` (not `PortfolioManager`) read path and the detect-only policy | Dev |
 | 2026-06-11 | 2.5     | Added § 0 Decision Log linking ADR-001..004; § 13.5 now points to ADR-004 for the two binding decisions (detect-only policy, `PositionManager` read path) per methodology §14; ADR-004 created at `docs/adrs/adr-004-position-reconciler-policy.md` | Dev |
 | 2026-06-12 | 2.6     | Added § 0 Decision Log entries for ADR-005 (Binance config unification) and ADR-006 (two-stack testnet/live infra); § 11 (project tree) updated with per-mode infra sub-section (§ 11.1) documenting the four-service docker-compose split, the per-mode env-var pair, and the runner's host/port flip + connect-verify rollback. `infra/t-020-two-stack-testnet-live` branch (T-020a–f). | Dev |
+| 2026-06-13 | 2.7     | Added § 0 Decision Log entry for ADR-008 (unified scheduler abstraction). § 11 (project tree) updated: new `src/scheduler/` package (BaseJob + Scheduler); `pair_discovery/scheduler.py` and `position_reconciler/scheduler.py` removed; `market_collector/jobs.py` added. § 13.5.3 rewritten to document the unified `BaseJob` + `Scheduler` abstraction and the deletion of the two wrapper schedulers. `refactor/t-025-unified-scheduler` branch (T-025a–e; planning slice only at this point). | Dev |
 
 > **Known follow-up:** § 6.5 and § 6.6 still contain large blocks of multivariate / trend
 > strategy pseudocode that has drifted in details from the live `multivariant_strategy.py`
