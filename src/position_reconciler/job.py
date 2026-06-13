@@ -5,8 +5,11 @@ the pure-function engine, records Prometheus metrics, and (on
 discrepancies) sends a deduped Telegram alert.
 
 This module is the **only** place in the reconciler that touches I/O —
-the engine is a pure function and the scheduler is a thin APScheduler
-wrapper. The job is also the only place that enforces the
+the engine is a pure function. The job conforms to ``BaseJob``
+(ADR-008); it is registered with the unified ``Scheduler`` in
+``src/scheduler/`` and ticks on the configured interval.
+
+The job is also the only place that enforces the
 [detect + alert only](../adrs/adr-004-position-reconciler-policy.md)
 policy: nothing it does mutates state on the DB or the exchange.
 """
@@ -32,6 +35,7 @@ from src.position_reconciler.engine import (
 from src.position_reconciler.models import ReconciliationReport
 from src.position_manager.base import BasePositionManager
 from src.portfolio_manager import PortfolioManager
+from src.scheduler.base import BaseJob
 from src.streams.publisher import BasePublisher
 from src.utils.alerts import publish_alert
 from src.utils.logging import logger
@@ -45,18 +49,23 @@ _DISC_TYPE_LABEL = {
 }
 
 
-class PositionReconcilerJob:
-    """Async reconciler tick.
+class PositionReconcilerJob(BaseJob):
+    """Async reconciler tick; ``BaseJob`` per ADR-008.
 
     Lifecycle:
         job = PositionReconcilerJob(position_manager, exchange_client, config)
-        await job.check()
+        await job.run()                 # the tick (BaseJob contract)
+        await job.check()               # alias for backward compat
+                                       # with the pre-T-025 test surface
 
-    ``check()`` is the single entry point. It is safe to call from an
-    APScheduler interval, a manual Telegram ``/reconcile`` command, or
-    a unit test. Concurrent invocations are coalesced via an
-    :class:`asyncio.Lock` (second caller is a no-op).
+    ``run()`` is the ``BaseJob`` entry point — it is what the
+    ``Scheduler`` calls. ``check()`` is retained as a thin alias so
+    the pre-T-025 unit tests + the planned Telegram ``/reconcile``
+    command keep working without churn. Concurrent invocations are
+    coalesced via an :class:`asyncio.Lock` (second caller is a no-op).
     """
+
+    job_id: str = "position_reconciler"
 
     def __init__(
         self,
@@ -66,6 +75,7 @@ class PositionReconcilerJob:
         *,
         publisher: BasePublisher,
     ) -> None:
+        super().__init__()
         self._position_manager = position_manager
         self._exchange_client = exchange_client
         self._config = config
@@ -83,6 +93,14 @@ class PositionReconcilerJob:
             )
 
     @property
+    def interval_sec(self) -> float:
+        return self._config.interval_sec
+
+    @property
+    def enabled(self) -> bool:
+        return self._config.enabled
+
+    @property
     def config(self) -> PositionReconcilerConfig:
         return self._config
 
@@ -94,8 +112,8 @@ class PositionReconcilerJob:
     # Public entry point
     # ------------------------------------------------------------------
 
-    async def check(self) -> Optional[ReconciliationReport]:
-        """Run a single reconciliation tick.
+    async def run(self) -> Optional[ReconciliationReport]:
+        """Run a single reconciliation tick (the ``BaseJob`` contract).
 
         Returns:
             The :class:`ReconciliationReport` on success, ``None`` on
@@ -109,7 +127,7 @@ class PositionReconcilerJob:
         """
         if self._lock.locked():
             logger.debug(
-                "PositionReconcilerJob.check: tick already in flight; skipping"
+                "PositionReconcilerJob.run: tick already in flight; skipping"
             )
             return None
 
@@ -154,6 +172,16 @@ class PositionReconcilerJob:
             await self._maybe_alert(report)
 
         return report
+
+    async def check(self) -> Optional[ReconciliationReport]:
+        """Backward-compat alias for :meth:`run`.
+
+        Pre-T-025 callers (unit tests, the planned Telegram
+        ``/reconcile`` command) used ``check()``. The new ``BaseJob``
+        contract is ``run()``; this thin alias keeps the old call
+        sites working without churn. New code should call ``run()``.
+        """
+        return await self.run()
 
     # ------------------------------------------------------------------
     # I/O helpers
