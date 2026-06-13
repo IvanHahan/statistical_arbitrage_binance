@@ -501,6 +501,25 @@ async def handle_status_strategy_button(client: Client, message: Message) -> Non
                     else:
                         lines.append(f"    • {pair_str} — expired (exit only)")
 
+            # Per-pair history accumulation progress
+            history_progress = metrics.get("pair_history_progress", {})
+            if history_progress:
+                lines.append("  ")
+                lines.append("  History progress:")
+                for pair in pairs:
+                    progress = history_progress.get(pair, {})
+                    sym1, sym2 = pair
+                    p1 = progress.get(sym1, {})
+                    p2 = progress.get(sym2, {})
+                    acc1 = p1.get("accumulated", 0)
+                    need1 = p1.get("needed", 0)
+                    acc2 = p2.get("accumulated", 0)
+                    need2 = p2.get("needed", 0)
+                    lines.append(
+                        f"    • {sym1}/{sym2}: "
+                        f"{sym1} {acc1}/{need1}, {sym2} {acc2}/{need2}"
+                    )
+
             # Per-symbol last tick times
             last_ticks = metrics.get("last_tick_per_symbol", {})
             if last_ticks:

@@ -1117,6 +1117,21 @@ async def test_get_metrics_total_pairs(single_pair_strategy, multi_pair_strategy
     assert multi_pair_strategy.get_metrics()["total_pairs"] == 3
 
 
+@pytest.mark.asyncio
+async def test_get_metrics_pair_history_progress(single_pair_strategy):
+    """get_metrics must report per-pair history accumulation progress."""
+    metrics = single_pair_strategy.get_metrics()
+    progress = metrics.get("pair_history_progress", {})
+    assert ("BTCUSDT", "ETHUSDT") in progress
+
+    btc = progress[("BTCUSDT", "ETHUSDT")].get("BTCUSDT", {})
+    eth = progress[("BTCUSDT", "ETHUSDT")].get("ETHUSDT", {})
+    assert btc.get("accumulated", -1) == 0
+    assert btc.get("needed", -1) == single_pair_strategy.config.price_tracker.lookback_period
+    assert eth.get("accumulated", -1) == 0
+    assert eth.get("needed", -1) == single_pair_strategy.config.price_tracker.lookback_period
+
+
 if __name__ == "__main__":
     asyncio.run(test_multi_pair())
 
