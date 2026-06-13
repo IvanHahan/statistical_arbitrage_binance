@@ -1,22 +1,18 @@
-"""Regression tests for PairDiscoveryJob wiring in Runner.
+"""Regression tests for PairDiscoveryJob wiring in Runner (T-027).
 
-Catches the T-025 bug where ``PairDiscoveryJob`` was registered with
-the unified ``Scheduler`` at runner-startup time, before any strategy
-was bound. The job's ``enabled`` property used to gate registration,
-returning False when no strategy was bound — which meant the scheduler
-skipped registration permanently, and ``PairDiscoveryJob.run()`` was
-never invoked from the schedule loop. The fix is two-fold:
+The pair-discovery job is decoupled from the strategy (ADR-009) and
+starts disabled. The runner toggles its scheduling:
 
-  1. ``PairDiscoveryJob.enabled`` is now always True. The job is
-     registered unconditionally; the actual gating lives in
-     ``run()`` (no-op when no strategy) and ``_should_run()`` (skip
-     when the bound strategy is not auto-select).
+  - ``start_strategy("pairs_strategy")`` / ``start_all_strategies()``:
+    enable the job, resume it with the Scheduler, and fire an immediate
+    run (the job's own ``_should_run()`` DB gate skips the run if active
+    pairs already exist).
 
-  2. ``Runner._maybe_trigger_immediate_discovery`` is called from
-     ``start_strategy("pairs_strategy")`` and fires an immediate
-     discovery run when the DB has no active pairs for the strategy.
-     This restores the pre-T-025 ``DiscoveryScheduler.start()``
-     "trigger on empty" behaviour.
+  - ``pause_strategy("pairs_strategy")`` / ``pause_all_strategies()``:
+    disable the job and pause it with the Scheduler.
+
+This file also keeps the T-026 / ADR-009 binding guard: the runner
+never calls ``set_strategy`` / ``clear_strategy`` on the job.
 """
 
 from __future__ import annotations
@@ -70,16 +66,8 @@ def _build_runner_with_mocks():
     return runner
 
 
-def test_pair_discovery_job_registered_in_setup():
-    """``Runner._setup`` registers :class:`PairDiscoveryJob` with the Scheduler.
-
-    T-025 bug regression: the job is registered unconditionally now
-    (the actual gating lives in ``run()`` + ``_should_run()``). The
-    scheduler must not skip it just because no strategy is bound at
-    startup — that is exactly when registration happens.
-    """
-    runner = _build_runner_with_mocks()
-
+def _setup_runner(runner):
+    """Run ``_setup`` with the standard patches."""
     fake_collector = MagicMock()
     fake_collector.config = MagicMock()
     fake_collector.restart = MagicMock()
@@ -98,43 +86,26 @@ def test_pair_discovery_job_registered_in_setup():
         patch.object(runner, "_register_all_callbacks", lambda: None),
     ):
         asyncio.run(runner._setup())
+
+
+def test_pair_discovery_job_added_disabled_in_setup():
+    """``Runner._setup`` adds the job to the Scheduler, but disabled."""
+    runner = _build_runner_with_mocks()
+    _setup_runner(runner)
 
     discovery_jobs = [
         j for j in runner.scheduler.jobs if isinstance(j, PairDiscoveryJob)
     ]
     assert len(discovery_jobs) == 1
-    # The runner holds a direct reference for late-binding (ADR-008 D3).
     assert runner.pair_discovery_job is discovery_jobs[0]
+    assert discovery_jobs[0].enabled is False
+    assert discovery_jobs[0].crud is runner.discovered_pair_crud
 
 
-def test_pair_discovery_job_registered_with_apscheduler_on_start():
-    """The job reaches the inner ``AsyncIOScheduler`` when ``Scheduler.start()`` runs.
-
-    The T-025 bug: at runner startup no strategy is bound, so the
-    scheduler's ``start()`` would skip the job and never call
-    ``add_job`` on the inner APScheduler — even after the operator
-    later called ``set_strategy``.
-    """
+def test_pair_discovery_job_not_registered_with_apscheduler_on_start():
+    """A disabled job is not registered with APScheduler at startup."""
     runner = _build_runner_with_mocks()
-
-    fake_collector = MagicMock()
-    fake_collector.config = MagicMock()
-    fake_collector.restart = MagicMock()
-
-    with (
-        patch("src.runner.MarketDataCollector", return_value=fake_collector),
-        patch("src.runner.init_position_manager", MagicMock()),
-        patch("src.runner.RedisStreamConsumer", MagicMock()),
-        patch("src.runner.RedisPublisher", MagicMock()),
-        patch("src.runner.get_strategy_class", MagicMock()),
-        patch("src.runner.RiskManager", MagicMock()),
-        patch("src.runner.create_execution_engine", MagicMock()),
-        patch("src.runner.init_trade_manager", MagicMock()),
-        patch("src.runner.PortfolioManager", MagicMock()),
-        patch("src.runner.DiscoveredPairCRUD", MagicMock()),
-        patch.object(runner, "_register_all_callbacks", lambda: None),
-    ):
-        asyncio.run(runner._setup())
+    _setup_runner(runner)
 
     with (
         patch.object(runner, "_setup", AsyncMock()),
@@ -142,87 +113,238 @@ def test_pair_discovery_job_registered_with_apscheduler_on_start():
     ):
         asyncio.run(runner._schedule())
 
-    # The inner APScheduler must have received an add_job call for
-    # "pair_discovery" — not skipped.
     add_job_calls = runner.scheduler._aps.add_job.call_args_list
     registered_ids = [c.kwargs.get("id") for c in add_job_calls]
-    assert "pair_discovery" in registered_ids
+    assert "pair_discovery" not in registered_ids
 
 
-def test_maybe_trigger_immediate_discovery_fires_when_no_active_pairs():
-    """``_trigger_discovery_for`` fires ``run()`` when DB has no pairs.
-
-    Verifies the call is made (via ``assert_awaited_once`` on the
-    AsyncMock) by running the helper in an explicit event loop and
-    yielding once so the background task has a chance to advance.
-    """
+@pytest.mark.asyncio
+async def test_start_strategy_enables_and_runs_discovery_immediately():
+    """``start_strategy("pairs_strategy")`` enables, resumes, and runs now."""
     runner = _build_runner_with_mocks()
-    runner.pair_discovery_job = MagicMock()
-    runner.pair_discovery_job.run = AsyncMock()
-    runner.discovered_pair_crud = MagicMock()
-    runner.discovered_pair_crud.get_active_pairs = AsyncMock(return_value=[])
+    runner.pair_discovery_job = MagicMock(spec=PairDiscoveryJob)
+    runner.pair_discovery_job.enabled = False
 
-    async def _drive() -> None:
-        task = asyncio.create_task(
-            runner._trigger_discovery_for("pairs_strategy")
+    fake_strategy = MagicMock()
+    fake_strategy.symbols = set()
+    fake_strategy.is_listening = False
+    fake_strategy.start_listening = MagicMock()
+    fake_strategy.load_historical_data = MagicMock()
+    runner.strategies = {"pairs_strategy": fake_strategy}
+    runner._preload_ohlcv = AsyncMock(return_value={})
+    runner.config.strategies = {
+        "pairs_strategy": MagicMock(
+            price_tracker=MagicMock(
+                tick_accumulation_sec=60, lookback_period=100
+            )
         )
-        # Yield repeatedly so the create_task scheduled inside the
-        # helper has a chance to run before we await the helper.
-        for _ in range(5):
-            await asyncio.sleep(0)
-        await task
+    }
 
-    asyncio.run(_drive())
+    with (
+        patch.object(runner.scheduler, "resume_job") as mock_resume,
+        patch.object(runner.scheduler, "run_job_now") as mock_run_now,
+    ):
+        await runner.start_strategy("pairs_strategy")
 
-    runner.discovered_pair_crud.get_active_pairs.assert_awaited_once_with(
-        strategy_type="pairs_strategy"
-    )
-    runner.pair_discovery_job.run.assert_awaited_once()
+    assert runner.pair_discovery_job.enabled is True
+    fake_strategy.start_listening.assert_called_once()
+    mock_resume.assert_called_once_with("pair_discovery")
+    mock_run_now.assert_called_once_with("pair_discovery")
 
 
-def test_maybe_trigger_immediate_discovery_skips_when_active_pairs_exist():
-    """``_trigger_discovery_for`` does NOT fire when DB has pairs."""
+@pytest.mark.asyncio
+async def test_start_strategy_does_not_touch_discovery_for_other_strategies():
+    """Starting a non-pair strategy does not enable pair discovery."""
     runner = _build_runner_with_mocks()
-    runner.pair_discovery_job = MagicMock()
-    runner.pair_discovery_job.run = AsyncMock()
-    runner.discovered_pair_crud = MagicMock()
-    runner.discovered_pair_crud.get_active_pairs = AsyncMock(
-        return_value=[MagicMock()]
-    )
+    runner.pair_discovery_job = MagicMock(spec=PairDiscoveryJob)
+    runner.pair_discovery_job.enabled = False
 
-    asyncio.run(runner._trigger_discovery_for("pairs_strategy"))
+    fake_strategy = MagicMock()
+    fake_strategy.symbols = set()
+    fake_strategy.is_listening = False
+    fake_strategy.start_listening = MagicMock()
+    fake_strategy.load_historical_data = MagicMock()
+    runner.strategies = {"trend_strategy": fake_strategy}
+    runner._preload_ohlcv = AsyncMock(return_value={})
+    runner.config.strategies = {
+        "trend_strategy": MagicMock(
+            price_tracker=MagicMock(
+                tick_accumulation_sec=60, lookback_period=100
+            )
+        )
+    }
 
-    runner.pair_discovery_job.run.assert_not_called()
+    with (
+        patch.object(runner.scheduler, "resume_job") as mock_resume,
+        patch.object(runner.scheduler, "run_job_now") as mock_run_now,
+    ):
+        await runner.start_strategy("trend_strategy")
+
+    assert runner.pair_discovery_job.enabled is False
+    mock_resume.assert_not_called()
+    mock_run_now.assert_not_called()
 
 
-def test_maybe_trigger_immediate_discovery_swallows_crud_errors():
-    """A CRUD error does not propagate — the next scheduled tick retries."""
+@pytest.mark.asyncio
+async def test_pause_strategy_pauses_discovery_job():
+    """``pause_strategy("pairs_strategy")`` disables and pauses the job."""
     runner = _build_runner_with_mocks()
-    runner.pair_discovery_job = MagicMock()
-    runner.pair_discovery_job.run = AsyncMock()
-    runner.discovered_pair_crud = MagicMock()
-    runner.discovered_pair_crud.get_active_pairs = AsyncMock(
-        side_effect=RuntimeError("db down")
-    )
+    runner.pair_discovery_job = MagicMock(spec=PairDiscoveryJob)
+    runner.pair_discovery_job.enabled = True
 
-    # Must not raise.
-    asyncio.run(runner._trigger_discovery_for("pairs_strategy"))
+    fake_strategy = MagicMock()
+    fake_strategy.is_listening = True
+    fake_strategy.stop_listening = MagicMock()
+    runner.strategies = {"pairs_strategy": fake_strategy}
 
-    runner.pair_discovery_job.run.assert_not_called()
+    with patch.object(runner.scheduler, "pause_job") as mock_pause:
+        await runner.pause_strategy("pairs_strategy")
+
+    fake_strategy.stop_listening.assert_called_once()
+    assert runner.pair_discovery_job.enabled is False
+    mock_pause.assert_called_once_with("pair_discovery")
 
 
-def test_maybe_trigger_immediate_discovery_skips_when_crud_unset():
-    """No-op before ``_setup`` has wired the CRUD handle.
+@pytest.mark.asyncio
+async def test_pause_all_strategies_pauses_discovery_job():
+    """``pause_all_strategies`` disables and pauses pair discovery."""
+    runner = _build_runner_with_mocks()
+    runner.pair_discovery_job = MagicMock(spec=PairDiscoveryJob)
+    runner.pair_discovery_job.enabled = True
 
-    With the assert-based guard the helper raises AssertionError when
-    either handle is None; this test asserts the helper is only called
-    from ``start_strategy`` after ``_setup`` has wired the deps, so
-    the no-handles path is not exercised in production. We document
-    the assumption by asserting the helper requires both handles.
+    fake_strategy = MagicMock()
+    fake_strategy.is_listening = True
+    fake_strategy.stop_listening = MagicMock()
+    runner.strategies = {"pairs_strategy": fake_strategy}
+
+    with patch.object(runner.scheduler, "pause_job") as mock_pause:
+        await runner.pause_all_strategies()
+
+    fake_strategy.stop_listening.assert_called_once()
+    assert runner.pair_discovery_job.enabled is False
+    mock_pause.assert_called_once_with("pair_discovery")
+
+
+@pytest.mark.asyncio
+async def test_start_all_strategies_enables_discovery_for_pairs():
+    """``start_all_strategies`` enables/resumes pair discovery."""
+    runner = _build_runner_with_mocks()
+    runner.pair_discovery_job = MagicMock(spec=PairDiscoveryJob)
+    runner.pair_discovery_job.enabled = False
+
+    fake_strategy = MagicMock()
+    fake_strategy.symbols = set()
+    fake_strategy.is_listening = False
+    fake_strategy.start_listening = MagicMock()
+    fake_strategy.load_historical_data = MagicMock()
+    runner.strategies = {"pairs_strategy": fake_strategy}
+    runner._preload_ohlcv = AsyncMock(return_value={})
+    runner.config.strategies = {
+        "pairs_strategy": MagicMock(
+            price_tracker=MagicMock(
+                tick_accumulation_sec=60, lookback_period=100
+            )
+        )
+    }
+
+    with (
+        patch.object(runner.scheduler, "resume_job") as mock_resume,
+        patch.object(runner.scheduler, "run_job_now") as mock_run_now,
+    ):
+        await runner.start_all_strategies()
+
+    assert runner.pair_discovery_job.enabled is True
+    mock_resume.assert_called_once_with("pair_discovery")
+    mock_run_now.assert_called_once_with("pair_discovery")
+
+
+# ===========================================================================
+# T-026 / ADR-009: the runner does not call set_strategy / clear_strategy.
+#
+# Re-introducing these calls is forbidden by ADR-009 D3 (the job is
+# decoupled from the strategy; per-strategy binding is gone). The
+# tests below are the binding guard.
+# ===========================================================================
+
+
+class TestRunnerDoesNotBindStrategy:
+    """T-026 / ADR-009 D3: the runner never calls
+    ``pair_discovery_job.set_strategy`` or
+    ``pair_discovery_job.clear_strategy``.
+
+    The runner is allowed to touch ``pair_discovery_job`` for:
+    (1) construct it in ``_setup``; (2) toggle ``enabled`` and call
+    Scheduler pause/resume/run_job_now from the strategy lifecycle
+    hooks (T-027). Every other access is a binding violation.
     """
-    runner = _build_runner_with_mocks()
-    runner.pair_discovery_job = None
-    runner.discovered_pair_crud = MagicMock()
 
-    with pytest.raises(AssertionError):
-        asyncio.run(runner._trigger_discovery_for("pairs_strategy"))
+    def test_setup_does_not_call_set_strategy(self):
+        """``_setup`` builds the job and registers it; no strategy binding."""
+        runner = _build_runner_with_mocks()
+        _setup_runner(runner)
+        assert not hasattr(runner.pair_discovery_job, "set_strategy")
+
+    @pytest.mark.asyncio
+    async def test_start_strategy_does_not_call_set_strategy(self):
+        """``start_strategy`` does not bind a strategy to the job."""
+        runner = _build_runner_with_mocks()
+        runner.pair_discovery_job = MagicMock(spec=PairDiscoveryJob)
+        runner.pair_discovery_job.enabled = False
+
+        fake_strategy = MagicMock()
+        fake_strategy.symbols = set()
+        fake_strategy.is_listening = False
+        fake_strategy.start_listening = MagicMock()
+        fake_strategy.load_historical_data = MagicMock()
+        runner.strategies = {"pairs_strategy": fake_strategy}
+        runner._preload_ohlcv = AsyncMock(return_value={})
+        runner.config.strategies = {
+            "pairs_strategy": MagicMock(
+                price_tracker=MagicMock(
+                tick_accumulation_sec=60, lookback_period=100
+            )
+            )
+        }
+
+        with (
+            patch.object(runner.scheduler, "resume_job") as mock_resume,
+            patch.object(runner.scheduler, "run_job_now") as mock_run_now,
+        ):
+            await runner.start_strategy("pairs_strategy")
+
+        assert not hasattr(runner.pair_discovery_job, "set_strategy")
+        mock_resume.assert_called_once_with("pair_discovery")
+        mock_run_now.assert_called_once_with("pair_discovery")
+
+    @pytest.mark.asyncio
+    async def test_pause_strategy_does_not_call_clear_strategy(self):
+        """``pause_strategy`` does not unbind a strategy from the job."""
+        runner = _build_runner_with_mocks()
+        runner.pair_discovery_job = MagicMock(spec=PairDiscoveryJob)
+        runner.pair_discovery_job.enabled = True
+        # accessing .clear_strategy will raise AttributeError
+        del runner.pair_discovery_job.clear_strategy
+        fake_strategy = MagicMock()
+        fake_strategy.is_listening = True
+        fake_strategy.stop_listening = MagicMock()
+        runner.strategies = {"pairs_strategy": fake_strategy}
+
+        await runner.pause_strategy("pairs_strategy")
+
+        fake_strategy.stop_listening.assert_called_once()
+        assert not hasattr(runner.pair_discovery_job, "clear_strategy")
+
+    def test_runner_uses_unified_scheduler_for_discovery(self):
+        """The runner registers ``PairDiscoveryJob`` with the ``Scheduler``,
+        not directly with ``AsyncIOScheduler``.
+
+        This is a regression guard for the T-025/ADR-008 D2 single-writer
+        rule: bypassing ``Scheduler`` to write to ``AsyncIOScheduler`` is
+        a forbidden pattern.
+        """
+        runner = _build_runner_with_mocks()
+        _setup_runner(runner)
+
+        assert any(
+            isinstance(j, PairDiscoveryJob) for j in runner.scheduler.jobs
+        )

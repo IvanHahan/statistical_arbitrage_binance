@@ -26,6 +26,7 @@ the real ``AsyncIOScheduler`` (it already runs under an event loop).
 
 from __future__ import annotations
 
+from datetime import timedelta
 from unittest.mock import MagicMock
 
 import pytest
@@ -174,15 +175,14 @@ def test_add_job_is_idempotent_by_job_id():
     assert sched.jobs[0].interval_sec == 60.0  # first wins
 
 
-def test_add_job_after_start_does_not_register():
-    """``add_job`` after ``start()`` is recorded in the list but not registered."""
+def test_add_job_after_start_registers_immediately():
+    """``add_job`` after ``start()`` registers the job immediately."""
     sched = Scheduler(jobs=[_make_job("a", 60.0)], apscheduler=MagicMock())
     sched.start()
     sched.add_job(_make_job("b", 60.0))
     registered_ids = [c[1]["id"] for c in sched._aps.add_job.call_args_list]
     assert "a" in registered_ids
-    assert "b" not in registered_ids
-    # The job is in the internal list (for future re-start).
+    assert "b" in registered_ids
     assert {j.job_id for j in sched.jobs} == {"a", "b"}
 
 
@@ -379,3 +379,185 @@ def test_inner_apscheduler_is_not_exposed_publicly():
     public_attrs = {a for a in dir(sched) if not a.startswith("_")}
     assert "apscheduler" not in public_attrs
     assert "aps" not in public_attrs
+
+
+# ----------------------------------------------------------------------
+# 8. Per-job pause / resume / immediate run (T-027)
+# ----------------------------------------------------------------------
+
+
+def test_pause_job_before_start_skips_registration():
+    """A job paused before start() is not registered with APScheduler."""
+    sched = Scheduler(
+        jobs=[_make_job("a", 60.0)],
+        apscheduler=MagicMock(),
+    )
+    sched.pause_job("a")
+    sched.start()
+    registered_ids = [c[1]["id"] for c in sched._aps.add_job.call_args_list]
+    assert "a" not in registered_ids
+
+
+def test_resume_job_after_start_registers_paused_job():
+    """resume_job registers a paused job once the scheduler is started."""
+    aps = MagicMock()
+    aps.get_job.return_value = None
+    sched = Scheduler(
+        jobs=[_make_job("a", 60.0)],
+        apscheduler=aps,
+    )
+    sched.pause_job("a")
+    sched.start()
+    assert sched._aps.add_job.call_count == 0
+
+    sched.resume_job("a")
+    assert sched._aps.add_job.call_count == 1
+    assert sched._aps.add_job.call_args[1]["id"] == "a"
+    sched._aps.resume_job.assert_not_called()
+
+
+def test_resume_job_resumes_already_registered_job():
+    """resume_job calls APScheduler.resume_job when the job is registered."""
+    sched = Scheduler(
+        jobs=[_make_job("a", 60.0)],
+        apscheduler=MagicMock(),
+    )
+    sched.start()
+    sched.pause_job("a")
+    sched._aps.pause_job.assert_called_once_with("a")
+
+    sched.resume_job("a")
+    sched._aps.resume_job.assert_called_once_with("a")
+
+
+def test_add_job_after_start_registers_when_not_paused():
+    """add_job after start() registers the job immediately if enabled."""
+    sched = Scheduler(jobs=[_make_job("a", 60.0)], apscheduler=MagicMock())
+    sched.start()
+    sched.add_job(_make_job("b", 120.0))
+    registered_ids = [c[1]["id"] for c in sched._aps.add_job.call_args_list]
+    assert registered_ids == ["a", "b"]
+
+
+def test_add_job_after_start_does_not_register_paused_job():
+    """add_job after start() does not register a job that is paused."""
+    sched = Scheduler(jobs=[_make_job("a", 60.0)], apscheduler=MagicMock())
+    sched.start()
+    sched.pause_job("b")
+    sched.add_job(_make_job("b", 120.0))
+    registered_ids = [c[1]["id"] for c in sched._aps.add_job.call_args_list]
+    assert registered_ids == ["a"]
+
+
+def test_pause_job_and_resume_job_are_idempotent():
+    """Calling pause/resume multiple times is safe."""
+    sched = Scheduler(jobs=[_make_job("a", 60.0)], apscheduler=MagicMock())
+    sched.start()
+    sched.pause_job("a")
+    sched.pause_job("a")
+    sched.resume_job("a")
+    sched.resume_job("a")
+    assert sched._aps.pause_job.call_count == 1
+    assert sched._aps.resume_job.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_run_job_now_runs_job_and_resets_next_run_time():
+    """run_job_now executes the job and pushes the next run forward."""
+    from datetime import datetime, timezone
+
+    class _ImmediateJob(BaseJob):
+        def __init__(self) -> None:
+            self._job_id = "immediate"
+            self._interval_sec = 60.0
+            self.ran = False
+
+        @property
+        def job_id(self) -> str:
+            return self._job_id
+
+        @property
+        def interval_sec(self) -> float:
+            return self._interval_sec
+
+        async def run(self) -> None:
+            self.ran = True
+
+    job = _ImmediateJob()
+    aps = MagicMock()
+    aps.get_job.return_value = MagicMock()
+    sched = Scheduler(jobs=[job], apscheduler=aps)
+    sched.start()
+
+    before = datetime.now(timezone.utc)
+    task = sched.run_job_now("immediate")
+    await task
+    after = datetime.now(timezone.utc)
+
+    assert job.ran is True
+    aps.modify_job.assert_called_once()
+    call_args = aps.modify_job.call_args
+    assert call_args[0][0] == "immediate"
+    next_run = call_args[1]["next_run_time"]
+    assert (
+        before + timedelta(seconds=59)
+        < next_run
+        < after + timedelta(seconds=61)
+    )
+
+
+@pytest.mark.asyncio
+async def test_run_job_now_does_not_reset_when_job_not_registered():
+    """Counter reset is a no-op when the job is absent from APScheduler."""
+    class _ImmediateJob(BaseJob):
+        def __init__(self) -> None:
+            self._job_id = "immediate"
+            self._interval_sec = 60.0
+
+        @property
+        def job_id(self) -> str:
+            return self._job_id
+
+        @property
+        def interval_sec(self) -> float:
+            return self._interval_sec
+
+        async def run(self) -> None:
+            pass
+
+    aps = MagicMock()
+    aps.get_job.return_value = None
+    sched = Scheduler(jobs=[_ImmediateJob()], apscheduler=aps)
+    sched.start()
+
+    task = sched.run_job_now("immediate")
+    await task
+
+    aps.modify_job.assert_not_called()
+
+
+def test_run_job_now_raises_for_unknown_job():
+    """run_job_now raises KeyError when the job id is not configured."""
+    sched = Scheduler(apscheduler=MagicMock())
+    with pytest.raises(KeyError, match="no job with id 'missing'"):
+        sched.run_job_now("missing")
+
+
+def test_pause_job_swallows_joblookuperror():
+    """pause_job is idempotent when APScheduler does not know the job."""
+    aps = MagicMock()
+    from apscheduler.jobstores.base import JobLookupError
+
+    aps.pause_job.side_effect = JobLookupError("missing")
+    sched = Scheduler(jobs=[_make_job("a", 60.0)], apscheduler=aps)
+    sched.start()
+    sched.pause_job("a")  # must not raise
+
+
+def test_get_job_status_reflects_paused_state():
+    """A paused-but-registered job is reported as registered."""
+    sched = Scheduler(jobs=[_make_job("a", 60.0)], apscheduler=MagicMock())
+    sched.start()
+    sched.pause_job("a")
+    status = sched.get_job_status()[0]
+    assert status.registered is True

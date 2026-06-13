@@ -116,6 +116,7 @@ active work see `docs/TRACKER.md`; for session-to-session continuity see `docs/H
 - Re-introducing a `src/symbol_registry/` package or the orphan `symbols:added` / `symbols:removed` streams (removed in T-024 Path B; bring them back only with a new ADR that supersedes the T-024 decision).
 - Bypassing `src/scheduler/Scheduler` to write directly to `AsyncIOScheduler` (ADR-008 D2: `Scheduler` is the single writer; new scheduled work goes through `BaseJob` + `Scheduler`).
 - Re-introducing a per-strategy `PairDiscoveryJob` surface (multi-instance `Dict[str, PairDiscoveryJob]`; removed in T-025 / ADR-008 D3 — `PairDiscoveryJob` is a singleton with late-bound strategy; bring back only with a new ADR that supersedes ADR-008 D3).
+- Reaching into `PairsStrategy` (or any other strategy) from `PairDiscoveryJob` — the job's view of "should I run?" is a DB query against `discovered_pair_crud.get_active_pairs(strategy_name)` (ADR-009 D1). The strategy's keep/obsolete decisions live in `update_pairs` on the `pairs:updated` event. Re-introducing `set_strategy` / `clear_strategy` / any `self._strategy` reach-in on the job requires a new ADR that supersedes ADR-009 D1/D3.
 
 ## Skills that auto-load
 - `methodology` — process SSOT (DoD, handoff, PR checklist, branching, coverage) + templates

@@ -23,6 +23,7 @@ update this log.
 | [ADR-006](adrs/adr-006-two-stack-testnet-live.md) | Two-stack testnet/live infrastructure (separate Docker containers per mode; per-mode host/port pairs on `DatabaseConfig` / `RedisConfig`; `Runner.switch_mode` flips host/port, not name) | Accepted |
 | [ADR-007](adrs/adr-007-telegram-notify-stream.md) | Outbound operator notifications travel via the `telegram:notify` Redis Stream (single consumer = the Telegram bot); deletes the three duplicated `_notify_telegram` direct-call helpers in `trade_manager` / `pair_discovery.job` / `position_reconciler.job` | Accepted |
 | [ADR-008](adrs/adr-008-unified-scheduler.md) | Unified scheduler abstraction — one `BaseJob` + one `Scheduler` (private `AsyncIOScheduler`); `PairDiscoveryJob` is a singleton with late-bound strategy; new scheduled work subclasses `BaseJob` and registers via `Scheduler` | Accepted |
+| [ADR-009](adrs/adr-009-pair-discovery-decoupling.md) | `PairDiscoveryJob` gates on the DB (queries `discovered_pair_crud.get_active_pairs(strategy_name)`), not the strategy; strategy owns the keep/obsolete decision in `update_pairs`; job loses the `strategy` constructor arg + the `set_strategy` / `clear_strategy` mutators; universe config moves from `PairSourceConfig` to `DiscoveryConfig`. Amends ADR-008 D3 (singleton stays; late-binding strategy reference goes away) | Accepted |
 
 ---
 
@@ -1331,7 +1332,7 @@ statistical_arbitrage_binance/
 │   ├── pair_discovery/         # Pair discovery engine + scheduled job
 │   │   ├── engine.py           # PairDiscoveryEngine + pure analysis functions
 │   │   ├── models.py           # DiscoveredPair, DiscoveryConfig
-│   │   └── job.py              # PairDiscoveryJob: full discovery flow; singleton with late-bound strategy (T-025)
+│   │   └── job.py              # PairDiscoveryJob: full discovery flow; singleton, DB-gated, no strategy reference (T-026; ADR-009)
 │   │
 │   ├── position_reconciler/    # DB ↔ Binance open-position sync check (T-018)
 │   │   ├── engine.py           # Pure reconcile() function + ReconciliationReport
@@ -1666,12 +1667,17 @@ Conforming jobs (all `BaseJob` subclasses):
   self._collector.restart()`. Canonical "add a new job" example
   (ADR-008 D4).
 - `src/pair_discovery/job.py::PairDiscoveryJob` — `job_id="pair_discovery"`,
-  `interval_sec` from `strategy.config.pair_source.check_interval_sec`,
-  **singleton** with late-bound strategy. The runner calls
-  `set_strategy(strategy)` in `start_strategy` and `clear_strategy()` in
-  `pause_strategy`; `run()` is a no-op when no strategy is bound
-  (ADR-008 D3). Re-introducing per-strategy discovery (multi-instance)
-  is a new ADR.
+  `interval_sec` from `discovery_engine.check_interval_sec`,
+  **singleton** with no strategy reference (T-026; see
+  [ADR-009](adrs/adr-009-pair-discovery-decoupling.md)). The runner
+  injects `crud=self.discovered_pair_crud` at construction; the job's
+  `_should_run` queries `crud.get_active_pairs(strategy_name=self.strategy_name)`
+  and is a no-op when active pairs exist. The runner does NOT call
+  `set_strategy` / `clear_strategy`; those mutators and the `strategy`
+  constructor arg are gone (ADR-009 D1/D3 amend ADR-008 D3). The
+  per-strategy "auto-select" opt-in is a strategy-side concern
+  (`PairSourceConfig.auto_select`); the job runs unconditionally for
+  its configured `strategy_name`.
 - `src/position_reconciler/job.py::PositionReconcilerJob` —
   `job_id="position_reconciler"`, `interval_sec` from
   `config.position_reconciler.interval_sec`, `enabled` from
@@ -1691,10 +1697,13 @@ Runner integration (`src/runner.py`):
 - `switch_mode` rebuilds the `Scheduler` against the new mode's
   resources; the three jobs are reconstructed and re-registered
   against the new `Scheduler`.
-- `start_strategy("pairs_strategy")` calls
-  `self.pair_discovery_job.set_strategy(strategy)`.
-- `pause_strategy("pairs_strategy")` calls
-  `self.pair_discovery_job.clear_strategy()`.
+- `start_strategy("pairs_strategy")` does **not** call
+  `self.pair_discovery_job.set_strategy(strategy)` (T-026 amended
+  ADR-008 D3; the job is no longer strategy-bound). The runner
+  calls `await self._trigger_discovery_for(name)` which queries
+  the DB and, if empty, fires `asyncio.create_task(job.run())`.
+- `pause_strategy("pairs_strategy")` does **not** call
+  `self.pair_discovery_job.clear_strategy()` (same reason).
 
 The two `*_scheduler.py` files (`src/pair_discovery/scheduler.py` and
 `src/position_reconciler/scheduler.py`) and the inline market-collector
@@ -1767,6 +1776,7 @@ position_reconciler:
 | 2026-06-11 | 2.5     | Added § 0 Decision Log linking ADR-001..004; § 13.5 now points to ADR-004 for the two binding decisions (detect-only policy, `PositionManager` read path) per methodology §14; ADR-004 created at `docs/adrs/adr-004-position-reconciler-policy.md` | Dev |
 | 2026-06-12 | 2.6     | Added § 0 Decision Log entries for ADR-005 (Binance config unification) and ADR-006 (two-stack testnet/live infra); § 11 (project tree) updated with per-mode infra sub-section (§ 11.1) documenting the four-service docker-compose split, the per-mode env-var pair, and the runner's host/port flip + connect-verify rollback. `infra/t-020-two-stack-testnet-live` branch (T-020a–f). | Dev |
 | 2026-06-13 | 2.7     | Added § 0 Decision Log entry for ADR-008 (unified scheduler abstraction). § 11 (project tree) updated: new `src/scheduler/` package (BaseJob + Scheduler); `pair_discovery/scheduler.py` and `position_reconciler/scheduler.py` removed; `market_collector/jobs.py` added. § 13.5.3 rewritten to document the unified `BaseJob` + `Scheduler` abstraction and the deletion of the two wrapper schedulers. `refactor/t-025-unified-scheduler` branch (T-025a–e; planning slice only at this point). | Dev |
+| 2026-06-13 | 2.8     | Added § 0 Decision Log entry for ADR-009 (`PairDiscoveryJob` decoupled from `PairsStrategy`). § 11 (project tree) updated: `pair_discovery/job.py` line notes "DB-gated, no strategy reference (T-026; ADR-009)". § 13.5.3 amended: `PairDiscoveryJob` is now a singleton with no strategy reference; the runner does NOT call `set_strategy` / `clear_strategy`; universe config lives on `DiscoveryConfig` (`check_interval_sec` / `universe` / `universe_top_k` / `lookback_days` / `expiry_factor`), not on `PairSourceConfig`. `refactor/t-026-decouple-pair-discovery` branch (T-026; planning slice only at this point). | Dev |
 
 > **Known follow-up:** § 6.5 and § 6.6 still contain large blocks of multivariate / trend
 > strategy pseudocode that has drifted in details from the live `multivariant_strategy.py`

@@ -1,15 +1,32 @@
 """Pair discovery job.
 
-Encapsulates the entire pair discovery flow:
-policy check → universe resolution → data fetch
-→ CPU analysis (process pool) → result publishing.
+Encapsulates the auto-discovery loop: DB gate → universe resolution →
+data fetch → CPU analysis (process pool) → result publishing.
+
+The job is **decoupled from the strategy** (T-026; ADR-009):
+
+- The "should I run?" decision is a single async DB query against
+  :class:`DiscoveredPairCRUD` (``get_active_pairs(strategy_name)``).
+  If the DB has any active pairs for the strategy, the job skips;
+  otherwise it runs discovery and publishes ``pairs:updated`` +
+  ``discovery:completed`` events.
+- The strategy's keep/obsolete/lazy-delete policy lives in
+  :meth:`PairsStrategy.update_pairs` (it consumes the
+  ``pairs:updated`` event and decides which old pairs to obsolete).
+  The job does not reach into strategy internals.
+
+Per ADR-008 § Decision 3, the job is a **singleton** — one instance
+per runner, registered with the unified :class:`src.scheduler.Scheduler`.
+The runner is the only point that injects dependencies at startup
+(ADR-008 § Decision 5); the manual ``/discover_pairs`` Telegram flow
+constructs a fresh :class:`PairDiscoveryJob` ad-hoc to call
+:meth:`publish_results` directly.
 """
 
 import asyncio
 import json
 from concurrent.futures import ProcessPoolExecutor
-from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Dict, List, Optional
 
 from src.data_operations.discovered_pairs import DiscoveredPairCRUD
 from src.infra.db import DatabasePool
@@ -23,25 +40,23 @@ from src.pair_discovery.engine import (
 from src.pair_discovery.models import DiscoveredPair
 from src.scheduler.base import BaseJob
 from src.streams.publisher import BasePublisher
-from src.strategies.base_strategy import BaseStrategy
 from src.utils.alerts import publish_alert
 from src.utils.logging import logger
 
 
 class PairDiscoveryJob(BaseJob):
-    """Encapsulates the entire pair discovery flow.
+    """Encapsulates the auto-discovery loop (T-026; ADR-009).
 
-    The job is self-contained: policy check → universe → data fetch
-    → CPU analysis (process pool) → result publishing.
+    The job is self-contained: DB gate → universe → data fetch
+    → CPU analysis (process pool) → result publishing. It is
+    **decoupled from the strategy** (the singleton holds no
+    ``BaseStrategy`` reference; ``set_strategy`` /
+    ``clear_strategy`` are gone). The strategy's keep/obsolete
+    decision lives in :meth:`PairsStrategy.update_pairs` on the
+    ``pairs:updated`` event.
+
     Scheduled by :class:`src.scheduler.Scheduler` and executed as an
     async background task.
-
-    Per ADR-008 § Decision 3, this is a **singleton** — one instance
-    per runner, with the active strategy bound at runtime via
-    :meth:`set_strategy` (and unbound via :meth:`clear_strategy`).
-    The runner calls these from ``start_strategy("pairs_strategy")``
-    and ``pause_strategy("pairs_strategy")`` respectively. ``run()``
-    is a no-op when no strategy is bound.
     """
 
     @property
@@ -51,11 +66,11 @@ class PairDiscoveryJob(BaseJob):
     def __init__(
         self,
         strategy_name: str = "pairs_strategy",
-        strategy: Optional[BaseStrategy] = None,
         exchange_client: Optional[BinanceClient] = None,
         publisher: Optional[BasePublisher] = None,
         db_pool: Optional[DatabasePool] = None,
         process_pool: Optional[ProcessPoolExecutor] = None,
+        crud: Optional[DiscoveredPairCRUD] = None,
         fallback_symbols: Optional[List[str]] = None,
         discovery_config: Optional[DiscoveryConfig] = None,
     ):
@@ -65,105 +80,75 @@ class PairDiscoveryJob(BaseJob):
         self.publisher = publisher
         self.db_pool = db_pool
         self.process_pool = process_pool
+        self.crud = crud
         self.fallback_symbols = fallback_symbols or []
         self.discovery_config = discovery_config or DiscoveryConfig()
 
-        # Late-bound strategy (ADR-008 D3). May be None between
-        # ``pause_strategy`` and the next ``start_strategy`` call.
-        self._strategy: Optional[BaseStrategy] = None
-        if strategy is not None:
-            self.set_strategy(strategy)
+        # Scheduler-facing state (read by Scheduler.start at
+        # registration time via the ``@property`` overrides below).
+        # ADR-008 D5: Scheduler is the only writer to AsyncIOScheduler;
+        # these are the interface values.
+        self._interval_sec = float(self.discovery_config.check_interval_sec)
+        # Disabled by default: the runner resumes/schedules the job when
+        # pairs_strategy starts and pauses it when the strategy stops.
+        # The job still gates on DB active pairs inside _should_run().
+        self._enabled = False
 
         self._lock = asyncio.Lock()
 
-    # ------------------------------------------------------------------
-    # Late-bound strategy (ADR-008 D3)
-    # ------------------------------------------------------------------
-
-    def set_strategy(self, strategy: BaseStrategy) -> None:
-        """Bind *strategy* as the active discovery target.
-
-        Refreshes the per-strategy config (``pair_source``,
-        ``lookback_days``) on the spot. Called by the runner's
-        ``start_strategy("pairs_strategy")``.
-        """
-        self._strategy = strategy
-        self.pair_source = strategy.config.pair_source  # type: ignore[attr-defined]
-        self.lookback_days = self.pair_source.lookback_days
-        self.max_pairs = self.discovery_config.max_pairs
-
-    def clear_strategy(self) -> None:
-        """Unbind the active strategy. ``run()`` is a no-op after this.
-
-        Called by the runner's ``pause_strategy("pairs_strategy")``.
-        """
-        self._strategy = None
-        self.pair_source = None
-
-    @property
-    def strategy(self) -> Optional[BaseStrategy]:
-        """Read-only access to the bound strategy (tests + diagnostics)."""
-        return self._strategy
-
     @property
     def interval_sec(self) -> float:
-        """Read the discovery interval from the bound strategy's config.
+        """The APScheduler ``seconds=`` value (ADR-008 D1 contract).
 
-        Falls back to 900 s (15 min, the original ADR-003 default)
-        when no strategy is bound.
+        Read from ``DiscoveryConfig.check_interval_sec`` at construction.
         """
-        if self._strategy is None or self.pair_source is None:
-            return 900.0
-        return float(getattr(self.pair_source, "check_interval_sec", 900.0))
+        return self._interval_sec
 
     @property
     def enabled(self) -> bool:
-        """Always ``True``.
+        """Runner-controlled scheduling gate.
 
-        The job is registered with the unified ``Scheduler`` at
-        runner-startup time, when no strategy is bound yet. Registration
-        cannot be deferred to ``set_strategy`` time (the scheduler's
-        ``start()`` is one-shot — see ADR-008 § Decision 2). The actual
-        gating lives in :meth:`run` (``self._strategy is None`` → no-op)
-        and :meth:`_should_run` (skip if the bound strategy is not
-        auto-select). Both paths are correct under the late-binding
-        contract of ADR-008 § Decision 3.
+        Starts ``False`` so the job is not registered with the
+        Scheduler at runner startup. The runner sets it to ``True``
+        when ``pairs_strategy`` starts and ``False`` when it stops.
+        The DB gate in ``_should_run`` decides per-tick whether to do
+        actual discovery work.
         """
-        return True
+        return self._enabled
+
+    @enabled.setter
+    def enabled(self, value: bool) -> None:
+        self._enabled = bool(value)
 
     # ------------------------------------------------------------------
     # Public entry point
     # ------------------------------------------------------------------
 
     async def run(self) -> None:
-        """Execute the full discovery job (the ``BaseJob`` contract).
+        """Execute the full discovery loop (the ``BaseJob`` contract).
 
-        No-op when no strategy is bound. Skips if another run is
-        already in progress or the policy says no.
+        No-op when ``_should_run()`` returns ``False`` (active pairs
+        exist in the DB, or another run is in progress, or a transient
+        DB error occurred during the gate). On success, runs the
+        engine, persists the results, and publishes the events.
         """
-        if self._strategy is None:
-            logger.debug(
-                f"PairDiscoveryJob for '{self.strategy_name}': no strategy bound; skipping"
-            )
-            return
         if self._lock.locked():
             logger.info(
                 f"PairDiscoveryJob for '{self.strategy_name}' already running; skipping"
             )
             return
-        if not self._should_run():
+        if not await self._should_run():
             return
 
         async with self._lock:
             # After ``_should_run()`` returns True the deps are
-            # guaranteed set (``set_strategy`` refreshed them).
-            # The assertions are belt-and-braces for the type
-            # checker; they never fire in practice.
+            # guaranteed set. The assertions are belt-and-braces for
+            # the type checker; they never fire in practice.
             assert self.publisher is not None
             assert self.exchange_client is not None
             assert self.db_pool is not None
             assert self.process_pool is not None
-            assert self.pair_source is not None
+            assert self.crud is not None
             logger.info(f"PairDiscoveryJob starting for '{self.strategy_name}'")
             await publish_alert(
                 self.publisher,
@@ -192,10 +177,9 @@ class PairDiscoveryJob(BaseJob):
         engine = PairDiscoveryEngine(self.exchange_client, config)
 
         # 1. Fetch data (I/O-bound, async)
+        lookback_days = config.lookback_days
         try:
-            prices_df = await engine._fetch_historical_data(
-                universe, self.lookback_days
-            )
+            prices_df = await engine._fetch_historical_data(universe, lookback_days)
         except Exception as e:
             logger.error(f"Data fetch failed: {e}")
             return
@@ -206,7 +190,7 @@ class PairDiscoveryJob(BaseJob):
 
         available = [s for s in universe if s in prices_df.columns]
         if len(available) < 2:
-            logger.warning(f"Not enough symbols with data")
+            logger.warning("Not enough symbols with data")
             return
 
         # 2. CPU-bound analysis on process pool
@@ -218,7 +202,7 @@ class PairDiscoveryJob(BaseJob):
                 analyze_pairs_sync,
                 prices_dict,
                 available,
-                self.lookback_days,
+                lookback_days,
                 config,
             )
         except Exception as e:
@@ -230,56 +214,57 @@ class PairDiscoveryJob(BaseJob):
             return
 
         # 3. Select and publish results (back in event loop)
-        for dp_dict in raw_results[: self.max_pairs]:
+        for dp_dict in raw_results[: config.max_pairs]:
             dp_dict["auto_selected"] = True
 
-        await self.publish_results(raw_results[: self.max_pairs])
+        await self.publish_results(raw_results[: config.max_pairs])
 
     # ------------------------------------------------------------------
     # Policy
     # ------------------------------------------------------------------
 
-    def _should_run(self) -> bool:
-        """Check if discovery should run based on pair status.
+    async def _should_run(self) -> bool:
+        """Decide whether the discovery loop should run.
 
-        Reads from ``self._strategy`` (the late-bound reference; see
-        ADR-008 D3). The runner binds the strategy on
-        ``start_strategy("pairs_strategy")``.
+        The decision is a single async DB query against the
+        ``discovered_pairs`` table (ADR-009 D1). The job does NOT
+        reach into the strategy's internal pair state — that is a
+        strategy-side concern (the keep/obsolete policy lives in
+        :meth:`PairsStrategy.update_pairs` on the ``pairs:updated``
+        event).
 
-        Returns ``False`` when:
-          - no strategy is bound (the singleton has been cleared by
-            ``pause_strategy``),
-          - the bound strategy's ``pair_source.auto_select`` is False
-            (this is the per-strategy opt-in, the only place the
-            "per-strategy" notion survives under the singleton
-            design — ADR-008 § Decision 3),
-          - the strategy has at least one ACTIVE pair (no point
-            re-discovering when live pairs exist).
+        Returns ``True`` iff the DB has no active pairs for the
+        configured strategy. CRUD errors are swallowed and logged
+        (return ``False``) so a transient DB blip does not crash
+        the scheduler tick; the next tick (within
+        ``check_interval_sec``) will retry.
         """
-        if self._strategy is None or self.pair_source is None:
+        if self.crud is None:
+            if self.db_pool is None:
+                logger.warning(
+                    f"PairDiscoveryJob for '{self.strategy_name}': "
+                    f"no CRUD/db_pool; cannot gate"
+                )
+                return False
+            self.crud = DiscoveredPairCRUD(self.db_pool)
+        try:
+            active = await self.crud.get_active_pairs(
+                strategy_type=self.strategy_name
+            )
+        except Exception as exc:
+            logger.warning(
+                f"PairDiscoveryJob for '{self.strategy_name}': "
+                f"DB gate failed: {exc}"
+            )
             return False
-        if not bool(getattr(self.pair_source, "auto_select", False)):
-            return False
-        if not hasattr(self._strategy, "_pairs") or not self._strategy._pairs:
-            return True
-
-        # Ensure expired pairs are transitioned before deciding.
-        cleanup = getattr(self._strategy, "_cleanup_expired_pairs", None)
-        if cleanup is not None:
-            cleanup()
-
-        # Run only when there are no ACTIVE pairs (all are obsolete or empty)
-        return not any(
-            state.status == "active"
-            for state in self._strategy._pairs.values()  # type: ignore[attr-defined]
-        )
+        return not active
 
     # ------------------------------------------------------------------
     # Universe resolution
     # ------------------------------------------------------------------
 
     async def _resolve_universe(self) -> list[str]:
-        universe_config = self.pair_source.universe
+        universe_config = self.discovery_config.universe
 
         if isinstance(universe_config, list):
             return universe_config
@@ -293,7 +278,7 @@ class PairDiscoveryJob(BaseJob):
             k = (
                 int(match.group())
                 if match
-                else getattr(self.pair_source, "universe_top_k", 20)
+                else self.discovery_config.universe_top_k
             )
             assert self.exchange_client is not None
             try:
@@ -310,7 +295,7 @@ class PairDiscoveryJob(BaseJob):
     # ------------------------------------------------------------------
 
     async def publish_results(self, selected: List[Dict]) -> None:
-        """Publish pair update and discovery completion events.
+        """Persist + publish pair update and discovery completion events.
 
         Used by both the scheduled auto-discovery flow and manual
         selection flows (e.g. Telegram ``/discover_pairs``).
@@ -322,10 +307,11 @@ class PairDiscoveryJob(BaseJob):
         """
         assert self.db_pool is not None
         assert self.publisher is not None
-        crud = DiscoveredPairCRUD(self.db_pool)
+        if self.crud is None:
+            self.crud = DiscoveredPairCRUD(self.db_pool)
         try:
             discovered_pairs = [DiscoveredPair.from_dict(dp) for dp in selected]
-            await crud.save_pairs(self.strategy_name, discovered_pairs)
+            await self.crud.save_pairs(self.strategy_name, discovered_pairs)
         except Exception as e:
             logger.error(f"Failed to persist discovered pairs: {e}")
             raise

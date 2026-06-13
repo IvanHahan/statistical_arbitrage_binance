@@ -185,11 +185,12 @@ class Runner:
         self.discovered_pair_crud = None
         self.publisher = None
         # ``pair_discovery_job`` is the only job the runner holds a
-        # direct reference to — its ``set_strategy`` /
-        # ``clear_strategy`` mutators are called from
-        # ``start_strategy`` / ``pause_strategy`` (ADR-008 D3). The
-        # other jobs (market-collector restart, position reconciler)
-        # are owned by the Scheduler; access them via
+        # direct reference to — used to inject ``crud`` at construction
+        # and to toggle scheduling from the strategy lifecycle hooks
+        # (T-027). The job itself is strategy-decoupled (ADR-009); the
+        # mutators it had in T-025 (``set_strategy`` / ``clear_strategy``)
+        # are gone. The other jobs (market-collector restart, position
+        # reconciler) are owned by the Scheduler; access them via
         # ``self.scheduler.jobs`` if needed.
         self.pair_discovery_job: Optional[PairDiscoveryJob] = None
 
@@ -292,20 +293,23 @@ class Runner:
         )
         self.scheduler.add_job(market_collector_restart_job)
 
-        # 2. Pair discovery — singleton (ADR-008 D3); strategy is
-        #    late-bound by ``start_strategy("pairs_strategy")`` /
-        #    ``pause_strategy("pairs_strategy")``. The discovery run
-        #    itself is a no-op when no strategy is bound. The runner
-        #    holds the only direct reference because the strategy
-        #    injection mutators are called from the strategy
-        #    lifecycle hooks (the Scheduler is the tick-loop owner
-        #    but it does not bind the strategy).
+        # 2. Pair discovery — singleton (ADR-008 D3 amended by ADR-009
+        #    D1/D3). The job is **decoupled from the strategy**: it
+        #    holds no ``BaseStrategy`` reference, no ``set_strategy`` /
+        #    ``clear_strategy`` mutators. The "should I run?" decision
+        #    is a DB query against ``discovered_pair_crud``
+        #    (``get_active_pairs(strategy_name)``). The strategy's
+        #    keep/obsolete policy lives in ``update_pairs`` on the
+        #    ``pairs:updated`` event. The runner injects ``crud`` at
+        #    construction. The job starts disabled; the runner enables
+        #    and resumes it when ``pairs_strategy`` starts (T-027).
         self.pair_discovery_job = PairDiscoveryJob(
             strategy_name="pairs_strategy",
             exchange_client=self.exchange_client,
             publisher=self.publisher,
             db_pool=self.db,
             process_pool=self.process_pool,
+            crud=self.discovered_pair_crud,
             fallback_symbols=[
                 "BTCUSDT",
                 "ETHUSDT",
@@ -463,7 +467,7 @@ class Runner:
             await asyncio.sleep(0.1)
         return ticks
 
-    async def start_strategy(self, name: str):
+    async def start_strategy(self, name: str) -> None:
         strategy = self.strategies.get(name)
         if not strategy:
             logger.error(f"Strategy '{name}' not found.")
@@ -480,19 +484,17 @@ class Runner:
         if isinstance(strategy, MultivariantStrategy):
             await strategy.load_pca_statistics()
 
-        # Late-bind the strategy to the singleton PairDiscoveryJob
-        # (ADR-008 D3) and, if the DB has no active pairs for this
-        # strategy, fire an immediate discovery run. The
-        # "trigger-on-empty" behaviour matches the pre-T-025
-        # ``DiscoveryScheduler.start()`` semantics — without it, a
-        # fresh ``pairs_strategy`` waits up to ``check_interval_sec``
-        # for the first tick to land pairs.
-        if name == "pairs_strategy":
-            self.pair_discovery_job.set_strategy(strategy)
-            await self._trigger_discovery_for(name)
+        # T-027: enable and resume the pair-discovery job when the
+        # pair strategy starts, then fire an immediate run. The job's
+        # own _should_run() DB gate skips the run if active pairs
+        # already exist, so the runner no longer pre-checks the DB.
+        if name == "pairs_strategy" and self.pair_discovery_job is not None:
+            self.pair_discovery_job.enabled = True
+            self.scheduler.resume_job("pair_discovery")
+            self.scheduler.run_job_now("pair_discovery")
         logger.info(f"Strategy '{name}' started.")
 
-    async def start_all_strategies(self):
+    async def start_all_strategies(self) -> None:
         for name, strategy in self.strategies.items():
             if strategy.is_listening:
                 continue
@@ -507,66 +509,35 @@ class Runner:
             if isinstance(strategy, MultivariantStrategy):
                 await strategy.load_pca_statistics()
 
-            if name == "pairs_strategy":
-                self.pair_discovery_job.set_strategy(strategy)
-                await self._trigger_discovery_for(name)
+            if (
+                name == "pairs_strategy"
+                and self.pair_discovery_job is not None
+            ):
+                self.pair_discovery_job.enabled = True
+                self.scheduler.resume_job("pair_discovery")
+                self.scheduler.run_job_now("pair_discovery")
             logger.info(f"Strategy '{name}' started.")
 
-    async def _trigger_discovery_for(self, name: str) -> None:
-        """Fire an immediate discovery run when the strategy has no active pairs.
-
-        Restores the pre-T-025 ``DiscoveryScheduler.start()`` "trigger
-        if no active pairs" behaviour (T-025 dropped it during the
-        refactor; the operator reported the regression on 2026-06-13).
-        A query failure is logged-and-swallowed — the next scheduled
-        tick (within ``check_interval_sec``) will retry.
-        """
-        # Both deps are wired in ``_setup`` before any strategy is
-        # started; ``start_strategy`` is the only caller and is only
-        # reached after ``Runner.start()`` completes, so the asserts
-        # below are belt-and-braces for the type checker and never
-        # fire in practice. Mirrors the pattern in
-        # ``PairDiscoveryJob.run`` (src/pair_discovery/job.py:162-166).
-        # Mypy 1.18 has a known false positive on consecutive
-        # ``self.optional_field`` reads — the second read is flagged
-        # as ``unreachable`` even though the field is independently
-        # Optional. The ``# type: ignore`` keeps mypy quiet without
-        # introducing a real error.
-        crud = self.discovered_pair_crud
-        job = self.pair_discovery_job
-        assert crud is not None
-        assert job is not None  # type: ignore[unreachable]
-        try:
-            active_pairs = await crud.get_active_pairs(strategy_type=name)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                f"Failed to check active pairs for '{name}'; "
-                f"skipping immediate trigger: {exc}"
-            )
-            return
-        if not active_pairs:
-            logger.info(
-                f"No active pairs for '{name}'; triggering immediate discovery"
-            )
-            asyncio.create_task(job.run())
-
-    async def pause_strategy(self, name: str):
+    async def pause_strategy(self, name: str) -> None:
         strategy = self.strategies.get(name)
         if strategy:
             strategy.stop_listening()
 
-        # Unbind the strategy from the singleton PairDiscoveryJob
-        # (ADR-008 D3). The job's ``run()`` is a no-op when no
-        # strategy is bound; the Scheduler still ticks but does
-        # nothing.
-        if name == "pairs_strategy":
-            self.pair_discovery_job.clear_strategy()
+        # T-027: pause the pair-discovery job when the pair strategy
+        # stops. The job is decoupled from strategy internals (ADR-009);
+        # this is purely a runner-level scheduling decision.
+        if name == "pairs_strategy" and self.pair_discovery_job is not None:
+            self.pair_discovery_job.enabled = False
+            self.scheduler.pause_job("pair_discovery")
 
-    async def pause_all_strategies(self):
+    async def pause_all_strategies(self) -> None:
         for s in self.strategies.values():
             s.stop_listening()
 
-        self.pair_discovery_job.clear_strategy()
+        # T-027: pause pair discovery when all strategies stop.
+        if self.pair_discovery_job is not None:
+            self.pair_discovery_job.enabled = False
+            self.scheduler.pause_job("pair_discovery")
 
     # ------------------------------------------------------------------
     # Manual pair discovery

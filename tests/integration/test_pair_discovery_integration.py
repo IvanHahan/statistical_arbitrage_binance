@@ -426,75 +426,86 @@ async def test_strategy_update_replaces_old_pairs(pair_strategy_with_discovery):
 
 
 # ============================================================================
-# Test: PairDiscoveryJob
+# Test: PairDiscoveryJob (T-026 / ADR-009)
 # ============================================================================
 
 
 @pytest.mark.asyncio
-async def test_pair_discovery_job_should_run_when_no_pairs(
-    pair_strategy_with_discovery,
-):
-    """PairDiscoveryJob._should_run returns True when strategy has no pairs."""
+async def test_pair_discovery_job_should_run_when_db_empty(pair_strategy_with_discovery):
+    """PairDiscoveryJob._should_run returns True when DB has no active pairs.
+
+    T-026: the gate is now a DB query against
+    ``DiscoveredPairCRUD.get_active_pairs(strategy_name)``, not a
+    reach into the strategy's ``_pairs`` dict. We mock the CRUD to
+    return ``[]`` and assert the job would run.
+    """
     from concurrent.futures import ProcessPoolExecutor
     from src.pair_discovery.job import PairDiscoveryJob
 
-    pair_strategy_with_discovery.config.pair_source.auto_select = True
+    fake_crud = MagicMock()
+    fake_crud.get_active_pairs = AsyncMock(return_value=[])
 
     job = PairDiscoveryJob(
         strategy_name="pairs_strategy",
-        strategy=pair_strategy_with_discovery,
         exchange_client=MagicMock(),
         publisher=MagicMock(),
         db_pool=MagicMock(),
         process_pool=ProcessPoolExecutor(max_workers=1),
+        crud=fake_crud,
         fallback_symbols=["BTCUSDT", "ETHUSDT"],
     )
 
-    assert job._should_run() is True
+    assert await job._should_run() is True
+    fake_crud.get_active_pairs.assert_awaited_once_with(
+        strategy_type="pairs_strategy"
+    )
 
 
 @pytest.mark.asyncio
-async def test_pair_discovery_job_should_not_run_when_active(
+async def test_pair_discovery_job_should_not_run_when_active_in_db(
     pair_strategy_with_discovery,
 ):
-    """PairDiscoveryJob._should_run returns False when pairs are still active."""
+    """PairDiscoveryJob._should_run returns False when DB has active pairs.
+
+    T-026: the gate is a DB query. We mock the CRUD to return a
+    non-empty list and assert the job skips.
+    """
     from concurrent.futures import ProcessPoolExecutor
     from src.pair_discovery.job import PairDiscoveryJob
 
-    now = datetime.now(timezone.utc)
-    discovered = [
-        DiscoveredPair(
-            pair=("BTCUSDT", "ETHUSDT"),
-            correlation=0.91,
-            adf_pvalue=0.01,
-            half_life_hours=8.0,
-            current_zscore=1.5,
-            hedge_ratio=16.5,
-            avg_spread=1200.0,
-            discovered_at=now,
-            expires_at=now + timedelta(hours=24),  # Still active
-            lookback_days=30,
-        ),
-    ]
-    await pair_strategy_with_discovery.update_pairs(discovered)
-    pair_strategy_with_discovery.config.pair_source.auto_select = True
+    fake_crud = MagicMock()
+    fake_crud.get_active_pairs = AsyncMock(
+        return_value=[MagicMock(spec=DiscoveredPair)]
+    )
 
     job = PairDiscoveryJob(
         strategy_name="pairs_strategy",
-        strategy=pair_strategy_with_discovery,
         exchange_client=MagicMock(),
         publisher=MagicMock(),
         db_pool=MagicMock(),
         process_pool=ProcessPoolExecutor(max_workers=1),
+        crud=fake_crud,
         fallback_symbols=["BTCUSDT", "ETHUSDT"],
     )
 
-    assert job._should_run() is False
+    assert await job._should_run() is False
+    fake_crud.get_active_pairs.assert_awaited_once_with(
+        strategy_type="pairs_strategy"
+    )
 
 
 @pytest.mark.asyncio
-async def test_pair_discovery_job_should_run_when_expired(pair_strategy_with_discovery):
-    """PairDiscoveryJob._should_run returns True when all pairs have expired."""
+async def test_pair_discovery_job_should_run_when_db_empty_after_expired(
+    pair_strategy_with_discovery,
+):
+    """PairDiscoveryJob._should_run is True when DB is empty (obsolete pairs
+    in strategy state don't gate the job).
+
+    T-026: the gate is the DB, not the strategy's ``_pairs``. The
+    strategy's keep/obsolete policy is separate. We mock the CRUD to
+    return ``[]`` and assert the job runs — the strategy's local
+    obsolete pair tracking does not gate the job.
+    """
     from concurrent.futures import ProcessPoolExecutor
     from src.pair_discovery.job import PairDiscoveryJob
 
@@ -514,19 +525,24 @@ async def test_pair_discovery_job_should_run_when_expired(pair_strategy_with_dis
         ),
     ]
     await pair_strategy_with_discovery.update_pairs(discovered)
-    pair_strategy_with_discovery.config.pair_source.auto_select = True
+    # Strategy now has 1 obsolete pair; the DB has none (we never
+    # persisted via the engine — we just called update_pairs directly).
+    fake_crud = MagicMock()
+    fake_crud.get_active_pairs = AsyncMock(return_value=[])
 
     job = PairDiscoveryJob(
         strategy_name="pairs_strategy",
-        strategy=pair_strategy_with_discovery,
         exchange_client=MagicMock(),
         publisher=MagicMock(),
         db_pool=MagicMock(),
         process_pool=ProcessPoolExecutor(max_workers=1),
+        crud=fake_crud,
         fallback_symbols=["BTCUSDT", "ETHUSDT"],
     )
 
-    assert job._should_run() is True
+    # The job gates on the DB, not the strategy's local state. Empty
+    # DB → run.
+    assert await job._should_run() is True
 
 
 # ============================================================================
@@ -687,11 +703,14 @@ async def test_get_top_symbols_by_volume_returns_sorted_symbols():
 async def test_pair_discovery_job_get_universe_with_top_prefix(
     pair_strategy_with_discovery,
 ):
-    """PairDiscoveryJob._resolve_universe resolves 'top20' to volume-based symbols."""
+    """PairDiscoveryJob._resolve_universe resolves 'top20' to volume-based symbols.
+
+    T-026: the universe is read from ``DiscoveryConfig.universe`` (job-side),
+    not from the strategy's ``PairSourceConfig.universe``.
+    """
     from concurrent.futures import ProcessPoolExecutor
     from src.pair_discovery.job import PairDiscoveryJob
-
-    pair_strategy_with_discovery.config.pair_source.universe = "top3"
+    from src.pair_discovery.models import DiscoveryConfig
 
     mock_client = MagicMock()
     mock_client.fetch_all_tickers = AsyncMock(
@@ -705,12 +724,13 @@ async def test_pair_discovery_job_get_universe_with_top_prefix(
 
     job = PairDiscoveryJob(
         strategy_name="pairs_strategy",
-        strategy=pair_strategy_with_discovery,
         exchange_client=mock_client,
         publisher=MagicMock(),
         db_pool=MagicMock(),
         process_pool=ProcessPoolExecutor(max_workers=1),
+        crud=MagicMock(),
         fallback_symbols=["BTCUSDT", "ETHUSDT"],
+        discovery_config=DiscoveryConfig(universe="top3"),
     )
     universe = await job._resolve_universe()
 
@@ -722,23 +742,26 @@ async def test_pair_discovery_job_get_universe_with_top_prefix(
 async def test_pair_discovery_job_get_universe_fallback_on_volume_failure(
     pair_strategy_with_discovery,
 ):
-    """PairDiscoveryJob falls back to fallback_symbols when volume fetch fails."""
+    """PairDiscoveryJob falls back to fallback_symbols when volume fetch fails.
+
+    T-026: the universe is read from ``DiscoveryConfig.universe``.
+    """
     from concurrent.futures import ProcessPoolExecutor
     from src.pair_discovery.job import PairDiscoveryJob
-
-    pair_strategy_with_discovery.config.pair_source.universe = "top20"
+    from src.pair_discovery.models import DiscoveryConfig
 
     mock_client = MagicMock()
     mock_client.fetch_all_tickers = AsyncMock(side_effect=Exception("API error"))
 
     job = PairDiscoveryJob(
         strategy_name="pairs_strategy",
-        strategy=pair_strategy_with_discovery,
         exchange_client=mock_client,
         publisher=MagicMock(),
         db_pool=MagicMock(),
         process_pool=ProcessPoolExecutor(max_workers=1),
+        crud=MagicMock(),
         fallback_symbols=["BTCUSDT", "ETHUSDT", "SOLUSDT"],
+        discovery_config=DiscoveryConfig(universe="top20"),
     )
     universe = await job._resolve_universe()
 
