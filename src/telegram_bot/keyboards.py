@@ -30,6 +30,7 @@ BTN_STATUS = "📡 Status"
 BTN_STATUS_COLLECTOR = "📡 Collector"
 BTN_STATUS_STRATEGY = "📊 Strategy"
 BTN_STATUS_RISK = "🛡 Risk"
+BTN_STATUS_SCHEDULER = "⏱ Scheduler"
 
 
 def _get_mode_label(testnet: bool) -> str:
@@ -162,6 +163,7 @@ def get_status_keyboard() -> ReplyKeyboardMarkup:
             [KeyboardButton(BTN_BACK)],
             [KeyboardButton(BTN_STATUS_COLLECTOR)],
             [KeyboardButton(BTN_STATUS_STRATEGY), KeyboardButton(BTN_STATUS_RISK)],
+            [KeyboardButton(BTN_STATUS_SCHEDULER)],
         ],
         resize_keyboard=True,
         is_persistent=True,

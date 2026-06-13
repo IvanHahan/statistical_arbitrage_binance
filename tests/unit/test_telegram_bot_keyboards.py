@@ -6,7 +6,11 @@ returns a Telegram inline keyboard. The runner service locator is
 gone; the function is unit-testable without any runner setup.
 """
 
-from src.telegram_bot.keyboards import get_strategies_keyboard
+from src.telegram_bot.keyboards import (
+    BTN_STATUS_SCHEDULER,
+    get_status_keyboard,
+    get_strategies_keyboard,
+)
 
 
 def _button_texts(markup):
@@ -51,9 +55,7 @@ def test_single_paused_strategy_renders_start_button():
 def test_mixed_active_and_paused_renders_bulk_pause_and_start():
     """When at least one strategy is active and at least one is paused,
     the bulk row contains both 'Start all' and 'Pause all' buttons."""
-    markup = get_strategies_keyboard(
-        {"pairs": True, "trend": False, "llm": True}
-    )
+    markup = get_strategies_keyboard({"pairs": True, "trend": False, "llm": True})
     data = _callback_data(markup)
 
     assert "start_all" in data
@@ -83,9 +85,7 @@ def test_all_active_renders_only_pause_all():
 def test_per_strategy_buttons_one_per_strategy():
     """The per-strategy section has one row per strategy with one
     button per row, in input-iteration order."""
-    markup = get_strategies_keyboard(
-        {"first": True, "second": False, "third": True}
-    )
+    markup = get_strategies_keyboard({"first": True, "second": False, "third": True})
     rows = markup.inline_keyboard
 
     per_strategy_rows = rows[:-1] if len(rows) > 1 else rows
@@ -97,13 +97,18 @@ def test_button_text_matches_state():
     """Per-strategy button text is 'Pause <name>' for active, 'Start
     <name>' for paused. The label reflects the *desired next* action
     (a user clicking it will toggle the strategy)."""
-    markup = get_strategies_keyboard(
-        {"active_one": True, "paused_one": False}
-    )
+    markup = get_strategies_keyboard({"active_one": True, "paused_one": False})
     texts = _button_texts(markup)
 
     assert "Pause active_one" in texts
     assert "Start paused_one" in texts
+
+
+def test_status_keyboard_includes_scheduler_button():
+    """The status submenu includes the new Scheduler button."""
+    markup = get_status_keyboard()
+    texts = [btn.text for row in markup.keyboard for btn in row]
+    assert BTN_STATUS_SCHEDULER in texts
 
 
 def test_function_does_not_import_runner():
@@ -118,6 +123,6 @@ def test_function_does_not_import_runner():
 
     runner_names = {"get_runner", "Runner", "runner"}
     public = {n for n in dir(keyboards) if not n.startswith("_")}
-    assert not (runner_names & public), (
-        f"keyboards module re-exports runner symbols: {runner_names & public}"
-    )
+    assert not (
+        runner_names & public
+    ), f"keyboards module re-exports runner symbols: {runner_names & public}"

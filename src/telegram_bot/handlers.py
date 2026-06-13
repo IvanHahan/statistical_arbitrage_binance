@@ -1,6 +1,7 @@
 """Message and callback handlers for Telegram bot."""
 
 from datetime import datetime, timezone
+from typing import Optional
 
 from loguru import logger
 from pyrogram import Client
@@ -115,6 +116,45 @@ def _time_ago(iso_timestamp: str | None) -> str:
             return f"{seconds / 86400:.1f}d ago"
     except Exception:
         return "unknown"
+
+
+def _time_ago_dt(dt: Optional[datetime]) -> str:
+    """Format a timezone-aware datetime as a human-readable 'X ago' string."""
+    if dt is None:
+        return "never"
+    try:
+        delta = datetime.now(timezone.utc) - dt
+        seconds = delta.total_seconds()
+        if seconds < 1:
+            return "just now"
+        elif seconds < 60:
+            return f"{seconds:.0f}s ago"
+        elif seconds < 3600:
+            return f"{seconds / 60:.0f}m ago"
+        elif seconds < 86400:
+            return f"{seconds / 3600:.0f}h ago"
+        else:
+            return f"{seconds / 86400:.0f}d ago"
+    except Exception:
+        return "unknown"
+
+
+def _humanize_seconds(seconds: float) -> str:
+    """Format a positive duration as 'Xm Ys', 'Xh Ym', etc."""
+    seconds = max(0.0, float(seconds))
+    if seconds < 60:
+        return f"{seconds:.0f}s"
+    if seconds < 3600:
+        minutes = int(seconds // 60)
+        secs = int(seconds % 60)
+        return f"{minutes}m {secs}s"
+    if seconds < 86400:
+        hours = int(seconds // 3600)
+        minutes = int((seconds % 3600) // 60)
+        return f"{hours}h {minutes}m"
+    days = int(seconds // 86400)
+    hours = int((seconds % 86400) // 3600)
+    return f"{days}d {hours}h"
 
 
 # =============================================================================
@@ -576,6 +616,63 @@ async def handle_status_risk_button(client: Client, message: Message) -> None:
         lines.append("Per-symbol last tick:")
         for sym, ts in sorted(last_ticks.items()):
             lines.append(f"  • {sym} — {_time_ago(ts)}")
+
+    await message.reply_text(
+        "\n".join(lines),
+        reply_markup=get_status_keyboard(),
+    )
+
+
+async def handle_status_scheduler_button(client: Client, message: Message) -> None:
+    """Handle Scheduler status button — show scheduled jobs and run times."""
+    runner = get_runner()
+    if not runner or not getattr(runner, "scheduler", None):
+        await message.reply_text(
+            "⚠️ Scheduler not available.",
+            reply_markup=get_status_keyboard(),
+        )
+        return
+
+    scheduler = runner.scheduler
+    status_emoji = "🟢" if scheduler.started else "🔴"
+    status_label = "Started" if scheduler.started else "Stopped"
+    lines = [
+        "⏱ Scheduler Status",
+        f"{status_emoji} {status_label}",
+        "",
+        "Jobs:",
+    ]
+
+    statuses = scheduler.get_job_status()
+    if not statuses:
+        lines.append("  No jobs configured.")
+
+    now = datetime.now(timezone.utc)
+    for status in statuses:
+        lines.append(f"• {status.job_id}")
+        lines.append(
+            f"  interval: {status.interval_sec:.0f}s | "
+            f"enabled: {'yes' if status.enabled else 'no'} | "
+            f"registered: {'yes' if status.registered else 'no'}"
+        )
+
+        if status.registered and status.next_run_time is not None:
+            try:
+                next_run = status.next_run_time
+                if next_run.tzinfo is None:
+                    next_run = next_run.replace(tzinfo=timezone.utc)
+                delta = (next_run - now).total_seconds()
+                if delta < 0:
+                    next_text = "overdue"
+                else:
+                    next_text = f"in {_humanize_seconds(delta)}"
+            except Exception:
+                next_text = "unknown"
+        else:
+            next_text = "n/a"
+        lines.append(f"  next run: {next_text}")
+
+        lines.append(f"  last run: {_time_ago_dt(status.last_run_at)}")
 
     await message.reply_text(
         "\n".join(lines),

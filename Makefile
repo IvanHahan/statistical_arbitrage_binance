@@ -48,7 +48,7 @@ test:
 	pytest tests/unit/ tests/integration/ -v
 
 test-cov:
-	pytest tests/ -v --cov=src --cov-report=html --cov-report=term
+	pytest tests/unit/ -v --cov=src --cov-report=html --cov-report=term
 
 test-unit:
 	pytest tests/unit/ -v
