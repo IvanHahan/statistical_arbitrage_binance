@@ -177,22 +177,42 @@ class TestPairDiscoveryJobLateBinding:
         assert job._strategy is None
         assert job.pair_source is None  # type: ignore[unreachable]
 
-    def test_enabled_is_false_when_no_strategy(self):
-        """``enabled`` is False when no strategy is bound."""
-        job = PairDiscoveryJob()
-        assert job.enabled is False
+    def test_enabled_is_always_true(self):
+        """``enabled`` is always True so the scheduler registers the job.
 
-    def test_enabled_is_false_when_strategy_auto_select_false(self):
-        """``enabled`` is False when the bound strategy's auto_select is False."""
+        The job is registered at runner-startup time, when no strategy
+        is bound yet. Registration cannot be deferred to
+        ``set_strategy`` time (the scheduler's ``start()`` is one-shot
+        per ADR-008 § Decision 2). The actual gating lives in
+        ``run()`` (no-op when no strategy) and ``_should_run()`` (skip
+        when the bound strategy is not auto-select).
+        """
+        assert PairDiscoveryJob().enabled is True
+
+    def test_should_run_false_when_no_strategy(self):
+        """``_should_run`` returns False when no strategy is bound."""
+        job = PairDiscoveryJob()
+        assert job._should_run() is False
+
+    def test_should_run_false_when_auto_select_false(self):
+        """``_should_run`` returns False when the bound strategy's
+        ``pair_source.auto_select`` is False (the per-strategy opt-in
+        is the only place the per-strategy notion survives under the
+        singleton design — ADR-008 D3)."""
         s = _fake_strategy()
         s.config.pair_source.auto_select = False
-        job = PairDiscoveryJob(strategy=s)
-        assert job.enabled is False
+        job = PairDiscoveryJob()
+        job.set_strategy(s)
+        assert job._should_run() is False
 
-    def test_enabled_is_true_when_strategy_auto_select_true(self):
-        """``enabled`` is True when the bound strategy's auto_select is True."""
+    def test_should_run_true_when_auto_select_true_and_no_pairs(self):
+        """``_should_run`` returns True when the strategy is auto-select
+        and has no pairs in memory."""
         job = PairDiscoveryJob(strategy=_fake_strategy())
-        assert job.enabled is True
+        # _pairs is a MagicMock by default, which is truthy, so we
+        # explicitly clear it.
+        job._strategy._pairs = {}
+        assert job._should_run() is True
 
     def test_interval_sec_reads_from_bound_strategy(self):
         """``interval_sec`` reads from the bound strategy's pair_source."""
@@ -218,6 +238,14 @@ class TestPairDiscoveryJobRun:
         """``run()`` is a no-op when no strategy is bound (ADR-008 D3)."""
         job = PairDiscoveryJob()
         # No exception, no I/O — just returns.
+        await job.run()
+
+    @pytest.mark.asyncio
+    async def test_run_is_noop_when_auto_select_false(self):
+        """``run()`` is a no-op when the bound strategy is not auto-select."""
+        s = _fake_strategy()
+        s.config.pair_source.auto_select = False
+        job = PairDiscoveryJob(strategy=s)
         await job.run()
 
 
