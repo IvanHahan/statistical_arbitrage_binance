@@ -172,7 +172,6 @@ class MarketDataCollector:
     async def _on_ticker_update(self, symbol: str, ticker: Dict) -> None:
         try:
             tick = self._parse_ticker(symbol, ticker)
-            self.metrics.total_ticks_received += 1
             now = datetime.now(timezone.utc)
             self.metrics.last_update_timestamp = now
             self._last_tick_per_symbol[symbol] = now
@@ -221,12 +220,6 @@ class MarketDataCollector:
 
     def get_metrics(self) -> Dict:
         """Get collector metrics and health status."""
-        if self.metrics.total_ticks_received > 0:
-            completeness = (
-                self.metrics.total_ticks_stored / self.metrics.total_ticks_received
-            )
-            self.metrics.data_completeness_percent = completeness * 100
-
         if self.metrics.last_update_timestamp:
             now = datetime.now(timezone.utc)
             delta = now - self.metrics.last_update_timestamp
@@ -244,10 +237,6 @@ class MarketDataCollector:
         return {
             "running": self.is_running,
             "symbols": self.symbols,
-            "total_ticks_received": self.metrics.total_ticks_received,
-            "total_ticks_stored": self.metrics.total_ticks_stored,
-            "total_anomalies_detected": self.metrics.total_anomalies_detected,
-            "data_completeness_percent": self.metrics.data_completeness_percent,
             "connection_state": self.metrics.connection_state,
             "uptime_seconds": self.metrics.uptime_seconds,
             "last_update_ms": self.metrics.last_update_ms,

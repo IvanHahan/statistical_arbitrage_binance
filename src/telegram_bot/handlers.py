@@ -420,7 +420,6 @@ async def handle_status_collector_button(client: Client, message: Message) -> No
         "📡 Market Collector Status",
         f"{status_emoji} {'Running' if running else 'Stopped'} | {conn_emoji} {connection.title()}",
         f"Symbols: {len(metrics.get('symbols', []))}",
-        f"Total ticks received: {metrics.get('total_ticks_received', 0)}",
     ]
 
     last_update_ms = metrics.get("last_update_ms")
