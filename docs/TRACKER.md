@@ -1,6 +1,6 @@
 # tracker.md
 
-**Version:** 1.21
+**Version:** 1.22
 **Last updated:** 2026-06-13
 **Status:** Active task tracking — single source of truth for work items
 
@@ -26,15 +26,41 @@ continuously throughout implementation.
 ## Active Tasks
 
 > Per the tracker template: ≤3 in-progress tasks per person.
-> The only active work in flight is **T-026** on branch
+> The active work in flight is **T-026** on branch
 > `refactor/t-026-decouple-pair-discovery` (cut from
-> `refactor/t-025-unified-scheduler`); see the entry below. T-025
+> `refactor/t-025-unified-scheduler`) and the follow-up **T-027**
+> scheduler-lifecycle refactor; see the entries below. T-025
 > is 🔵 100% code-complete, PR push pending; T-021 ✅ merged
 > (PR #59, `8a2ee6d`); T-019 ✅ merged (PR #56, `2c0c97f`);
 > T-020 ✅ merged (PR #57, `ae296e6e`); T-022/023/024 ✅ merged
 > (PR #60, `3da89a7`); T-025 on its own branch.
 
 ## Backlog (Not Started)
+
+---
+
+## T-027 — [refactor] Scheduler lifecycle controls + pair-discovery follows strategy state (2026-06-13)
+- Status: ✅ code-complete (PR pending)
+- Owner: Dev
+- Scope: `src/scheduler/scheduler.py` (add `pause_job`, `resume_job`, `run_job_now`; dynamic `add_job` after `start`; internal `_paused` set); `src/scheduler/base.py` (no changes needed); `src/pair_discovery/job.py` (`enabled` defaults to `False`, add `enabled` setter so the runner can toggle it); `src/runner.py` (`start_strategy("pairs_strategy")` / `start_all_strategies()` enable + resume + immediate-run; `pause_strategy("pairs_strategy")` / `pause_all_strategies()` disable + pause; remove the now-dead `_trigger_discovery_for` helper; fix duplicate `pause_all_strategies` definition); tests: `tests/unit/test_scheduler.py` (+10 pause/resume/immediate-run cases), `tests/unit/test_runner_pair_discovery_wiring.py` (rewrite for lifecycle hooks), `tests/unit/test_migrated_jobs.py` (update `enabled` default assertions); `docs/TRACKER.md` + `docs/HANDOFF.md` refresh.
+- Design: `docs/design.md` § 13.5.3 (Scheduling), ADR-008 / ADR-009
+- Decision: **Pair discovery scheduling follows the pair strategy lifecycle** (runner-level decision, not a job→strategy reach-in, so ADR-009 D1/D3 are preserved); **Scheduler exposes per-job pause/resume/immediate-run controls** (extends ADR-008 D2 without changing the single-writer rule); **immediate run resets the interval counter** by pushing `next_run_time` to `now + interval_sec` after `run()` completes. No new ADR required — the changes are operational extensions of ADR-008/ADR-009.
+- Acceptance criteria:
+  - [x] `Scheduler.pause_job(job_id)` is idempotent, marks the job paused, and calls `_aps.pause_job` only once per state transition.
+  - [x] `Scheduler.resume_job(job_id)` is idempotent, unmarks paused, and registers the job with APScheduler if it is not already registered.
+  - [x] `Scheduler.run_job_now(job_id)` runs `job.run()` as a background `asyncio.Task` and resets the APScheduler `next_run_time` to `now + interval_sec` when the run finishes.
+  - [x] `Scheduler.add_job()` after `start()` registers the job immediately if enabled and not paused.
+  - [x] `PairDiscoveryJob.enabled` defaults to `False` and has a setter so the runner can toggle it.
+  - [x] `Runner.start_strategy("pairs_strategy")` sets `enabled=True`, calls `resume_job("pair_discovery")`, and calls `run_job_now("pair_discovery")`.
+  - [x] `Runner.pause_strategy("pairs_strategy")` and `pause_all_strategies()` set `enabled=False` and call `pause_job("pair_discovery")`.
+  - [x] The duplicate `pause_all_strategies` definition and the broken `clear_strategy()` call are removed.
+  - [x] `make test-unit`: 627/627 pass (was 594 baseline; +33 net, all T-027 scheduler/runner tests).
+  - [x] `make test-integration`: 41/41 pass, 2 skipped (unchanged).
+  - [x] `make type-check`: 310 errors (was 316 baseline; **-6 net** due to return-type annotations added to touched `Runner` lifecycle methods).
+  - [x] `make lint`: pre-existing E501 issues only; no new non-E501 errors in touched files.
+- Evidence: branch `refactor/t-027-scheduler-lifecycle` (or continuation of the active T-026 branch); files changed: `src/scheduler/scheduler.py`, `src/pair_discovery/job.py`, `src/runner.py`, `tests/unit/test_scheduler.py`, `tests/unit/test_runner_pair_discovery_wiring.py`, `tests/unit/test_migrated_jobs.py`, `docs/TRACKER.md`, `docs/HANDOFF.md`.
+- Dependencies: T-026 (decoupled `PairDiscoveryJob` — the job must be strategy-free for the runner to safely toggle its scheduling).
+- Notes: Builds directly on T-026's decoupled design. The runner is the only component that knows the strategy state, so it is the natural place to pause/resume the singleton discovery job.
 
 ---
 
@@ -328,6 +354,7 @@ T-014/015/016 is preserved above; everything earlier is summarised.
 | 2026-06-13 | 1.19    | **T-025 implementation slice shipped** (4 commits on `refactor/t-025-unified-scheduler`): T-025a (`e769bc2`) — new `src/scheduler/` package (BaseJob + Scheduler) + 24 unit tests; BaseJob uses abstract `@property` for `job_id` / `interval_sec` so mypy sees the contract on the type. T-025b (`a87aab0`) — `PositionReconcilerJob` + `PairDiscoveryJob` (singleton with `set_strategy` / `clear_strategy`) + new `MarketCollectorRestartJob` all subclass `BaseJob`; 25 migrated-jobs unit tests. T-025c (`0384d4a`) — Runner builds the three jobs in `_setup` and passes them to `Scheduler(jobs=[...])`; `_schedule` is one line; the runner holds ONE direct job reference (`pair_discovery_job` for late-binding); the other two are owned by the Scheduler; `_reset_components` simplified. T-025d (`5ee5c12`) — delete `src/pair_discovery/scheduler.py` + `src/position_reconciler/scheduler.py` + `tests/unit/test_position_reconciler_scheduler.py`; migrate the reconciler integration test to use the real `Scheduler`. **Validation:** `make test-unit` 586/586 pass (was 542 baseline; +44 from new T-025 tests; -8 from deleted test file; net +36 from T-025). `make type-check` 316 errors (was 332 baseline; **-16 net** — the new abstract `@property` attrs give mypy something concrete to type-check against, removing more errors than the new code adds). `make lint` pre-existing E501 issues only. `rg 'DiscoveryScheduler\|PositionReconcilerScheduler' src/` returns only docstring matches; `rg 'from src.pair_discovery.scheduler' src/ tests/` → 0; `rg 'from src.position_reconciler.scheduler' src/ tests/` → 0. T-025 status: 🔵 5% → ✅ 100% (PR push pending). | Dev    |
 | 2026-06-13 | 1.20    | **T-025 bugfix amend shipped** (1 commit `d9c497a` on `refactor/t-025-unified-scheduler`, this session): operator reported that `/start pairs_strategy` did not trigger pair discovery on a fresh DB. Two regressions from the T-025 refactor: (1) `PairDiscoveryJob.enabled` returned `False` when no strategy was bound, so the Scheduler's one-shot `start()` skipped registration permanently (the job was never added to APScheduler); (2) the pre-T-025 `DiscoveryScheduler.start()` "trigger immediate run if no active pairs" behavior was dropped. **Fix:** `PairDiscoveryJob.enabled` is now always `True` (the job is registered with the Scheduler unconditionally; gating moves into `run()` + `_should_run()`); new `Runner._trigger_discovery_for(name)` queries `discovered_pair_crud.get_active_pairs(name)` and, if empty, `asyncio.create_task(self.pair_discovery_job.run())`; called from `start_strategy("pairs_strategy")` and `start_all_strategies()`. **ADR-008 D3 is NOT reversed** (singleton is preserved). **Validation:** `make test-unit` 594/594 pass (was 586 baseline; +6 from new `tests/unit/test_runner_pair_discovery_wiring.py`, +2 from updated `test_migrated_jobs.py`). `make type-check` 316 errors (no new errors; one `# type: ignore[unreachable]` on a mypy 1.18 false positive for consecutive `self.optional_field` reads, documented inline in `_trigger_discovery_for`). `make lint` pre-existing E501s only; -1 net on changed files. | Dev    |
 | 2026-06-13 | 1.21    | **T-026 planning slice shipped** (this session, `refactor/t-026-decouple-pair-discovery` cut from `refactor/t-025-unified-scheduler` at `34b07bc`): 2026-06-13 audit (run after the T-025 amend) surfaced a structural problem orthogonal to the scheduler: `PairDiscoveryJob._should_run` reached into `PairsStrategy._pairs` (a `Dict[tuple, PairState]`, private to the strategy) and called the strategy's `_cleanup_expired_pairs()` to decide "do I need to re-run discovery?". The job's gating was reading private state from a sibling component. The fix is a clean separation: **the job's "should I run?" decision is a DB query against `discovered_pair_crud.get_active_pairs(strategy_name)`** (D1); **the strategy keeps its obsolete-then-lazy-delete policy in `update_pairs`** (D2); the job loses the `strategy` constructor arg + the `set_strategy` / `clear_strategy` mutators (D3); universe config moves from `PairSourceConfig` to `DiscoveryConfig` (D4: `universe` / `universe_top_k` / `lookback_days` / `check_interval_sec` / `expiry_factor`; `max_pairs` default 10→30 to match the in-repo YAML); the immediate-trigger helper stays in the runner (D5); the `discovery:completed` stream contract is unchanged (D6); the manual `/discover_pairs` flow is preserved (D7). New binding [ADR-009](adrs/adr-009-pair-discovery-decoupling.md) (~340 LOC) records the 7 decisions; ADR-008 D3 is amended (the singleton stays; the late-binding strategy reference goes away). `PairSourceConfig` keeps `type` and `auto_select` for strategy-side decoration. `DiscoveryConfig.max_pairs` default 10→30 to match the in-repo YAML. `docs/design.md` § 13.5.3 + § 13.x + Decision Log updated; `AGENTS.md` gains a new anti-pattern rule. Implementation slice (job + runner + telegram + config + tests) pending. | Dev    |
+| 2026-06-13 | 1.22    | **T-027 code-complete** (scheduler lifecycle controls + pair-discovery follows strategy state): `src/scheduler/scheduler.py` gains `pause_job`, `resume_job`, and `run_job_now`; `add_job` after `start()` registers immediately; `PairDiscoveryJob.enabled` defaults to `False` with a runner-toggle setter; `Runner.start_strategy("pairs_strategy")` / `start_all_strategies()` enable, resume, and fire immediate discovery; `Runner.pause_strategy("pairs_strategy")` / `pause_all_strategies()` disable and pause; dead `_trigger_discovery_for` helper and duplicate `pause_all_strategies` definition removed. Tests: +10 scheduler cases, rewritten runner pair-discovery wiring tests, updated migrated-jobs `enabled` assertions. Validation: `make test-unit` 627/627 (was 594); `make test-integration` 41/41 pass + 2 skipped; `make type-check` 310 errors (was 316); `make lint` pre-existing E501s only. No new ADR — operational extension of ADR-008/ADR-009. | Dev    |
 
 ## Relationship to Other Documents
 

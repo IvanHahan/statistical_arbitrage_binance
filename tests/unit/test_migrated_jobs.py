@@ -216,14 +216,24 @@ class TestPairDiscoveryJobDecoupled:
             if isinstance(node, ast.ImportFrom)
         }
 
-    def test_enabled_is_always_true(self):
-        """``enabled`` is always True (the gating lives in run + _should_run).
+    def test_enabled_is_false_by_default(self):
+        """``enabled`` is False until the runner starts the pair strategy.
 
-        The job is registered with the Scheduler at runner-startup
-        time; the DB gate in ``_should_run`` decides per-tick whether
-        to do work.
+        The runner toggles the flag via ``pair_discovery_job.enabled``
+        and uses Scheduler pause/resume to control scheduling (T-027).
+        The DB gate in ``_should_run`` still decides per-tick whether
+        to do actual discovery work.
         """
-        assert PairDiscoveryJob().enabled is True
+        assert PairDiscoveryJob().enabled is False
+
+    def test_enabled_can_be_toggled(self):
+        """The runner can enable/disable the job by setting the attribute."""
+        job = PairDiscoveryJob()
+        assert job.enabled is False
+        job.enabled = True
+        assert job.enabled is True
+        job.enabled = False
+        assert job.enabled is False
 
     def test_interval_sec_reads_from_discovery_config(self):
         """``interval_sec`` reads from ``DiscoveryConfig.check_interval_sec``."""

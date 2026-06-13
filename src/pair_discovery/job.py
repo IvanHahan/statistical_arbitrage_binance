@@ -89,11 +89,10 @@ class PairDiscoveryJob(BaseJob):
         # ADR-008 D5: Scheduler is the only writer to AsyncIOScheduler;
         # these are the interface values.
         self._interval_sec = float(self.discovery_config.check_interval_sec)
-        # Always True: the gating lives in run() + _should_run(); the
-        # job is registered with the Scheduler at runner startup,
-        # before the strategy is bound (and now the strategy binding
-        # is irrelevant). See ADR-009 D1.
-        self._enabled = True
+        # Disabled by default: the runner resumes/schedules the job when
+        # pairs_strategy starts and pauses it when the strategy stops.
+        # The job still gates on DB active pairs inside _should_run().
+        self._enabled = False
 
         self._lock = asyncio.Lock()
 
@@ -107,13 +106,19 @@ class PairDiscoveryJob(BaseJob):
 
     @property
     def enabled(self) -> bool:
-        """Always True: gating lives in ``run()`` + ``_should_run()``.
+        """Runner-controlled scheduling gate.
 
-        The job is registered with the Scheduler at runner startup
-        (no DB I/O until the first tick). The DB gate in
-        ``_should_run`` decides per-tick whether to do work.
+        Starts ``False`` so the job is not registered with the
+        Scheduler at runner startup. The runner sets it to ``True``
+        when ``pairs_strategy`` starts and ``False`` when it stops.
+        The DB gate in ``_should_run`` decides per-tick whether to do
+        actual discovery work.
         """
         return self._enabled
+
+    @enabled.setter
+    def enabled(self, value: bool) -> None:
+        self._enabled = bool(value)
 
     # ------------------------------------------------------------------
     # Public entry point
