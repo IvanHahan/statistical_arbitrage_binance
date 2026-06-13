@@ -118,15 +118,18 @@ class PairDiscoveryJob(BaseJob):
 
     @property
     def enabled(self) -> bool:
-        """``True`` only when an auto-select strategy is bound.
+        """Always ``True``.
 
-        The ``Scheduler`` skips registration when ``enabled is False``;
-        this is the only gate the per-strategy check needed now that
-        the per-strategy APScheduler surface is gone.
+        The job is registered with the unified ``Scheduler`` at
+        runner-startup time, when no strategy is bound yet. Registration
+        cannot be deferred to ``set_strategy`` time (the scheduler's
+        ``start()`` is one-shot — see ADR-008 § Decision 2). The actual
+        gating lives in :meth:`run` (``self._strategy is None`` → no-op)
+        and :meth:`_should_run` (skip if the bound strategy is not
+        auto-select). Both paths are correct under the late-binding
+        contract of ADR-008 § Decision 3.
         """
-        if self._strategy is None or self.pair_source is None:
-            return False
-        return bool(getattr(self.pair_source, "auto_select", False))
+        return True
 
     # ------------------------------------------------------------------
     # Public entry point
@@ -242,8 +245,20 @@ class PairDiscoveryJob(BaseJob):
         Reads from ``self._strategy`` (the late-bound reference; see
         ADR-008 D3). The runner binds the strategy on
         ``start_strategy("pairs_strategy")``.
+
+        Returns ``False`` when:
+          - no strategy is bound (the singleton has been cleared by
+            ``pause_strategy``),
+          - the bound strategy's ``pair_source.auto_select`` is False
+            (this is the per-strategy opt-in, the only place the
+            "per-strategy" notion survives under the singleton
+            design — ADR-008 § Decision 3),
+          - the strategy has at least one ACTIVE pair (no point
+            re-discovering when live pairs exist).
         """
-        if self._strategy is None:
+        if self._strategy is None or self.pair_source is None:
+            return False
+        if not bool(getattr(self.pair_source, "auto_select", False)):
             return False
         if not hasattr(self._strategy, "_pairs") or not self._strategy._pairs:
             return True

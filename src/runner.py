@@ -481,10 +481,15 @@ class Runner:
             await strategy.load_pca_statistics()
 
         # Late-bind the strategy to the singleton PairDiscoveryJob
-        # (ADR-008 D3). The job's ``enabled`` becomes True when the
-        # bound strategy's ``pair_source.auto_select`` is True.
+        # (ADR-008 D3) and, if the DB has no active pairs for this
+        # strategy, fire an immediate discovery run. The
+        # "trigger-on-empty" behaviour matches the pre-T-025
+        # ``DiscoveryScheduler.start()`` semantics — without it, a
+        # fresh ``pairs_strategy`` waits up to ``check_interval_sec``
+        # for the first tick to land pairs.
         if name == "pairs_strategy":
             self.pair_discovery_job.set_strategy(strategy)
+            await self._trigger_discovery_for(name)
         logger.info(f"Strategy '{name}' started.")
 
     async def start_all_strategies(self):
@@ -504,7 +509,46 @@ class Runner:
 
             if name == "pairs_strategy":
                 self.pair_discovery_job.set_strategy(strategy)
+                await self._trigger_discovery_for(name)
             logger.info(f"Strategy '{name}' started.")
+
+    async def _trigger_discovery_for(self, name: str) -> None:
+        """Fire an immediate discovery run when the strategy has no active pairs.
+
+        Restores the pre-T-025 ``DiscoveryScheduler.start()`` "trigger
+        if no active pairs" behaviour (T-025 dropped it during the
+        refactor; the operator reported the regression on 2026-06-13).
+        A query failure is logged-and-swallowed — the next scheduled
+        tick (within ``check_interval_sec``) will retry.
+        """
+        # Both deps are wired in ``_setup`` before any strategy is
+        # started; ``start_strategy`` is the only caller and is only
+        # reached after ``Runner.start()`` completes, so the asserts
+        # below are belt-and-braces for the type checker and never
+        # fire in practice. Mirrors the pattern in
+        # ``PairDiscoveryJob.run`` (src/pair_discovery/job.py:162-166).
+        # Mypy 1.18 has a known false positive on consecutive
+        # ``self.optional_field`` reads — the second read is flagged
+        # as ``unreachable`` even though the field is independently
+        # Optional. The ``# type: ignore`` keeps mypy quiet without
+        # introducing a real error.
+        crud = self.discovered_pair_crud
+        job = self.pair_discovery_job
+        assert crud is not None
+        assert job is not None  # type: ignore[unreachable]
+        try:
+            active_pairs = await crud.get_active_pairs(strategy_type=name)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                f"Failed to check active pairs for '{name}'; "
+                f"skipping immediate trigger: {exc}"
+            )
+            return
+        if not active_pairs:
+            logger.info(
+                f"No active pairs for '{name}'; triggering immediate discovery"
+            )
+            asyncio.create_task(job.run())
 
     async def pause_strategy(self, name: str):
         strategy = self.strategies.get(name)
