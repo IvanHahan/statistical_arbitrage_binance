@@ -13,6 +13,27 @@ from pydantic import Field
 from pydantic_settings import BaseSettings as PydanticBaseSettings
 
 
+async def _validate_connection_setup(connection: "asyncpg.Connection") -> None:
+    """asyncpg pool ``setup`` callback: prove the connection is live.
+
+    asyncpg's ``PoolConnectionHolder.acquire`` runs this on every acquire.
+    A successful ``SELECT 1`` means the server-side auth state and TCP
+    socket are both healthy. If the connection was server-killed since
+    last use (auth flood, OOM, ``pg_terminate_backend``), asyncpg's
+    socket is still open from the client side and ``is_closed()``
+    returns False, so without this check the pool would hand out a
+    dead connection and the next query would fail with the cached
+    ``password authentication failed`` error forever. When this
+    callback raises, asyncpg's ``PoolConnectionHolder.acquire`` closes
+    the bad connection; the next ``acquire`` opens a fresh one and
+    re-authenticates. The pool self-heals within one query of the
+    poisoned connection.
+
+    Cost: one extra round-trip per acquire (~1ms on a healthy LAN).
+    """
+    await connection.execute("SELECT 1")
+
+
 class DatabaseConfig(PydanticBaseSettings):
     """Database configuration settings.
 
@@ -146,6 +167,7 @@ class DatabasePool:
                     max_size=self.max_size,
                     timeout=self.timeout,
                     command_timeout=self.timeout,
+                    setup=_validate_connection_setup,
                 )
                 logger.info("Connection pool initialized successfully")
         except asyncpg.PostgresError as e:

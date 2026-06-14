@@ -33,7 +33,11 @@ continuously throughout implementation.
 > is 🔵 100% code-complete, PR push pending; T-021 ✅ merged
 > (PR #59, `8a2ee6d`); T-019 ✅ merged (PR #56, `2c0c97f`);
 > T-020 ✅ merged (PR #57, `ae296e6e`); T-022/023/024 ✅ merged
-> (PR #60, `3da89a7`); T-025 on its own branch.
+> (PR #60, `3da89a7`); T-025 on its own branch. **T-028** is a
+> parallel hotfix on `hotfix/db-pool-recovery` (cut from
+> `origin/main` at `055e367`) in response to a 2026-06-14
+> security incident (DB port 5432 exposed to the internet; see
+> T-028 entry + HANDOFF.md).
 
 ## Backlog (Not Started)
 
@@ -61,6 +65,28 @@ continuously throughout implementation.
 - Evidence: branch `refactor/t-027-scheduler-lifecycle` (or continuation of the active T-026 branch); files changed: `src/scheduler/scheduler.py`, `src/pair_discovery/job.py`, `src/runner.py`, `tests/unit/test_scheduler.py`, `tests/unit/test_runner_pair_discovery_wiring.py`, `tests/unit/test_migrated_jobs.py`, `docs/TRACKER.md`, `docs/HANDOFF.md`.
 - Dependencies: T-026 (decoupled `PairDiscoveryJob` — the job must be strategy-free for the runner to safely toggle its scheduling).
 - Notes: Builds directly on T-026's decoupled design. The runner is the only component that knows the strategy state, so it is the natural place to pause/resume the singleton discovery job.
+
+---
+
+## T-028 — [hotfix] asyncpg pool auto-recovers from a poisoned connection (2026-06-14)
+- Status: ✅ code-complete (operator must rebuild + redeploy `trading_app` to pick it up)
+- Owner: Dev
+- Scope: `src/infra/db.py::DatabasePool.initialize` — add a `setup` coroutine that runs `SELECT 1` on every connection acquired from the pool. When `setup` raises (asyncpg's `PoolConnectionHolder.acquire` catches any exception and calls `Connection.close()` on the bad connection, so the next `acquire` re-opens with a fresh auth handshake), the pool self-heals within one query of the bad connection. New unit tests: `tests/unit/infra/test_db_pool.py` (test that `setup` is passed to `create_pool`; test that the `setup` coroutine is the actual `SELECT 1` callable and works on a real `asyncpg.Connection` proxy; test that `setup` failure bubbles to the caller as the original exception, not as a "password authentication failed" cached error from a dead connection). `docs/HANDOFF.md` security-incident note + this tracker entry.
+- Design: `docs/design.md` § 10 (Persistence) — add a one-paragraph note that the pool runs a `SELECT 1` setup per acquire, with the rationale (server-side connection kill leaves the client holding a dead-but-not-`is_closed()` connection; `SELECT 1` proves the connection is live).
+- Decision: **Use asyncpg's `setup=` callback, not a custom `acquire` wrapper** (D1). asyncpg's `PoolConnectionHolder.acquire` already wraps `setup` in a try/except that closes the bad connection on failure — the behavior we want is the documented default. A custom wrapper would duplicate that and risk subtle drift. **Add a `SELECT 1` per acquire, not a `tcp_keepalive` socket option** (D2). Sockets may stay alive for hours while the server has already forgotten the session; the only authoritative liveness check is a server-side round-trip. **No retry loop in our code** (D3). asyncpg's `setup`-on-failure behavior is the retry: one bad acquire closes the bad connection, the next acquire re-opens. We don't need a second layer. → No new ADR required — these are operational hardening choices, not architectural decisions; they extend § 10 without binding a new invariant. The security incident (DB port 5432 exposed to the internet) is the upstream cause; the iptables rule applied on 2026-06-14 is the fix for that, and T-028 makes the app resilient to the next time a similar incident happens.
+- Acceptance criteria:
+  - [x] `DatabasePool.initialize` passes a `setup` coroutine to `asyncpg.create_pool` that runs `SELECT 1` on the acquired connection.
+  - [x] The `setup` coroutine is module-level or static (not a bound method capturing mutable state) so it can be unit-tested without instantiating `DatabasePool`.
+  - [x] New unit test `tests/unit/infra/test_db_pool.py::test_initialize_passes_setup_callback_to_create_pool` asserts that `asyncpg.create_pool` was called with a `setup` keyword argument.
+  - [x] New unit test `tests/unit/infra/test_db_pool.py::test_setup_callback_executes_select_1` runs the `setup` coroutine against an `asyncpg.Connection` mock and asserts `await conn.execute("SELECT 1")` was called.
+  - [x] New unit test `tests/unit/infra/test_db_pool.py::test_setup_callback_propagates_exceptions` runs the `setup` coroutine against a mock that raises on `execute`, asserts the original exception bubbles (not wrapped) — this is the contract asyncpg's `PoolConnectionHolder.acquire` relies on to close the bad connection.
+  - [x] `make test-unit` passes (no regressions). 632/632, was 627/627.
+  - [x] `make type-check` shows no new errors in `src/infra/db.py` (pre-existing `asyncpg` import-untyped + `any` errors are accepted per AGENTS.md). Total 281 errors, no new in `db.py`.
+  - [x] `make lint` shows no new errors in `src/infra/db.py` (pre-existing E501s are accepted per AGENTS.md). Zero new E501s in the new test file.
+  - [x] Coverage on the new `setup` coroutine: 3 tests (called, executes SELECT 1, propagates exception) + 2 tests on `DatabasePool.initialize` (passes setup, only-once). All 5 tests pass. ≥80% on the touched lines.
+- Evidence: branch `hotfix/db-pool-recovery` cut from `origin/main` at `055e367`; new file `tests/unit/infra/test_db_pool.py`; modified `src/infra/db.py`; updated `docs/TRACKER.md` + `docs/HANDOFF.md`. Security incident timeline in HANDOFF.md (2026-06-14 ~15:29 app errors, ~19:08 iptables rule applied, T-028 started ~21:30).
+- Dependencies: None. This is a localized hardening of `DatabasePool.initialize` and a new test file.
+- Notes: **Why this is a hotfix and not a refactor:** the 2026-06-14 log analysis (`/Users/ivanhahanov/app_2026-06-14_06-00-54.log`) shows the pair strategy's hot path was throwing `password authentication failed for user "postgres"` at a uniform ~600 errors/min for 38 minutes straight before the app was restarted. asyncpg's pool does not re-validate connections on `acquire()`; once a server-killed connection is in the pool, every subsequent query returns the cached "FATAL: password authentication failed" until the pool is recreated. The `setup` callback is asyncpg's documented mechanism for connection validation; we delegate to it. **Operational risk:** ~1ms added to every DB query. With `min_size=5, max_size=20` and a stream tick rate of ~10/sec, this is negligible. **Bigger operational risk:** the underlying security incident (DB port 5432 was exposed to `0.0.0.0` on the prod VM, the `postgres:postgres` superuser was reachable, an attacker brute-forced / connected and ran `COPY ... FROM PROGRAM` payloads, the testnet DB crashed and recovered multiple times). T-028 makes the app resilient to a future incident of the same shape; it does **not** address the security incident itself — the operator still needs to: (a) close the public ports in `docker-compose.yml` and remove the iptables rules, (b) rotate `DATABASE_PASSWORD` and the Binance testnet API keys (which were leaked in this session's `docker exec ... env` output), (c) audit the testnet DB for backdoor roles/tables (`\du`, `\dt`).
 
 ---
 
