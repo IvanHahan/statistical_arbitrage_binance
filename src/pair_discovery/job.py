@@ -18,9 +18,9 @@ The job is **decoupled from the strategy** (T-026; ADR-009):
 Per ADR-008 § Decision 3, the job is a **singleton** — one instance
 per runner, registered with the unified :class:`src.scheduler.Scheduler`.
 The runner is the only point that injects dependencies at startup
-(ADR-008 § Decision 5); the manual ``/discover_pairs`` Telegram flow
-constructs a fresh :class:`PairDiscoveryJob` ad-hoc to call
-:meth:`publish_results` directly.
+(ADR-008 § Decision 5); the manual ``/discover_pairs`` Telegram command
+triggers the *singleton* via :meth:`src.scheduler.scheduler.Scheduler.run_job_now`
+rather than constructing a fresh job (T-028).
 """
 
 import asyncio
@@ -297,8 +297,10 @@ class PairDiscoveryJob(BaseJob):
     async def publish_results(self, selected: List[Dict]) -> None:
         """Persist + publish pair update and discovery completion events.
 
-        Used by both the scheduled auto-discovery flow and manual
-        selection flows (e.g. Telegram ``/discover_pairs``).
+        Used by the scheduled auto-discovery flow. The manual
+        ``/discover_pairs`` Telegram command (T-028) triggers the
+        singleton via ``Scheduler.run_job_now``; this method is
+        intentionally not part of the public manual flow.
 
         Events are published ONLY after successful DB persistence.
         Publishing before persistence causes a split-brain where the

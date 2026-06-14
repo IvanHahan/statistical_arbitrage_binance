@@ -199,13 +199,13 @@ the singleton `PositionReconcilerJob` and
   still serialize correctly (lock is per-job, `_should_run` reads
   `self._strategy._pairs`), so the change is a net simplification.
   A test asserts the late-binding works.
-- **`PairDiscoveryJob` can no longer be called from a non-scheduler
-  context with a different strategy.** The only caller was the
-  Telegram `/discover_pairs` handler, which constructs its own
-  `PairDiscoveryEngine` directly (`Runner.discover_pairs`); that path
-  is unchanged. The job is no longer used for one-off manual
-  discovery. (Manual discovery never went through the job — see
-  `src/pair_discovery/job.py:publish_results` docstring.)
+- **`PairDiscoveryJob` is no longer used for one-off manual
+  discovery.** The only caller was the Telegram `/discover_pairs`
+  handler, which constructed its own `PairDiscoveryEngine` directly
+  via `Runner.discover_pairs`. T-028 collapses that flow: the manual
+  command now fires the singleton via
+  `Scheduler.run_job_now("pair_discovery")`, and `Runner.discover_pairs`
+  is deleted.
 - **The `MarketCollectorRestartJob` is a new file
   (`src/market_collector/jobs.py`)** that the project gains. Cost: one
   small class. Benefit: the project's "add a job" example is the

@@ -13,9 +13,7 @@ from src.infra.exchange import BinanceClient, BinanceWebSocketClient
 from src.infra.redis_client import init_redis
 from src.market_collector import MarketDataCollector
 from src.market_collector.jobs import MarketCollectorRestartJob
-from src.pair_discovery.engine import PairDiscoveryEngine
 from src.pair_discovery.job import PairDiscoveryJob
-from src.pair_discovery.models import DiscoveredPair
 from src.portfolio_manager import PortfolioManager
 from src.position_manager import init_position_manager
 from src.position_reconciler.job import PositionReconcilerJob
@@ -538,30 +536,6 @@ class Runner:
         if self.pair_discovery_job is not None:
             self.pair_discovery_job.enabled = False
             self.scheduler.pause_job("pair_discovery")
-
-    # ------------------------------------------------------------------
-    # Manual pair discovery
-    # ------------------------------------------------------------------
-
-    async def discover_pairs(
-        self,
-        universe: List[str],
-        lookback_days: int,
-        **filters: Any,
-    ) -> List[DiscoveredPair]:
-        """Run pair discovery on a universe of symbols.
-
-        Creates a PairDiscoveryEngine with the runner's exchange_client,
-        runs discovery, and returns ranked DiscoveredPair list.
-        """
-        config = self.config.discovery_engine
-        engine = PairDiscoveryEngine(client=self.exchange_client, config=config)
-        results = await engine.discover(
-            universe=universe,
-            lookback_days=lookback_days,
-            **filters,
-        )
-        return results
 
     # ------------------------------------------------------------------
     # Full system control
