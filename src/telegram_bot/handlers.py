@@ -924,10 +924,6 @@ async def handle_callback(client: Client, callback_query: CallbackQuery) -> None
         await _handle_close_all_positions_callback(callback_query)
     elif data == "close_profitable_positions":
         await _handle_close_profitable_positions_callback(callback_query)
-    elif data.startswith("discover:"):
-        from .discovery_handlers import handle_discovery_callback
-
-        await handle_discovery_callback(callback_query)
     else:
         await callback_query.answer("Unknown action")
 
