@@ -1,5 +1,29 @@
 services:
   # ============================================================================
+  # Database migrations — run once before the app starts.
+  # Alembic is the single source of truth for schema; init_db.sql only enables
+  # the TimescaleDB extension. The runner migrates both the testnet and live
+  # stacks, then exits and blocks the app via service_completed_successfully.
+  # ============================================================================
+  migration:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: trading_migration
+    environment:
+      ALEMBIC_TESTNET_URL: postgresql+asyncpg://postgres:postgres@timescaledb-testnet:5432/trading_db
+      ALEMBIC_LIVE_URL: postgresql+asyncpg://postgres:postgres@timescaledb-live:5432/trading_db
+    depends_on:
+      timescaledb-testnet:
+        condition: service_healthy
+      timescaledb-live:
+        condition: service_healthy
+    command: ["python", "scripts/migrate.py"]
+    networks:
+      - trading_network
+    restart: "no"
+
+  # ============================================================================
   # FastAPI Application (env-driven; connects to testnet or live stack
   # depending on DATABASE__* / REDIS__* env vars; default = testnet.
   # See ADR-006 and T-020a.)
@@ -33,6 +57,8 @@ services:
       - DATABASE_USER=${DATABASE_USER:-postgres}
       - DATABASE_PASSWORD=${DATABASE_PASSWORD:-postgres}
     depends_on:
+      migration:
+        condition: service_completed_successfully
       timescaledb-testnet:
         condition: service_healthy
       redis-testnet:
