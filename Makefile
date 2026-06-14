@@ -149,6 +149,16 @@ db-init-testnet:
 db-init-live:
 	docker-compose exec timescaledb-live psql -U postgres -d trading_db -f /docker-entrypoint-initdb.d/init_db.sql
 
+# Run Alembic migrations manually against both testnet and live databases.
+# In normal docker-compose flows this is handled by the `migration` service.
+db-migrate:
+	docker-compose run --rm migration python scripts/migrate.py
+
+db-stamp:
+	docker-compose run --rm migration /bin/sh -c ' \
+		ALEMBIC_DATABASE_URL="$$ALEMBIC_TESTNET_URL" alembic stamp 006 && \
+		ALEMBIC_DATABASE_URL="$$ALEMBIC_LIVE_URL" alembic stamp 006'
+
 db-reset:
 	@echo "[T-020a] db-reset aliases to db-reset-testnet (safe local default)..."
 	@make db-reset-testnet

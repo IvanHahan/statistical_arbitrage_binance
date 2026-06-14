@@ -122,6 +122,34 @@ services:
         max-file: "3"
 
   # ============================================================================
+  # Database migrations — run once before any trading engine instance starts.
+  # Alembic is the single source of truth for schema; init_db.sql only enables
+  # the TimescaleDB extension. The runner exits on completion and blocks both
+  # blue and green engine services via service_completed_successfully.
+  # ============================================================================
+  migration:
+    image: ${DOCKER_REGISTRY}/trading-engine:${APP_VERSION}
+    container_name: trading-migration-prod
+    environment:
+      ALEMBIC_TESTNET_URL: postgresql+asyncpg://trading:${DATABASE_PASSWORD}@timescaledb-testnet:5432/${DATABASE__TESTNET_DB_NAME}
+      ALEMBIC_LIVE_URL: postgresql+asyncpg://trading:${DATABASE_PASSWORD}@timescaledb-live:5432/${DATABASE__LIVE_DB_NAME}
+    depends_on:
+      timescaledb-testnet:
+        condition: service_healthy
+      timescaledb-live:
+        condition: service_healthy
+    entrypoint: [""]
+    command: ["python", "scripts/migrate.py"]
+    networks:
+      - trading-net
+    restart: "no"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ============================================================================
   # Prometheus - Metrics Collection
   # ============================================================================
   prometheus:
@@ -233,6 +261,8 @@ services:
       start_period: 40s
     restart: always
     depends_on:
+      migration:
+        condition: service_completed_successfully
       timescaledb-testnet:
         condition: service_healthy
       redis-testnet:
@@ -287,6 +317,8 @@ services:
       start_period: 40s
     restart: always
     depends_on:
+      migration:
+        condition: service_completed_successfully
       timescaledb-testnet:
         condition: service_healthy
       redis-testnet:
