@@ -1312,7 +1312,7 @@ statistical_arbitrage_binance/
 │   │   ├── collector.py
 │   │   ├── data_model.py       # TickData, CollectorMetrics
 │   │   ├── data_validator.py   # Anomaly detection
-│   │   └── jobs.py             # MarketCollectorRestartJob (BaseJob) — periodic restart() (T-025)
+│   │   └── jobs.py             # MarketCollectorRestartJob (BaseJob) — periodic restart() (T-025); TickerHeartbeatJob (BaseJob) — periodic re-publish of cached ticks (T-029)
 │   │
 │   ├── strategies/             # Stateless: signal generation
 │   │   ├── base_strategy.py    # Abstract base
@@ -1666,6 +1666,14 @@ Conforming jobs (all `BaseJob` subclasses):
   `config.market_collector.rediscover_interval_sec`, `run` = `await
   self._collector.restart()`. Canonical "add a new job" example
   (ADR-008 D4).
+- `src/market_collector/jobs.py::TickerHeartbeatJob` —
+  `job_id="ticker_heartbeat"`, `interval_sec` from
+  `config.market_collector.sample_interval_sec` (default 1.0s), `run`
+  reads the collector's `_last_known_tick` cache and re-publishes
+  each entry to `market_data:{sym}` + `market_data:all`. Gives
+  sparse-tick pairs a steady heartbeat (T-029). Last-price
+  semantics; never fabricates a price; pausable via
+  `Scheduler.pause_job("ticker_heartbeat")`.
 - `src/pair_discovery/job.py::PairDiscoveryJob` — `job_id="pair_discovery"`,
   `interval_sec` from `discovery_engine.check_interval_sec`,
   **singleton** with no strategy reference (T-026; see

@@ -90,6 +90,35 @@ continuously throughout implementation.
 
 ---
 
+## T-029 — [hotfix] Scheduled heartbeat for sparse-symbol collector ticks (2026-06-15)
+- Status: ✅ code-complete (operator must rebuild + redeploy `trading_app` to pick it up)
+- Owner: Dev
+- Branch: `hotfix/db-pool-recovery` (continuation of the T-028 hotfix line; fast-forward deploy pattern)
+- Scope: `src/market_collector/collector.py` — add `_last_known_tick: Dict[str, TickData]` cache; populate it in `_on_ticker_update` after the reactive publish; expose `get_last_known_tick(symbol)` and `get_all_last_known_ticks()` accessors; in `restart()`, call `_evict_stale_cache_symbols(active_set)` to drop cache entries (and the matching `_last_tick_per_symbol` entries) for symbols no longer in the active set, so the heartbeat job never publishes a stale price. New config field `MarketCollectorConfig.sample_interval_sec: float = 1.0`. New scheduled job `src/market_collector/jobs.py::TickerHeartbeatJob(BaseJob)` (job_id `"ticker_heartbeat"`; reads the collector cache and publishes to `market_data:{sym}` + `market_data:all`; last-price semantics, never fabricates a price; swallows per-symbol publish errors so one bad symbol does not stop the heartbeat). `src/runner.py::_setup` registers it as the 4th job on the unified `Scheduler`. New tests: `tests/unit/test_market_collector_heartbeat.py` (12 tests). `tests/unit/test_migrated_jobs.py` extended with conformance + run-body tests for `TickerHeartbeatJob`. `docs/HANDOFF.md` updated; this tracker entry.
+- Decisions:
+  - **Last price, not average.** The collector publishes what you can fill an order at; the per-symbol `PriceTracker` in each strategy already owns any "average over window" question.
+  - **Cache write in collector, publish in scheduled job.** The collector's hot path stays reactive-only (one extra dict assignment). The job is independently pausable via `Scheduler.pause_job("ticker_heartbeat")`.
+  - **Same streams the reactive path uses.** `market_data:{sym}` and `market_data:all`. Consumers cannot distinguish reactive from heartbeat (last price is last price).
+  - **`restart()` evicts `_last_tick_per_symbol` too**, so the per-symbol "27m ago" diagnostic in `get_metrics()` does not report a stale age for a removed symbol. The metrics output omits removed symbols entirely.
+  - **Job unconditionally publishes to both per-symbol and unified stream** (per operator follow-up). The earlier `publish_unified_stream: bool` kwarg was removed.
+- Acceptance criteria:
+  - [x] `MarketCollectorConfig.sample_interval_sec: float = 1.0` exists.
+  - [x] `_last_known_tick` is populated in `_on_ticker_update` after the reactive publish; no hot-path publish fan-out change.
+  - [x] `get_last_known_tick(symbol)` and `get_all_last_known_ticks()` public accessors exist.
+  - [x] `restart()` calls `_evict_stale_cache_symbols(active_set)` which removes entries from both `_last_known_tick` and `_last_tick_per_symbol`.
+  - [x] `TickerHeartbeatJob` subclasses `BaseJob` with `job_id == "ticker_heartbeat"`, configurable `interval_sec`, async `run()`.
+  - [x] `TickerHeartbeatJob.run` publishes to both `market_data:{sym}` and `market_data:all` per cached symbol; swallows per-symbol publish errors and cache-read errors.
+  - [x] `TickerHeartbeatJob.run` never publishes for symbols whose cache entry is absent (no fabricated price).
+  - [x] Runner registers `TickerHeartbeatJob` in `_setup` with stream prefix + interval from `MarketCollectorConfig`.
+  - [x] `make test-unit` passes: 649/649 (was 632/632; +17 from T-029).
+  - [x] `make type-check`: 283 errors total, was 281 — **+2 new** in `src/runner.py` (the `TickerHeartbeatJob(...)` constructor call). Same class of error as the surrounding `PositionReconcilerJob` registration (mypy sees `self.market_collector` / `self.publisher` as `Optional[...]` because they are class-level `None` until `_setup` runs). Project rule (AGENTS.md) accepts pre-existing errors of this shape.
+  - [x] `make lint`: zero new errors in the new test file. Pre-existing E501s in `src/market_collector/collector.py` and `src/market_collector/jobs.py` are accepted per AGENTS.md.
+  - [x] Coverage on the touched lines: 12 new tests cover cache, job publish contract, restart-eviction, no-fabricate-price, and BaseJob conformance.
+- Evidence: branch `hotfix/db-pool-recovery` at `9ef0ca2` (T-028) + T-029 uncommitted. New file `tests/unit/test_market_collector_heartbeat.py`; modified `src/market_collector/collector.py`, `src/market_collector/jobs.py`, `src/runner.py`, `tests/unit/test_migrated_jobs.py`; this tracker entry + `docs/HANDOFF.md` update.
+- Notes: **Operator-visible behavior after deploy:** for quiet pairs (e.g. ACTUSDT, KMNOUSDT, REDUSDT), `market_data:{sym}` now emits one message per second carrying the cached last price. For high-volume pairs (BTC, ETH, DOGE), the reactive path dominates and the heartbeat adds ~1 msg/sec overhead. **Why not a separate `markPrice` stream:** would change the wire format (different field set — funding rate, mark price, etc.) and require consumer changes; the cache-and-heartbeat approach preserves the existing `TickData` contract.
+
+---
+
 ## T-026 — [refactor] Decouple `PairDiscoveryJob` from `PairsStrategy` (DB-only gate, strategy owns keep/obsolete) (2026-06-13)
 - Status: 🔵 planning slice
 - Owner: Dev
