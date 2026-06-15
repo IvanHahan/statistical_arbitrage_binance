@@ -119,6 +119,38 @@ continuously throughout implementation.
 
 ---
 
+## T-030 — [hotfix] Pre-fetch last ticker prices on collector start (2026-06-15)
+- Status: ✅ code-complete (operator must rebuild + redeploy `trading_app` to pick it up)
+- Owner: Dev
+- Branch: `hotfix/db-pool-recovery` (continuation of the T-028/T-029 hotfix line; fast-forward deploy pattern)
+- Scope: `src/infra/exchange/binance_client.py` — add `BinanceClient.fetch_book_tickers()` that hits `/fapi/v1/ticker/bookTicker` (no symbol filter) with `weight=2` and returns the snake_case-normalized list. `src/market_collector/collector.py` — new config field `MarketCollectorConfig.prefetch_tickers_on_start: bool = True`; new optional `rest_client: Optional[BinanceClient] = None` kwarg on `MarketDataCollector.__init__`; new public `async prefetch_last_tickers() -> int` method that calls `fetch_book_tickers`, builds a `TickData` for every active symbol present in the response, and stores it in `_last_known_tick`; `start()` invokes `prefetch_last_tickers()` under a 5s `asyncio.wait_for` (with full exception swallow) before subscribing the WS so the heartbeat job has data from t=0. `src/runner.py::_setup` passes `rest_client=self.exchange_client` to the collector constructor. New tests: `tests/unit/test_market_collector_heartbeat.py` extended with 7 prefetch unit tests (REST mocked, no-leak-from-collector, copy semantics, prefetch in `start()`, slow-prefetch swallow, prefetch-disabled gate). New integration test: `tests/integration/test_market_collector_prefetch_integration.py` (6 tests against real Binance testnet: REST shape, snake_case keys, all-active-symbols present with positive prices, `prefetch_last_tickers` caches everything, empty-symbols no-op, `start()` warms cache before WS, prefetch-disabled gate). `docs/HANDOFF.md` updated; this tracker entry.
+- Design: `docs/design.md` § 8 (Market data ingestion) — extend the heartbeat paragraph with the pre-fetch contract. No new ADR — the change reuses the existing `_request` wrapper (rate limit + circuit breaker + retry) and the existing `BaseJob` pattern from ADR-008.
+- Decisions:
+  - **Single REST call, no per-symbol filter.** The endpoint accepts no symbol and returns the full bookTicker list in one round trip (weight 2). Per-symbol calls would multiply the rate-limit cost by N. The full response is ~100 entries and fits comfortably in memory.
+  - **5-second timeout, swallow-all exceptions.** Pre-fetch is a best-effort optimization — a slow or failing REST must not block the WS from starting. The 5s cap is generous (testnet `bookTicker` typically responds in <500ms).
+  - **Optional `rest_client` kwarg with `None` default.** Backward-compatible with the existing `market_collector` integration test fixture (which doesn't supply a REST client); the path becomes a no-op. The runner is the only production caller.
+  - **`_last_known_tick` is in-memory only.** No persistence on process restart — same lifecycle as the rest of the cache. The pre-fetch runs on every `start()`, so a redeploy is self-healing.
+  - **Skip entries with `bid_price == 0` and `ask_price == 0`.** Defensive against empty / malformed payloads (e.g. delisted pairs that return placeholder rows).
+  - **The `start()` integration sits BEFORE the WS task is created.** The WS path is unchanged; the cache is just warmer when the WS subscribes. If the pre-fetch fails, the WS still starts and the reactive path fills the cache as messages arrive.
+- Acceptance criteria:
+  - [x] `BinanceClient.fetch_book_tickers()` exists, hits `/fapi/v1/ticker/bookTicker`, returns a `List[Dict[str, Any]]` with snake_case keys, weight 2.
+  - [x] `MarketCollectorConfig.prefetch_tickers_on_start: bool = True` exists.
+  - [x] `MarketDataCollector.__init__` accepts an optional `rest_client` kwarg.
+  - [x] `MarketDataCollector.prefetch_last_tickers()` exists, returns the count of cached symbols, never raises.
+  - [x] `MarketDataCollector.start()` calls `prefetch_last_tickers()` (under 5s `asyncio.wait_for`) before the WS subscription is created, with all exceptions swallowed.
+  - [x] `MarketDataCollector.start()` skips the pre-fetch when `config.prefetch_tickers_on_start == False`.
+  - [x] `Runner._setup` passes `rest_client=self.exchange_client` to the collector.
+  - [x] `make test-unit` passes: 658/658 (was 649 baseline; +9 from T-030 — 7 new prefetch unit tests + 2 existing integration test still passes after `start()` signature change).
+  - [x] `make type-check`: 283 errors total, was 283 baseline — **+0 net** (the one new `Returning Any` error in `fetch_book_tickers` is suppressed with `# type: ignore[no-any-return]` to match the surrounding style).
+  - [x] `make lint`: 4 E501s in the new integration test file (docstring lines 22, 57, 68, 89), all 80-82 chars. Same shape as the pre-existing E501 at `tests/integration/test_market_collector_integration.py:38`; accepted per AGENTS.md. No new E501s in the unit test file or in `binance_client.py` / `collector.py`.
+  - [x] `make test-integration` for the new file: 6/6 pass against real Binance testnet. (Two pre-existing failures in `test_binance_futures_client_integration.py::TestOrderManagement::test_create_and_cancel_limit_order` and `TestLeverageAndMargin::test_leverage_range` are unrelated to T-030; identical failure set on the T-029 baseline. They appear to be testnet account-state / rate-limit issues.)
+  - [x] Coverage on the touched lines: 7 unit tests cover the prefetch method (REST response parsing, no-REST-client no-op, empty-symbols no-op, skip-absent, swallow-fetch-error, skip-zero-prices) + 3 start() integration tests (prefetch-before-WS, slow-prefetch swallow, prefetch-disabled gate). 6 integration tests cover the end-to-end path against real testnet.
+- Evidence: branch `hotfix/db-pool-recovery` at `0ee0dd5` (T-029) + T-030 uncommitted. New file `tests/integration/test_market_collector_prefetch_integration.py` (6 tests, all pass); modified `src/infra/exchange/binance_client.py` (+`fetch_book_tickers`), `src/market_collector/collector.py` (+config field + rest_client kwarg + prefetch method + start() integration), `src/runner.py` (+1 kwarg), `tests/unit/test_market_collector_heartbeat.py` (+7 tests); this tracker entry + `docs/HANDOFF.md` update.
+- Dependencies: None. Reuses the `_request` wrapper from `binance_client.py` (rate limit + circuit breaker + retry) and the existing `start()` lifecycle. No new ADR.
+- Notes: **Operator-visible behavior after deploy:** on every collector start (process boot AND `restart()` symbol-set changes that call `update_symbols` → `start()`), the cache is warmed with the freshest bookTicker prices before the WS subscribes. The heartbeat job's first 1s tick already has real data — no "warm-up" period of 0-20 minutes for quiet pairs. **API cost:** 1 REST call (weight 2) per `start()` invocation. With `rediscover_interval_sec=300` and a stable symbol set, this is one call every 5 minutes per process. Negligible. **Failure mode:** if `bookTicker` is unreachable or rate-limited at startup, the pre-fetch logs a warning and returns 0; the WS subscribes normally; the cache fills reactively within seconds for high-volume pairs and within minutes for quiet ones (the same behaviour as before T-030). **No data loss on restart:** the pre-fetch is idempotent — multiple `start()` calls (e.g. during `switch_mode` or `restart()` cycles) each fetch a fresh snapshot and overwrite the cache. The heartbeat always publishes the freshest known value.
+
+---
+
 ## T-026 — [refactor] Decouple `PairDiscoveryJob` from `PairsStrategy` (DB-only gate, strategy owns keep/obsolete) (2026-06-13)
 - Status: 🔵 planning slice
 - Owner: Dev

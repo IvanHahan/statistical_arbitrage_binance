@@ -237,6 +237,7 @@ class Runner:
             RedisPublisher(self.redis),
             position_manager=self.position_manager,
             strategies=self.strategies,
+            rest_client=self.exchange_client,
         )
 
         # Risk manager

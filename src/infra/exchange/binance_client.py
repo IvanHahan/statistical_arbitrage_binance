@@ -854,6 +854,35 @@ class BinanceClient:
             for item in data
         ]
 
+    async def fetch_book_tickers(self) -> List[Dict[str, Any]]:
+        """Fetch best bid/ask for every futures symbol (weight 2).
+
+        Hits ``/fapi/v1/ticker/bookTicker`` with no symbol filter, which
+        returns the full bookTicker list in one call. Each entry is
+        normalized to snake_case keys by :func:`_normalize_keys`:
+
+            ``symbol``, ``bid_price``, ``bid_qty``, ``ask_price``,
+            ``ask_qty``, ``time``.
+
+        The collector's pre-fetch uses this to seed its
+        ``_last_known_tick`` cache so the heartbeat job has data from
+        t=0 instead of waiting for the first reactive WS message (which
+        can be 20+ minutes for low-liquidity pairs).
+
+        Returns:
+            List of bookTicker dicts (snake_case keys). Empty list on
+            empty payload; per-entry defensive defaults applied at the
+            call site (the collector validates fields it needs).
+        """
+        data = await self._request(
+            "futures_book_ticker",
+            lambda: self._get_client().futures_orderbook_ticker(),
+            weight=2,
+        )
+        if isinstance(data, dict):
+            data = [data]
+        return data  # type: ignore[no-any-return]
+
     async def get_ticker_24h(self, symbol: str) -> Ticker24h:
         """Fetch 24-hour ticker data for a symbol."""
         data = await self._request(
