@@ -7,7 +7,7 @@ from typing import Awaitable, Callable, Dict, List, Optional, Set
 from pydantic import BaseModel
 
 from src.domain import TickData
-from src.infra.exchange import BinanceWebSocketClient
+from src.infra.exchange import BinanceClient, BinanceWebSocketClient
 from src.monitoring.metrics import market_data_ticks_received
 from src.position_manager.base import BasePositionManager
 from src.strategies.base_strategy import BaseStrategy
@@ -23,6 +23,7 @@ class MarketCollectorConfig(BaseModel):
     rediscover_interval_sec: int = 300
     publish_unified_stream: bool = True
     sample_interval_sec: float = 1.0
+    prefetch_tickers_on_start: bool = True
 
 
 class MarketDataCollector:
@@ -37,6 +38,7 @@ class MarketDataCollector:
         publisher: Optional[BasePublisher] = None,
         position_manager: Optional[BasePositionManager] = None,
         strategies: Optional[Dict[str, BaseStrategy]] = None,
+        rest_client: Optional["BinanceClient"] = None,
     ):
         self.exchange_client = exchange_client
         self.publisher = publisher
@@ -44,6 +46,7 @@ class MarketDataCollector:
         self.strategies = strategies or {}
         self._on_data_callbacks: List[Callable[[TickData], None]] = []
         self.config = config
+        self.rest_client = rest_client
 
         # Direct symbol property — starts empty and is populated dynamically
         self.symbols: List[str] = []
@@ -72,7 +75,18 @@ class MarketDataCollector:
         logger.debug(f"Registered callback: {callback.__name__}")
 
     async def start(self) -> None:
-        """Start collecting market data from WebSocket."""
+        """Start collecting market data from WebSocket.
+
+        If ``config.prefetch_tickers_on_start`` is True and a
+        ``rest_client`` was supplied, the collector first fetches the
+        current best bid/ask for every active symbol from the REST
+        bookTicker endpoint and seeds ``_last_known_tick`` with the
+        result. This gives the heartbeat job data from t=0 instead of
+        waiting for the first reactive WS message (which can be 20+
+        minutes for low-liquidity pairs). The pre-fetch is best-effort
+        and never blocks start(): it has a 5s timeout, swallows
+        exceptions, and logs a warning on partial or total failure.
+        """
         if self.is_running:
             logger.warning("Collector already running")
             return
@@ -83,6 +97,24 @@ class MarketDataCollector:
 
         self.is_running = True
         self.metrics.connection_state = "connecting"
+
+        if self.config.prefetch_tickers_on_start:
+            try:
+                count = await asyncio.wait_for(
+                    self.prefetch_last_tickers(), timeout=5.0
+                )
+                logger.info(
+                    f"Pre-fetched {count}/{len(self.symbols)} bookTicker(s) "
+                    f"into cache"
+                )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "Pre-fetch timed out after 5s; starting WS with empty cache"
+                )
+            except Exception as e:
+                logger.warning(
+                    f"Pre-fetch failed: {e}; starting WS with empty cache"
+                )
 
         logger.info(f"Starting data collection for {len(self.symbols)} symbols")
 
@@ -272,6 +304,76 @@ class MarketDataCollector:
         resumes only at await points.
         """
         return dict(self._last_known_tick)
+
+    async def prefetch_last_tickers(self) -> int:
+        """Pre-populate ``_last_known_tick`` from the REST bookTicker endpoint.
+
+        Hits ``/fapi/v1/ticker/bookTicker`` (no symbol filter) and
+        builds a :class:`TickData` for every active symbol whose
+        bid/ask is in the response. Returns the number of symbols
+        successfully cached. Per-symbol failures are logged and
+        skipped; the method never raises so a transient REST outage
+        cannot stop :meth:`start` from spinning up the WS.
+
+        No-op (returns 0) if ``rest_client`` is None or ``self.symbols``
+        is empty.
+        """
+        if self.rest_client is None:
+            logger.debug("prefetch_last_tickers: no rest_client; skipping")
+            return 0
+        if not self.symbols:
+            return 0
+
+        try:
+            entries = await self.rest_client.fetch_book_tickers()
+        except Exception as exc:
+            logger.warning(f"prefetch_last_tickers: fetch failed: {exc}")
+            return 0
+
+        if not entries:
+            return 0
+
+        by_symbol = {
+            str(e.get("symbol", "")).upper(): e
+            for e in entries
+            if e.get("symbol")
+        }
+
+        cached = 0
+        for symbol in self.symbols:
+            entry = by_symbol.get(symbol.upper())
+            if entry is None:
+                continue
+            try:
+                bid = float(entry.get("bid_price", 0))
+                ask = float(entry.get("ask_price", 0))
+                bid_qty = float(entry.get("bid_qty", 0))
+                ask_qty = float(entry.get("ask_qty", 0))
+                timestamp_ms = int(entry.get("time", 0))
+            except (TypeError, ValueError) as exc:
+                logger.warning(
+                    f"prefetch_last_tickers: bad payload for {symbol}: {exc}"
+                )
+                continue
+
+            if bid <= 0 and ask <= 0:
+                continue
+
+            tick = TickData(
+                symbol=symbol,
+                timestamp=timestamp_ms
+                or int(datetime.now(timezone.utc).timestamp() * 1000),
+                price=(bid + ask) / 2 if bid and ask else max(bid, ask),
+                volume=bid_qty + ask_qty,
+                bid=bid,
+                ask=ask,
+                bid_volume=bid_qty,
+                ask_volume=ask_qty,
+            )
+            self._last_known_tick[symbol] = tick
+            cached += 1
+
+        return cached
 
     def get_metrics(self) -> Dict:
         """Get collector metrics and health status."""
