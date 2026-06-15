@@ -22,6 +22,7 @@ class MarketCollectorConfig(BaseModel):
     stream_prefix: str = "market_data"
     rediscover_interval_sec: int = 300
     publish_unified_stream: bool = True
+    sample_interval_sec: float = 1.0
 
 
 class MarketDataCollector:
@@ -54,6 +55,12 @@ class MarketDataCollector:
 
         # Per-symbol last tick tracking
         self._last_tick_per_symbol: Dict[str, datetime] = {}
+
+        # Last known tick per symbol — source of truth for the periodic
+        # heartbeat job (T-029). Updated reactively from the WS path;
+        # read by ``TickerHeartbeatJob`` on a fixed cadence to give
+        # quiet pairs a steady heartbeat. Never published from here.
+        self._last_known_tick: Dict[str, TickData] = {}
 
         logger.info("MarketDataCollector initialized")
 
@@ -128,7 +135,12 @@ class MarketDataCollector:
         return symbols
 
     async def restart(self) -> None:
-        """Rediscover active symbols and restart the WebSocket if changed."""
+        """Rediscover active symbols and restart the WebSocket if changed.
+
+        Also evicts the last-known-tick cache for any symbol that is no
+        longer in the active set, so the heartbeat job never publishes a
+        stale price for a removed symbol.
+        """
         new_symbols = sorted(await self.get_active_symbols())
         current_symbols = sorted(self.symbols)
 
@@ -139,6 +151,27 @@ class MarketDataCollector:
             await self.update_symbols(new_symbols)
         else:
             logger.debug("Symbol restart: no change")
+
+        self._evict_stale_cache_symbols(set(new_symbols))
+
+    def _evict_stale_cache_symbols(self, active: set) -> None:
+        """Drop cache entries whose symbol is no longer in *active*.
+
+        Called from :meth:`restart` after rediscovery so that
+        :class:`src.market_collector.jobs.TickerHeartbeatJob` cannot
+        re-publish a price for a symbol that the strategies/positions
+        no longer care about. Also clears
+        :attr:`_last_tick_per_symbol` for the same symbols so the
+        per-symbol "last tick" diagnostic in :meth:`get_metrics` does
+        not report a stale age for a removed symbol.
+        """
+        stale = [s for s in self._last_known_tick if s not in active]
+        if not stale:
+            return
+        for s in stale:
+            self._last_known_tick.pop(s, None)
+            self._last_tick_per_symbol.pop(s, None)
+        logger.info(f"Evicted {len(stale)} stale cache symbol(s): {stale}")
 
     async def update_symbols(self, symbols: list[str]) -> None:
         """Update the symbol list and restart the WebSocket connection."""
@@ -194,6 +227,8 @@ class MarketDataCollector:
                         {"data": tick.model_dump_json()},
                     )
 
+            self._last_known_tick[symbol] = tick
+
             for callback in self._on_data_callbacks:
                 try:
                     await callback(tick)
@@ -217,6 +252,26 @@ class MarketDataCollector:
             ask=float(ticker["a"]),
         )
         return tick
+
+    def get_last_known_tick(self, symbol: str) -> Optional[TickData]:
+        """Return the last cached tick for *symbol*, or ``None``.
+
+        Populated by the reactive WS path; read by scheduled jobs
+        (e.g. :class:`src.market_collector.jobs.TickerHeartbeatJob`)
+        that need the freshest known price without subscribing to
+        the WS stream themselves.
+        """
+        return self._last_known_tick.get(symbol)
+
+    def get_all_last_known_ticks(self) -> Dict[str, TickData]:
+        """Return a shallow copy of the last-known-tick cache.
+
+        Iteration is safe for the caller; the underlying dict is
+        not mutated during iteration by the collector's WS path
+        because asyncio is single-threaded and the WS callback
+        resumes only at await points.
+        """
+        return dict(self._last_known_tick)
 
     def get_metrics(self) -> Dict:
         """Get collector metrics and health status."""

@@ -24,7 +24,10 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from src.market_collector.collector import MarketDataCollector
-from src.market_collector.jobs import MarketCollectorRestartJob
+from src.market_collector.jobs import (
+    MarketCollectorRestartJob,
+    TickerHeartbeatJob,
+)
 from src.pair_discovery.job import PairDiscoveryJob
 from src.pair_discovery.models import DiscoveryConfig
 from src.position_reconciler.config import PositionReconcilerConfig
@@ -393,3 +396,100 @@ class TestMarketCollectorRestartJobRun:
         # Must not raise — the next tick retries.
         await job.run()
         collector.restart.assert_awaited_once()
+
+
+# ===========================================================================
+# TickerHeartbeatJob (T-029)
+# ===========================================================================
+
+
+class TestTickerHeartbeatJobConforms:
+    def test_subclass_of_basejob(self):
+        """``TickerHeartbeatJob`` is a BaseJob subclass."""
+        assert issubclass(TickerHeartbeatJob, BaseJob)
+
+    def test_job_id_is_ticker_heartbeat(self):
+        """The job_id property returns the Scheduler id."""
+        collector = MagicMock(spec=MarketDataCollector)
+        publisher = MagicMock(spec=BasePublisher)
+        job = TickerHeartbeatJob(
+            collector=collector,
+            publisher=publisher,
+            stream_prefix="market_data",
+            interval_sec=1.0,
+        )
+        assert job.job_id == "ticker_heartbeat"
+
+    def test_interval_sec_is_injected(self):
+        """``interval_sec`` is the value passed at construction."""
+        collector = MagicMock(spec=MarketDataCollector)
+        publisher = MagicMock(spec=BasePublisher)
+        job = TickerHeartbeatJob(
+            collector=collector,
+            publisher=publisher,
+            stream_prefix="market_data",
+            interval_sec=2.5,
+        )
+        assert job.interval_sec == 2.5
+
+
+class TestTickerHeartbeatJobRun:
+    def test_run_is_coroutine(self):
+        import inspect
+
+        assert inspect.iscoroutinefunction(TickerHeartbeatJob.run)
+
+    @pytest.mark.asyncio
+    async def test_run_publishes_per_symbol_and_unified(self):
+        """``run()`` reads the collector cache and publishes per-symbol + unified."""
+        from src.domain import TickData
+
+        collector = MagicMock(spec=MarketDataCollector)
+        publisher = MagicMock(spec=BasePublisher)
+        publisher.publish = AsyncMock()
+
+        collector.get_all_last_known_ticks = MagicMock(
+            return_value={
+                "BTCUSDT": TickData(
+                    symbol="BTCUSDT",
+                    price=65000.0,
+                    volume=1.0,
+                    bid=65000.0,
+                    ask=65000.0,
+                    bid_volume=1.0,
+                    ask_volume=1.0,
+                )
+            }
+        )
+        job = TickerHeartbeatJob(
+            collector=collector,
+            publisher=publisher,
+            stream_prefix="market_data",
+            interval_sec=1.0,
+        )
+        await job.run()
+
+        # Per-symbol and unified stream both published
+        assert publisher.publish.await_count == 2
+        keys = [c.args[0] for c in publisher.publish.await_args_list]
+        assert "market_data:BTCUSDT" in keys
+        assert "market_data:all" in keys
+
+    @pytest.mark.asyncio
+    async def test_run_swallows_cache_read_errors(self):
+        """``run()`` logs and continues when the cache read raises."""
+        collector = MagicMock(spec=MarketDataCollector)
+        collector.get_all_last_known_ticks = MagicMock(
+            side_effect=RuntimeError("cache unavailable")
+        )
+        publisher = MagicMock(spec=BasePublisher)
+        publisher.publish = AsyncMock()
+        job = TickerHeartbeatJob(
+            collector=collector,
+            publisher=publisher,
+            stream_prefix="market_data",
+            interval_sec=1.0,
+        )
+        # Must not raise — the next tick retries.
+        await job.run()
+        publisher.publish.assert_not_awaited()

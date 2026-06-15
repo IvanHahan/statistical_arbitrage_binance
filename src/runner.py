@@ -12,7 +12,10 @@ from src.infra.db import init_db
 from src.infra.exchange import BinanceClient, BinanceWebSocketClient
 from src.infra.redis_client import init_redis
 from src.market_collector import MarketDataCollector
-from src.market_collector.jobs import MarketCollectorRestartJob
+from src.market_collector.jobs import (
+    MarketCollectorRestartJob,
+    TickerHeartbeatJob,
+)
 from src.pair_discovery.job import PairDiscoveryJob
 from src.portfolio_manager import PortfolioManager
 from src.position_manager import init_position_manager
@@ -334,6 +337,21 @@ class Runner:
             publisher=self.publisher,
         )
         self.scheduler.add_job(position_reconciler_job)
+
+        # 4. Ticker heartbeat (T-029) — re-publishes the collector's
+        #    cached ticks on a fixed cadence so quiet symbols (whose
+        #    bookTicker rarely changes) get a steady heartbeat. Reads
+        #    from ``MarketDataCollector.get_all_last_known_ticks()``;
+        #    never fabricates a price. Pausable via
+        #    ``self.scheduler.pause_job("ticker_heartbeat")`` for
+        #    backtests or during WS outages.
+        ticker_heartbeat_job = TickerHeartbeatJob(
+            collector=self.market_collector,
+            publisher=self.publisher,
+            stream_prefix=self.config.market_collector.stream_prefix,
+            interval_sec=self.config.market_collector.sample_interval_sec,
+        )
+        self.scheduler.add_job(ticker_heartbeat_job)
 
         # --- ALL callback registrations happen HERE at the end ---
         self._register_all_callbacks()
