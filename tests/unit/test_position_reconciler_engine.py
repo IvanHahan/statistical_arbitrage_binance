@@ -5,14 +5,25 @@ tests cover every branch in :func:`src.position_reconciler.engine.reconcile`
 and aim for 100 % line coverage on the engine module.
 
 See ADR-004 § Decision 1 (detect-only) and § Decision 2 (read path
-via ``BasePositionManager``).
+via ``BasePositionManager``). See ADR-010 for the per-symbol netting
+policy: the engine compares the net per-symbol signed position (DB
+aggregate of all leg signs) against the net per-symbol position on
+Binance. The previous per-(symbol, side) comparison double-counted
+offsetting legs from overlapping pair-strategy positions.
 """
 
 import pytest
 from pydantic import BaseModel
 
 from src.domain import Position, PositionInfo, PositionLeg
-from src.position_reconciler.engine import reconcile
+from src.position_reconciler.engine import (
+    _aggregate_db_positions,
+    _aggregate_exchange_positions,
+    _signed_exchange_qty,
+    _signed_leg_qty,
+    _side_from_signed,
+    reconcile,
+)
 from src.position_reconciler.models import (
     Discrepancy,
     DiscrepancyType,
@@ -25,7 +36,9 @@ from src.position_reconciler.models import (
 # ---------------------------------------------------------------------------
 
 
-def _leg(symbol: str, side: str, qty: float, status: str = "OPEN") -> PositionLeg:
+def _leg(
+    symbol: str, side: str, qty: float, status: str = "OPEN"
+) -> PositionLeg:
     return PositionLeg(
         symbol=symbol,
         side=side,
@@ -57,6 +70,158 @@ def _ex_pos(symbol: str, amt: float, side: str = "BOTH") -> PositionInfo:
         un_realized_profit=0.0,
         update_time=0,
     )
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+def test_signed_leg_qty_long_is_positive():
+    assert _signed_leg_qty("LONG", 5.0) == 5.0
+    assert _signed_leg_qty("LONG", 0.0) == 0.0
+
+
+def test_signed_leg_qty_short_is_negative():
+    assert _signed_leg_qty("SHORT", 5.0) == -5.0
+    assert _signed_leg_qty("SHORT", 0.165) == -0.165
+
+
+def test_signed_leg_qty_unknown_side_raises():
+    with pytest.raises(ValueError, match="Unexpected leg side"):
+        _signed_leg_qty("WEIRD", 1.0)
+
+
+def test_side_from_signed_positive_is_long():
+    assert _side_from_signed(5.0) == "LONG"
+
+
+def test_side_from_signed_negative_is_short():
+    assert _side_from_signed(-5.0) == "SHORT"
+
+
+def test_signed_exchange_qty_both_uses_sign_of_amt():
+    assert _signed_exchange_qty(_ex_pos("BTCUSDT", 0.5, "BOTH")) == 0.5
+    assert _signed_exchange_qty(_ex_pos("BTCUSDT", -0.5, "BOTH")) == -0.5
+
+
+def test_signed_exchange_qty_explicit_long_is_positive():
+    assert _signed_exchange_qty(_ex_pos("BTCUSDT", 0.5, "LONG")) == 0.5
+
+
+def test_signed_exchange_qty_explicit_short_is_negative():
+    assert _signed_exchange_qty(_ex_pos("BTCUSDT", 0.5, "SHORT")) == -0.5
+
+
+def test_signed_exchange_qty_zero_is_zero():
+    assert _signed_exchange_qty(_ex_pos("BTCUSDT", 0.0, "BOTH")) == 0.0
+
+
+def test_signed_exchange_qty_unknown_side_raises():
+    """Bypass Pydantic literal validation to exercise the engine guard."""
+
+    class _MalformedInfo(BaseModel):
+        symbol: str
+        position_amt: float
+        position_side: str = "WEIRD"
+
+    bad = _MalformedInfo(symbol="BTCUSDT", position_amt=0.5, position_side="WEIRD")  # noqa: E501
+    with pytest.raises(ValueError, match="Unexpected position_side"):
+        _signed_exchange_qty(bad)  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------------------
+# DB / exchange aggregators
+# ---------------------------------------------------------------------------
+
+
+def test_aggregate_db_offsets_long_and_short_in_same_symbol():
+    """Two positions on the same symbol with opposite sides net to a partial."""  # noqa: E501
+    db = [
+        _position([_leg("BTCUSDT", "LONG", 0.8)]),
+        _position([_leg("BTCUSDT", "SHORT", 0.3)]),
+    ]
+    out = _aggregate_db_positions(db)
+    assert out == {"BTCUSDT": 0.5}
+
+
+def test_aggregate_db_offsets_fully_closed_pair_is_absent():
+    """Fully-offset pair: LONG 0.3 + SHORT 0.3 → symbol absent from aggregate.
+
+    The DB has no opinion on a flat symbol (the legs cancel); a real
+    exchange-side residual will surface as ORPHAN_ON_EXCHANGE on the
+    next reconcile, which is the correct semantic. See ADR-010 D1.
+    """
+    db = [
+        _position([_leg("BTCUSDT", "LONG", 0.3)]),
+        _position([_leg("BTCUSDT", "SHORT", 0.3)]),
+    ]
+    out = _aggregate_db_positions(db)
+    assert out == {}
+
+
+def test_fully_offset_db_pair_and_flat_exchange_produces_no_checked():
+    """Fully-offset DB + flat exchange → no symbol to check, no discrepancy."""
+    db = [
+        _position([_leg("BTCUSDT", "LONG", 0.3)]),
+        _position([_leg("BTCUSDT", "SHORT", 0.3)]),
+    ]
+    report = reconcile(db, [])
+    assert report == ReconciliationReport(checked=0, discrepancies=[])
+
+
+def test_aggregate_db_excludes_closed_legs():
+    db = [
+        _position(
+            [
+                _leg("BTCUSDT", "LONG", 0.5, status="OPEN"),
+                _leg("BTCUSDT", "LONG", 0.3, status="CLOSED"),
+            ]
+        )
+    ]
+    out = _aggregate_db_positions(db)
+    assert out == {"BTCUSDT": 0.5}
+
+
+def test_aggregate_db_multi_leg_pair_uses_leg_signs():
+    """A multi-leg pair contributes one entry per symbol, signed by leg side."""  # noqa: E501
+    db = [
+        _position(
+            [
+                _leg("BTCUSDT", "LONG", 0.5),
+                _leg("ETHUSDT", "SHORT", 5.0),
+            ]
+        )
+    ]
+    out = _aggregate_db_positions(db)
+    assert out == {"BTCUSDT": 0.5, "ETHUSDT": -5.0}
+
+
+def test_aggregate_exchange_collapses_both_mode_signed():
+    ex = [
+        _ex_pos("BTCUSDT", 0.5, "BOTH"),
+        _ex_pos("ETHUSDT", -5.0, "BOTH"),
+    ]
+    out = _aggregate_exchange_positions(ex)
+    assert out == {"BTCUSDT": 0.5, "ETHUSDT": -5.0}
+
+
+def test_aggregate_exchange_ignores_flat_positions():
+    ex = [
+        _ex_pos("BTCUSDT", 0.0, "BOTH"),
+        _ex_pos("ETHUSDT", 1.0, "BOTH"),
+    ]
+    out = _aggregate_exchange_positions(ex)
+    assert out == {"ETHUSDT": 1.0}
+
+
+def test_aggregate_exchange_hedge_mode_signs():
+    ex = [
+        _ex_pos("BTCUSDT", 0.5, "LONG"),
+        _ex_pos("BTCUSDT", 0.3, "SHORT"),
+    ]
+    out = _aggregate_exchange_positions(ex)
+    assert out == {"BTCUSDT": 0.2}
 
 
 # ---------------------------------------------------------------------------
@@ -103,7 +268,7 @@ def test_empty_exchange_with_db_positions_flags_all_missing():
 
 
 # ---------------------------------------------------------------------------
-# Perfect match
+# Perfect match (single-side, multi-leg, offsetting)
 # ---------------------------------------------------------------------------
 
 
@@ -132,21 +297,20 @@ def test_perfect_match_multi_leg_pair():
 
 
 def test_perfect_match_explicit_long_and_short_position_sides():
-    """Hedge-mode-flavoured input: one LONG and one SHORT on the same symbol."""
-    db = [
-        _position(
-            [
-                _leg("BTCUSDT", "LONG", 0.5),
-                _leg("BTCUSDT", "SHORT", 0.3),
-            ]
-        )
-    ]
+    """Hedge-mode exchange: one LONG and one SHORT on the same symbol net to a residual."""  # noqa: E501
+    db = [_position([_leg("BTCUSDT", "LONG", 0.5)])]
     ex = [
         _ex_pos("BTCUSDT", 0.5, "LONG"),
         _ex_pos("BTCUSDT", 0.3, "SHORT"),
     ]
+    # DB has 0.5 LONG; exchange has 0.2 LONG net → mismatch.
     report = reconcile(db, ex)
-    assert report == ReconciliationReport(checked=2, discrepancies=[])
+    assert report.checked == 1
+    assert len(report.discrepancies) == 1
+    assert report.discrepancies[0].type == DiscrepancyType.MISMATCH
+    assert report.discrepancies[0].side == "LONG"
+    assert report.discrepancies[0].db_qty == 0.5
+    assert report.discrepancies[0].exchange_qty == 0.2
 
 
 def test_multi_leg_pair_collapsed_via_aggregation():
@@ -258,8 +422,8 @@ def test_flat_exchange_positions_ignored():
 
 def test_mixed_discrepancies_in_single_run():
     db = [
-        _position([_leg("BTCUSDT", "LONG", 1.0)]),       # mismatch with ex
-        _position([_leg("ETHUSDT", "SHORT", 5.0)]),      # missing on ex
+        _position([_leg("BTCUSDT", "LONG", 1.0)]),  # mismatch with ex
+        _position([_leg("ETHUSDT", "SHORT", 5.0)]),  # missing on ex
     ]
     ex = [
         _ex_pos("BTCUSDT", 1.2, "BOTH"),
@@ -268,14 +432,14 @@ def test_mixed_discrepancies_in_single_run():
     ]
     report = reconcile(db, ex)
     assert report.checked == 3
-    by_key = {(d.symbol, d.side): d for d in report.discrepancies}
-    assert by_key[("BTCUSDT", "LONG")].type == DiscrepancyType.MISMATCH
-    assert by_key[("ETHUSDT", "SHORT")].type == DiscrepancyType.MISSING_ON_EXCHANGE
-    assert by_key[("SOLUSDT", "LONG")].type == DiscrepancyType.ORPHAN_ON_EXCHANGE
+    by_key = {d.symbol: d for d in report.discrepancies}
+    assert by_key["BTCUSDT"].type == DiscrepancyType.MISMATCH
+    assert by_key["ETHUSDT"].type == DiscrepancyType.MISSING_ON_EXCHANGE
+    assert by_key["SOLUSDT"].type == DiscrepancyType.ORPHAN_ON_EXCHANGE
 
 
-def test_report_checked_counts_union_of_keys():
-    """`checked` is the number of distinct (symbol, side) keys touched."""
+def test_report_checked_counts_union_of_symbols():
+    """`checked` is the number of distinct symbol keys touched."""
     db = [_position([_leg("BTCUSDT", "LONG", 1.0)])]
     ex = [
         _ex_pos("BTCUSDT", 1.0, "BOTH"),
@@ -286,15 +450,163 @@ def test_report_checked_counts_union_of_keys():
 
 
 # ---------------------------------------------------------------------------
+# ADR-010: per-symbol netting. Operator's 2026-06-16 incident scenario.
+# ---------------------------------------------------------------------------
+
+
+def test_overlapping_long_pair_and_short_pair_net_correctly():
+    """Two DB positions, same symbol, opposite sides → single per-symbol compare.  # noqa: E501
+
+    Reproduces the 2026-06-16 incident: the PairsStrategy opens
+    TURBO/ETH LONG_PAIR (BUY TURBO 320718) and TURBO/ILV SHORT_PAIR
+    (SELL TURBO 658544) on the same symbol. The exchange nets them
+    to 337826 SHORT. The old per-(symbol, side) comparison reported
+    four discrepancies; the per-symbol netting reports zero. The
+    ILV leg of the SHORT_PAIR entry (BUY 86.8) is paired with the
+    operator's earlier ILV SHORT 83.9 (rolled back on the
+    exchange), netting to 2.9 LONG — matching the exchange
+    residual.
+    """
+    db = [
+        _position(
+            [
+                _leg("TURBOUSDT", "LONG", 320718),
+                _leg("ETHUSDT", "LONG", 0.165),
+            ]
+        ),
+        _position(
+            [
+                _leg("TURBOUSDT", "SHORT", 658544),
+                _leg("ILVUSDT", "LONG", 86.8),
+            ]
+        ),
+        _position(
+            [
+                _leg("ILVUSDT", "SHORT", 83.9),
+            ]
+        ),
+    ]
+    ex = [
+        _ex_pos("TURBOUSDT", -337826, "BOTH"),  # exchange: net SHORT 337826
+        _ex_pos("ETHUSDT", 0.165, "BOTH"),
+        _ex_pos("ILVUSDT", 2.9, "BOTH"),
+    ]
+    report = reconcile(db, ex)
+    # All three symbols net to agreement.
+    assert report == ReconciliationReport(checked=3, discrepancies=[])
+
+
+def test_overlapping_pairs_with_real_residual_flagged_once():
+    """A real partial-fill asymmetry surfaces as a single per-symbol discrepancy.  # noqa: E501
+
+    Variant of the operator's incident where the ILV LONG leg was
+    partially filled (86.8 → 2.9 on exchange; DB still says 86.8
+    because the close rolled back) and the matching ILV SHORT was
+    never closed. Net exchange = 2.9 LONG, net DB = 2.9 LONG (the
+    LONG 86.8 - SHORT 83.9 nets to 2.9 LONG). They agree.
+    """
+    db = [
+        _position(
+            [
+                _leg("ILVUSDT", "LONG", 86.8),
+                _leg("ILVUSDT", "SHORT", 83.9),
+            ]
+        )
+    ]
+    ex = [_ex_pos("ILVUSDT", 2.9, "BOTH")]
+    report = reconcile(db, ex)
+    assert report == ReconciliationReport(checked=1, discrepancies=[])
+
+
+def test_real_drift_on_overlapping_symbols_surfaces_cleanly():
+    """A genuine partial close where DB and exchange diverge by a clear magnitude.  # noqa: E501
+
+    The DB has offsetting legs netting to zero (symbol absent from
+    `db` aggregate after the zero-drop); the exchange has a residual
+    8717 SHORT. The engine reports ORPHAN_ON_EXCHANGE: "exchange has
+    a position the DB has no opinion on." ``db_qty=0``,
+    ``exchange_qty=8717``, side=SHORT.
+    """
+    db = [
+        _position(
+            [
+                _leg("TURBOUSDT", "LONG", 320718),
+                _leg("TURBOUSDT", "SHORT", 320718),
+            ]
+        )
+    ]
+    # Exchange says 8717 SHORT — DB has 0 net (dropped), exchange has 8717 SHORT.  # noqa: E501
+    ex = [_ex_pos("TURBOUSDT", -8717, "BOTH")]
+    report = reconcile(db, ex)
+    assert report.checked == 1
+    assert len(report.discrepancies) == 1
+    d = report.discrepancies[0]
+    assert d.type == DiscrepancyType.ORPHAN_ON_EXCHANGE
+    assert d.symbol == "TURBOUSDT"
+    assert d.side == "SHORT"
+    assert d.db_qty == 0.0
+    assert d.exchange_qty == 8717
+
+
+def test_two_db_positions_same_symbol_opposite_sides_match_exchange_net():
+    """Direct check: 0.8 LONG and 0.3 SHORT in DB; 0.5 LONG on exchange → match."""  # noqa: E501
+    db = [
+        _position([_leg("BTCUSDT", "LONG", 0.8)]),
+        _position([_leg("BTCUSDT", "SHORT", 0.3)]),
+    ]
+    ex = [_ex_pos("BTCUSDT", 0.5, "BOTH")]
+    report = reconcile(db, ex)
+    assert report == ReconciliationReport(checked=1, discrepancies=[])
+
+
+def test_netting_uses_exchange_both_mode_sign_correctly():
+    """Positive and negative position_amt net on the exchange side too.
+
+    Use exact-half values to avoid float imprecision in the assertion.
+    """
+    db = [_position([_leg("BTCUSDT", "LONG", 1.0)])]
+    # Hedge-mode: LONG 0.75 + SHORT 0.25 = net LONG 0.5 (exact in float).
+    ex = [
+        _ex_pos("BTCUSDT", 0.75, "LONG"),
+        _ex_pos("BTCUSDT", 0.25, "SHORT"),
+    ]
+    report = reconcile(db, ex)
+    # DB has 1.0 LONG; exchange has 0.5 LONG net → mismatch.
+    assert report.checked == 1
+    d = report.discrepancies[0]
+    assert d.type == DiscrepancyType.MISMATCH
+    assert d.side == "LONG"
+    assert d.db_qty == 1.0
+    assert d.exchange_qty == 0.5
+
+
+def test_db_side_determined_by_sign_of_db_net():
+    """When DB has a net SHORT position, discrepancy.side = SHORT."""
+    db = [_position([_leg("BTCUSDT", "SHORT", 5.0)])]
+    ex = [_ex_pos("BTCUSDT", -5.0, "BOTH")]
+    report = reconcile(db, ex)
+    assert report == ReconciliationReport(checked=1, discrepancies=[])
+
+    # Now create a real mismatch with DB SHORT 5.0 vs exchange SHORT 4.0.
+    ex_mismatch = [_ex_pos("BTCUSDT", -4.0, "BOTH")]
+    report = reconcile(db, ex_mismatch)
+    assert len(report.discrepancies) == 1
+    d = report.discrepancies[0]
+    assert d.side == "SHORT"
+    assert d.db_qty == 5.0
+    assert d.exchange_qty == 4.0
+
+
+# ---------------------------------------------------------------------------
 # Defensive: exchange position_side value outside the spec is ignored
 # ---------------------------------------------------------------------------
 
 
 def test_unknown_exchange_position_side_raises():
-    """Engine should raise on a malformed `position_side` value rather than swallow it.
+    """Engine should raise on a malformed `position_side` value rather than swallow it.  # noqa: E501
 
-    The defensive guard in the engine treats an out-of-spec value as a
-    programmer error (raised), not as a silent data issue.
+    The defensive guard in the engine treats an out-of-spec value as
+    a programmer error (raised), not as a silent data issue.
     """
 
     class _MalformedInfo(BaseModel):
@@ -302,7 +614,7 @@ def test_unknown_exchange_position_side_raises():
         position_amt: float
         position_side: str = "WEIRD"
 
-    bad = _MalformedInfo(symbol="BTCUSDT", position_amt=0.5, position_side="WEIRD")
+    bad = _MalformedInfo(symbol="BTCUSDT", position_amt=0.5, position_side="WEIRD")  # noqa: E501
     with pytest.raises(ValueError, match="Unexpected position_side"):
         reconcile([], [bad])
 

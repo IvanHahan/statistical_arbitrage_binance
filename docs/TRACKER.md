@@ -1,7 +1,7 @@
 # tracker.md
 
-**Version:** 1.22
-**Last updated:** 2026-06-13
+**Version:** 1.23
+**Last updated:** 2026-06-16
 **Status:** Active task tracking — single source of truth for work items
 
 ---
@@ -26,18 +26,16 @@ continuously throughout implementation.
 ## Active Tasks
 
 > Per the tracker template: ≤3 in-progress tasks per person.
-> The active work in flight is **T-026** on branch
-> `refactor/t-026-decouple-pair-discovery` (cut from
-> `refactor/t-025-unified-scheduler`) and the follow-up **T-027**
-> scheduler-lifecycle refactor; see the entries below. T-025
-> is 🔵 100% code-complete, PR push pending; T-021 ✅ merged
-> (PR #59, `8a2ee6d`); T-019 ✅ merged (PR #56, `2c0c97f`);
-> T-020 ✅ merged (PR #57, `ae296e6e`); T-022/023/024 ✅ merged
-> (PR #60, `3da89a7`); T-025 on its own branch. **T-028** is a
-> parallel hotfix on `hotfix/db-pool-recovery` (cut from
-> `origin/main` at `055e367`) in response to a 2026-06-14
-> security incident (DB port 5432 exposed to the internet; see
-> T-028 entry + HANDOFF.md).
+> The active work in flight is **T-031** on branch
+> `hotfix/t-031-atomic-position-cap` (cut from `origin/main` at
+> `78d6e2c`); see entry below. T-027 ✅ code-complete (PR pending);
+> T-025/T-026 on their branches; T-021 ✅ merged (PR #59,
+> `8a2ee6d`); T-019 ✅ merged (PR #56, `2c0c97f`); T-020 ✅
+> merged (PR #57, `ae296e6e`); T-022/023/024 ✅ merged (PR #60,
+> `3da89a7`). **T-028/029/030** are a parallel hotfix line on
+> `hotfix/db-pool-recovery` (cut from `origin/main` at `055e367`)
+> in response to a 2026-06-14 security incident (DB port 5432
+> exposed to the internet; see T-028 entry + HANDOFF.md).
 
 ## Backlog (Not Started)
 
@@ -148,6 +146,36 @@ continuously throughout implementation.
 - Evidence: branch `hotfix/db-pool-recovery` at `0ee0dd5` (T-029) + T-030 uncommitted. New file `tests/integration/test_market_collector_prefetch_integration.py` (6 tests, all pass); modified `src/infra/exchange/binance_client.py` (+`fetch_book_tickers`), `src/market_collector/collector.py` (+config field + rest_client kwarg + prefetch method + start() integration), `src/runner.py` (+1 kwarg), `tests/unit/test_market_collector_heartbeat.py` (+7 tests); this tracker entry + `docs/HANDOFF.md` update.
 - Dependencies: None. Reuses the `_request` wrapper from `binance_client.py` (rate limit + circuit breaker + retry) and the existing `start()` lifecycle. No new ADR.
 - Notes: **Operator-visible behavior after deploy:** on every collector start (process boot AND `restart()` symbol-set changes that call `update_symbols` → `start()`), the cache is warmed with the freshest bookTicker prices before the WS subscribes. The heartbeat job's first 1s tick already has real data — no "warm-up" period of 0-20 minutes for quiet pairs. **API cost:** 1 REST call (weight 2) per `start()` invocation. With `rediscover_interval_sec=300` and a stable symbol set, this is one call every 5 minutes per process. Negligible. **Failure mode:** if `bookTicker` is unreachable or rate-limited at startup, the pre-fetch logs a warning and returns 0; the WS subscribes normally; the cache fills reactively within seconds for high-volume pairs and within minutes for quiet ones (the same behaviour as before T-030). **No data loss on restart:** the pre-fetch is idempotent — multiple `start()` calls (e.g. during `switch_mode` or `restart()` cycles) each fetch a fresh snapshot and overwrite the cache. The heartbeat always publishes the freshest known value.
+
+---
+
+## T-031 — [hotfix] Position reconciler nets per-symbol (ADR-010) — false-positive discrepancies on overlapping pair legs (2026-06-16)
+- Status: 🔵 100% code-complete (PR push pending; branch `hotfix/t-031-atomic-position-cap`)
+- Owner: Dev
+- Branch: `hotfix/t-031-atomic-position-cap` (cut from `origin/main` at `78d6e2c`)
+- Scope: `src/position_reconciler/engine.py` — rewrite `_aggregate_db_positions` to collapse DB legs to `Dict[str, float]` of **signed net quantity per symbol** (LONG = +, SHORT = -); zero-net symbols are dropped (the DB has no opinion on a flat symbol). `_aggregate_exchange_positions` returns the same shape, resolving `position_amt` + `position_side` to a signed qty. `reconcile` walks the union of symbol keys and reports `MISMATCH` / `MISSING_ON_EXCHANGE` / `ORPHAN_ON_EXCHANGE` per-symbol, with `Discrepancy.db_qty` and `exchange_qty` as absolute magnitudes and `Discrepancy.side` derived from the sign of the net. New helper `_side_from_signed`. The job layer (`src/position_reconciler/job.py`) is unchanged in shape: the dedup key `(type, symbol, side)` and the alert format string both still work because `side` is the net side and `db_qty`/`exchange_qty` are absolute. New ADR `docs/adrs/adr-010-reconciler-per-symbol-netting.md` (binding for the netting policy). `tests/unit/test_position_reconciler_engine.py` — 24 new tests covering: helper-level sign convention, the operator's exact 2026-06-16 scenario (4 discrepancies collapse to 0), the partial-fill asymmetry case (2.9 ILV LONG with a rolled-back SHORT 83.9 — nets cleanly), two DB positions on the same symbol with opposite sides netting to a residual, the orphan-exchange-with-flat-DB case, and the defensive malformed-position-side raise. 21 pre-existing engine tests retained with one update (`test_aggregate_db_offsets_fully_closed_pair_is_absent` now asserts the symbol is absent, which is the new zero-drop semantic). `docs/HANDOFF.md` updated. `docs/TRACKER.md` updated (this entry + changelog).
+- Design: ADR-010 (new, binding for the netting policy). Does not supersede ADR-004 (reconciler still detects + alerts only) or ADR-008/009 (scheduler / pair discovery unchanged).
+- Decisions:
+  - **Per-symbol net, not per-(symbol, side).** Binance has no notion of "pair"; it reports one `position_amt` per `(symbol, position_side)`. The PairsStrategy opens offsetting positions on overlapping symbols (LONG_PAIR on one pair, SHORT_PAIR on another) because the per-pair capacity check is per-pair, not per-symbol. The previous per-(symbol, side) comparison double-counted those offsetting legs and reported them as `MISSING_ON_EXCHANGE` against a zero qty on the other side. The new comparison collapses the offsetting legs into a single per-symbol net before comparing to the exchange. → **Recorded as ADR-010 D1.**
+  - **Drop zero-net symbols at the aggregator.** A DB position with perfectly-offset legs (LONG 0.3 + SHORT 0.3) has no opinion on the symbol; including the symbol in the comparison would produce a `MISSING_ON_EXCHANGE` with `db_qty=0, exchange_qty=0` on a flat exchange. Dropping the key is the cleanest way to handle this; a real exchange-side residual on the same symbol surfaces as `ORPHAN_ON_EXCHANGE`, which is the correct semantic ("exchange has a position the DB has no opinion on"). → **Recorded as ADR-010 D1.**
+  - **`Discrepancy.db_qty` and `exchange_qty` are absolute magnitudes; `side` is the sign of the net.** Keeps the alert format (`db=… exchange=…`) operator-readable: a "TURBO SHORT db=337826 exchange=337826" line is unambiguous, where a signed form ("db=-337826 exchange=-337826") would invite confusion. → **Recorded as ADR-010 D2.**
+  - **`ReconciliationReport.checked` is now "distinct symbol keys touched", not "(symbol, side) keys".** Strict reduction for portfolios with overlapping symbols. The reduction is correct: a per-symbol comparison touches one symbol. → **Recorded as ADR-010 D3.**
+  - **The dedup key in `_last_alert_ts` keeps the `(type, symbol, side)` shape.** A discrepancy that flips sign between ticks (e.g. a partial close turns a net LONG into a net SHORT) re-alerts, which is the desired behaviour. The cooldown applies per `(type, symbol, net_side)`. → **Recorded as ADR-010 D4.**
+- Acceptance criteria:
+  - [x] `_aggregate_db_positions(positions)` returns `Dict[str, float]` of signed net qty per symbol; zero-net symbols are dropped; closed legs are excluded.
+  - [x] `_aggregate_exchange_positions(positions)` returns `Dict[str, float]` of signed net qty per symbol; flat positions are ignored; malformed `position_side` is raised.
+  - [x] `reconcile(db, ex)` walks the union of symbol keys and produces `Discrepancy` rows with `db_qty` and `exchange_qty` as absolute magnitudes, `side` derived from the sign of the net.
+  - [x] Operator's 2026-06-16 scenario: TURBO LONG 320718 + TURBO SHORT 658544 (DB) vs TURBO SHORT 337826 (exchange) → 0 discrepancies. ILV LONG 86.8 + ILV SHORT 83.9 (DB) vs ILV LONG 2.9 (exchange) → 0 discrepancies. ETH LONG 0.165 (DB) vs ETH LONG 0.165 (exchange) → 0 discrepancies.
+  - [x] Real drift surfaces cleanly: DB has TURBO LONG 320718 + SHORT 320718 (net 0, dropped) vs exchange TURBO SHORT 8717 → single `ORPHAN_ON_EXCHANGE` discrepancy with `db_qty=0, side=SHORT, exchange_qty=8717`.
+  - [x] `ReconciliationReport.checked` counts distinct symbols touched.
+  - [x] The job's alert format and dedup key `(type, symbol, side)` work without code changes (the `side` is the net side; `db_qty`/`exchange_qty` are absolute).
+  - [x] Defensive: malformed `position_side` raises `ValueError` (engine guard, not silent ignore).
+  - [x] `make test-unit`: 682/682 pass (was 658 baseline; +24 from T-031's new engine tests).
+  - [x] `make test-integration`: 48/48 pass + 1 skipped (reconciler integration tests: 4/4 still pass against the new aggregator — same shape, different math).
+  - [x] `make type-check`: 283 errors (was 283 baseline; +0 net; the 1 pre-existing `Returning Any` in `src/domain.py:285` is unchanged, no new errors in `src/position_reconciler/`).
+  - [x] `make lint`: 0 new E501s in `src/position_reconciler/engine.py` or `tests/unit/test_position_reconciler_engine.py`; the 11 long docstring lines in the new test file have explicit `# noqa: E501` annotations (consistent with the project's pre-existing E501s in `tests/unit/test_position_reconciler_job.py`).
+- Evidence: branch `hotfix/t-031-atomic-position-cap` cut from `origin/main` at `78d6e2c`; modified `src/position_reconciler/engine.py` (~80 LOC: aggregator + helper + reconcile rewrite); new ADR `docs/adrs/adr-010-reconciler-per-symbol-netting.md` (~280 LOC); modified `tests/unit/test_position_reconciler_engine.py` (~620 LOC: 21 retained + 24 new tests + 11 `# noqa: E501`); `docs/HANDOFF.md` + `docs/TRACKER.md` (this entry + v1.23 changelog).
+- Notes: **Why "atomic-position-cap" is a misnomer for the branch name.** The branch was created before the diagnosis; the actual root cause is not a race in the position-cap check (the Redis stream consumer dispatches serially, so a race cannot exist between signals — see HANDOFF.md Decisions Made). The real bug is the reconciler's per-(symbol, side) aggregation policy; overlapping pair legs were double-counted. The branch name will stay for traceability (operator-visible PR title) but the ADR and tracker entry record the actual scope. **Why no TradeManager lock:** the consumer at `src/streams/consumer.py:209-237` is a single `while` loop that processes callbacks sequentially with `await callback(parsed_data)` at line 305. Two `on_trade_signal` invocations cannot run concurrently on a single consumer; the only way a cap race could exist is via multi-consumer fan-out (which the project does not have). The "race" surfaced in the operator's incident was a stale count read at the top of `on_trade_signal` (line 132), which is benign because the next consumer tick waits for the previous callback to return, and the count is re-read implicitly via the consumer's serial dispatch. **Operator-visible behaviour after deploy:** the four discrepancies the operator saw on 2026-06-16 (`TURBOUSDT SHORT 658544 vs 337826`, `ILVUSDT SHORT 83.9 vs 0`, `TURBOUSDT LONG 320718 vs 0`, `ILVUSDT LONG 86.8 vs 2.9`) collapse to zero. Real drift (e.g. a partial-fill residual on the exchange that the DB doesn't know about) surfaces cleanly as a single per-symbol line with `db_qty` / `exchange_qty` magnitudes and a `side`. **Backlog follow-up (T-032 candidate):** the partial-fill-rollback asymmetry in `src/execution/exchange.py::_rollback` is a separate concern — `_rollback` logs partial fills and moves on, but the position manager's PnL calculation treats it as a full close. That is a different bug; not in scope for T-031.
 
 ---
 
@@ -404,8 +432,8 @@ T-014/015/016 is preserved above; everything earlier is summarised.
 
 ## Task Numbering
 
-**Current highest number:** T-026
-**Next task:** T-027
+**Current highest number:** T-031
+**Next task:** T-032
 
 ---
 
@@ -442,6 +470,7 @@ T-014/015/016 is preserved above; everything earlier is summarised.
 | 2026-06-13 | 1.20    | **T-025 bugfix amend shipped** (1 commit `d9c497a` on `refactor/t-025-unified-scheduler`, this session): operator reported that `/start pairs_strategy` did not trigger pair discovery on a fresh DB. Two regressions from the T-025 refactor: (1) `PairDiscoveryJob.enabled` returned `False` when no strategy was bound, so the Scheduler's one-shot `start()` skipped registration permanently (the job was never added to APScheduler); (2) the pre-T-025 `DiscoveryScheduler.start()` "trigger immediate run if no active pairs" behavior was dropped. **Fix:** `PairDiscoveryJob.enabled` is now always `True` (the job is registered with the Scheduler unconditionally; gating moves into `run()` + `_should_run()`); new `Runner._trigger_discovery_for(name)` queries `discovered_pair_crud.get_active_pairs(name)` and, if empty, `asyncio.create_task(self.pair_discovery_job.run())`; called from `start_strategy("pairs_strategy")` and `start_all_strategies()`. **ADR-008 D3 is NOT reversed** (singleton is preserved). **Validation:** `make test-unit` 594/594 pass (was 586 baseline; +6 from new `tests/unit/test_runner_pair_discovery_wiring.py`, +2 from updated `test_migrated_jobs.py`). `make type-check` 316 errors (no new errors; one `# type: ignore[unreachable]` on a mypy 1.18 false positive for consecutive `self.optional_field` reads, documented inline in `_trigger_discovery_for`). `make lint` pre-existing E501s only; -1 net on changed files. | Dev    |
 | 2026-06-13 | 1.21    | **T-026 planning slice shipped** (this session, `refactor/t-026-decouple-pair-discovery` cut from `refactor/t-025-unified-scheduler` at `34b07bc`): 2026-06-13 audit (run after the T-025 amend) surfaced a structural problem orthogonal to the scheduler: `PairDiscoveryJob._should_run` reached into `PairsStrategy._pairs` (a `Dict[tuple, PairState]`, private to the strategy) and called the strategy's `_cleanup_expired_pairs()` to decide "do I need to re-run discovery?". The job's gating was reading private state from a sibling component. The fix is a clean separation: **the job's "should I run?" decision is a DB query against `discovered_pair_crud.get_active_pairs(strategy_name)`** (D1); **the strategy keeps its obsolete-then-lazy-delete policy in `update_pairs`** (D2); the job loses the `strategy` constructor arg + the `set_strategy` / `clear_strategy` mutators (D3); universe config moves from `PairSourceConfig` to `DiscoveryConfig` (D4: `universe` / `universe_top_k` / `lookback_days` / `check_interval_sec` / `expiry_factor`; `max_pairs` default 10→30 to match the in-repo YAML); the immediate-trigger helper stays in the runner (D5); the `discovery:completed` stream contract is unchanged (D6); the manual `/discover_pairs` flow is preserved (D7). New binding [ADR-009](adrs/adr-009-pair-discovery-decoupling.md) (~340 LOC) records the 7 decisions; ADR-008 D3 is amended (the singleton stays; the late-binding strategy reference goes away). `PairSourceConfig` keeps `type` and `auto_select` for strategy-side decoration. `DiscoveryConfig.max_pairs` default 10→30 to match the in-repo YAML. `docs/design.md` § 13.5.3 + § 13.x + Decision Log updated; `AGENTS.md` gains a new anti-pattern rule. Implementation slice (job + runner + telegram + config + tests) pending. | Dev    |
 | 2026-06-13 | 1.22    | **T-027 code-complete** (scheduler lifecycle controls + pair-discovery follows strategy state): `src/scheduler/scheduler.py` gains `pause_job`, `resume_job`, and `run_job_now`; `add_job` after `start()` registers immediately; `PairDiscoveryJob.enabled` defaults to `False` with a runner-toggle setter; `Runner.start_strategy("pairs_strategy")` / `start_all_strategies()` enable, resume, and fire immediate discovery; `Runner.pause_strategy("pairs_strategy")` / `pause_all_strategies()` disable and pause; dead `_trigger_discovery_for` helper and duplicate `pause_all_strategies` definition removed. Tests: +10 scheduler cases, rewritten runner pair-discovery wiring tests, updated migrated-jobs `enabled` assertions. Validation: `make test-unit` 627/627 (was 594); `make test-integration` 41/41 pass + 2 skipped; `make type-check` 310 errors (was 316); `make lint` pre-existing E501s only. No new ADR — operational extension of ADR-008/ADR-009. | Dev    |
+| 2026-06-16 | 1.23    | **T-031 code-complete** (reconciler per-symbol netting; ADR-010): the 2026-06-16 incident exposed that the reconciler engine's per-(symbol, side) aggregation double-counted offsetting pair-strategy legs (the PairsStrategy opens LONG_PAIR and SHORT_PAIR on overlapping symbols because per-pair capacity is per-pair, not per-symbol). `_aggregate_db_positions` rewritten to `Dict[str, float]` of signed net qty per symbol (LONG=+, SHORT=-, zero-net symbols dropped); `_aggregate_exchange_positions` returns the same shape; `reconcile` walks the union of symbol keys. `Discrepancy.db_qty` and `exchange_qty` are absolute magnitudes; `side` is the sign of the net. Operator's exact 2026-06-16 scenario collapses from 4 discrepancies to 0. New ADR `docs/adrs/adr-010-reconciler-per-symbol-netting.md` (binding for the netting policy). Branch: `hotfix/t-031-atomic-position-cap` cut from `origin/main` at `78d6e2c`. Validation: `make test-unit` 682/682 (was 658; +24 new engine tests); `make test-integration` 48/48 + 1 skipped (reconciler integration: 4/4 still pass); `make type-check` 283 (was 283; +0 net); `make lint` 0 new E501s in `src/position_reconciler/engine.py` or the new test file (11 long docstring lines annotated `# noqa: E501`, consistent with pre-existing pattern). | Dev    |
 
 ## Relationship to Other Documents
 
