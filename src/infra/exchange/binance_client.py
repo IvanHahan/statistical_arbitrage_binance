@@ -582,20 +582,14 @@ class BinanceClient:
         positions = data if isinstance(data, list) else []
         return [_parse_position_info(p) for p in positions]
 
-    async def place_order(
-        self,
-        order: Order,
-        order_time_ms: Optional[int] = None,
-    ) -> Order:
+    async def place_order(self, order: Order) -> Order:
         """Place a futures order.
 
-        Args:
-            order: The order to place.
-            order_time_ms: Optional pre-call timestamp in ms since epoch.
-                If provided AND the response has avgPrice=0 with
-                filled_qty>0, triggers a recovery from userTrades.
-                Recommended: caller should pass ``int(time.time() * 1000)``
-                just before invoking this method.
+        For a market order the synchronous response usually already contains
+        the final ``avg_price`` and ``filled_qty``. Fill-price recovery from
+        ``userTrades`` (for the Binance testnet's avgPrice=0 quirk) is
+        performed in :meth:`fetch_order`, the natural observation point
+        used by the execution engine's poll loop. See T-032.
         """
         params: Dict[str, Any] = {
             "symbol": order.symbol,
@@ -619,18 +613,6 @@ class BinanceClient:
         order.filled_qty = float(data.get("executed_qty", 0))
         order.avg_price = float(data.get("avg_price", 0))
         order.status = data["status"]
-
-        if (
-            order.avg_price == 0
-            and order.filled_qty > 0
-            and order_time_ms is not None
-            and order.order_id
-        ):
-            recovered = await self.recover_avg_price(
-                order.symbol, order.order_id, order_time_ms
-            )
-            if recovered is not None:
-                order.avg_price = recovered
 
         logger.info(
             f"Futures order placed: {order.symbol} {order.side} {order.qty} "
