@@ -1393,19 +1393,14 @@ class TestZeroFillPriceDetection:
             market="futures",
         )
 
-        # Simulate the real place_order: sets filled_qty, status, then
-        # sees avg_price=0, calls recovery, and overwrites the order
-        # with the recovered value.
-        async def fake_place_order(order, order_time_ms=None):
+        # place_order is a pure submit: set the bad order's fields and
+        # return. Recovery lives in fetch_order (the observation path
+        # called from _poll_order_status).
+        async def fake_place_order(order):
             order.order_id = "99999"
             order.filled_qty = 0.2
             order.status = "FILLED"
-            if order.avg_price == 0 and order.filled_qty > 0 and order_time_ms:
-                recovered = await mock_client.recover_avg_price(
-                    order.symbol, order.order_id, order_time_ms
-                )
-                if recovered is not None:
-                    order.avg_price = recovered
+            order.avg_price = 0.0
             return order
 
         async def fake_fetch_order(symbol, order_id, order_time_ms=None):
@@ -1461,23 +1456,38 @@ class TestZeroFillPriceDetection:
             market="futures",
         )
 
-        # Simulate real place_order: sets filled_qty, status, then
-        # sees avg_price=0, calls recovery, recovery returns None,
-        # so the order keeps avg_price=0.
-        async def fake_place_order(order, order_time_ms=None):
+        # place_order is a pure submit: return the bad order verbatim.
+        # fetch_order (the observation path) attempts recovery from
+        # userTrades; if it returns None, the order keeps avg_price=0.
+        async def fake_place_order(order):
             order.order_id = "99999"
             order.filled_qty = 0.2
             order.status = "FILLED"
-            if order.avg_price == 0 and order.filled_qty > 0 and order_time_ms:
-                recovered = await mock_client.recover_avg_price(
-                    order.symbol, order.order_id, order_time_ms
-                )
-                if recovered is not None:
-                    order.avg_price = recovered
+            order.avg_price = 0.0
             return order
 
+        async def fake_fetch_order(symbol, order_id, order_time_ms=None):
+            if order_time_ms is not None:
+                recovered = await mock_client.recover_avg_price(
+                    symbol, order_id, order_time_ms
+                )
+                if recovered is not None:
+                    recovered_order = Order(
+                        symbol=symbol,
+                        side="BUY",
+                        qty=0.2,
+                        order_type="market",
+                        status="FILLED",
+                        order_id=order_id,
+                        filled_qty=0.2,
+                        avg_price=recovered,
+                        market="futures",
+                    )
+                    return recovered_order
+            return bad_order
+
         mock_client.place_order.side_effect = fake_place_order
-        mock_client.fetch_order.return_value = bad_order
+        mock_client.fetch_order.side_effect = fake_fetch_order
         mock_client.recover_avg_price = AsyncMock(return_value=None)
 
         engine = ExecutionEngine(client=mock_client, config=futures_config)

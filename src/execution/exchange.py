@@ -144,13 +144,13 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
         if self.config.client_type == "futures":
             await self._ensure_leverage_and_margin(leg.symbol)
 
-        # Place market order via client. order_time_ms is passed so that
-        # if the synchronous response has avgPrice=0 with filled_qty>0
-        # (known Binance Futures testnet quirk), place_order can recover
-        # the real fill price from userTrades before returning. See T-032.
-        order = await self.client.place_order(
-            order, order_time_ms=order_time_ms
-        )
+        # Place market order via client. The synchronous place_order
+        # response usually already contains the final avg_price for a
+        # market order. Fill-price recovery from userTrades (for the
+        # Binance testnet's avgPrice=0 quirk) lives in
+        # _poll_order_status -> fetch_order, which is the natural
+        # observation point. See T-032.
+        order = await self.client.place_order(order)
 
         if not order.order_id:
             raise RuntimeError(
@@ -162,10 +162,9 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
             order.order_id, order.symbol, order_time_ms=order_time_ms
         )
 
-        # Belt-and-braces: if avgPrice is still 0 after place_order's
-        # recovery and _poll_order_status's recovery, log a loud error so
-        # the operator knows. The defensive guard in
-        # HybridPositionManager.create_position refuses to persist
+        # Belt-and-braces: if avgPrice is still 0 after _poll_order_status's
+        # recovery, log a loud error so the operator knows. The defensive
+        # guard in HybridPositionManager.create_position refuses to persist
         # positions with entry_price=0.
         if filled_order.avg_price == 0 and filled_order.filled_qty > 0:
             logger.error(
