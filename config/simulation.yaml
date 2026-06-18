@@ -62,7 +62,7 @@ strategies:
       type: discovered
       auto_select: true
     price_tracker:
-      tick_accumulation_sec: 30
+      tick_accumulation_sec: 60
       lookback_period: 1000
     zscore_entry: 2.0
     zscore_exit: 0.5
@@ -85,7 +85,7 @@ discovery_engine:
   check_interval_sec: 900
   universe: top100
   universe_top_k: 100
-  lookback_days: 30
+  lookback_days: 60
 
 trade_manager:
   max_positions: 12

@@ -140,7 +140,7 @@ class BasePositionManager(ABC):
         self,
         signal: Signal,
         execution_result: ExecutionResult,
-    ) -> Position:
+    ) -> Optional[Position]:
         pass
 
     async def get_positions(

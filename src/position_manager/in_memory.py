@@ -56,7 +56,7 @@ class InMemoryPositionManager(BasePositionManager):
         self,
         signal: Signal,
         execution_result: ExecutionResult,
-    ) -> Position:
+    ) -> Optional[Position]:
         """Create a new position in memory.
 
         Args:
@@ -64,9 +64,20 @@ class InMemoryPositionManager(BasePositionManager):
             execution_result: Execution result from exchange
 
         Returns:
-            Created Position object
+            Created Position object, or None if any leg has entry_price=0
+            (defensive guard, see T-032).
         """
         position = self._create_position_from_signal(signal, execution_result)
+
+        corrupt_legs = [
+            leg.symbol for leg in position.legs if leg.entry_price == 0
+        ]
+        if corrupt_legs:
+            logger.error(
+                f"Refusing to persist in-memory position {position.id}: "
+                f"legs with entry_price=0: {corrupt_legs}."
+            )
+            return None
 
         # Add to cache
         if signal.strategy not in self._active_positions_cache:

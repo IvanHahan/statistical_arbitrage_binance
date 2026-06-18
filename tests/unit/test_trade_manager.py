@@ -1111,3 +1111,35 @@ class TestOpenFailureUntradeableEvent:
             if c[0][0] == SYMBOLS_UNTRADEABLE_STREAM
         ]
         assert len(untradeable_calls) == 0
+
+
+# ============================================================================
+# Test: create_position returns None (T-032 defensive guard)
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_create_position_refused_does_not_publish(
+    trade_manager,
+    sample_open_signal,
+    filled_execution_result,
+    mock_execution_engine,
+    mock_position_manager,
+    mock_publisher,
+):
+    """T-032: create_position None → no stream events."""
+    from src.trade_manager import POSITIONS_OPENED_STREAM
+
+    mock_execution_engine.execute = AsyncMock(
+        return_value=filled_execution_result
+    )
+    mock_position_manager.create_position = AsyncMock(return_value=None)
+
+    await trade_manager.on_trade_signal(sample_open_signal)
+
+    opened_calls = [
+        c
+        for c in mock_publisher.publish.call_args_list
+        if POSITIONS_OPENED_STREAM in c[0][0]
+    ]
+    assert len(opened_calls) == 0
