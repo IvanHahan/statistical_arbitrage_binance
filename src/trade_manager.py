@@ -249,6 +249,14 @@ class TradeManager(TradeSignalListener):
                 position = await self.position_manager.create_position(
                     signal, execution_result
                 )
+                if position is None:
+                    logger.error(
+                        f"create_position refused to persist signal "
+                        f"{signal.id} (likely entry_price=0 on one or more "
+                        f"legs). Position will not be tracked; manual review "
+                        f"required."
+                    )
+                    return
                 payload = {"data": position.model_dump_json()}
                 # Strategy-specific lifecycle event
                 await self.publisher.publish(
@@ -272,6 +280,13 @@ class TradeManager(TradeSignalListener):
                     expected_exit_prices=expected_exit_prices,
                     reason=signal.metadata.get("reason", None),
                 )
+                if position is None:
+                    logger.error(
+                        f"close_position returned None for signal "
+                        f"{signal.id} (CLOSE/FORCE_CLOSE). Position not "
+                        f"published to lifecycle streams."
+                    )
+                    return
                 self.total_trades += 1
                 payload = {"data": position.model_dump_json()}
                 # Strategy-specific lifecycle event

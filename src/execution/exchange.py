@@ -122,6 +122,7 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
             Filled Order object
         """
         start_time = time.time()
+        order_time_ms = int(start_time * 1000)
 
         # Create Order object
         order = Order(
@@ -143,10 +144,36 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
         if self.config.client_type == "futures":
             await self._ensure_leverage_and_margin(leg.symbol)
 
-        # Place market order via client
-        order = await self.client.place_order(order)
+        # Place market order via client. order_time_ms is passed so that
+        # if the synchronous response has avgPrice=0 with filled_qty>0
+        # (known Binance Futures testnet quirk), place_order can recover
+        # the real fill price from userTrades before returning. See T-032.
+        order = await self.client.place_order(
+            order, order_time_ms=order_time_ms
+        )
 
-        filled_order = await self._poll_order_status(order.order_id, order.symbol)
+        if not order.order_id:
+            raise RuntimeError(
+                f"place_order returned no order_id for {leg.symbol}; "
+                f"cannot proceed with polling or recovery"
+            )
+
+        filled_order = await self._poll_order_status(
+            order.order_id, order.symbol, order_time_ms=order_time_ms
+        )
+
+        # Belt-and-braces: if avgPrice is still 0 after place_order's
+        # recovery and _poll_order_status's recovery, log a loud error so
+        # the operator knows. The defensive guard in
+        # HybridPositionManager.create_position refuses to persist
+        # positions with entry_price=0.
+        if filled_order.avg_price == 0 and filled_order.filled_qty > 0:
+            logger.error(
+                f"Order {order.order_id} for {leg.symbol} returned "
+                f"avg_price=0 with filled_qty={filled_order.filled_qty} "
+                f"after userTrades recovery. Position will be refused by "
+                f"create_position. Manual reconciliation required."
+            )
 
         filled_order.latency_ms = int((time.time() - start_time) * 1000)
         return filled_order
@@ -205,12 +232,21 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
                     f"Manual intervention may be required."
                 )
 
-    async def _poll_order_status(self, order_id: str, symbol: str) -> Order:
+    async def _poll_order_status(
+        self,
+        order_id: str,
+        symbol: str,
+        order_time_ms: Optional[int] = None,
+    ) -> Order:
         """Poll order status until filled or timeout.
 
         Args:
             order_id: Order ID to track
             symbol: Trading symbol
+            order_time_ms: Optional order submission time in ms. If
+                provided, fetch_order can recover the real fill price
+                from userTrades when the order response has
+                avgPrice=0 with filled_qty>0.
 
         Returns:
             Order with updated status, filled_amount, average_price, commission
@@ -222,7 +258,9 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
             await asyncio.sleep(poll_interval)
 
             # Fetch order status from Binance API
-            order = await self.client.fetch_order(symbol, order_id)
+            order = await self.client.fetch_order(
+                symbol, order_id, order_time_ms=order_time_ms
+            )
 
             if order.status in ["PARTIALLY_FILLED", "NEW"]:
                 # Continue polling for partial fills

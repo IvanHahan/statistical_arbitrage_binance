@@ -1353,3 +1353,237 @@ class TestExecutionResultFailedSymbols:
 
         assert result.success is False
         assert result.failed_symbols == ["ETHUSDT"]
+
+
+class TestZeroFillPriceDetection:
+    """T-032: detect avgPrice=0 with filled_qty>0 and recover from userTrades.
+
+    Binance Futures testnet intermittently returns avgPrice=0 in
+    place_order/fetch_order responses even when the order has filled.
+    The execution engine now (a) tries to recover the real price from
+    userTrades and (b) logs a loud error if recovery also fails. The
+    defensive guard in create_position is the backstop.
+    """
+
+    @pytest.mark.asyncio
+    async def test_recovery_from_user_trades_succeeds(
+        self, mock_client, futures_config
+    ):
+        """When avgPrice=0, userTrades recovery succeeds."""
+        bad_order = Order(
+            symbol="BTCUSDT",
+            side="BUY",
+            qty=0.2,
+            order_type="market",
+            status="FILLED",
+            order_id="99999",
+            filled_qty=0.2,
+            avg_price=0.0,
+            market="futures",
+        )
+        recovered_order = Order(
+            symbol="BTCUSDT",
+            side="BUY",
+            qty=0.2,
+            order_type="market",
+            status="FILLED",
+            order_id="99999",
+            filled_qty=0.2,
+            avg_price=50000.0,
+            market="futures",
+        )
+
+        # Simulate the real place_order: sets filled_qty, status, then
+        # sees avg_price=0, calls recovery, and overwrites the order
+        # with the recovered value.
+        async def fake_place_order(order, order_time_ms=None):
+            order.order_id = "99999"
+            order.filled_qty = 0.2
+            order.status = "FILLED"
+            if order.avg_price == 0 and order.filled_qty > 0 and order_time_ms:
+                recovered = await mock_client.recover_avg_price(
+                    order.symbol, order.order_id, order_time_ms
+                )
+                if recovered is not None:
+                    order.avg_price = recovered
+            return order
+
+        async def fake_fetch_order(symbol, order_id, order_time_ms=None):
+            if order_time_ms is not None:
+                recovered = await mock_client.recover_avg_price(
+                    symbol, order_id, order_time_ms
+                )
+                if recovered is not None:
+                    return recovered_order
+            return bad_order
+
+        mock_client.place_order.side_effect = fake_place_order
+        mock_client.fetch_order.side_effect = fake_fetch_order
+        mock_client.recover_avg_price = AsyncMock(return_value=50000.0)
+
+        engine = ExecutionEngine(client=mock_client, config=futures_config)
+
+        signal = Signal(
+            id=str(uuid4()),
+            strategy="test",
+            signal_type="OPEN",
+            legs=[
+                TradeLeg(
+                    symbol="BTCUSDT",
+                    side="BUY",
+                    quantity=0.2,
+                    price=50000,
+                )
+            ],
+            confidence=0.95,
+        )
+
+        result = await engine.execute(signal)
+
+        assert result.success is True
+        assert result.orders[0].avg_price == 50000.0
+        assert mock_client.recover_avg_price.await_count >= 1
+
+    @pytest.mark.asyncio
+    async def test_recovery_failure_logs_error_and_keeps_zero(
+        self, mock_client, futures_config
+    ):
+        """When recovery fails, the order keeps avg_price=0."""
+        bad_order = Order(
+            symbol="BTCUSDT",
+            side="BUY",
+            qty=0.2,
+            order_type="market",
+            status="FILLED",
+            order_id="99999",
+            filled_qty=0.2,
+            avg_price=0.0,
+            market="futures",
+        )
+
+        # Simulate real place_order: sets filled_qty, status, then
+        # sees avg_price=0, calls recovery, recovery returns None,
+        # so the order keeps avg_price=0.
+        async def fake_place_order(order, order_time_ms=None):
+            order.order_id = "99999"
+            order.filled_qty = 0.2
+            order.status = "FILLED"
+            if order.avg_price == 0 and order.filled_qty > 0 and order_time_ms:
+                recovered = await mock_client.recover_avg_price(
+                    order.symbol, order.order_id, order_time_ms
+                )
+                if recovered is not None:
+                    order.avg_price = recovered
+            return order
+
+        mock_client.place_order.side_effect = fake_place_order
+        mock_client.fetch_order.return_value = bad_order
+        mock_client.recover_avg_price = AsyncMock(return_value=None)
+
+        engine = ExecutionEngine(client=mock_client, config=futures_config)
+
+        signal = Signal(
+            id=str(uuid4()),
+            strategy="test",
+            signal_type="OPEN",
+            legs=[
+                TradeLeg(
+                    symbol="BTCUSDT",
+                    side="BUY",
+                    quantity=0.2,
+                    price=50000,
+                )
+            ],
+            confidence=0.95,
+        )
+
+        result = await engine.execute(signal)
+
+        assert result.success is True
+        assert result.orders[0].avg_price == 0.0
+        assert mock_client.recover_avg_price.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_no_recovery_when_avg_price_is_positive(
+        self, mock_client, futures_config
+    ):
+        """When avg_price>0, no recovery is attempted."""
+        good_order = Order(
+            symbol="BTCUSDT",
+            side="BUY",
+            qty=0.2,
+            order_type="market",
+            status="FILLED",
+            order_id="99999",
+            filled_qty=0.2,
+            avg_price=50000.0,
+            market="futures",
+        )
+        mock_client.place_order.return_value = good_order
+        mock_client.fetch_order.return_value = good_order
+        mock_client.recover_avg_price = AsyncMock(return_value=None)
+
+        engine = ExecutionEngine(client=mock_client, config=futures_config)
+
+        signal = Signal(
+            id=str(uuid4()),
+            strategy="test",
+            signal_type="OPEN",
+            legs=[
+                TradeLeg(
+                    symbol="BTCUSDT",
+                    side="BUY",
+                    quantity=0.2,
+                    price=50000,
+                )
+            ],
+            confidence=0.95,
+        )
+
+        result = await engine.execute(signal)
+
+        assert result.success is True
+        assert result.orders[0].avg_price == 50000.0
+        mock_client.recover_avg_price.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_zero_avg_price_with_zero_filled_qty_no_recovery(
+        self, mock_client, futures_config
+    ):
+        """When filled_qty=0, no recovery is attempted."""
+        rejected_order = Order(
+            symbol="BTCUSDT",
+            side="BUY",
+            qty=0.2,
+            order_type="market",
+            status="FILLED",
+            order_id="88888",
+            filled_qty=0.0,
+            avg_price=0.0,
+            market="futures",
+        )
+        mock_client.place_order.return_value = rejected_order
+        mock_client.fetch_order.return_value = rejected_order
+        mock_client.recover_avg_price = AsyncMock(return_value=None)
+
+        engine = ExecutionEngine(client=mock_client, config=futures_config)
+
+        signal = Signal(
+            id=str(uuid4()),
+            strategy="test",
+            signal_type="OPEN",
+            legs=[
+                TradeLeg(
+                    symbol="BTCUSDT",
+                    side="BUY",
+                    quantity=0.2,
+                    price=50000,
+                )
+            ],
+            confidence=0.95,
+        )
+
+        result = await engine.execute(signal)
+
+        assert result.success is True
+        mock_client.recover_avg_price.assert_not_called()

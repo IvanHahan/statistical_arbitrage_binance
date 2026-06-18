@@ -302,6 +302,103 @@ class TestHybridPositionManager:
         assert "sig-123" in hybrid_manager._positions_cache
 
     def test_redis_key_generation(self, hybrid_manager):
-        """Test that Redis keys are generated correctly."""
         assert hybrid_manager._position_pnl_key("pos-123") == "position:pnl:pos-123"
         assert hybrid_manager._leg_pnl_key("leg-456") == "position:leg:pnl:leg-456"
+
+    @pytest.mark.asyncio
+    async def test_create_position_refuses_zero_entry_price(
+        self, hybrid_manager, mock_position_crud
+    ):
+        """T-032: create_position refuses entry_price=0.
+
+        The defensive guard prevents ghost positions (entry_price=0) from
+        poisoning all downstream PnL calculations. The exchange returned
+        avg_price=0 in place_order/fetch_order; the order is still flagged
+        as filled (success=True), but we refuse to track it.
+        """
+        signal = Signal(
+            id="sig-bad",
+            strategy="test",
+            signal_type="OPEN",
+            legs=[
+                TradeLeg(
+                    id="leg-bad-1", symbol="ILVUSDT", side="BUY", price=3.26
+                )
+            ],
+            confidence=0.9,
+        )
+
+        execution_result = ExecutionResult(
+            signal_id="sig-bad",
+            success=True,
+            orders=[
+                Order(
+                    symbol="ILVUSDT",
+                    side="BUY",
+                    order_type="market",
+                    avg_price=0.0,
+                    filled_qty=92.0,
+                    status="FILLED",
+                )
+            ],
+            total_latency_ms=100,
+        )
+
+        result = await hybrid_manager.create_position(signal, execution_result)
+
+        assert result is None
+        mock_position_crud.create.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_create_position_persists_with_real_entry_price(
+        self, hybrid_manager, mock_redis_client, mock_position_crud
+    ):
+        """T-032: create_position proceeds when entry_price is real."""
+        signal = Signal(
+            id="sig-good",
+            strategy="test",
+            signal_type="OPEN",
+            legs=[
+                TradeLeg(
+                    id="leg-good", symbol="BTCUSDT", side="BUY", price=50000.0
+                )
+            ],
+            confidence=0.9,
+        )
+        execution_result = ExecutionResult(
+            signal_id="sig-good",
+            success=True,
+            orders=[
+                Order(
+                    symbol="BTCUSDT",
+                    side="BUY",
+                    order_type="market",
+                    avg_price=50000.0,
+                    filled_qty=0.1,
+                    status="FILLED",
+                )
+            ],
+            total_latency_ms=100,
+        )
+        created_position = Position(
+            id="sig-good",
+            strategy_type="test",
+            status="OPEN",
+            legs=[
+                PositionLeg(
+                    id="leg-good",
+                    symbol="BTCUSDT",
+                    side="LONG",
+                    entry_price=50000.0,
+                    expected_entry_price=50000.0,
+                    quantity=0.1,
+                )
+            ],
+        )
+        mock_position_crud.create = AsyncMock(return_value=created_position)
+
+        result = await hybrid_manager.create_position(signal, execution_result)
+
+        assert result is not None
+        assert result.id == "sig-good"
+        mock_position_crud.create.assert_called_once()

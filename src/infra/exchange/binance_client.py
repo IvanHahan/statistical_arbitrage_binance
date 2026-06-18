@@ -582,8 +582,21 @@ class BinanceClient:
         positions = data if isinstance(data, list) else []
         return [_parse_position_info(p) for p in positions]
 
-    async def place_order(self, order: Order) -> Order:
-        """Place a futures order."""
+    async def place_order(
+        self,
+        order: Order,
+        order_time_ms: Optional[int] = None,
+    ) -> Order:
+        """Place a futures order.
+
+        Args:
+            order: The order to place.
+            order_time_ms: Optional pre-call timestamp in ms since epoch.
+                If provided AND the response has avgPrice=0 with
+                filled_qty>0, triggers a recovery from userTrades.
+                Recommended: caller should pass ``int(time.time() * 1000)``
+                just before invoking this method.
+        """
         params: Dict[str, Any] = {
             "symbol": order.symbol,
             "side": order.side.upper(),
@@ -607,11 +620,119 @@ class BinanceClient:
         order.avg_price = float(data.get("avg_price", 0))
         order.status = data["status"]
 
+        if (
+            order.avg_price == 0
+            and order.filled_qty > 0
+            and order_time_ms is not None
+            and order.order_id
+        ):
+            recovered = await self.recover_avg_price(
+                order.symbol, order.order_id, order_time_ms
+            )
+            if recovered is not None:
+                order.avg_price = recovered
+
         logger.info(
             f"Futures order placed: {order.symbol} {order.side} {order.qty} "
             f"(avg_price={order.avg_price}, filled={order.filled_qty})"
         )
         return order
+
+    async def recover_avg_price(
+        self,
+        symbol: str,
+        order_id: str,
+        order_time_ms: int,
+        max_attempts: int = 3,
+        retry_delay_seconds: float = 0.5,
+    ) -> Optional[float]:
+        """Recover the actual fill price for an order from userTrades.
+
+        Binance Futures testnet (and occasionally mainnet during heavy load)
+        returns avgPrice=0 in place_order / fetch_order / allOrders responses
+        even when the order has filled (executedQty > 0). The user's trade
+        ledger (GET /fapi/v1/userTrades) is the canonical record of the
+        actual fill price and is unaffected by this bug. userTrades is
+        order-scoped (keyed by the exchange's orderId, not by symbol), so
+        it is safe to use when the PairsStrategy has multiple open
+        positions on the same symbol.
+
+        Args:
+            symbol: Trading symbol (e.g., "ILVUSDT").
+            order_id: Exchange-assigned order id (string or int).
+            order_time_ms: Order submission time in milliseconds since
+                epoch. Used as a startTime filter so we don't scan the
+                whole trade history.
+            max_attempts: Number of times to retry if userTrades returns
+                no matching trade. The matching engine may take a few
+                hundred ms to record the trade after place_order returns.
+            retry_delay_seconds: Wait between retries.
+
+        Returns:
+            The VWAP of all fills for this order, or None if no matching
+            trade was found within max_attempts.
+        """
+        if not order_id:
+            return None
+        try:
+            numeric_order_id = int(order_id)
+        except (TypeError, ValueError):
+            return None
+
+        for attempt in range(max_attempts):
+            try:
+                trades = await self._get_client().futures_account_trades(
+                    symbol=symbol,
+                    startTime=order_time_ms - 1000,
+                    endTime=order_time_ms + 30000,
+                    limit=20,
+                )
+            except Exception as e:
+                logger.warning(
+                    f"userTrades recovery for {symbol} order {order_id} "
+                    f"attempt {attempt + 1} failed: {e}"
+                )
+                trades = []
+
+            matching = [
+                t for t in trades
+                if t.get("orderId") == numeric_order_id
+            ]
+            if matching:
+                total_qty = 0.0
+                total_notional = 0.0
+                for t in matching:
+                    qty = float(t.get("qty", 0))
+                    price = float(t.get("price", 0))
+                    total_qty += qty
+                    total_notional += qty * price
+                if total_qty > 0 and total_notional > 0:
+                    vwap = total_notional / total_qty
+                    if attempt > 0:
+                        logger.info(
+                            f"Recovered avg_price for {symbol} order "
+                            f"{order_id} from userTrades on attempt "
+                            f"{attempt + 1}: price={vwap}"
+                        )
+                    else:
+                        logger.warning(
+                            f"Recovered avg_price for {symbol} order "
+                            f"{order_id} from userTrades: price={vwap} "
+                            f"(order response had avg_price=0 with "
+                            f"filled_qty={matching[0].get('qty')})"
+                        )
+                    return vwap
+
+            if attempt < max_attempts - 1:
+                import asyncio as _asyncio
+                await _asyncio.sleep(retry_delay_seconds)
+
+        logger.error(
+            f"Could not recover avg_price for {symbol} order {order_id} "
+            f"from userTrades after {max_attempts} attempts. "
+            f"Position will be refused by create_position."
+        )
+        return None
 
     async def cancel_order(self, symbol: str, order_id: str) -> bool:
         """Cancel a futures order."""
@@ -625,8 +746,21 @@ class BinanceClient:
         logger.info(f"Futures order cancelled: {symbol} {order_id}")
         return True
 
-    async def fetch_order(self, symbol: str, order_id: str) -> Order:
-        """Fetch futures order status."""
+    async def fetch_order(
+        self,
+        symbol: str,
+        order_id: str,
+        order_time_ms: Optional[int] = None,
+    ) -> Order:
+        """Fetch futures order status.
+
+        Args:
+            symbol: Trading symbol.
+            order_id: Exchange-assigned order id.
+            order_time_ms: Order submission time in ms since epoch. If
+                provided AND the response has avgPrice=0 with filled_qty>0,
+                triggers a recovery from userTrades.
+        """
         data = await self._request(
             "futures_get_order",
             lambda: self._get_client().futures_get_order(
@@ -634,7 +768,8 @@ class BinanceClient:
             ),
             weight=1,
         )
-        return Order(
+
+        order = Order(
             symbol=symbol,
             order_id=str(data["order_id"]),
             status=data["status"],
@@ -644,6 +779,20 @@ class BinanceClient:
             order_type=data["type"].lower(),
             client_order_id=data.get("client_order_id", ""),
         )
+
+        if (
+            order.avg_price == 0
+            and order.filled_qty > 0
+            and order_time_ms is not None
+            and order.order_id
+        ):
+            recovered = await self.recover_avg_price(
+                symbol, order.order_id, order_time_ms
+            )
+            if recovered is not None:
+                order.avg_price = recovered
+
+        return order
 
     async def fetch_balance(self) -> AccountInfo:
         """Fetch futures account information."""

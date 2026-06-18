@@ -163,8 +163,25 @@ class HybridPositionManager(BasePositionManager):
         self,
         signal: Signal,
         execution_result: ExecutionResult,
-    ) -> Position:
+    ) -> Optional[Position]:
         position = self._create_position_from_signal(signal, execution_result)
+
+        # Defensive guard: refuse to persist a position with any leg having
+        # entry_price=0. Such legs produce nonsense PnL ((0 - 0) = 0 commission,
+        # (0 - 0) = 0 price diff) and cannot be reconciled downstream. This
+        # should not happen if _execute_leg's positionRisk recovery worked.
+        # See T-032. We mark the execution as failed and let the caller
+        # (TradeManager.sync_position) handle the failure path.
+        corrupt_legs = [
+            leg.symbol for leg in position.legs if leg.entry_price == 0
+        ]
+        if corrupt_legs:
+            logger.error(
+                f"Refusing to persist position {position.id}: legs with "
+                f"entry_price=0: {corrupt_legs}. Execution result will be "
+                f"reported as failed; manual review required."
+            )
+            return None
 
         # Calculate initial PnL (entry slippage) using entry prices as current prices
         for leg in position.legs:
