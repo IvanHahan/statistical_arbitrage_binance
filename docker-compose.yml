@@ -1,9 +1,10 @@
 services:
   # ============================================================================
-  # Database migrations — run once before the app starts.
+  # Database migrations — run once before either app starts.
   # Alembic is the single source of truth for schema; init_db.sql only enables
-  # the TimescaleDB extension. The runner migrates both the testnet and live
-  # stacks, then exits and blocks the app via service_completed_successfully.
+  # the TimescaleDB extension. The runner migrates all four DBs (Binance
+  # testnet/live + IBKR paper/live) per ADR-011 D7, then exits and blocks
+  # both apps via service_completed_successfully.
   # ============================================================================
   migration:
     build:
@@ -11,12 +12,21 @@ services:
       dockerfile: Dockerfile
     container_name: trading_migration
     environment:
-      ALEMBIC_TESTNET_URL: postgresql+asyncpg://postgres:postgres@timescaledb-testnet:5432/trading_db
-      ALEMBIC_LIVE_URL: postgresql+asyncpg://postgres:postgres@timescaledb-live:5432/trading_db
+      # Per ADR-011 D7: one migration service applies Alembic to all four
+      # DB URLs. A failure in any one DB blocks both apps (acceptable for
+      # local dev; the topology is the isolation boundary).
+      ALEMBIC_BINANCE_TESTNET_URL: postgresql+asyncpg://postgres:postgres@timescaledb-binance-testnet:5432/trading_db
+      ALEMBIC_BINANCE_LIVE_URL: postgresql+asyncpg://postgres:postgres@timescaledb-binance-live:5432/trading_db
+      ALEMBIC_IBKR_PAPER_URL: postgresql+asyncpg://postgres:postgres@timescaledb-ibkr-paper:5432/trading_db
+      ALEMBIC_IBKR_LIVE_URL: postgresql+asyncpg://postgres:postgres@timescaledb-ibkr-live:5432/trading_db
     depends_on:
-      timescaledb-testnet:
+      timescaledb-binance-testnet:
         condition: service_healthy
-      timescaledb-live:
+      timescaledb-binance-live:
+        condition: service_healthy
+      timescaledb-ibkr-paper:
+        condition: service_healthy
+      timescaledb-ibkr-live:
         condition: service_healthy
     command: ["python", "scripts/migrate.py"]
     networks:
@@ -24,15 +34,17 @@ services:
     restart: "no"
 
   # ============================================================================
-  # FastAPI Application (env-driven; connects to testnet or live stack
-  # depending on DATABASE__* / REDIS__* env vars; default = testnet.
-  # See ADR-006 and T-020a.)
+  # FastAPI Application — Binance process.
+  # Connects to the per-(exchange, mode) DB/Redis pair via env vars; defaults
+  # target the testnet stack (see ADR-006). T-033d will refactor `src/main.py`
+  # to a `create_app(exchange, config_path)` factory; for now this service
+  # imports the legacy `src.main:app` and is selected by EXCHANGE=binance.
   # ============================================================================
-  app:
+  app-binance:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: trading_app
+    container_name: trading_app_binance
     ports:
       - "8000:8000"
     env_file:
@@ -40,10 +52,9 @@ services:
     environment:
       - ENVIRONMENT=production
       - DEBUG=false
-      # Per-mode env vars (see ADR-006). Default to testnet (localhost:5432
-      # / localhost:6379) so a fresh `make docker-up` connects to the
-      # testnet stack. To point at the live stack, set DATABASE__TESTNET=false
-      # in the .env (the runner flips the flag via Runner.switch_mode).
+      - EXCHANGE=binance
+      # Per-(exchange, mode) env vars (see ADR-006 + ADR-011 D2).
+      # Defaults point at the Binance testnet stack at localhost:5432/6379.
       - DATABASE__TESTNET_HOST=${DATABASE__TESTNET_HOST:-localhost}
       - DATABASE__TESTNET_PORT=${DATABASE__TESTNET_PORT:-5432}
       - DATABASE__TESTNET_DB_NAME=${DATABASE__TESTNET_DB_NAME:-trading_db}
@@ -56,12 +67,18 @@ services:
       - REDIS__LIVE_PORT=${REDIS__LIVE_PORT:-6380}
       - DATABASE_USER=${DATABASE_USER:-postgres}
       - DATABASE_PASSWORD=${DATABASE_PASSWORD:-postgres}
+      # Per-service Telegram env vars (see ADR-011 D3): each bot gets its own
+      # token / chat id; the two bots never share a session or consumer group.
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BINANCE_BOT_TOKEN:-${TELEGRAM_BOT_TOKEN:-}}
+      - TELEGRAM_API_ID=${TELEGRAM_BINANCE_API_ID:-${TELEGRAM_API_ID:-}}
+      - TELEGRAM_API_HASH=${TELEGRAM_BINANCE_API_HASH:-${TELEGRAM_API_HASH:-}}
+      - TELEGRAM_CHAT_ID=${TELEGRAM_BINANCE_CHAT_ID:-${TELEGRAM_CHAT_ID:-}}
     depends_on:
       migration:
         condition: service_completed_successfully
-      timescaledb-testnet:
+      timescaledb-binance-testnet:
         condition: service_healthy
-      redis-testnet:
+      redis-binance-testnet:
         condition: service_healthy
     volumes:
       - ./src:/app/src
@@ -83,14 +100,92 @@ services:
       start_period: 10s
 
   # ============================================================================
-  # TimescaleDB — TESTNET stack (host port 5432).
-  # See ADR-006: POSTGRES_DB is the same on both stacks (trading_db);
-  # the host port is the operator-facing identity. No `_testnet` /
-  # `_live` suffix on the DB name — the topology IS the identity.
+  # FastAPI Application — IBKR process (stock pair trading).
+  # Same image as `app-binance`; differentiated by EXCHANGE=ibkr and the
+  # IBKR_* env vars (T-033c). Default DB/Redis targets are the IBKR
+  # paper-trading stack (localhost:5434/6381). T-033e introduces the
+  # `ExchangeClient` / `ExchangeWebSocketClient` protocols; T-033f adds
+  # the IBKR adapter that talks to the IB Gateway containers below.
   # ============================================================================
-  timescaledb-testnet:
+  app-ibkr:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: trading_app_ibkr
+    ports:
+      - "8001:8001"
+    env_file:
+      - .env
+    environment:
+      - ENVIRONMENT=production
+      - DEBUG=false
+      - EXCHANGE=ibkr
+      # IBKR per-mode env vars; "testnet" in DatabaseConfig maps to the
+      # IBKR paper-trading container per ADR-011 (Consequence: Neutral).
+      - DATABASE__TESTNET_HOST=timescaledb-ibkr-paper
+      - DATABASE__TESTNET_PORT=5432
+      - DATABASE__TESTNET_DB_NAME=trading_db
+      - DATABASE__LIVE_HOST=timescaledb-ibkr-live
+      - DATABASE__LIVE_PORT=5432
+      - DATABASE__LIVE_DB_NAME=trading_db
+      - REDIS__TESTNET_HOST=redis-ibkr-paper
+      - REDIS__TESTNET_PORT=6379
+      - REDIS__LIVE_HOST=redis-ibkr-live
+      - REDIS__LIVE_PORT=6379
+      - DATABASE_USER=postgres
+      - DATABASE_PASSWORD=postgres
+      # IB Gateway host/port — the active pair is selected by the runner
+      # via Runner.switch_mode(testnet=…) the same way as the Binance side
+      # (paper maps to "testnet" in DatabaseConfig). T-033f adds the
+      # `IbkrClient` that connects to these gateways via `ib_insync`.
+      - IBKR__PAPER_HOST=ibkr-gateway-paper
+      - IBKR__PAPER_PORT=4002
+      - IBKR__LIVE_HOST=ibkr-gateway-live
+      - IBKR__LIVE_PORT=4001
+      - IBKR__TESTNET=true
+      # Per-service Telegram env vars (see ADR-011 D3): distinct from the
+      # Binance bot; operators interact with one exchange at a time.
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_IBKR_BOT_TOKEN:-}
+      - TELEGRAM_API_ID=${TELEGRAM_IBKR_API_ID:-}
+      - TELEGRAM_API_HASH=${TELEGRAM_IBKR_API_HASH:-}
+      - TELEGRAM_CHAT_ID=${TELEGRAM_IBKR_CHAT_ID:-}
+    depends_on:
+      migration:
+        condition: service_completed_successfully
+      timescaledb-ibkr-paper:
+        condition: service_healthy
+      redis-ibkr-paper:
+        condition: service_healthy
+      ibkr-gateway-paper:
+        condition: service_started
+    volumes:
+      - ./src:/app/src
+      - ./config:/app/config
+      - ./logs:/app/logs
+    networks:
+      - trading_network
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8001/health"]
+      interval: 300s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # ============================================================================
+  # TimescaleDB — BINANCE TESTNET stack (host port 5432).
+  # See ADR-006: POSTGRES_DB is the same on all four stacks (trading_db);
+  # the host:port pair is the operator-facing identity. No `_testnet` /
+  # `_live` / `_ibkr` suffix on the DB name — the topology IS the identity.
+  # ============================================================================
+  timescaledb-binance-testnet:
     image: timescale/timescaledb:2.11.2-pg15
-    container_name: trading_timescaledb_testnet
+    container_name: trading_timescaledb_binance_testnet
     ports:
       - "5432:5432"
     environment:
@@ -98,7 +193,7 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
     volumes:
-      - tsdb_testnet:/var/lib/postgresql/data
+      - tsdb_binance_testnet:/var/lib/postgresql/data
       - ./scripts/init_db.sql:/docker-entrypoint-initdb.d/init_db.sql
     networks:
       - trading_network
@@ -111,11 +206,11 @@ services:
       start_period: 10s
 
   # ============================================================================
-  # TimescaleDB — LIVE stack (host port 5433).
+  # TimescaleDB — BINANCE LIVE stack (host port 5433).
   # ============================================================================
-  timescaledb-live:
+  timescaledb-binance-live:
     image: timescale/timescaledb:2.11.2-pg15
-    container_name: trading_timescaledb_live
+    container_name: trading_timescaledb_binance_live
     ports:
       - "5433:5432"
     environment:
@@ -123,7 +218,7 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
     volumes:
-      - tsdb_live:/var/lib/postgresql/data
+      - tsdb_binance_live:/var/lib/postgresql/data
       - ./scripts/init_db.sql:/docker-entrypoint-initdb.d/init_db.sql
     networks:
       - trading_network
@@ -136,15 +231,68 @@ services:
       start_period: 10s
 
   # ============================================================================
-  # Redis — TESTNET stack (host port 6379).
+  # TimescaleDB — IBKR PAPER stack (host port 5434).
+  # "Paper" maps to the project's "testnet" flag in DatabaseConfig per
+  # ADR-011 (Consequence: Neutral). Same schema as the Binance stacks
+  # (ADR-011 D7: no per-exchange column).
   # ============================================================================
-  redis-testnet:
+  timescaledb-ibkr-paper:
+    image: timescale/timescaledb:2.11.2-pg15
+    container_name: trading_timescaledb_ibkr_paper
+    ports:
+      - "5434:5432"
+    environment:
+      POSTGRES_DB: trading_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      - tsdb_ibkr_paper:/var/lib/postgresql/data
+      - ./scripts/init_db.sql:/docker-entrypoint-initdb.d/init_db.sql
+    networks:
+      - trading_network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d trading_db"]
+      interval: 5s
+      timeout: 10s
+      retries: 5
+      start_period: 10s
+
+  # ============================================================================
+  # TimescaleDB — IBKR LIVE stack (host port 5435).
+  # ============================================================================
+  timescaledb-ibkr-live:
+    image: timescale/timescaledb:2.11.2-pg15
+    container_name: trading_timescaledb_ibkr_live
+    ports:
+      - "5435:5432"
+    environment:
+      POSTGRES_DB: trading_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      - tsdb_ibkr_live:/var/lib/postgresql/data
+      - ./scripts/init_db.sql:/docker-entrypoint-initdb.d/init_db.sql
+    networks:
+      - trading_network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d trading_db"]
+      interval: 5s
+      timeout: 10s
+      retries: 5
+      start_period: 10s
+
+  # ============================================================================
+  # Redis — BINANCE TESTNET stack (host port 6379).
+  # ============================================================================
+  redis-binance-testnet:
     image: redis:7.2-alpine
-    container_name: trading_redis_testnet
+    container_name: trading_redis_binance_testnet
     ports:
       - "6379:6379"
     volumes:
-      - redis_testnet:/data
+      - redis_binance_testnet:/data
     networks:
       - trading_network
     restart: unless-stopped
@@ -157,15 +305,15 @@ services:
       start_period: 5s
 
   # ============================================================================
-  # Redis — LIVE stack (host port 6380).
+  # Redis — BINANCE LIVE stack (host port 6380).
   # ============================================================================
-  redis-live:
+  redis-binance-live:
     image: redis:7.2-alpine
-    container_name: trading_redis_live
+    container_name: trading_redis_binance_live
     ports:
       - "6380:6379"
     volumes:
-      - redis_live:/data
+      - redis_binance_live:/data
     networks:
       - trading_network
     restart: unless-stopped
@@ -176,6 +324,95 @@ services:
       timeout: 10s
       retries: 5
       start_period: 5s
+
+  # ============================================================================
+  # Redis — IBKR PAPER stack (host port 6381).
+  # ============================================================================
+  redis-ibkr-paper:
+    image: redis:7.2-alpine
+    container_name: trading_redis_ibkr_paper
+    ports:
+      - "6381:6379"
+    volumes:
+      - redis_ibkr_paper:/data
+    networks:
+      - trading_network
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 10s
+      retries: 5
+      start_period: 5s
+
+  # ============================================================================
+  # Redis — IBKR LIVE stack (host port 6382).
+  # ============================================================================
+  redis-ibkr-live:
+    image: redis:7.2-alpine
+    container_name: trading_redis_ibkr_live
+    ports:
+      - "6382:6379"
+    volumes:
+      - redis_ibkr_live:/data
+    networks:
+      - trading_network
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 10s
+      retries: 5
+      start_period: 5s
+
+  # ============================================================================
+  # IB Gateway — PAPER (host port 4002; the IBKR `app-ibkr` process connects
+  # here in paper-trading mode per ADR-011 D2). Default image is the
+  # community-maintained `gnzsnz/ib-gateway`. The image is a thin wrapper
+  # around TWS / IB Gateway with IBC for headless auth.
+  # ============================================================================
+  ibkr-gateway-paper:
+    image: ghcr.io/gnzsnz/ib-gateway:stable
+    container_name: trading_ibkr_gateway_paper
+    ports:
+      - "4002:4002"
+    environment:
+      # Paper trading: 2FA can be disabled; the paper account does not
+      # hold real money. TWSRUNTIME=paper signals IB Gateway to use
+      # the paper-trading endpoint.
+      TWSRUNTIME: paper
+      # Operator-supplied credentials come from the host .env; the
+      # container never starts with hard-coded IBKR creds committed.
+      IBC_USER: ${IBKR_PAPER_USER:-}
+      IBC_PASSWORD: ${IBKR_PAPER_PASSWORD:-}
+    volumes:
+      - ibkr_paper_config:/home/ibgateway
+    networks:
+      - trading_network
+    restart: unless-stopped
+
+  # ============================================================================
+  # IB Gateway — LIVE (host port 4001). Live trading requires 2FA; the
+  # credential-injection story is operator-specific (Docker secrets, IBC
+  # with -2FA, etc.) and out of scope for local-dev T-033b. The container
+  # is defined so the compose topology matches ADR-011 D2.
+  # ============================================================================
+  ibkr-gateway-live:
+    image: ghcr.io/gnzsnz/ib-gateway:stable
+    container_name: trading_ibkr_gateway_live
+    ports:
+      - "4001:4001"
+    environment:
+      TWSRUNTIME: live
+      IBC_USER: ${IBKR_LIVE_USER:-}
+      IBC_PASSWORD: ${IBKR_LIVE_PASSWORD:-}
+    volumes:
+      - ibkr_live_config:/home/ibgateway
+    networks:
+      - trading_network
+    restart: unless-stopped
 
   # ============================================================================
   # Prometheus for metrics collection (commented; enable per env).
@@ -224,10 +461,16 @@ services:
   #   restart: unless-stopped
 
 volumes:
-  tsdb_testnet:
-  tsdb_live:
-  redis_testnet:
-  redis_live:
+  tsdb_binance_testnet:
+  tsdb_binance_live:
+  tsdb_ibkr_paper:
+  tsdb_ibkr_live:
+  redis_binance_testnet:
+  redis_binance_live:
+  redis_ibkr_paper:
+  redis_ibkr_live:
+  ibkr_paper_config:
+  ibkr_live_config:
   prometheus_data:
   grafana_data:
 

@@ -1,6 +1,6 @@
 # Makefile for Statistical Arbitrage Trading System
 
-.PHONY: help install install-dev test test-unit test-integration test-cov lint format type-check clean docker-up docker-down docker-up-testnet docker-up-live docker-up-both docker-down-testnet docker-down-live docker-down-both db-reset db-reset-testnet db-reset-live docker-logs docker-clean setup dev-start dev-stop run pre-commit
+.PHONY: help install install-dev test test-unit test-integration test-cov lint format type-check clean docker-up docker-down docker-up-binance docker-up-ibkr docker-up-all docker-up-testnet docker-up-live docker-up-both docker-down-testnet docker-down-live docker-down-both db-reset db-reset-testnet db-reset-live docker-logs docker-clean setup dev-start dev-stop run pre-commit
 
 # Default target
 help:
@@ -16,23 +16,28 @@ help:
 	@echo "  format              - Format code with black and isort"
 	@echo "  type-check          - Run mypy type checking"
 	@echo "  check               - Run lint + type-check + test"
-	@echo "  clean               - Clean build artifacts and cache"
+	@echo "  clean               - Remove build artifacts and cache"
 	@echo ""
 	@echo "Docker infrastructure (T-020a — per-mode stacks; see ADR-006):"
-	@echo "  docker-up           - Start TESTNET stack only (default; safe local default)"
-	@echo "  docker-up-testnet   - Start timescaledb-testnet + redis-testnet"
-	@echo "  docker-up-live      - Start timescaledb-live + redis-live"
-	@echo "  docker-up-both      - Start all four (full isolation)"
+	@echo "  docker-up           - Start the Binance testnet stack only (infra-only; safe local default)"
+	@echo "  docker-up-testnet   - Start timescaledb-binance-testnet + redis-binance-testnet"
+	@echo "  docker-up-live      - Start timescaledb-binance-live + redis-binance-live"
+	@echo "  docker-up-both      - Start both Binance stacks (full isolation)"
 	@echo "  docker-down         - Stop whichever stack is up (with log of what was stopped)"
-	@echo "  docker-down-testnet - Stop testnet stack only"
-	@echo "  docker-down-live    - Stop live stack only"
-	@echo "  docker-down-both    - Stop all four"
+	@echo "  docker-down-testnet - Stop Binance testnet stack only"
+	@echo "  docker-down-live    - Stop Binance live stack only"
+	@echo "  docker-down-both    - Stop both Binance stacks"
 	@echo "  docker-logs         - Tail logs for whichever stack is up"
 	@echo "  docker-clean        - Stop everything + remove all volumes + prune"
 	@echo ""
+	@echo "Multi-exchange (T-033b — per-exchange-mode infra; see ADR-011):"
+	@echo "  docker-up-binance   - Start migration + app-binance (Binance testnet + live)"
+	@echo "  docker-up-ibkr      - Start migration + app-ibkr (IBKR paper + live; needs IBKR env)"
+	@echo "  docker-up-all       - Start everything: both apps + all four stacks + both gateways"
+	@echo ""
 	@echo "Database operations:"
-	@echo "  db-reset-testnet    - Drop the testnet volume and re-initialise"
-	@echo "  db-reset-live       - Drop the live volume and re-initialise"
+	@echo "  db-reset-testnet    - Drop the Binance testnet volume and re-initialise"
+	@echo "  db-reset-live       - Drop the Binance live volume and re-initialise"
 
 # Installation
 install:
@@ -71,44 +76,72 @@ check: lint type-check test
 
 # Docker infrastructure
 # T-020a (see ADR-006): two docker containers per (mode, service) pair.
-# `make docker-up` (no args) brings up the TESTNET stack only — the safe
-# local default. Use `make docker-up-live` or `make docker-up-both` to
-# bring up the live stack or both.
+# T-033b (see ADR-011): extended to four stacks (binance-testnet, binance-live,
+# ibkr-paper, ibkr-live) plus two IB Gateway containers and two app services.
+# `make docker-up` (no args) brings up the BINANCE TESTNET infra stack only —
+# the safe local default; no apps. Use the per-app targets below to start an
+# app, or `make docker-up-all` for the full multi-exchange stack.
 
 docker-up:
-	@echo "[T-020a] Bringing up TESTNET stack (default; safe local default per ADR-006 § Decision 4)..."
-	docker-compose up -d timescaledb-testnet redis-testnet
+	@echo "[T-020a/T-033b] Bringing up BINANCE TESTNET stack (infra only; safe local default)..."
+	docker-compose up -d timescaledb-binance-testnet redis-binance-testnet
+
+docker-up-binance:
+	@echo "[T-033b] Starting Binance stack: migration + app-binance (Binance testnet + live)..."
+	docker-compose up -d timescaledb-binance-testnet timescaledb-binance-live \
+		redis-binance-testnet redis-binance-live \
+		migration app-binance
+
+docker-up-ibkr:
+	@echo "[T-033b] Starting IBKR stack: migration + app-ibkr (IBKR paper + live)..."
+	@echo "[T-033b] Note: requires IBKR_PAPER_USER / IBKR_PAPER_PASSWORD / IBKR_LIVE_USER / IBKR_LIVE_PASSWORD in .env"
+	docker-compose up -d timescaledb-ibkr-paper timescaledb-ibkr-live \
+		redis-ibkr-paper redis-ibkr-live \
+		ibkr-gateway-paper ibkr-gateway-live \
+		migration app-ibkr
+
+docker-up-all:
+	@echo "[T-033b] Starting full multi-exchange stack: both apps + 4 DBs + 4 Redis + 2 gateways..."
+	docker-compose up -d timescaledb-binance-testnet timescaledb-binance-live \
+		timescaledb-ibkr-paper timescaledb-ibkr-live \
+		redis-binance-testnet redis-binance-live \
+		redis-ibkr-paper redis-ibkr-live \
+		ibkr-gateway-paper ibkr-gateway-live \
+		migration app-binance app-ibkr
 
 docker-up-testnet:
-	@echo "[T-020a] Bringing up TESTNET stack (timescaledb-testnet + redis-testnet)..."
-	docker-compose up -d timescaledb-testnet redis-testnet
+	@echo "[T-020a] Bringing up BINANCE TESTNET stack (timescaledb-binance-testnet + redis-binance-testnet)..."
+	docker-compose up -d timescaledb-binance-testnet redis-binance-testnet
 
 docker-up-live:
-	@echo "[T-020a] Bringing up LIVE stack (timescaledb-live + redis-live)..."
-	docker-compose up -d timescaledb-live redis-live
+	@echo "[T-020a] Bringing up BINANCE LIVE stack (timescaledb-binance-live + redis-binance-live)..."
+	docker-compose up -d timescaledb-binance-live redis-binance-live
 
 docker-up-both:
-	@echo "[T-020a] Bringing up BOTH stacks (testnet + live)..."
-	docker-compose up -d timescaledb-testnet redis-testnet timescaledb-live redis-live
+	@echo "[T-020a] Bringing up both BINANCE stacks (testnet + live)..."
+	docker-compose up -d timescaledb-binance-testnet redis-binance-testnet \
+		timescaledb-binance-live redis-binance-live
 
 docker-down:
-	@echo "[T-020a] Stopping whichever stack is up (use docker-down-testnet / docker-down-live / docker-down-both to be explicit)..."
+	@echo "[T-020a/T-033b] Stopping whichever stack is up (use docker-down-testnet / docker-down-live / docker-down-both to be explicit)..."
 	docker-compose down
 
 docker-down-testnet:
-	@echo "[T-020a] Stopping TESTNET stack..."
-	docker-compose stop timescaledb-testnet redis-testnet
-	docker-compose rm -f timescaledb-testnet redis-testnet
+	@echo "[T-020a] Stopping BINANCE TESTNET stack..."
+	docker-compose stop timescaledb-binance-testnet redis-binance-testnet
+	docker-compose rm -f timescaledb-binance-testnet redis-binance-testnet
 
 docker-down-live:
-	@echo "[T-020a] Stopping LIVE stack..."
-	docker-compose stop timescaledb-live redis-live
-	docker-compose rm -f timescaledb-live redis-live
+	@echo "[T-020a] Stopping BINANCE LIVE stack..."
+	docker-compose stop timescaledb-binance-live redis-binance-live
+	docker-compose rm -f timescaledb-binance-live redis-binance-live
 
 docker-down-both:
-	@echo "[T-020a] Stopping BOTH stacks..."
-	docker-compose stop timescaledb-testnet redis-testnet timescaledb-live redis-live
-	docker-compose rm -f timescaledb-testnet redis-testnet timescaledb-live redis-live
+	@echo "[T-020a] Stopping both BINANCE stacks..."
+	docker-compose stop timescaledb-binance-testnet redis-binance-testnet \
+		timescaledb-binance-live redis-binance-live
+	docker-compose rm -f timescaledb-binance-testnet redis-binance-testnet \
+		timescaledb-binance-live redis-binance-live
 
 docker-logs:
 	docker-compose logs -f
@@ -137,62 +170,83 @@ clean:
 	rm -rf build/ dist/ .coverage htmlcov/ .pytest_cache/ .mypy_cache/
 
 # Database operations
-# T-020a: db-init and db-reset default to the TESTNET stack. Use the
+# T-020a: db-init and db-reset default to the BINANCE TESTNET stack. Use the
 # -testnet / -live suffixed targets explicitly to operate on either mode.
 
 db-init:
-	docker-compose exec timescaledb-testnet psql -U postgres -d trading_db -f /docker-entrypoint-initdb.d/init_db.sql
+	docker-compose exec timescaledb-binance-testnet psql -U postgres -d trading_db -f /docker-entrypoint-initdb.d/init_db.sql
 
 db-init-testnet:
-	docker-compose exec timescaledb-testnet psql -U postgres -d trading_db -f /docker-entrypoint-initdb.d/init_db.sql
+	docker-compose exec timescaledb-binance-testnet psql -U postgres -d trading_db -f /docker-entrypoint-initdb.d/init_db.sql
 
 db-init-live:
-	docker-compose exec timescaledb-live psql -U postgres -d trading_db -f /docker-entrypoint-initdb.d/init_db.sql
+	docker-compose exec timescaledb-binance-live psql -U postgres -d trading_db -f /docker-entrypoint-initdb.d/init_db.sql
 
-# Run Alembic migrations manually against both testnet and live databases.
-# In normal docker-compose flows this is handled by the `migration` service.
+# Run Alembic migrations manually against the active stacks.
+# T-033b: the migration service now targets all four DBs (Binance testnet/live
+# + IBKR paper/live). Override ALEMBIC_*_URL via the .env or pass them inline.
 db-migrate:
 	docker-compose run --rm migration python scripts/migrate.py
 
+db-migrate-binance:
+	@echo "[T-033b] Running Alembic against the Binance testnet + live stacks only..."
+	docker-compose run --rm -e ALEMBIC_IBKR_PAPER_URL= -e ALEMBIC_IBKR_LIVE_URL= \
+		migration python scripts/migrate.py
+
+db-migrate-ibkr:
+	@echo "[T-033b] Running Alembic against the IBKR paper + live stacks only..."
+	docker-compose run --rm -e ALEMBIC_BINANCE_TESTNET_URL= -e ALEMBIC_BINANCE_LIVE_URL= \
+		migration python scripts/migrate.py
+
 db-stamp:
 	docker-compose run --rm migration /bin/sh -c ' \
-		ALEMBIC_DATABASE_URL="$$ALEMBIC_TESTNET_URL" alembic stamp 006 && \
-		ALEMBIC_DATABASE_URL="$$ALEMBIC_LIVE_URL" alembic stamp 006'
+		ALEMBIC_DATABASE_URL="$$ALEMBIC_BINANCE_TESTNET_URL" alembic stamp 006 && \
+		ALEMBIC_DATABASE_URL="$$ALEMBIC_BINANCE_LIVE_URL" alembic stamp 006'
 
 db-reset:
 	@echo "[T-020a] db-reset aliases to db-reset-testnet (safe local default)..."
 	@make db-reset-testnet
 
 db-reset-testnet:
-	@echo "[T-020a] Resetting TESTNET volume (drops all testnet data; use with care)..."
-	docker-compose down timescaledb-testnet
-	docker volume rm statistical_arbitrage_binance_tsdb_testnet || true
-	docker-compose up -d timescaledb-testnet
+	@echo "[T-020a] Resetting BINANCE TESTNET volume (drops all testnet data; use with care)..."
+	docker-compose down timescaledb-binance-testnet
+	docker volume rm statistical_arbitrage_binance_tsdb_binance_testnet || true
+	docker-compose up -d timescaledb-binance-testnet
 	@sleep 5
 	@make db-init-testnet
 
 db-reset-live:
-	@echo "[T-020a] Resetting LIVE volume (drops all live data; use with EXTREME care)..."
-	docker-compose down timescaledb-live
-	docker volume rm statistical_arbitrage_binance_tsdb_live || true
-	docker-compose up -d timescaledb-live
+	@echo "[T-020a] Resetting BINANCE LIVE volume (drops all live data; use with EXTREME care)..."
+	docker-compose down timescaledb-binance-live
+	docker volume rm statistical_arbitrage_binance_tsdb_binance_live || true
+	docker-compose up -d timescaledb-binance-live
 	@sleep 5
 	@make db-init-live
 
 # Development workflow
-# T-020a: dev-start defaults to testnet (safe local default per ADR-006).
-# Use `dev-start-both` to bring up both stacks for live-stack experiments.
+# T-020a: dev-start defaults to Binance testnet (safe local default per ADR-006).
+# Use `dev-start-both` to bring up both Binance stacks for live-stack experiments.
+# Use `dev-start-multi` for the full multi-exchange stack (T-033b).
 dev-start: docker-up
-	@echo "Infrastructure services started (TESTNET stack)"
-	@echo "TimescaleDB (testnet): localhost:5432"
-	@echo "Redis (testnet):       localhost:6379"
-	@echo "TimescaleDB (live):    localhost:5433 (only if docker-up-both)"
-	@echo "Redis (live):          localhost:6380 (only if docker-up-both)"
+	@echo "Infrastructure services started (BINANCE TESTNET stack; infra-only)"
+	@echo "TimescaleDB (binance testnet): localhost:5432"
+	@echo "Redis (binance testnet):       localhost:6379"
+	@echo "TimescaleDB (binance live):    localhost:5433 (only if docker-up-both)"
+	@echo "Redis (binance live):          localhost:6380 (only if docker-up-both)"
+	@echo "TimescaleDB (ibkr paper):      localhost:5434 (only if docker-up-all)"
+	@echo "Redis (ibkr paper):            localhost:6381 (only if docker-up-all)"
+	@echo "TimescaleDB (ibkr live):       localhost:5435 (only if docker-up-all)"
+	@echo "Redis (ibkr live):             localhost:6382 (only if docker-up-all)"
 	@echo "Prometheus: http://localhost:9090"
 	@echo "Grafana: http://localhost:3000"
 
 dev-start-both: docker-up-both
-	@echo "Infrastructure services started (BOTH stacks)"
+	@echo "Infrastructure services started (BOTH BINANCE stacks)"
+
+dev-start-multi: docker-up-all
+	@echo "Full multi-exchange stack started (see ADR-011)"
+	@echo "app-binance:  http://localhost:8000/health"
+	@echo "app-ibkr:     http://localhost:8001/health"
 
 dev-stop: docker-down
 	@echo "Infrastructure services stopped"
