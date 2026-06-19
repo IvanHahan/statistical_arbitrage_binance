@@ -90,10 +90,18 @@ across the exchange dimension:
 | `redis-ibkr-live` | 6382 | IBKR live streams/state |
 | `app-binance` | 8000 | Binance bot HTTP / health |
 | `app-ibkr` | 8001 | IBKR bot HTTP / health |
+| `ibkr-gateway-paper` | 4002 | IBKR paper API gateway (TWS/Gateway) |
+| `ibkr-gateway-live` | 4001 | IBKR live API gateway (TWS/Gateway) |
 | `migration` | — | Runs Alembic against all 4 DBs once |
 
 The DB-name suffix trick remains forbidden (ADR-006). Each container
 uses `POSTGRES_DB=trading_db`; the host:port pair is the identity.
+
+Binance connects directly to Binance REST/WebSocket endpoints, so no
+separate gateway container is needed. IBKR's classic API requires a
+running **IB Gateway** (or TWS) process; the bot connects to it over a
+TCP socket. We therefore run one gateway container per IBKR mode and let
+the `app-ibkr` process point at the active mode's gateway host/port.
 
 ### D3 — Each process has its own Telegram bot
 
@@ -136,9 +144,9 @@ introduced in `src/infra/exchange/`:
 - `ExchangeWebSocketClient` – streaming market-data contract.
 
 `BinanceClient` / `BinanceWebSocketClient` become the first
-implementations and keep their current behaviour. A new
-`IbkrClient` / `IbkrWebSocketClient` (or IB Gateway client) becomes the
-second implementation.
+implementations and keep their current behaviour. The IBKR adapter talks
+to the running IB Gateway container over a TCP socket, via `ib_insync`
+or the native IB API, and becomes the second implementation.
 
 The per-process global runner singleton is preserved because each
 process has its own address space; the singleton is no longer assumed to
@@ -191,6 +199,10 @@ the DB+Redis topology is the isolation boundary.
 - **Config duplication at the env-var level.** Each compose service
   repeats `DATABASE__TESTNET_HOST`, `REDIS__TESTNET_HOST`, etc., pointing
   at different containers. This is verbose but explicit.
+- **IB Gateway credentials and 2FA.** The IBKR gateway container needs
+  real account credentials. Paper trading can run with 2FA disabled on
+  the paper account; live trading requires a credential-injection/2FA
+  solution (e.g., IBC + Docker secrets).
 
 ### Neutral
 
@@ -254,7 +266,7 @@ supersede ADR-006 for the mode dimension.
 - **ADR-008 / ADR-009** — Scheduler and pair-discovery decoupling. The
   `Runner` exchange abstraction preserves the single `Scheduler` and the
   decoupled `PairDiscoveryJob`.
-- **docs/TRACKER.md** — Implementation tasks T-032 and sub-tasks.
+- **docs/TRACKER.md** — Implementation tasks T-033 and sub-tasks.
 - **docs/DESIGN.md** § 0 — Decision Log entry for ADR-011.
 
 ---
@@ -262,7 +274,7 @@ supersede ADR-006 for the mode dimension.
 ## Compliance with the methodology
 
 - §6 DoD — this ADR is the binding spec for the implementation tasks in
-  `docs/TRACKER.md` (T-032). The tracker entry maps decisions to files
+  `docs/TRACKER.md` (T-033). The tracker entry maps decisions to files
   and acceptance criteria.
 - §14 immutability — this ADR is "Accepted" on 2026-06-19. Any change to
   D1–D7 (e.g., collapsing to one process, sharing a Telegram bot,
