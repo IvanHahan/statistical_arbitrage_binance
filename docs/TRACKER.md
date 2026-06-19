@@ -39,6 +39,36 @@ continuously throughout implementation.
 
 ## Backlog (Not Started)
 
+## T-033 — [feature] Multi-exchange support: Binance + IBKR as two independent processes (2026-06-19)
+- Status: ⚪ 0% planning slice
+- Owner: Dev
+- Scope: add IBKR stock pair-trading alongside the existing Binance bot by running two separate processes from the same codebase. Docs: new ADR-011 (`docs/adrs/adr-011-two-independent-trading-processes.md`) + `docs/DESIGN.md` Decision Log update. Docker: extend ADR-006 to per-exchange-mode infra (`timescaledb-binance-testnet/live`, `timescaledb-ibkr-paper/live`, `redis-binance-testnet/live`, `redis-ibkr-paper/live`) in a single `docker-compose.yml`, rename `app` to `app-binance`, add `app-ibkr`, update `migration` to target all 4 DBs. Config: per-exchange YAMLs (`config/binance.yaml`, `config/ibkr.yaml`), `EXCHANGE` env selector, `Settings.ibkr` section, per-service Telegram env vars. App entry: refactor `src/main.py` to a factory (`create_app(exchange, config_path)`), remove import-time `init_runner` side effects. Runner: introduce `ExchangeClient` / `ExchangeWebSocketClient` protocols, make `Runner` construct the right adapter from config, keep per-process singleton. Telegram: explicit `create_telegram_bot(config.telegram)` factory, no shared bot state. IBKR adapter: new `src/infra/exchange/ibkr_client.py` (+ Gateway/WS client) implementing the protocols. Tests: unit tests for the IBKR adapter, integration tests for the IBKR bot, side-by-side startup test, existing Binance suite remains green.
+- Design: `docs/DESIGN.md` § 0 (Decision Log), ADR-011; extends ADR-005 (config), ADR-006 (infra), ADR-007 (Telegram stream), ADR-008/009 (scheduler/discovery).
+- Decision: **Two separate processes, one codebase** (D1); **one `docker-compose.yml` with per-exchange-mode containers** (D2); **each process has its own Telegram bot** (D3); **`src/main.py` becomes an app factory** (D4); **`Runner` is exchange-agnostic via protocols** (D5); **per-exchange YAML config** (D6); **one migration service targets all 4 DBs** (D7). → Recorded as [ADR-011](adrs/adr-011-two-independent-trading-processes.md) (accepted 2026-06-19); immutable per methodology §14.
+- Sub-tasks:
+  - **T-033a** — docs: write ADR-011 and update `docs/DESIGN.md` Decision Log. Acceptance: ADR file exists and is accepted; DESIGN.md § 0 lists ADR-011; no contradictions with ADR-005/006/007/008/009.
+    - Status: ✅ Done
+    - Evidence: `docs/adrs/adr-011-two-independent-trading-processes.md` created and accepted; `docs/DESIGN.md` § 0 Decision Log updated with ADR-011 row.
+  - **T-033b** — docker-compose: per-exchange-mode TimescaleDB + Redis services, `app-binance`, `app-ibkr`, `migration` target update. Acceptance: `docker-compose config` validates; 4 DB + 4 Redis services defined; both app services use same image with distinct ports/config/env.
+  - **T-033c** — config refactor: `config/binance.yaml`, `config/ibkr.yaml`, `EXCHANGE` env, `Settings.ibkr`, per-service Telegram env. Acceptance: both configs load; env vars bind correctly; no placeholder secrets pass startup guard.
+  - **T-033d** — FastAPI factory: refactor `src/main.py` to `create_app(exchange, config_path)`; remove import-time runner construction. Acceptance: `uvicorn "src.main:create_app(...)"` boots both bots; existing tests that import `main` still pass.
+  - **T-033e** — runner exchange abstraction: `ExchangeClient` / `ExchangeWebSocketClient` protocols; `Runner` selects adapter by exchange. Acceptance: `BinanceClient` still first implementation; `Runner` constructs Binance bot unchanged; no Binance-specific imports in `Runner` construction path.
+  - **T-033f** — IBKR adapter: `src/infra/exchange/ibkr_client.py` (+ WS/Gateway client) implementing protocols. Acceptance: implements all protocol methods; unit tests ≥85% coverage; handles stock symbology, market hours, no-leverage mode.
+  - **T-033g** — Telegram per-process wiring: explicit bot factory; each service uses own token. Acceptance: both bots start independently; messages from one bot never appear on the other.
+  - **T-033h** — migrations: migration service runs Alembic against all 4 DB URLs. Acceptance: `make docker-up` runs migration before apps; failure in one DB blocks both apps (acceptable for local dev).
+  - **T-033i** — validation: `make lint && make type-check && make test-unit` green; new IBKR code ≥85% coverage; integration tests for IBKR side-by-side startup. Acceptance: unit suite passes; type-check shows no new errors in touched files; coverage gate met.
+- Acceptance criteria (overall):
+  - [ ] ADR-011 accepted and listed in `docs/DESIGN.md` § 0.
+  - [ ] `docker-compose up -d` starts all infra, migration, `app-binance`, and `app-ibkr`.
+  - [ ] `http://localhost:8000/health` and `http://localhost:8001/health` both report healthy.
+  - [ ] Each Telegram bot responds only on its own exchange.
+  - [ ] Binance bot can switch testnet/live without affecting the IBKR bot.
+  - [ ] `make lint && make type-check && make test-unit` remain green.
+  - [ ] New IBKR adapter code reaches ≥85% test coverage.
+- Evidence: [Will be added as sub-tasks complete]
+- Dependencies: T-019 ✅ (config unification), T-020 ✅ (two-stack infra), T-021 ✅ (Telegram notify stream), T-025 ✅ (unified scheduler), T-026 ✅ (pair-discovery decoupling) — all provide the clean abstractions this task builds on.
+- Notes: This task supersedes the earlier single-process multi-exchange exploration. The operator explicitly chose two processes and two Telegram bots. Do not reintroduce a single-process multi-exchange model without a new ADR that supersedes ADR-011.
+
 ---
 
 ## T-027 — [refactor] Scheduler lifecycle controls + pair-discovery follows strategy state (2026-06-13)
@@ -432,8 +462,8 @@ T-014/015/016 is preserved above; everything earlier is summarised.
 
 ## Task Numbering
 
-**Current highest number:** T-031
-**Next task:** T-032
+**Current highest number:** T-033
+**Next task:** T-034
 
 ---
 
@@ -441,6 +471,7 @@ T-014/015/016 is preserved above; everything earlier is summarised.
 
 | Date       | Version | Changes                                                              | Author |
 |------------|---------|----------------------------------------------------------------------|--------|
+| 2026-06-19 | 1.25    | Added T-033 to Backlog: two independent trading-bot processes (Binance + IBKR) in one project, bound by new ADR-011. Includes 9 sub-tasks (T-033a–i) covering docs, docker-compose, config, app factory, runner exchange abstraction, IBKR adapter, Telegram per-process wiring, migrations, and validation. Highest task number bumped to T-033; next-task pointer moved to T-034. | Dev |
 | 2026-05-24 | 1.0     | Initial tracker created                                              | Dev    |
 | 2026-05-24 | 1.0     | T-001 through T-009 completed                                        | Dev    |
 | 2026-05-24 | 1.0     | T-011 integration tests passing                                      | Dev    |

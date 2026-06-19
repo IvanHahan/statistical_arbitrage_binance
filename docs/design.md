@@ -24,6 +24,7 @@ update this log.
 | [ADR-007](adrs/adr-007-telegram-notify-stream.md) | Outbound operator notifications travel via the `telegram:notify` Redis Stream (single consumer = the Telegram bot); deletes the three duplicated `_notify_telegram` direct-call helpers in `trade_manager` / `pair_discovery.job` / `position_reconciler.job` | Accepted |
 | [ADR-008](adrs/adr-008-unified-scheduler.md) | Unified scheduler abstraction — one `BaseJob` + one `Scheduler` (private `AsyncIOScheduler`); `PairDiscoveryJob` is a singleton with late-bound strategy; new scheduled work subclasses `BaseJob` and registers via `Scheduler` | Accepted |
 | [ADR-009](adrs/adr-009-pair-discovery-decoupling.md) | `PairDiscoveryJob` gates on the DB (queries `discovered_pair_crud.get_active_pairs(strategy_name)`), not the strategy; strategy owns the keep/obsolete decision in `update_pairs`; job loses the `strategy` constructor arg + the `set_strategy` / `clear_strategy` mutators; universe config moves from `PairSourceConfig` to `DiscoveryConfig`. Amends ADR-008 D3 (singleton stays; late-binding strategy reference goes away) | Accepted |
+| [ADR-011](adrs/adr-011-two-independent-trading-processes.md) | Two independent trading-bot processes (Binance + IBKR) in one project; one `docker-compose.yml` with two app services and per-exchange-mode infra; each process has its own Telegram bot; `src/main.py` becomes an app factory; `Runner` is exchange-agnostic via `ExchangeClient`/`ExchangeWebSocketClient` protocols | Accepted |
 
 ---
 

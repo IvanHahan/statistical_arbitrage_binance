@@ -1,7 +1,7 @@
 # scope.md
 
-**Version:** 1.1
-**Last updated:** 2026-06-03
+**Version:** 1.2
+**Last updated:** 2026-06-19
 **Status:** Active — defines project boundaries and success criteria
 
 ---
@@ -54,6 +54,7 @@ Extend the Statistical Arbitrage Trading Bot with advanced multivariate statisti
 - Entry/exit logic based on statistical thresholds, correlation regime, and technical indicators
 - Portfolio-level P&L tracking across multi-leg and single-leg positions
 - **Pair discovery system:** Statistical pair selection via correlation, ADF cointegration, and half-life analysis; manual discovery via Telegram bot; optional auto-discovery with automatic pair rotation
+- **IBKR stock pair-trading:** A second independent trading process for Interactive Brokers stocks, sharing the same codebase but running as a separate bot with its own Telegram bot (see ADR-011)
 
 **System Integration:**
 - Extend existing execution engine to handle 5+ leg orders atomically
@@ -79,7 +80,7 @@ Extend the Statistical Arbitrage Trading Bot with advanced multivariate statisti
 
 - **High-frequency optimization:** Sub-100ms latency targets; current 500ms+ is acceptable for statistical arbitrage
 - **Machine learning enhancements:** Adaptive thresholds, ML-based regime detection (future extension)
-- **Multi-venue support:** Focusing on Binance Futures only; Spot, options, other exchanges deferred
+- **Multi-venue support (other than IBKR):** Spot/options on Binance and additional exchanges beyond Binance + IBKR are deferred
 - **Portfolio optimization:** Cross-strategy position sizing or correlation hedging across strategies
 - **Real-time parameter tuning:** Strategy thresholds are configured at startup; live tuning deferred
 - **Regulatory compliance:** Tax accounting, audit trails, MiFID II features (team/business responsibility)
