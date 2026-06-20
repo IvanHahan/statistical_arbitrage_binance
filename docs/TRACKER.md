@@ -37,6 +37,30 @@ continuously throughout implementation.
 > in response to a 2026-06-14 security incident (DB port 5432
 > exposed to the internet; see T-028 entry + HANDOFF.md).
 
+## T-033 — [hotfix] Per-position close cooldown: 1 failure → 15 min skip (2026-06-20)
+- Status: ✅ done (uncommitted on `main`)
+- Owner: Dev
+- Scope: `src/trade_manager.py` (`TradeManagerConfig.max_close_failures` 3→1, `close_failure_cooldown_sec` 300→900); add inline comment clarifying cooldown is per-position and non-blocking; `tests/integration/test_trade_manager_integration.py` (update fixture defaults; update `test_close_cooldown_integration` to assert 1 execute then skip; update `test_close_success_resets_cooldown` pre-populated count 5→1; add `test_close_failure_cooldown_is_per_position` proving cooldown on one position does not block another).
+- Design: `docs/design.md` § 7.2 (Trade Manager)
+- Decision: **Cooldown is per-position ID, not global.** The existing `_close_failures: Dict[str, CloseFailureRecord]` already keyed by `signal.id` (= position ID); the bug was the threshold (3) and window (300s) allowed 3 attempts every 5 minutes. Lowering the threshold to 1 and raising the window to 900s silences the burst after the first `-4131` / PERCENT_PRICE rejection. **No persistent cooldown** — in-memory is sufficient; process restart resets the counter, which is acceptable because a restart also re-evaluates the position from a clean state. **No special handling for `-4131`** inside the execution engine; the TradeManager cooldown is the operator-visible mitigation. A future ADR could add exchange-filter-aware order construction, but that is out of scope for this hotfix.
+- Acceptance criteria:
+  - [x] `TradeManagerConfig.max_close_failures` defaults to 1.
+  - [x] `TradeManagerConfig.close_failure_cooldown_sec` defaults to 900.0.
+  - [x] After a failed close, the same position is skipped for the cooldown window; no new API calls or alerts are emitted.
+  - [x] Other positions' close signals still execute during the cooldown.
+  - [x] OPEN signals and other stream events are not blocked.
+  - [x] `tests/integration/test_trade_manager_integration.py` passes with updated assertions.
+  - [x] New integration test `test_close_failure_cooldown_is_per_position` passes.
+  - [x] `make test-unit`: 697/697 pass.
+  - [x] `make test-integration`: 48/48 pass + 1 skipped.
+  - [x] `make type-check`: 282 errors (was 283 baseline; -1 net, no new errors in touched files).
+  - [x] `make lint`: no new non-E501 errors in touched files; existing E501 baseline unchanged.
+- Evidence: branch `main` (uncommitted); files changed: `src/trade_manager.py`, `tests/integration/test_trade_manager_integration.py`; test run logs attached to this session.
+- Dependencies: None.
+- Notes: The operator reported `Failure #22/3`, `#23/3`, etc. for `EIGENUSDT`/`ARKMUSDT` close attempts on 2026-06-20. Root cause: old defaults (`max_close_failures=3`, `close_failure_cooldown_sec=300`) meant 3 attempts every 5 minutes. With the new defaults, after the first failure the position is quiet for 15 minutes. The cooldown does not persist across restarts; if the operator wants persistence, that is a follow-up task.
+
+---
+
 ## Backlog (Not Started)
 
 ---
