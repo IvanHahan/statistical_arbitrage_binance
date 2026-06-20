@@ -58,6 +58,16 @@ services:
   # `MODE=testnet|live` + the service's Binance / DB / Redis / Telegram
   # creds. The `MODE` env var is the single switch; read once at process
   # start; never mutated. No runtime mode switch (ADR-011 § D2).
+  #
+  # The `environment:` block below carries the docker-default values for
+  # the connection targets (DATABASE_HOST / REDIS_HOST / ports / names
+  # / MODE / BINANCE_SDK) so the apps start even if the operator's
+  # `.env.testnet` / `.env.live` is missing those entries. Compose
+  # semantics: the `env_file:` entries override `environment:` when
+  # the same key is present in both, so secrets and per-service
+  # overrides always win. The env file is the source of truth for
+  # BINANCE_API_KEY / BINANCE_API_SECRET / TELEGRAM_* / the password
+  # fields (which intentionally have no compose default for prod).
   # ============================================================================
   app-testnet:
     build:
@@ -70,8 +80,16 @@ services:
     env_file:
       - .env.testnet
     environment:
-      - ENVIRONMENT=production
-      - DEBUG=false
+      - MODE=testnet
+      - DATABASE_HOST=timescaledb-testnet
+      - DATABASE_PORT=5432
+      - DATABASE_NAME=trading_db
+      - DATABASE_USER=postgres
+      - DATABASE_PASSWORD=postgres
+      - REDIS_HOST=redis-testnet
+      - REDIS_PORT=6379
+      - REDIS_DB=0
+      - BINANCE_SDK=futures
     depends_on:
       migration-testnet:
         condition: service_completed_successfully
@@ -109,8 +127,16 @@ services:
     env_file:
       - .env.live
     environment:
-      - ENVIRONMENT=production
-      - DEBUG=false
+      - MODE=live
+      - DATABASE_HOST=timescaledb-live
+      - DATABASE_PORT=5432
+      - DATABASE_NAME=trading_db
+      - DATABASE_USER=postgres
+      - DATABASE_PASSWORD=postgres
+      - REDIS_HOST=redis-live
+      - REDIS_PORT=6379
+      - REDIS_DB=0
+      - BINANCE_SDK=futures
     depends_on:
       migration-live:
         condition: service_completed_successfully
