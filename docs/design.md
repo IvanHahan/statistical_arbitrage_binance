@@ -27,6 +27,7 @@ update this log.
 | [ADR-010](adrs/adr-010-reconciler-per-symbol-netting.md) | Position reconciler compares per-symbol net qty, not per-(symbol, side); `_aggregate_db_positions` / `_aggregate_exchange_positions` return `Dict[str, float]` of signed net (LONG=+, SHORT=-, zero-net dropped); `Discrepancy.db_qty` / `exchange_qty` are absolute magnitudes, `side` is the sign of the net; dedup key keeps `(type, symbol, side)` shape across sign flips | Accepted |
 | [ADR-011](adrs/adr-011-one-image-per-mode.md) | One image per mode (original two-image model — superseded § D1 only by ADR-012; § D2-D8 binding): two static-mode images `app-testnet` + `app-live`; no `Runner.switch_mode` / `Mode` enum / `RunnerBusy` / `_mode_lock`; per-mode `BinanceClientConfig` / `DatabaseConfig` / `RedisConfig` collapse to single direct fields; per-mode `TelegramConfig` (later redesigned to 4 single-set fields in `c6549e5`); Telegram UI drops the mode indicator + switch button + `/mode` command; static-guard test `tests/unit/test_runner_no_switch_mode.py` enforces the no-runtime-switch invariant. Supersedes ADR-005 § D4 (locked + idempotent `switch_mode`) and ADR-006 § D3 + § D4 (`Runner.switch_mode` host/port flip + testnet default); ADR-006 § D1 (two-stack topology) is preserved unchanged. **§ D1 superseded by ADR-012** (one image, two env files; the two-image model was over-claimed for an image that differs only by `MODE`) | Superseded by [ADR-012](adrs/adr-012-one-image-two-env-files.md) |
 | [ADR-012](adrs/adr-012-one-image-two-env-files.md) | One image, two env files (binding for the deploy-visible change): single `trading-engine:<sha>` image used by both `app-testnet` and `app-live` services; per-service `env_file:` (`.env.testnet` / `.env.live`) carries `MODE=testnet|live` + the service's creds; `Dockerfile` is unchanged (no per-mode Dockerfile); `make build` produces the single image (no `build-testnet` / `build-live`); `migration` service split into `migration-testnet` + `migration-live` (one per mode); `docker-compose.prod.yml` blue/green → testnet/live, drop nginx LB, drop per-mode double env vars. Supersedes ADR-011 § D1 only; ADR-011 § D2-D8 + ADR-006 § D1 (two-stack topology) are preserved unchanged. **The env file is the identity, not the image** | Accepted |
+| [ADR-013](adrs/adr-013-manual-pair-invalidation.md) | Manual pair invalidation (Telegram) + 48h default expiry. New `📋 Pairs` submenu under Status with a per-active-pair `🚫 Invalidate` button (two-tap confirm); new `obsolete` column on `discovered_pairs` (soft delete) + new `pairs:invalidate` Redis-stream event for bot → strategy; `DiscoveryConfig.default_expiry_hours: float = 48.0` replaces the `lookback_days * expiry_factor` formula; `PairsStrategy` consumes the invalidate event via a new `PairInvalidateListener` mixin (ADR-009 D1 preserved: job never reaches into strategy). Bot must call `crud.invalidate_pair`, never `crud.delete_pair` (delete is the strategy's exit-only cleanup path). | Accepted |
 
 ---
 
@@ -253,7 +254,8 @@ Base strategy interface with async processing. Strategies consume market data an
 - **Discovery Modes:**
   - Manual: Triggered via Telegram bot (`/discover_pairs`), user selects pairs from ranked list
   - Auto: `PairDiscoveryJob` scheduled by APScheduler's `AsyncIOScheduler`, runs on `ProcessPoolExecutor` for CPU-bound analysis
-- **Pair Expiry:** Pairs expire after `lookback_hours * expiry_factor` (default factor=0.5). After expiry, new entries blocked but existing positions continue to exit normally.
+- **Pair Expiry:** Pairs expire after `default_expiry_hours` from `discovered_at` (default 48h, set in `DiscoveryConfig`; see ADR-013 D2). The legacy `expiry_factor` formula (`lookback_hours * expiry_factor`) is gone — `default_expiry_hours` is an absolute cap, independent of the analysis `lookback_days` knob. After expiry, new entries blocked but existing positions continue to exit normally.
+- **Pair Lifecycle (manual + auto):** Auto-discovery creates rows; expiry flips them to OBSOLETE in memory; manual invalidation (Telegram `📋 Pairs` → `🚫 Invalidate` per ADR-013 D1) flips them to OBSOLETE in memory AND marks the DB row `obsolete = true` (soft delete). Soft-deleted rows are excluded from `get_active_pairs` (preserves the auto-discovery DB gate in ADR-009 D1) but kept on disk for audit. Physical hard-delete happens lazily in `PairsStrategy.on_position_closed` or `on_pairs_invalidated` once the last open position closes — mirroring the existing `on_symbols_untradeable` pattern. The operator cannot accidentally delete a row with open positions.
 - **Integration:** Runner schedules PairDiscoveryJob → job fetches data → submits analysis to ProcessPoolExecutor → publishes `pairs:updated` + `discovery:completed` events → PairsStrategy and SymbolRegistry consume events
 
 **TrendStrategy (Trend Following):**
@@ -465,8 +467,19 @@ Single source of truth for positions with in-memory cache and PostgreSQL persist
   "pairs": [
     {"pair": ["BTCUSDT", "ETHUSDT"], "correlation": 0.92, "adf_pvalue": 0.01,
      "half_life_hours": 8.5, "discovered_at": "2026-06-01T08:30:00+00:00",
-     "expires_at": "2026-06-15T12:00:00+00:00"}
+     "expires_at": "2026-06-03T08:30:00+00:00"}
   ]
+}
+```
+
+**Pair Invalidate** (`pairs:invalidate`, ADR-013 D3): published by the
+Telegram bot after `crud.invalidate_pair` soft-deletes a row; consumed
+by the strategy's `PairInvalidateListener` mixin. Payload:
+```json
+{
+  "strategy_name": "pairs_strategy",
+  "invalidated_pairs": [["BTCUSDT", "ETHUSDT"]],
+  "invalidated_at": "2026-06-20T12:34:56+00:00"
 }
 ```
 
