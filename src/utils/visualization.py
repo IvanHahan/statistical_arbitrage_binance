@@ -1,11 +1,16 @@
 import io
+from typing import Optional
 
 import matplotlib.pyplot as plt
 
 
 def draw_bar_chart(
-    data: dict, title: str, xlabel: str, ylabel: str, xticklabels: list = None
-) -> None:
+    data: dict,
+    title: str,
+    xlabel: str,
+    ylabel: str,
+    xticklabels: Optional[list] = None,
+) -> Optional[io.BytesIO]:
     """Draw a bar chart using the provided data.
 
     Args:
@@ -14,7 +19,13 @@ def draw_bar_chart(
         xlabel (str): Label for the x-axis.
         ylabel (str): Label for the y-axis.
         xticklabels (list, optional): Custom tick labels for the x-axis.
+
+    Returns:
+        BytesIO buffer with the PNG, or None if there is nothing to plot.
     """
+
+    if not data:
+        return None
 
     labels = xticklabels if xticklabels is not None else list(data.keys())
     values = list(data.values())
@@ -54,11 +65,18 @@ def draw_bar_chart(
     return buf
 
 
-def draw_pie_chart(data: dict, title: str) -> None:
-    """Draw a pie chart using the provided data."""
+def draw_pie_chart(data: dict, title: str) -> Optional[io.BytesIO]:
+    """Draw a pie chart using the provided data.
+
+    Returns:
+        BytesIO buffer with the PNG, or None if there is nothing to plot.
+    """
 
     labels = list(data.keys())
     sizes = list(data.values())
+
+    if not sizes or sum(sizes) == 0:
+        return None
 
     plt.figure(figsize=(8, 8))
     plt.pie(sizes, labels=labels, autopct="%1.1f%%", startangle=140)

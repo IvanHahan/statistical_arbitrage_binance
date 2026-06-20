@@ -257,6 +257,15 @@ services:
       LOG_LEVEL: INFO
       PROMETHEUS_ENABLED: "true"
       DEPLOYMENT_ENV: production
+      MODE: testnet
+      DATABASE_HOST: timescaledb-testnet
+      DATABASE_PORT: "5432"
+      DATABASE_NAME: trading_db
+      DATABASE_USER: trading
+      REDIS_HOST: redis-testnet
+      REDIS_PORT: "6379"
+      REDIS_DB: "0"
+      BINANCE_SDK: futures
     ports:
       - "8000:8000"
     networks:
@@ -296,6 +305,15 @@ services:
       LOG_LEVEL: INFO
       PROMETHEUS_ENABLED: "true"
       DEPLOYMENT_ENV: production
+      MODE: live
+      DATABASE_HOST: timescaledb-live
+      DATABASE_PORT: "5432"
+      DATABASE_NAME: trading_db
+      DATABASE_USER: trading
+      REDIS_HOST: redis-live
+      REDIS_PORT: "6379"
+      REDIS_DB: "0"
+      BINANCE_SDK: futures
     ports:
       - "8001:8000"
     networks:

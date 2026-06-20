@@ -710,7 +710,10 @@ async def handle_main_stats_button(client: Client, message: Message) -> None:
         title="Realized Profit/Loss Distribution",
     )
 
-    await message.reply_photo(photo=chart_image, caption="📉 Realized Profit/Loss")
+    if chart_image is not None:
+        await message.reply_photo(photo=chart_image, caption="📉 Realized Profit/Loss")
+    else:
+        await message.reply_text("📉 No realized PnL data yet — chart unavailable.")
 
     await message.reply_text(
         stats_text,
@@ -754,7 +757,10 @@ async def handler_per_strategy_stats_button(client: Client, message: Message) ->
         ylabel="Strategy",
     )
 
-    await message.reply_photo(photo=chart_image, caption="📊 Per Strategy PnL")
+    if chart_image is not None:
+        await message.reply_photo(photo=chart_image, caption="📊 Per Strategy PnL")
+    else:
+        await message.reply_text("📊 No strategy PnL data yet — chart unavailable.")
 
     await message.reply_text(
         "\n".join(lines),
@@ -798,7 +804,10 @@ async def handler_per_symbol_stats_button(client: Client, message: Message) -> N
         ylabel="Symbol",
     )
 
-    await message.reply_photo(photo=chart_image, caption="📈 Per Symbol PnL")
+    if chart_image is not None:
+        await message.reply_photo(photo=chart_image, caption="📈 Per Symbol PnL")
+    else:
+        await message.reply_text("📈 No symbol PnL data yet — chart unavailable.")
 
     await message.reply_text(
         "\n".join(lines),
