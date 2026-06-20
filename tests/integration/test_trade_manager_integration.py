@@ -90,8 +90,8 @@ async def trade_manager(
     config = TradeManagerConfig(
         position_budget_usd=1000.0,
         max_positions=2,
-        max_close_failures=3,
-        close_failure_cooldown_sec=300.0,
+        max_close_failures=1,
+        close_failure_cooldown_sec=900.0,
     )
     tm = TradeManager(
         config=config,
@@ -370,13 +370,13 @@ async def test_close_cooldown_integration(
         )
         await asyncio.sleep(0.5)
 
-    # Should only execute 3 times (max_close_failures), then skip
-    assert mock_execution_engine.execute.call_count == 3
+    # Should only execute once before the cooldown skips the rest.
+    assert mock_execution_engine.execute.call_count == 1
 
     # Verify failure record exists and is in cooldown
     record = trade_manager._close_failures.get(position_id)
     assert record is not None
-    assert record.count == 3
+    assert record.count == 1
 
 
 @pytest.mark.asyncio
@@ -412,7 +412,7 @@ async def test_close_success_resets_cooldown(
 
     # Pre-populate failure record
     trade_manager._close_failures[position_id] = CloseFailureRecord()
-    trade_manager._close_failures[position_id].count = 5
+    trade_manager._close_failures[position_id].count = 1
     trade_manager._close_failures[position_id].last_failure_time = 0.0
 
     # Successful execution
@@ -442,6 +442,123 @@ async def test_close_success_resets_cooldown(
 
     # Failure record cleared
     assert position_id not in trade_manager._close_failures
+
+
+@pytest.mark.asyncio
+async def test_close_failure_cooldown_is_per_position(
+    trade_manager,
+    signal_publisher,
+    mock_execution_engine,
+    mock_position_manager,
+):
+    """Cooldown on one position must not block another position's close."""
+    stuck_id = "stuck-pos"
+    ok_id = "ok-pos"
+
+    active_positions = [
+        Position(
+            id=stuck_id,
+            strategy_type="pairs_strategy",
+            status="OPEN",
+            entry_time=datetime.now(timezone.utc),
+            legs=[
+                PositionLeg(
+                    id="leg-stuck",
+                    symbol="EIGENUSDT",
+                    side="LONG",
+                    quantity=1.0,
+                    entry_price=1.0,
+                    expected_entry_price=1.0,
+                ),
+            ],
+        ),
+        Position(
+            id=ok_id,
+            strategy_type="pairs_strategy",
+            status="OPEN",
+            entry_time=datetime.now(timezone.utc),
+            legs=[
+                PositionLeg(
+                    id="leg-ok",
+                    symbol="BTCUSDT",
+                    side="LONG",
+                    quantity=1.0,
+                    entry_price=50000.0,
+                    expected_entry_price=50000.0,
+                ),
+            ],
+        ),
+    ]
+
+    def _active_positions():
+        return active_positions
+
+    mock_position_manager.get_all_active_positions = AsyncMock(
+        side_effect=_active_positions
+    )
+
+    trade_manager.register_strategies(["pairs_strategy"])
+
+    # First close attempt for stuck position fails (e.g. -4131 PERCENT_PRICE).
+    # Second call (ok position) succeeds.
+    closed_position = Position(
+        id=ok_id,
+        strategy_type="pairs_strategy",
+        status="CLOSED",
+        entry_time=datetime.now(timezone.utc),
+        legs=[
+            PositionLeg(
+                id="leg-ok",
+                symbol="BTCUSDT",
+                side="LONG",
+                quantity=1.0,
+                entry_price=50000.0,
+                expected_entry_price=50000.0,
+            ),
+        ],
+    )
+    mock_position_manager.close_position = AsyncMock(return_value=closed_position)
+    mock_execution_engine.execute = AsyncMock(
+        side_effect=[
+            make_execution_result(False, stuck_id),
+            ExecutionResult(
+                id=str(uuid4()),
+                signal_id=ok_id,
+                success=True,
+                orders=[],
+                total_latency_ms=0,
+            ),
+        ]
+    )
+
+    await _publish_and_wait(
+        trade_manager, signal_publisher, make_close_signal(stuck_id)
+    )
+
+    # Second close attempt for the same position is skipped due to cooldown.
+    await _publish_and_wait(
+        trade_manager, signal_publisher, make_close_signal(stuck_id)
+    )
+
+    # Meanwhile, a different position should still execute.
+    await _publish_and_wait(
+        trade_manager, signal_publisher, make_close_signal(ok_id)
+    )
+
+    # Stuck position: 1 failed execution + 1 skipped = 1 call.
+    # OK position: 1 successful execution.
+    calls_by_id = {
+        call.args[0].id
+        for call in mock_execution_engine.execute.call_args_list
+        if call.args
+    }
+    assert calls_by_id == {stuck_id, ok_id}
+    assert mock_execution_engine.execute.call_count == 2
+
+    # Stuck position is in cooldown; OK position is cleared.
+    assert stuck_id in trade_manager._close_failures
+    assert trade_manager._close_failures[stuck_id].count == 1
+    assert ok_id not in trade_manager._close_failures
 
 
 # ============================================================================

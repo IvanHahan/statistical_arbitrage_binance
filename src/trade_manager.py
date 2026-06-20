@@ -62,8 +62,8 @@ class TradeManagerConfig(BaseModel):
 
     position_budget_usd: float = 1000.0  # Default USD budget per position
     max_positions: int = 1  # Max concurrent open positions
-    max_close_failures: int = 3  # Max close attempts before cooldown
-    close_failure_cooldown_sec: float = 300.0  # Cooldown after repeated close failures
+    max_close_failures: int = 1  # Close attempts before cooldown
+    close_failure_cooldown_sec: float = 900.0  # Cooldown after a close failure
     # Paper trading settings
 
 
@@ -150,7 +150,9 @@ class TradeManager(TradeSignalListener):
                     )
                     return
 
-                # Check cooldown for repeated close failures
+                # Check cooldown for repeated close failures.
+                # This is per-position: a failure for position A does not
+                # block position B, OPEN signals, or any other stream event.
                 failure_record = self._close_failures.get(signal.id)
                 if failure_record:
                     time_since_last = time.time() - failure_record.last_failure_time
@@ -337,7 +339,6 @@ class TradeManager(TradeSignalListener):
         return signal
 
     async def close_position(self, position_id: str) -> None:
-
         position = await self.position_manager.get_position_by_id(position_id)
         if not position:
             logger.warning(f"Position {position_id} not found among active positions.")

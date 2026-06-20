@@ -2,6 +2,11 @@
 requires = ["setuptools>=45", "wheel"]
 build-backend = "setuptools.build_meta"
 
+[project]
+name = "statistical-arbitrage-binance"
+version = "1.1.3"
+description = "Automated statistical arbitrage trading system for Binance cryptocurrency markets"
+
 [tool.pytest.ini_options]
 minversion = "6.0"
 addopts = "-ra -q --strict-markers"
