@@ -15,44 +15,31 @@ from pydantic_settings import BaseSettings as PydanticBaseSettings
 class RedisConfig(PydanticBaseSettings):
     """Redis configuration settings.
 
-    Per ADR-006: the config carries an explicit per-mode host/port pair
-    (``testnet_*`` / ``live_*``) plus a ``testnet: bool`` flag the runner
-    flips on ``Runner.switch_mode``. The legacy single ``host`` / ``port``
-    attributes are kept as derived ``@property`` views that read from
-    the active pair — same external contract, real per-mode state
-    underneath. Env-var binding uses the project-wide
-    ``env_nested_delimiter = "__"`` (ADR-005 § Decision 2):
+    Per ADR-011: the two-image deployment model means the active
+    connection is selected at image build time (env var ``MODE=testnet|live``
+    on the ``Settings`` root); the config carries a single direct set of
+    host/port fields, not a per-mode pair. Env-var binding:
 
-    - ``REDIS__TESTNET_HOST`` / ``REDIS__TESTNET_PORT``
-    - ``REDIS__LIVE_HOST`` / ``REDIS__LIVE_PORT``
+    - Standalone construction: ``REDIS_HOST`` / ``REDIS_PORT``
+      (prefix ``redis_``).
+    - Nested in ``Settings``: ``REDIS__HOST`` / ``REDIS__PORT``
+      (``env_nested_delimiter = "__"``).
 
     The ``db`` field is a within-mode logical db number (not a
     cross-mode identifier) and stays a regular field. The
     ``trading_testnet`` / ``trading_live`` cross-mode db-index split
     was rejected by ADR-006 § Decision 1; the topology is the identity.
 
-    Only the runner should write ``self.testnet``; all other code reads
-    the derived properties.
+    The image's connection is fixed at build time — there is no
+    runtime mode flag flip on the config (T-034c deleted the prior
+    shim under ADR-011).
     """
 
-    testnet_host: str = Field(
-        default="localhost", description="Redis host (testnet mode)"
+    host: str = Field(
+        default="localhost", description="Redis host (set at image build)"
     )
-    testnet_port: int = Field(
-        default=6379, description="Redis port (testnet mode)"
-    )
-    live_host: str = Field(
-        default="localhost", description="Redis host (live mode)"
-    )
-    live_port: int = Field(
-        default=6380, description="Redis port (live mode)"
-    )
-    testnet: bool = Field(
-        default=True,
-        description=(
-            "Active mode flag. Runner is the only legitimate writer; "
-            "all other code reads host/port/url (derived)."
-        ),
+    port: int = Field(
+        default=6379, description="Redis port (set at image build)"
     )
 
     db: int = Field(default=0, description="Redis logical database number (within-mode)")
@@ -67,16 +54,6 @@ class RedisConfig(PydanticBaseSettings):
     decode_responses: bool = Field(
         default=True, description="Decode responses to strings"
     )
-
-    @property
-    def host(self) -> str:
-        """Active host, derived from the testnet flag (ADR-006)."""
-        return self.testnet_host if self.testnet else self.live_host
-
-    @property
-    def port(self) -> int:
-        """Active port, derived from the testnet flag (ADR-006)."""
-        return self.testnet_port if self.testnet else self.live_port
 
     @property
     def url(self) -> str:

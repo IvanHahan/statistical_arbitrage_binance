@@ -37,46 +37,30 @@ async def _validate_connection_setup(connection: "asyncpg.Connection") -> None:
 class DatabaseConfig(PydanticBaseSettings):
     """Database configuration settings.
 
-    Per ADR-006: the config carries an explicit per-mode host/port/db_name
-    pair (``testnet_*`` / ``live_*``) plus a ``testnet: bool`` flag the
-    runner flips on ``Runner.switch_mode``. The legacy single ``host`` /
-    ``port`` / ``name`` attributes are kept as derived ``@property``
-    views that read from the active pair — same external contract, real
-    per-mode state underneath. Env-var binding uses the project-wide
-    ``env_nested_delimiter = "__"`` (ADR-005 § Decision 2):
+    Per ADR-011: the two-image deployment model means the active
+    connection is selected at image build time (env var ``MODE=testnet|live``
+    on the ``Settings`` root); the config carries a single direct set of
+    host/port/name fields, not a per-mode pair. Env-var binding:
 
-    - ``DATABASE__TESTNET_HOST`` / ``DATABASE__TESTNET_PORT`` / ``DATABASE__TESTNET_DB_NAME``
-    - ``DATABASE__LIVE_HOST`` / ``DATABASE__LIVE_PORT`` / ``DATABASE__LIVE_DB_NAME``
+    - Standalone construction: ``DATABASE_HOST`` / ``DATABASE_PORT`` /
+      ``DATABASE_NAME`` (prefix ``database_``).
+    - Nested in ``Settings``: ``DATABASE__HOST`` / ``DATABASE__PORT`` /
+      ``DATABASE__NAME`` (``env_nested_delimiter = "__"``).
 
-    Only the runner should write ``self.testnet``; all other code reads
-    the derived properties. A reviewer who spots a write outside the
-    runner is looking at a bug.
+    The image's connection is fixed at build time — there is no
+    runtime mode flag flip on the config (T-034c deleted the prior
+    shim under ADR-011).
     """
 
-    testnet_host: str = Field(
-        default="localhost", description="TimescaleDB host (testnet mode)"
+    host: str = Field(
+        default="localhost", description="TimescaleDB host (set at image build)"
     )
-    testnet_port: int = Field(
-        default=5432, description="TimescaleDB port (testnet mode)"
+    port: int = Field(
+        default=5432, description="TimescaleDB port (set at image build)"
     )
-    testnet_db_name: str = Field(
-        default="trading_db", description="TimescaleDB database name (testnet mode)"
-    )
-    live_host: str = Field(
-        default="localhost", description="TimescaleDB host (live mode)"
-    )
-    live_port: int = Field(
-        default=5433, description="TimescaleDB port (live mode)"
-    )
-    live_db_name: str = Field(
-        default="trading_db", description="TimescaleDB database name (live mode)"
-    )
-    testnet: bool = Field(
-        default=True,
-        description=(
-            "Active mode flag. Runner is the only legitimate writer; "
-            "all other code reads host/port/name/url (derived)."
-        ),
+    name: str = Field(
+        default="trading_db",
+        description="TimescaleDB database name (set at image build)",
     )
 
     user: str = Field(default="postgres", description="Database user")
@@ -91,21 +75,6 @@ class DatabaseConfig(PydanticBaseSettings):
     timescaledb: Optional[Dict[str, Any]] = Field(
         default=None, description="TimescaleDB specific configuration"
     )
-
-    @property
-    def host(self) -> str:
-        """Active host, derived from the testnet flag (ADR-006)."""
-        return self.testnet_host if self.testnet else self.live_host
-
-    @property
-    def port(self) -> int:
-        """Active port, derived from the testnet flag (ADR-006)."""
-        return self.testnet_port if self.testnet else self.live_port
-
-    @property
-    def name(self) -> str:
-        """Active database name, derived from the testnet flag (ADR-006)."""
-        return self.testnet_db_name if self.testnet else self.live_db_name
 
     @property
     def url(self) -> str:

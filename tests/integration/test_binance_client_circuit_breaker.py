@@ -5,10 +5,10 @@ machinery (``_request`` + ``_get_client``). Even though each test
 patches the network boundary, the test as a whole is integration-class
 because:
 
-- ``BinanceClient`` is constructed with ``testnet=True``, which is
-  the runtime mode flag for ``https://testnet.binancefuture.com``.
-  If any future change drops the patch on ``_get_client``, the test
-  hits the real testnet, not localhost.
+- ``BinanceClient`` is constructed in testnet mode (the test runner
+  is ``app-testnet`` per ADR-011). If any future change drops the
+  patch on ``_get_client``, the test hits the real testnet, not
+  localhost.
 - The behaviour under test (retry policy, breaker state) is identical
   between mock-network and real-network — so categorising these as
   integration is the conservative choice that matches the project's
@@ -39,9 +39,9 @@ pytestmark = pytest.mark.integration
 @pytest.fixture
 def client():
     config = BinanceRestClientConfig(
-        testnet_api_key=TESTNET_API_KEY or "k",
-        testnet_api_secret=TESTNET_API_SECRET or "s",
-        testnet=True,
+        api_key=TESTNET_API_KEY or "k",
+        api_secret=TESTNET_API_SECRET or "s",
+        mode="testnet",
         rate_limit_config=RateLimitConfig(limit_per_minute=1200),
         retry_config=RetryConfig(max_retries=3),
         circuit_breaker_config=CircuitBreakerConfig(failure_threshold=5),

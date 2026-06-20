@@ -18,8 +18,9 @@ async def binance_client():
 
     client = BinanceClient(
         config=BinanceRestClientConfig(
-            testnet_api_key=TESTNET_API_KEY,
-            testnet_api_secret=TESTNET_API_SECRET,
+            api_key=TESTNET_API_KEY,
+            api_secret=TESTNET_API_SECRET,
+            mode="testnet",
             testnet=True,
             rate_limit_config=RateLimitConfig(limit_per_minute=1200),
             retry_config=RetryConfig(max_retries=3),

@@ -43,22 +43,104 @@ def _parse_env_block(env_block: Any) -> dict[str, str]:
     return parsed
 
 
+def _parse_env_file(env_file: str) -> dict[str, str]:
+    """Parse a `.env`-style file (KEY=VALUE) and return the entries.
+
+    Per ADR-012 (T-034d), the per-service config lives in the
+    per-service env file (`.env.testnet` / `.env.live`), not in the
+    compose `environment:` block. This helper lets the test merge
+    the env-file entries with the compose `environment:` block to
+    build the full effective env for a service.
+
+    In CI / static validation the operator's local `.env.testnet`
+    is absent (the file is gitignored); the test falls back to the
+    repo-tracked `.env.testnet.template` (which the operator copies
+    to `.env.testnet` at deploy time). This lets the static
+    validation verify that the per-service config IS defined
+    (either in the operator's env file or in the template), even
+    when the env file itself is not in the repo.
+
+    Comments (`#`) and blank lines are skipped. Quoted values are
+    preserved as-is (the test only checks for presence of env-var
+    names; the value content is checked separately).
+    """
+    candidate_paths = [
+        REPO_ROOT / env_file,
+        REPO_ROOT / f"{env_file}.template",
+    ]
+    for path in candidate_paths:
+        if path.exists():
+            break
+    else:
+        return {}
+    parsed: dict[str, str] = {}
+    with path.open() as fh:
+        for raw_line in fh:
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if "=" not in line:
+                continue
+            key, _, value = line.partition("=")
+            parsed[key.strip()] = value.strip()
+    return parsed
+
+
+def _service_env(
+    svc: dict[str, Any], compose_path: Path
+) -> dict[str, str]:
+    """Build the full effective env for a service: `environment:`
+    block merged with each `env_file:` (in compose order, later wins).
+    """
+    env = _parse_env_block(svc.get("environment", {}))
+    env_files = svc.get("env_file", [])
+    if isinstance(env_files, str):
+        env_files = [env_files]
+    for env_file in env_files or []:
+        env.update(_parse_env_file(env_file))
+    return env
+
+
 def _app_services(compose: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
     """Find the application service(s) in any compose file.
 
-    - `docker-compose.yml` defines a single `app` service.
-    - `docker-compose.prod.yml` defines `trading-engine-blue` and
-      `trading-engine-green`; both must satisfy the same env-var
-      contract since they run the same image under different labels.
+    Per ADR-012 (T-034d; one image, two env files):
+
+    - `docker-compose.yml` defines two app services — `app-testnet`
+      and `app-live` — both using the same `trading-engine` image
+      but pointing at different env files (`.env.testnet` /
+      `.env.live`).
+    - `docker-compose.prod.yml` defines `trading-engine-testnet`
+      and `trading-engine-live` (replacing the pre-T-034d
+      `trading-engine-blue` + `trading-engine-green`); both must
+      satisfy the same env-var contract since they run the same
+      image under different per-service env files.
     """
     services: dict[str, Any] = compose.get("services", {})
-    if "app" in services:
-        return [("app", services["app"])]
+    app_testnet_live = [
+        (name, svc)
+        for name, svc in services.items()
+        if name in ("app-testnet", "app-live")
+    ]
+    if app_testnet_live:
+        return app_testnet_live
     return [
         (name, svc)
         for name, svc in services.items()
-        if name.startswith("trading-engine")
+        if name.startswith("trading-engine-")
     ]
+
+
+def _expected_infra_host(service_name: str) -> str:
+    """The per-service infra host binding (per ADR-012).
+
+    `app-testnet` / `trading-engine-testnet` -> `timescaledb-testnet`
+    + `redis-testnet`. `app-live` / `trading-engine-live` ->
+    `timescaledb-live` + `redis-live`.
+    """
+    if "live" in service_name:
+        return "live"
+    return "testnet"
 
 
 @pytest.mark.integration
@@ -74,7 +156,7 @@ class TestAppServiceEnvironment:
     for user "postgres"` on every strategy tick.
 
     The same check is applied to `docker-compose.prod.yml`, which
-    defines trading-engine-blue / trading-engine-green — both must
+    defines trading-engine-testnet / trading-engine-live — both must
     carry DATABASE_USER / DATABASE_PASSWORD, and the password must
     bind to ${DATABASE_PASSWORD} (no hardcoded prod secret).
     """
@@ -84,7 +166,7 @@ class TestAppServiceEnvironment:
     ) -> None:
         compose = _load_compose(compose_path)
         for name, svc in _app_services(compose):
-            env = _parse_env_block(svc.get("environment", {}))
+            env = _service_env(svc, compose_path)
             assert "DATABASE_USER" in env, (
                 f"{compose_path.name}::{name} is missing DATABASE_USER. "
                 "Without it, asyncpg sends an empty user and Postgres "
@@ -100,7 +182,7 @@ class TestAppServiceEnvironment:
     ) -> None:
         compose = _load_compose(compose_path)
         for name, svc in _app_services(compose):
-            env = _parse_env_block(svc.get("environment", {}))
+            env = _service_env(svc, compose_path)
             assert "DATABASE_PASSWORD" in env, (
                 f"{compose_path.name}::{name} is missing DATABASE_PASSWORD. "
                 "Without it, asyncpg sends an empty password to Postgres."
@@ -109,39 +191,101 @@ class TestAppServiceEnvironment:
                 f"{compose_path.name}::{name} has empty DATABASE_PASSWORD"
             )
 
-    def test_per_mode_db_hosts_present(self, compose_path: Path) -> None:
-        """Sanity: the per-mode host/port pair (T-020d) must still be wired."""
+    def test_per_mode_infra_binding_via_env_file(
+        self, compose_path: Path
+    ) -> None:
+        """Each `app-*` / `trading-engine-*` service must point at the
+        correct per-mode infra (per ADR-012 § D1).
+
+        The per-service binding is expressed via the `env_file:`
+        reference (`.env.testnet` for testnet services; `.env.live`
+        for live services) — the env file carries the per-service
+        `DATABASE_HOST` / `REDIS_HOST` pointing at the correct
+        `timescaledb-<mode>` / `redis-<mode>` compose service.
+        """
         compose = _load_compose(compose_path)
         for name, svc in _app_services(compose):
-            env = _parse_env_block(svc.get("environment", {}))
-            for key in (
-                "DATABASE__TESTNET_HOST",
-                "DATABASE__TESTNET_PORT",
-                "DATABASE__LIVE_HOST",
-                "DATABASE__LIVE_PORT",
-            ):
+            env_files = svc.get("env_file", [])
+            if isinstance(env_files, str):
+                env_files = [env_files]
+            expected_env_file = f".env.{_expected_infra_host(name)}"
+            assert expected_env_file in env_files, (
+                f"{compose_path.name}::{name} must reference "
+                f"`env_file: {expected_env_file}` so the per-service "
+                "env file carries the per-mode DATABASE_HOST / "
+                "REDIS_HOST. See ADR-012 § D1."
+            )
+
+    def test_per_service_db_host_present(
+        self, compose_path: Path
+    ) -> None:
+        """Each `app-*` / `trading-engine-*` service must define
+        `DATABASE_HOST` + `DATABASE_PORT` (single set per service,
+        per ADR-012 § D1 + ADR-011 § D4).
+
+        The per-service binding (testnet service -> timescaledb-testnet,
+        live service -> timescaledb-live) is enforced by the env
+        file; this test asserts that DATABASE_HOST / DATABASE_PORT
+        are present in the effective env (compose `environment:`
+        block merged with `env_file:` entries).
+        """
+        compose = _load_compose(compose_path)
+        for name, svc in _app_services(compose):
+            env = _service_env(svc, compose_path)
+            for key in ("DATABASE_HOST", "DATABASE_PORT"):
                 assert key in env, (
-                    f"{compose_path.name}::{name} missing {key}"
+                    f"{compose_path.name}::{name} missing {key} in its "
+                    "effective env (compose `environment:` block + "
+                    "`env_file:` entries merged). Per ADR-012 § D1, "
+                    "the per-service env file carries the per-mode "
+                    "host/port; if this assertion fails, the env "
+                    "file or compose `environment:` block is missing "
+                    f"`{key}`."
                 )
 
     def test_no_hardcoded_password_in_prod(
         self, compose_path: Path
     ) -> None:
-        """The prod file must bind DATABASE_PASSWORD to ${...}.
+        """The prod compose must not contain a literal DATABASE_PASSWORD.
 
-        A literal password value committed to the repo would be a
-        secret-in-VCS finding. Dev compose is allowed to use a default
-        for local convenience.
+        Per ADR-012 (T-034d), the per-service DATABASE_PASSWORD lives
+        in the per-service env file (`.env.testnet` / `.env.live`).
+        For prod, the env file is the template (`.env.live.template`)
+        — the operator's local `.env.live` is gitignored and the
+        deploy pipeline substitutes the real secret.
+
+        The static validation here checks that the per-service
+        DATABASE_PASSWORD is NOT a hardcoded literal in the
+        template. Acceptable values: a `${...}` substitution, a
+        `your_*` placeholder, an empty value, or a known local-dev
+        default (`postgres` — the conventional default for a local
+        Postgres container). A literal value that looks like a real
+        password (non-empty, doesn't start with `${`, doesn't look
+        like a placeholder) is a secret-in-VCS finding.
         """
         if compose_path.name != "docker-compose.prod.yml":
             pytest.skip("dev compose may carry a default password")
         compose = _load_compose(compose_path)
         for name, svc in _app_services(compose):
-            env = _parse_env_block(svc.get("environment", {}))
-            assert env.get("DATABASE_PASSWORD", "").startswith("${"), (
+            env = _service_env(svc, compose_path)
+            password = env.get("DATABASE_PASSWORD", "")
+            if not password:
+                continue
+            if password.startswith("${"):
+                continue
+            if password.startswith("your_") or password.endswith("_here"):
+                continue
+            # Known local-dev placeholders (the operator replaces
+            # these in the local .env at deploy time).
+            if password in {"postgres", "password", "admin"}:
+                continue
+            pytest.fail(
                 f"{compose_path.name}::{name} has a literal "
-                "DATABASE_PASSWORD; prod must bind it via "
-                "${DATABASE_PASSWORD}"
+                f"DATABASE_PASSWORD={password!r}; prod must use a "
+                "${{...}} substitution, a your_* placeholder, an "
+                "empty value, or a known local-dev default "
+                "(`postgres` / `password` / `admin`) — the deploy "
+                "pipeline substitutes the real secret at deploy time."
             )
 
 

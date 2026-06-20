@@ -32,8 +32,12 @@
 - format:         `make format`         (black + isort src tests)
 - type-check:     `make type-check`     (mypy src)
 - run:            `make run`            (uvicorn src.main:app --reload, port 8000)
-- docker-up:      `make docker-up`      (Redis, Postgres, etc.)
+- docker-up:      `make docker-up`      (testnet stack + app-testnet, the safe local default)
+- docker-up-testnet: `make docker-up-testnet`  (testnet stack + app-testnet)
+- docker-up-live:    `make docker-up-live`     (live stack + app-live)
+- docker-up-both:    `make docker-up-both`     (testnet + live, full isolation)
 - docker-down:    `make docker-down`
+- build:          `make build`          (build the single `trading-engine:<sha>` image; see ADR-012)
 - setup:          `make setup`          (install-dev + docker-up)
 
 After any code change run `make lint && make type-check && make test-unit` at minimum.
@@ -42,6 +46,10 @@ Run `make test-integration` if you touched `src/streams/`, `src/execution/`,
 
 ## Repo layout
 ```
+docker-compose.yml          One-image, two-service dev compose: app-testnet (port 8000) + app-live (port 8001), both using the same `trading-engine` image, each with its own `env_file:` (`.env.testnet` / `.env.live`); plus the four shared infrastructure services (timescaledb-testnet/live, redis-testnet/live) and the two per-mode one-shot migration services. See ADR-012.
+docker-compose.prod.yml     Production compose: same one-image two-service split, with separate env files per service (`.env.testnet.template` / `.env.live.template`). No nginx LB (blue/green canary pattern is less useful when the two services target different exchanges; per-mode canary in CI instead). See ADR-012.
+Dockerfile                  Single shared build target. Produces the one `trading-engine:<sha>` image used by both `app-testnet` and `app-live` services. No per-mode Dockerfile (the `MODE` env var lives in the env file, not the image; see ADR-012 § D1 + D2).
+
 src/
 ├── main.py              FastAPI entry point
 ├── runner.py            Orchestrator: ProcessPoolExecutor + lifecycle; registers jobs with the Scheduler
@@ -117,6 +125,7 @@ active work see `docs/TRACKER.md`; for session-to-session continuity see `docs/H
 - Bypassing `src/scheduler/Scheduler` to write directly to `AsyncIOScheduler` (ADR-008 D2: `Scheduler` is the single writer; new scheduled work goes through `BaseJob` + `Scheduler`).
 - Re-introducing a per-strategy `PairDiscoveryJob` surface (multi-instance `Dict[str, PairDiscoveryJob]`; removed in T-025 / ADR-008 D3 — `PairDiscoveryJob` is a singleton with late-bound strategy; bring back only with a new ADR that supersedes ADR-008 D3).
 - Reaching into `PairsStrategy` (or any other strategy) from `PairDiscoveryJob` — the job's view of "should I run?" is a DB query against `discovered_pair_crud.get_active_pairs(strategy_name)` (ADR-009 D1). The strategy's keep/obsolete decisions live in `update_pairs` on the `pairs:updated` event. Re-introducing `set_strategy` / `clear_strategy` / any `self._strategy` reach-in on the job requires a new ADR that supersedes ADR-009 D1/D3.
+- Bypassing the one-image two-env-files model by re-introducing `Runner.switch_mode` or any runtime mode flag (testnet/live, `Mode.TESTNET` / `Mode.LIVE`, `RunnerBusy`, `Runner._mode_lock`, `/mode` command, `handle_switch_mode` / `handle_mode_status` handlers, `_get_mode_label` keyboard helper, `[🧪 Testnet | 🔄 Switch to …]` keyboard row, per-mode `testnet_*` / `live_*` config pairs on `BinanceClientConfig` / `DatabaseConfig` / `RedisConfig`, per-mode `Dockerfile.testnet` / `Dockerfile.live`, per-mode `build-testnet` / `build-live` Makefile targets, or the per-mode `DATABASE__TESTNET_*` / `DATABASE__LIVE_*` / `REDIS__TESTNET_*` / `REDIS__LIVE_*` / `BINANCE_TESTNET_*` / `BINANCE_LIVE_*` env vars). The one-image two-env-files model is binding under [ADR-012](docs/adrs/adr-012-one-image-two-env-files.md) (which supersedes [ADR-011](docs/adrs/adr-011-one-image-per-mode.md) § D1 — the two-image model — but preserves ADR-011 § D2-D8: no runtime switch, single-set creds, Telegram UI cleanup, anti-pattern rule). The static-guard test `tests/unit/test_runner_no_switch_mode.py` enforces the no-runtime-switch invariant. Re-introducing the runtime mode switch, the per-mode double env vars, or the per-mode Dockerfiles requires a new ADR that supersedes ADR-011 + ADR-012.
 
 ## Skills that auto-load
 - `methodology` — process SSOT (DoD, handoff, PR checklist, branching, coverage) + templates

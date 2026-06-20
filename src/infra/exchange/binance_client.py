@@ -96,22 +96,37 @@ class BinanceClientConfig(BaseSettings):
     ``BinanceClientConfig`` + ``BinanceRestClientConfig`` split, which
     forced lockstep mutation of two configs on every mode switch).
 
+    T-034b (ADR-011): the per-mode double credential fields are gone.
+    Each image carries one credential set bound to ``BINANCE_API_KEY``
+    / ``BINANCE_API_SECRET``; the image's mode is selected at
+    construction (the runner passes ``mode=Settings.mode``). The
+    image's mode is fixed at build time — there is no runtime mode
+    flag flip on the config. See ADR-011 § D3.
+
+    T-035: ``mode`` is kept on this config (the binance client
+    reads ``self.config.mode`` to select the testnet vs mainnet
+    endpoint). The ``Settings`` class (``src/utils/config.py``) has
+    a ``_unify_binance_mode`` model validator that overrides
+    ``Settings.binance.mode`` to match ``Settings.mode`` (the
+    top-level ``MODE`` env var), so a stray ``binance.mode`` field
+    in the simulation YAML (or a stray ``BINANCE_MODE`` env var)
+    cannot silently override the per-image ``MODE`` env var and
+    connect the runner to the wrong exchange. See ADR-012 § D1.
+
     Environment variables (via ``pydantic-settings``):
-        BINANCE_TESTNET_API_KEY: API key for testnet (top-level field)
-        BINANCE_TESTNET_API_SECRET: API secret for testnet
-        BINANCE_LIVE_API_KEY: API key for live/mainnet
-        BINANCE_LIVE_API_SECRET: API secret for live/mainnet
-        BINANCE_TESTNET: Set to "true" to use testnet credentials and endpoints
+        BINANCE_API_KEY: API key (top-level field)
+        BINANCE_API_SECRET: API secret (top-level field)
+        BINANCE_MODE: testnet / live (default: "testnet"; unified
+            with Settings.mode at the Settings level by the
+            ``_unify_binance_mode`` model validator)
         BINANCE_SDK: "futures" or "spot" (default: "futures")
         BINANCE_RATE_LIMIT_CONFIG__LIMIT_PER_MINUTE: nested knob example
             (rate_limit_config.limit_per_minute via env_nested_delimiter "__")
     """
 
-    testnet_api_key: str = ""
-    testnet_api_secret: str = ""
-    live_api_key: str = ""
-    live_api_secret: str = ""
-    testnet: bool = True
+    api_key: str = ""
+    api_secret: str = ""
+    mode: str = "testnet"  # constructor arg; runner passes Settings.mode
     sdk: str = "futures"  # 'futures' or 'spot'
     rate_limit_config: RateLimitConfig = RateLimitConfig()
     retry_config: RetryConfig = RetryConfig()
@@ -120,16 +135,6 @@ class BinanceClientConfig(BaseSettings):
     class Config:
         env_prefix = "binance_"
         env_nested_delimiter = "__"
-
-    @property
-    def api_key(self) -> str:
-        """Return the active API key based on testnet mode."""
-        return self.testnet_api_key if self.testnet else self.live_api_key
-
-    @property
-    def api_secret(self) -> str:
-        """Return the active API secret based on testnet mode."""
-        return self.testnet_api_secret if self.testnet else self.live_api_secret
 
 
 class BinanceRestClientConfig(BinanceClientConfig):
@@ -164,11 +169,11 @@ def _is_placeholder_api_secret(value: str) -> bool:
 
     Placeholders are empty strings or anything starting with ``your_``
     (case-insensitive). Templates such as
-    ``BINANCE_TESTNET_API_KEY=your_api_key_here`` are the canonical
-    examples — they pass a naive truthiness check but would still be
-    rejected by Binance. The guard in :class:`BinanceClient.__init__`
-    funnels through here so the rule is one place. See ADR-005 §
-    Decision 2.
+    ``BINANCE_API_KEY=your_api_key_here`` are the canonical examples
+    — they pass a naive truthiness check but would still be rejected
+    by Binance. The guard in :class:`BinanceClient.__init__` funnels
+    through here so the rule is one place. See ADR-005 § Decision 2
+    and ADR-011.
     """
     if not value:
         return True
@@ -236,15 +241,14 @@ class BinanceClient:
             raise ValueError(
                 "Binance API key and secret are required and must not be the "
                 "template placeholder ('your_*' or empty). "
-                "Set BINANCE_TESTNET_API_KEY / BINANCE_LIVE_API_KEY and "
-                "BINANCE_TESTNET_API_SECRET / BINANCE_LIVE_API_SECRET to "
-                "real values. See ADR-005 § Decision 2."
+                "Set BINANCE_API_KEY and BINANCE_API_SECRET to real values. "
+                "See ADR-005 § Decision 2 and ADR-011."
             )
         self.rate_limiter = RateLimiter(config.rate_limit_config)
         self.circuit_breaker = CircuitBreaker(config.circuit_breaker_config)
         self.__client: Optional[AsyncClient] = None
 
-        logger.info(f"BinanceClient initialized (testnet={config.testnet})")
+        logger.info(f"BinanceClient initialized (mode={config.mode})")
 
     def _get_client(self) -> AsyncClient:
         if self.__client is None:
@@ -257,7 +261,7 @@ class BinanceClient:
             self.__client = AsyncClient(
                 api_key=self.config.api_key,
                 api_secret=self.config.api_secret,
-                testnet=self.config.testnet,
+                testnet=self.config.mode == "testnet",
                 session_params={"connector": connector},
             )
         return self.__client
@@ -1044,7 +1048,7 @@ class BinanceClient:
     def get_status(self) -> Dict[str, Any]:
         """Get client status information."""
         return {
-            "testnet": self.config.testnet,
+            "mode": self.config.mode,
             "circuit_breaker_state": self.circuit_breaker.state,
             "rate_limit_usage": self.rate_limiter.get_current_rate(),
         }

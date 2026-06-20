@@ -176,15 +176,15 @@ async def _verify_exchange_positions(client: BinanceClient, label: str) -> None:
 async def main() -> int:
     cfg = BinanceRestClientConfig()
     print(
-        f"Binance config: testnet={cfg.testnet}  "
+        f"Binance config: mode={cfg.mode}  "
         f"api_key_present={bool(cfg.api_key)}"
     )
 
     if not cfg.api_key or not cfg.api_secret:
         print("\n❌ MISSING API CREDENTIALS")
         print("Expected env vars (with env_prefix='binance_'):")
-        print("  - binance_testnet_api_key")
-        print("  - binance_testnet_api_secret")
+        print("  - BINANCE_API_KEY")
+        print("  - BINANCE_API_SECRET")
         return 1
 
     client = BinanceClient(cfg)
