@@ -254,11 +254,12 @@ def _filter_and_rank_sync(
     min_hl = filters.get("min_half_life_hours", config.min_half_life_hours)
     max_hl = filters.get("max_half_life_hours", config.max_half_life_hours)
     max_pairs = filters.get("max_pairs", config.max_pairs)
-    expiry_factor = filters.get("expiry_factor", config.expiry_factor)
+    default_expiry_hours = filters.get(
+        "default_expiry_hours", config.default_expiry_hours
+    )
 
     discovered_at = datetime.now(timezone.utc)
-    lookback_hours = lookback_days * 24
-    expires_at = discovered_at + timedelta(hours=lookback_hours * expiry_factor)
+    expires_at = discovered_at + timedelta(hours=default_expiry_hours)
 
     results: List[Dict[str, Any]] = []
     for stats in pair_stats:

@@ -50,13 +50,13 @@ reader of `PairDiscoveryJob` should not have to flip to
 The same audit surfaced a related question: **who should decide which
 old pairs to keep and which to obsolete when new pair candidates
 arrive?** Today the job's `_should_run` gates on the strategy's
-internal state, and the strategy's `update_pairs` makes the actual
-keep/obsolete decision when it consumes the `pairs:updated` event.
-The two halves of the decision are split between two components that
-don't talk to each other except through the event bus. Once the job
-no longer needs to reach into the strategy for gating, the split
-becomes clean: the job publishes candidates, the strategy decides
-what to do with them.
+internal state, and the strategy's `on_discovered_pairs` makes the
+actual keep/obsolete decision when it consumes the `pairs:updated`
+event. The two halves of the decision are split between two
+components that don't talk to each other except through the event
+bus. Once the job no longer needs to reach into the strategy for
+gating, the split becomes clean: the job publishes candidates, the
+strategy decides what to do with them.
 
 ---
 
@@ -94,19 +94,27 @@ The `hasattr(self._strategy, "_pairs")` / `getattr(self._strategy,
 "_cleanup_expired_pairs", None)` reach-ins are gone. The job has no
 `self._strategy` attribute.
 
-### D2 — `PairsStrategy.update_pairs` keeps the obsolete-then-lazy-delete policy
+### D2 — `PairsStrategy` is the sole writer to `discovered_pairs`
 
-The strategy's existing `update_pairs` logic (activate newly discovered
-pairs as `PairStatus.ACTIVE`; mark missing pairs as `PairStatus.OBSOLETE`
-with `expires_at=now`; physical removal happens lazily in
-`on_position_closed` once the last open position closes) is the
-strategy's keep/obsolete decision and stays as-is. No edits to
-`PairsStrategy.on_discovered_pairs` or `PairsStrategy.update_pairs`.
+`PairsStrategy` is the **sole writer** to `discovered_pairs`. On the
+`pairs:updated` event, `PairsStrategy.on_discovered_pairs` persists the
+incoming candidate pairs via `crud.save_pairs()` and updates its
+in-memory `_pairs` map. There is no `update_pairs()` method on the
+strategy; lifecycle decisions (activate, expire, drop) are handled by
+`_bootstrap_pairs()`, `_expire_pair()`, `_drop_pair()`, and the
+single public cleanup method `cleanup_pairs()`.
 
-The `pairs:updated` payload shape is unchanged → `parse_discovered_pairs_event`
-and the `PairDiscoveryListener.on_discovered_pairs` consumer need no
-edits. The strategy still consumes the same event; the event contract
-is identical from the strategy's point of view.
+`cleanup_pairs()` scans the in-memory `_pairs` map. Pairs whose
+`expires_at` has passed and that have **no open positions** are
+hard-deleted from the DB (via `crud.delete_pair`) and dropped from
+memory. Pairs with active positions are kept in memory as
+exit-only until `on_position_closed` calls `cleanup_pairs()` again.
+
+The `pairs:updated` payload shape is unchanged →
+`parse_discovered_pairs_event` and the
+`PairDiscoveryListener.on_discovered_pairs` consumer need no edits.
+The strategy still consumes the same event; the event contract is
+identical from the strategy's point of view.
 
 ### D3 — `PairDiscoveryJob` loses the `strategy` constructor arg + the `set_strategy` / `clear_strategy` mutators
 
@@ -213,12 +221,20 @@ just not passed into the job).
   `src/strategies/pair_strategy.py` to understand what the job does.
   The job depends on `DiscoveredPairCRUD` (a thin DB adapter) and
   not on `BaseStrategy`.
-- **The keep/obsolete policy is a strategy concern, not a job concern.**
+- **The pair lifecycle is a strategy concern, not a job concern.**
   The job's only job is "find candidates, publish them, stop here".
-  The strategy's only job is "decide which old pairs to keep, which
-  to obsolete, when to add new ones". The two halves of the policy
-  are no longer split across two components that coordinate through
-  private state.
+  The strategy's only job is "persist candidates, decide which pairs
+  to keep, expire, or drop, and clean up lazily once positions close".
+  The two halves are no longer split across two components that
+  coordinate through private state.
+- **`PairDiscoveryJob` never writes to `discovered_pairs`.**
+  `save_pairs()` is called only by `PairsStrategy.on_discovered_pairs`.
+  This makes write ownership explicit and prevents the job from
+  accidentally overwriting operator-invalidated rows.
+- **Expiry is the single source of truth.** There is no `PairStatus`
+  enum; a pair is active while `expires_at > now()`. The in-memory
+  `_pairs` map stores `PairState` (which carries `expires_at`), and
+  `_is_pair_active()` is used on the hot entry path without a DB call.
 - **The job's tests no longer need a fake `BaseStrategy` to gate.**
   They mock `DiscoveredPairCRUD` directly, which is a 2-line async
   mock instead of a 30-line strategy stub.
@@ -250,10 +266,16 @@ just not passed into the job).
 > **Re-introducing a strategy-instance reference on `PairDiscoveryJob`
 > is forbidden.** The job's view of "should I run?" is a DB query
 > against `discovered_pair_crud.get_active_pairs`. The strategy's
-> keep/obsolete decisions live inside `update_pairs` on the
-> `pairs:updated` event. Re-introducing `set_strategy` /
-> `clear_strategy` / any `self._strategy` reach-in requires a new
-> ADR that supersedes ADR-009 D1/D3.
+> keep/obsolete decisions live inside `on_discovered_pairs`,
+> `_expire_pair`, `_drop_pair`, and `cleanup_pairs` on the
+> `pairs:updated` and `pairs:invalidate` events. Re-introducing
+> `set_strategy` / `clear_strategy` / any `self._strategy` reach-in
+> requires a new ADR that supersedes ADR-009 D1/D3.
+>
+> **Re-introducing a `save_pairs` call from `PairDiscoveryJob` is
+> also forbidden.** `DiscoveredPairCRUD.save_pairs` must be called
+> only by `PairsStrategy.on_discovered_pairs`. Re-introducing a job
+> write requires a new ADR that supersedes ADR-009 D2.
 
 ---
 

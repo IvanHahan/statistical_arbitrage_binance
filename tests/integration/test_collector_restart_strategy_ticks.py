@@ -14,7 +14,6 @@ Tests:
 """
 
 import asyncio
-import json
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
 
@@ -22,12 +21,19 @@ import numpy as np
 import pytest
 import pytest_asyncio
 
-from src.domain import TickData
 from src.market_collector import MarketCollectorConfig, MarketDataCollector
 from src.pair_discovery.models import DiscoveredPair
 from src.strategies.pair_strategy import PairsStrategy, PairsStrategyConfig
 from src.streams.consumer import AsyncQueueConsumer
 from src.streams.publisher import AsyncQueuePublisher
+
+
+def _event_for_pairs(pairs: list[DiscoveredPair]) -> dict:
+    """Build the ``pairs:updated`` event payload for a list of pairs."""
+    return {
+        "strategy_name": "pairs_strategy",
+        "pairs": [dp.to_dict() for dp in pairs],
+    }
 
 
 class MockWebSocketClient:
@@ -151,21 +157,23 @@ async def pair_strategy(market_publisher, strategy_publisher, mock_position_mana
         consumer=consumer,
     )
     now = datetime.now(timezone.utc)
-    await strategy.update_pairs(
-        [
-            DiscoveredPair(
-                pair=("BTCUSDT", "ETHUSDT"),
-                correlation=0.85,
-                adf_pvalue=0.02,
-                half_life_hours=12.0,
-                current_zscore=0.0,
-                hedge_ratio=1.0,
-                avg_spread=0.0,
-                discovered_at=now,
-                expires_at=now + timedelta(hours=24),
-                lookback_days=30,
-            )
-        ]
+    await strategy.on_discovered_pairs(
+        _event_for_pairs(
+            [
+                DiscoveredPair(
+                    pair=("BTCUSDT", "ETHUSDT"),
+                    correlation=0.85,
+                    adf_pvalue=0.02,
+                    half_life_hours=12.0,
+                    current_zscore=0.0,
+                    hedge_ratio=1.0,
+                    avg_spread=0.0,
+                    discovered_at=now,
+                    expires_at=now + timedelta(hours=24),
+                    lookback_days=30,
+                )
+            ]
+        )
     )
     return strategy
 
@@ -215,7 +223,7 @@ async def test_collector_restarts_and_strategy_receives_new_symbol_ticks(
     assert "SOLUSDT" in mock_ws_client.symbols
 
     # Phase 3: Verify strategy was updated with new pairs/symbols
-    # In real flow, Runner calls strategy.update_pairs() after add_symbols()
+    # In real flow, Runner routes pairs:updated to strategy.on_discovered_pairs() after add_symbols()
     now = datetime.now(timezone.utc)
     discovered = [
         DiscoveredPair(
@@ -231,7 +239,7 @@ async def test_collector_restarts_and_strategy_receives_new_symbol_ticks(
             lookback_days=30,
         ),
     ]
-    await pair_strategy.update_pairs(discovered)
+    await pair_strategy.on_discovered_pairs(_event_for_pairs(discovered))
 
     assert ("BTCUSDT", "SOLUSDT") in pair_strategy.pairs
     assert "SOLUSDT" in pair_strategy.price_trackers
@@ -311,7 +319,7 @@ async def test_strategy_on_tick_called_after_pair_update(
             lookback_days=30,
         ),
     ]
-    await pair_strategy.update_pairs(discovered)
+    await pair_strategy.on_discovered_pairs(_event_for_pairs(discovered))
 
     # Wait for ticks
     await asyncio.sleep(0.6)

@@ -176,3 +176,110 @@ class TestDiscoveredPairCRUD:
         count = await discovered_pair_crud.delete_expired_pairs()
 
         assert count == 0
+
+
+class TestInvalidatePair:
+    """T-037 / ADR-013 D3: `invalidate_pair` is the soft-delete path.
+
+    The bot calls this method (NOT `delete_pair`) when the operator
+    presses the `🚫 Invalidate` button. The method sets
+    `expires_at = now()` so the row falls out of `get_active_pairs`
+    immediately. The row stays in the table until the next
+    auto-discovery `save_pairs` cycle wipes it.
+    """
+
+    @pytest.mark.asyncio
+    async def test_invalidate_pair_sets_expires_at_to_now(
+        self, discovered_pair_crud, mock_connection
+    ):
+        """The UPDATE must set `expires_at = $1` where $1 is a
+        timezone-aware now() value (matches the existing
+        `expires_at` semantics in `get_active_pairs`)."""
+        mock_connection.execute = AsyncMock(return_value="UPDATE 1")
+
+        before = datetime.now(timezone.utc)
+        count = await discovered_pair_crud.invalidate_pair(
+            "pairs_strategy", ("BTCUSDT", "ETHUSDT")
+        )
+        after = datetime.now(timezone.utc)
+
+        assert count == 1
+
+        call_args = mock_connection.execute.call_args
+        # UPDATE statement
+        assert "UPDATE discovered_pairs" in call_args.args[0]
+        assert "SET expires_at = $1" in call_args.args[0]
+        # positional args: (now, strategy_type, pair[0], pair[1])
+        assert call_args.args[2] == "pairs_strategy"
+        assert call_args.args[3] == "BTCUSDT"
+        assert call_args.args[4] == "ETHUSDT"
+        # The expires_at value is between before/after (i.e. "now")
+        ts = call_args.args[1]
+        assert isinstance(ts, datetime)
+        assert ts.tzinfo is not None
+        assert before <= ts <= after
+
+    @pytest.mark.asyncio
+    async def test_invalidate_pair_matches_both_symbol_orderings(
+        self, discovered_pair_crud, mock_connection
+    ):
+        """The query must match the pair in either symbol ordering,
+        so the caller does not need to know how the pair was stored
+        in the DB (mirrors `delete_pair` semantics)."""
+        mock_connection.execute = AsyncMock(return_value="UPDATE 1")
+
+        await discovered_pair_crud.invalidate_pair(
+            "pairs_strategy", ("BTCUSDT", "ETHUSDT")
+        )
+        call_args = mock_connection.execute.call_args
+        # (symbol_1, symbol_2) = ($3, $4) OR (symbol_1, symbol_2) = ($4, $3)
+        assert "(symbol_1 = $3 AND symbol_2 = $4)" in call_args.args[0]
+        assert "(symbol_1 = $4 AND symbol_2 = $3)" in call_args.args[0]
+
+    @pytest.mark.asyncio
+    async def test_invalidate_pair_no_op_when_pair_missing(
+        self, discovered_pair_crud, mock_connection
+    ):
+        """If the pair is not in the DB, the UPDATE returns 0 rows.
+        No error is raised; the operator's invalidate button just
+        sees a no-op (the row is already invalidated or never
+        existed)."""
+        mock_connection.execute = AsyncMock(return_value="UPDATE 0")
+
+        count = await discovered_pair_crud.invalidate_pair(
+            "pairs_strategy", ("BTCUSDT", "ETHUSDT")
+        )
+        assert count == 0
+
+    @pytest.mark.asyncio
+    async def test_invalidate_pair_filters_by_strategy_type(
+        self, discovered_pair_crud, mock_connection
+    ):
+        """The UPDATE must filter on `strategy_type = $2` so a
+        `pairs_strategy` invalidation does not affect a
+        `multivariant_strategy` row with the same symbols."""
+        mock_connection.execute = AsyncMock(return_value="UPDATE 1")
+
+        await discovered_pair_crud.invalidate_pair(
+            "pairs_strategy", ("BTCUSDT", "ETHUSDT")
+        )
+        call_args = mock_connection.execute.call_args
+        assert "strategy_type = $2" in call_args.args[0]
+        assert call_args.args[2] == "pairs_strategy"
+
+    @pytest.mark.asyncio
+    async def test_invalidate_pair_uses_ordering_tolerance(
+        self, discovered_pair_crud, mock_connection
+    ):
+        """Calling with (X, Y) and (Y, X) should both target the
+        same row (the UPDATE filter is order-tolerant)."""
+        mock_connection.execute = AsyncMock(return_value="UPDATE 1")
+
+        await discovered_pair_crud.invalidate_pair(
+            "pairs_strategy", ("ETHUSDT", "BTCUSDT")
+        )
+        call_args = mock_connection.execute.call_args
+        # The pair tuple is passed in reversed order; the query must
+        # still match because the OR clause covers both orderings.
+        assert call_args.args[3] == "ETHUSDT"
+        assert call_args.args[4] == "BTCUSDT"

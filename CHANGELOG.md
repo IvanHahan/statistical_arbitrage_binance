@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-06-20
+
+### Features
+
+- Simplify PairsStrategy lifecycle - expiry as single source of truth (3f959be)
+- Pairs submenu UI + two-tap confirm flow (9016c77)
+- Pairs:invalidate event + PairInvalidateListener + _reload_pairs reset (fe4f052)
+- CRUD invalidate_pair soft-delete (c113c87)
+- 48h default expiry + drop expiry_factor (design pivoted) (45a2f88)
+
+### Bug Fixes
+
+- Handle empty stats data in chart helpers (424f5bf)
+
+### Refactoring
+
+- Extract PairManager from PairsStrategy (4940260)
+
+### Documentation
+
+- HANDOFF + TRACKER refresh (T-037f) (8c9b84f)
+- ADR-013 manual pair invalidation + 48h default expiry (19f521e)
+
 ## [1.2.0] - 2026-06-20
 
 ### Features
@@ -36,5 +59,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Step 9 final pre-flight + HANDOFF refresh per methodology §4 (308d2c6)
 - Add ADR-011 one image per mode; record T-034 in TRACKER + HANDOFF + SCOPE + DESIGN + AGENTS (359a0d0)
 
-[Unreleased]: https://github.com/IvanHahan/statistical_arbitrage_binance/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/IvanHahan/statistical_arbitrage_binance/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/IvanHahan/statistical_arbitrage_binance/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/IvanHahan/statistical_arbitrage_binance/compare/v1.1.3...v1.2.0

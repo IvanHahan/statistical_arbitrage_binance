@@ -1,10 +1,11 @@
 """Unit tests for Telegram status helper functions."""
 
 from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from src.telegram_bot.handlers import _time_ago
+from src.telegram_bot.handlers import _time_ago, handle_status_pairs_button
 
 
 class TestTimeAgo:
@@ -60,4 +61,100 @@ class TestTimeAgo:
 
     def test_time_ago_invalid(self):
         """Invalid timestamp string returns 'unknown'."""
+
+
+class TestStatusPairsButton:
+    """T-037 / ADR-013 D1: the Status → Pairs button handler must
+    read the live strategy's active pairs from `get_metrics()` and
+    reply with the `get_pairs_keyboard(active_pairs)` inline
+    keyboard. The handler is a thin delegator (the keyboard builder
+    is unit-tested in test_telegram_bot_keyboards.py).
+    """
+
+    @pytest.mark.asyncio
+    async def test_status_pairs_button_lists_active_pairs(self):
+        """When the runner has a ``pairs_strategy`` with active
+        pairs, the reply text mentions them and the inline keyboard
+        is the result of `get_pairs_keyboard(active_pairs)`."""
+        fake_strategy = MagicMock()
+        fake_strategy.get_metrics.return_value = {
+            "active_pairs": [("BTCUSDT", "ETHUSDT"), ("SOLUSDT", "ADAUSDT")],
+            "expired_pairs": [],
+        }
+        fake_runner = MagicMock()
+        fake_runner.strategies = {"pairs_strategy": fake_strategy}
+
+        fake_message = MagicMock()
+        fake_message.reply_text = AsyncMock()
+
+        with patch("src.telegram_bot.handlers.get_runner", return_value=fake_runner):
+            await handle_status_pairs_button(None, fake_message)
+
+        fake_message.reply_text.assert_awaited_once()
+        text, kwargs = (
+            fake_message.reply_text.call_args.args[0],
+            fake_message.reply_text.call_args.kwargs,
+        )
+        assert "Active: 2" in text
+        assert "🚫 Invalidate" in text  # guidance text
+
+        # The keyboard markup is the one returned by get_pairs_keyboard
+        reply_markup = kwargs.get("reply_markup")
+        assert reply_markup is not None
+        # Cross-check: the markup renders the Invalidate buttons
+        # for both pairs.
+        from tests.unit.test_telegram_bot_keyboards import _callback_data
+
+        data = _callback_data(reply_markup)
+        assert "invalidate:BTCUSDT:ETHUSDT" in data
+        assert "invalidate:SOLUSDT:ADAUSDT" in data
+
+    @pytest.mark.asyncio
+    async def test_status_pairs_button_handles_missing_strategy(self):
+        """When ``pairs_strategy`` is not in ``runner.strategies``,
+        the handler replies with a warning + the status submenu
+        keyboard (not the Pairs submenu)."""
+        fake_runner = MagicMock()
+        # Strategies dict is non-empty (truthy) but lacks pairs_strategy
+        fake_runner.strategies = {"trend_strategy": MagicMock()}
+
+        fake_message = MagicMock()
+        fake_message.reply_text = AsyncMock()
+
+        with patch("src.telegram_bot.handlers.get_runner", return_value=fake_runner):
+            await handle_status_pairs_button(None, fake_message)
+
+        fake_message.reply_text.assert_awaited_once()
+        text = fake_message.reply_text.call_args.args[0]
+        assert "not configured" in text
+
+    @pytest.mark.asyncio
+    async def test_status_pairs_button_handles_no_active_pairs(self):
+        """When ``pairs_strategy`` has no active pairs, the handler
+        still shows the submenu with a no-op keyboard (so the
+        operator sees the empty state + a Refresh button)."""
+        fake_strategy = MagicMock()
+        fake_strategy.get_metrics.return_value = {
+            "active_pairs": [],
+            "expired_pairs": [("FOOUSDT", "BARUSDT")],
+        }
+        fake_runner = MagicMock()
+        fake_runner.strategies = {"pairs_strategy": fake_strategy}
+
+        fake_message = MagicMock()
+        fake_message.reply_text = AsyncMock()
+
+        with patch("src.telegram_bot.handlers.get_runner", return_value=fake_runner):
+            await handle_status_pairs_button(None, fake_message)
+
+        fake_message.reply_text.assert_awaited_once()
+        text = fake_message.reply_text.call_args.args[0]
+        assert "Active: 0" in text
+        assert "Expired (exit-only): 1" in text
+
+        from tests.unit.test_telegram_bot_keyboards import _callback_data
+
+        reply_markup = fake_message.reply_text.call_args.kwargs.get("reply_markup")
+        # No active pairs → single noop button
+        assert _callback_data(reply_markup) == ["noop"]
         assert _time_ago("not-a-timestamp") == "unknown"

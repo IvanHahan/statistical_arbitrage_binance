@@ -6,9 +6,8 @@ The manual flow is a one-shot trigger: pressing the keyboard button or
 :meth:`src.scheduler.scheduler.Scheduler.run_job_now`. The job's own
 DB gate + lock decide whether to do work; the operator is notified when
 the ``discovery:completed`` stream event fires. There is no in-chat
-pair-selection step — that responsibility lives with the strategy's
-``update_pairs`` keep/obsolete policy on the ``pairs:updated`` event
-(ADR-009 D2).
+pair-selection step — the strategy consumes ``pairs:updated`` and owns
+persistence/in-memory state directly (ADR-009 D2).
 """
 
 from pyrogram import Client
