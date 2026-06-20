@@ -9,13 +9,20 @@ logging:
   debug: false
   log_dir: ./logs/
 
-redis:
-  host: localhost
-  port: 6379
-  db: 0
-
-binance:
-  mode: testnet
+# NOTE (T-035): the `binance: {mode: testnet}` and `redis: {host/port/db}`
+# blocks were removed. The exchange mode (testnet/live) and the
+# connection targets (DB / Redis / Telegram / Binance) come from the
+# per-image env file (`.env.testnet` / `.env.live`); the simulation
+# YAML carries strategy / execution / risk knobs only. Re-introducing
+# these blocks here would silently override the env file (the per-mode
+# `MODE` env var is the source of truth for the exchange mode; see
+# ADR-012 § D1). T-035 enforces the unification at the ``Settings``
+# level via the ``_unify_binance_mode`` model validator
+# (``src/utils/config.py``) — ``Settings.binance.mode`` is overridden
+# to match ``Settings.mode`` regardless of what the YAML or a stray
+# ``BINANCE_MODE`` env var would say.
+# See `tests/unit/test_simulation_yaml.py` for the static regression
+# test.
 
 market_collector:
   symbols:
