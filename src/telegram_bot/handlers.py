@@ -503,7 +503,6 @@ async def handle_status_strategy_button(client: Client, message: Message) -> Non
             total_pairs = metrics.get("total_pairs", 0)
             pairs = metrics.get("pairs", [])
             active_pairs = metrics.get("active_pairs", [])
-            expired_pairs = metrics.get("expired_pairs", [])
 
             lines.append(f"  Listening: {'yes' if is_listening else 'no'}")
             lines.append(f"  Pairs: {total_pairs}")
@@ -705,19 +704,18 @@ async def handle_status_pairs_button(client: Client, message: Message) -> None:
 
     metrics = strategy.get_metrics() if hasattr(strategy, "get_metrics") else {}
     active_pairs = metrics.get("active_pairs", []) or []
-    obsolete_pairs = metrics.get("obsolete_pairs", []) or []
+    expired_pairs = metrics.get("expired_pairs", []) or []
 
     lines = [
         "📋 Active Pairs",
         "",
         f"Active: {len(active_pairs)}",
-        f"Obsolete (exit-only): {len(obsolete_pairs)}",
+        f"Expired (exit-only): {len(expired_pairs)}",
         "",
     ]
     if active_pairs:
         lines.append(
-            "Tap 🚫 Invalidate to mark a pair as exit-only "
-            "(two-tap confirm)."
+            "Tap 🚫 Invalidate to mark a pair as exit-only " "(two-tap confirm)."
         )
     else:
         lines.append("No active pairs to invalidate.")
@@ -876,9 +874,11 @@ async def handler_per_symbol_stats_button(client: Client, message: Message) -> N
 async def handle_callback(client: Client, callback_query: CallbackQuery) -> None:
     """Handle inline keyboard callback queries for strategy controls."""
     raw_data = callback_query.data or b""
-    data = raw_data.decode("utf-8", errors="ignore").strip() if isinstance(
-        raw_data, bytes
-    ) else str(raw_data).strip()
+    data = (
+        raw_data.decode("utf-8", errors="ignore").strip()
+        if isinstance(raw_data, bytes)
+        else str(raw_data).strip()
+    )
 
     if not data:
         await callback_query.answer("No action specified.")
@@ -908,9 +908,11 @@ async def handle_callback(client: Client, callback_query: CallbackQuery) -> None
         await _handle_close_all_positions_callback(callback_query)
     elif data == "close_profitable_positions":
         await _handle_close_profitable_positions_callback(callback_query)
-    elif data.startswith("invalidate:") and not data.startswith(
-        "invalidate_confirm:"
-    ) and not data.startswith("invalidate_cancel:"):
+    elif (
+        data.startswith("invalidate:")
+        and not data.startswith("invalidate_confirm:")
+        and not data.startswith("invalidate_cancel:")
+    ):
         # `invalidate:X:Y` (first tap): show the two-tap confirm
         # keyboard. Distinguished from confirm/cancel by the prefix
         # not being `invalidate_confirm:` or `invalidate_cancel:`.
@@ -1156,9 +1158,7 @@ def _parse_pair_from_callback(data: str) -> Optional[tuple[str, str]]:
     return (sym1, sym2)
 
 
-async def _handle_invalidate_callback(
-    callback_query: CallbackQuery, data: str
-) -> None:
+async def _handle_invalidate_callback(callback_query: CallbackQuery, data: str) -> None:
     """First tap: replace the Invalidate row with Confirm/Cancel (T-037 D4).
 
     The callback-data format is ``invalidate:sym1:sym2``. We
@@ -1185,19 +1185,17 @@ async def _handle_invalidate_callback(
 async def _handle_invalidate_confirm_callback(
     callback_query: CallbackQuery, data: str
 ) -> None:
-    """Second tap: invalidate the pair (T-037 D3 propagation).
+    """Second tap: publish the pair invalidate event (T-037 D3 propagation).
 
     The callback-data format is ``invalidate_confirm:sym1:sym2``.
-    On success: ``crud.invalidate_pair(strategy_type, pair)``
-    (soft delete: ``UPDATE … SET expires_at = now() WHERE …``)
-    + publish ``pairs:invalidate`` on the Redis stream so the
-    strategy reloads its in-memory state via
-    :meth:`PairsStrategy.on_pairs_invalidated` -> ``_reload_pairs``.
-    On failure: log + alert the operator via the message text.
+    The Telegram bot is a pure publisher: it publishes
+    ``pairs:invalidate`` on the Redis stream and the strategy owns
+    the DB write (sets ``expires_at = now()``) and in-memory cleanup
+    via :meth:`PairsStrategy.on_pairs_invalidated`.
 
-    The handler never calls ``crud.delete_pair`` directly — that is
-    the strategy's exit-only cleanup path (see AGENTS.md
-    anti-pattern block + ADR-013 D3).
+    The handler never calls ``crud.invalidate_pair`` or
+    ``crud.delete_pair`` directly — those are strategy-side paths
+    (see AGENTS.md anti-pattern block + ADR-013 D3).
     """
     pair = _parse_pair_from_callback(data)
     if pair is None:
@@ -1210,16 +1208,7 @@ async def _handle_invalidate_confirm_callback(
     runner = get_runner()
     if not runner:
         await callback_query.edit_message_text(
-            f"⚠️ Runner is not initialized; cannot invalidate "
-            f"{sym_1}/{sym_2}.",
-            reply_markup=get_strategies_keyboard({}),
-        )
-        return
-
-    db_pool = getattr(runner, "db", None)
-    if db_pool is None:
-        await callback_query.edit_message_text(
-            f"⚠️ DB pool is not available; cannot invalidate {sym_1}/{sym_2}.",
+            f"⚠️ Runner is not initialized; cannot invalidate " f"{sym_1}/{sym_2}.",
             reply_markup=get_strategies_keyboard({}),
         )
         return
@@ -1233,23 +1222,6 @@ async def _handle_invalidate_confirm_callback(
         return
 
     try:
-        from src.data_operations.discovered_pairs import DiscoveredPairCRUD
-
-        crud = DiscoveredPairCRUD(db_pool)
-        updated = await crud.invalidate_pair("pairs_strategy", pair)
-        if updated == 0:
-            await callback_query.edit_message_text(
-                f"ℹ️ {sym_1}/{sym_2} was not in the discovered pairs table; "
-                f"nothing to invalidate. The pair may have already been "
-                f"removed by the next auto-discovery cycle.",
-                reply_markup=get_pairs_keyboard([]),
-            )
-            return
-
-        # Publish the invalidate event so the strategy reloads its
-        # in-memory state via PairsStrategy.on_pairs_invalidated →
-        # _reload_pairs (which resets _pairs + _last_entry_time +
-        # last_log_time and rebuilds from the DB + active positions).
         import json
 
         await publisher.publish(
@@ -1259,29 +1231,23 @@ async def _handle_invalidate_confirm_callback(
                     {
                         "strategy_name": "pairs_strategy",
                         "invalidated_pairs": [list(pair)],
-                        "invalidated_at": (
-                            datetime.now(timezone.utc).isoformat()
-                        ),
+                        "invalidated_at": (datetime.now(timezone.utc).isoformat()),
                     }
                 )
             },
         )
 
-        # Re-render the Pairs submenu with the (now-reloaded) active
-        # pairs. Use a fresh read from the strategy's get_metrics().
+        # Re-render the Pairs submenu with the current active pairs.
         strategy = runner.strategies.get("pairs_strategy")
         active_pairs: list[tuple[str, str]] = []
         if strategy is not None and hasattr(strategy, "get_metrics"):
-            active_pairs = (
-                strategy.get_metrics().get("active_pairs", []) or []
-            )
+            active_pairs = strategy.get_metrics().get("active_pairs", []) or []
 
         await callback_query.edit_message_text(
             f"✅ Invalidated {sym_1}/{sym_2}\n\n"
             f"New entries blocked; open positions will continue to close "
-            f"normally. The pair has been removed from the strategy's "
-            f"active set; the next auto-discovery cycle will reclaim the "
-            f"DB row.",
+            f"normally. The strategy will expire the pair and clean it up "
+            f"once the last position closes.",
             reply_markup=get_pairs_keyboard(active_pairs),
         )
     except Exception as e:
@@ -1313,14 +1279,10 @@ async def _handle_invalidate_cancel_callback(
     strategy = runner.strategies.get("pairs_strategy") if runner else None
     active_pairs: list[tuple[str, str]] = []
     if strategy is not None and hasattr(strategy, "get_metrics"):
-        active_pairs = (
-            strategy.get_metrics().get("active_pairs", []) or []
-        )
+        active_pairs = strategy.get_metrics().get("active_pairs", []) or []
 
     try:
-        await callback_query.edit_message_reply_markup(
-            get_pairs_keyboard(active_pairs)
-        )
+        await callback_query.edit_message_reply_markup(get_pairs_keyboard(active_pairs))
     except Exception as e:
         logger.debug(f"edit_message_reply_markup noop on cancel: {e}")
 
@@ -1333,13 +1295,9 @@ async def _handle_pairs_refresh_callback(
     strategy = runner.strategies.get("pairs_strategy") if runner else None
     active_pairs: list[tuple[str, str]] = []
     if strategy is not None and hasattr(strategy, "get_metrics"):
-        active_pairs = (
-            strategy.get_metrics().get("active_pairs", []) or []
-        )
+        active_pairs = strategy.get_metrics().get("active_pairs", []) or []
 
     try:
-        await callback_query.edit_message_reply_markup(
-            get_pairs_keyboard(active_pairs)
-        )
+        await callback_query.edit_message_reply_markup(get_pairs_keyboard(active_pairs))
     except Exception as e:
         logger.debug(f"edit_message_reply_markup noop on refresh: {e}")

@@ -189,11 +189,7 @@ def get_pairs_keyboard(
     if not pairs:
         return InlineKeyboardMarkup(
             [
-                [
-                    InlineKeyboardButton(
-                        "No active pairs", callback_data="noop"
-                    )
-                ],
+                [InlineKeyboardButton("No active pairs", callback_data="noop")],
             ]
         )
 
@@ -207,21 +203,17 @@ def get_pairs_keyboard(
                 )
             ]
         )
-    rows.append(
-        [InlineKeyboardButton("🔄 Refresh", callback_data="pairs_refresh")]
-    )
+    rows.append([InlineKeyboardButton("🔄 Refresh", callback_data="pairs_refresh")])
     return InlineKeyboardMarkup(rows)
 
 
-def get_invalidate_confirm_keyboard(
-    sym_1: str, sym_2: str
-) -> InlineKeyboardMarkup:
+def get_invalidate_confirm_keyboard(sym_1: str, sym_2: str) -> InlineKeyboardMarkup:
     """Build the two-tap confirm keyboard for pair invalidation (T-037).
 
     Replaces the per-pair Invalidate row with `✅ Confirm` + `❌
-    Cancel` buttons. The Confirm button fires the action (which
-    ends up calling ``crud.invalidate_pair`` + publishing
-    ``pairs:invalidate``); Cancel restores the original list.
+    Cancel` buttons. The Confirm button fires the action by publishing
+    ``pairs:invalidate``; the strategy owns the DB write and in-memory
+    cleanup. Cancel restores the original list.
     """
     return InlineKeyboardMarkup(
         [
@@ -237,6 +229,3 @@ def get_invalidate_confirm_keyboard(
             ]
         ]
     )
-
-
-

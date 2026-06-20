@@ -227,22 +227,25 @@ async def pair_strategy(
         position_manager=position_manager,
     )
     now = datetime.now(timezone.utc)
-    await strategy.update_pairs(
-        [
-            DiscoveredPair(
-                pair=("BTCUSDT", "ETHUSDT"),
-                correlation=0.9,
-                adf_pvalue=0.01,
-                half_life_hours=10.0,
-                current_zscore=0.0,
-                hedge_ratio=1.0,
-                avg_spread=0.0,
-                discovered_at=now,
-                expires_at=now + timedelta(hours=24),
-                lookback_days=1,
-            )
-        ]
-    )
+    discovered = [
+        DiscoveredPair(
+            pair=("BTCUSDT", "ETHUSDT"),
+            correlation=0.9,
+            adf_pvalue=0.01,
+            half_life_hours=10.0,
+            current_zscore=0.0,
+            hedge_ratio=1.0,
+            avg_spread=0.0,
+            discovered_at=now,
+            expires_at=now + timedelta(hours=24),
+            lookback_days=1,
+        )
+    ]
+    event = {
+        "strategy_name": "pairs_strategy",
+        "pairs": [dp.to_dict() for dp in discovered],
+    }
+    await strategy.on_discovered_pairs(event)
     yield strategy
     strategy.stop_listening()
 

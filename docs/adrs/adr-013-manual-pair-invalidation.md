@@ -18,17 +18,18 @@ drift through three lifecycle transitions:
 1. **Discovery** — `PairDiscoveryJob` runs on a schedule (or via
    `/discover_pairs`), persists rows to `discovered_pairs`, and
    publishes `pairs:updated`.
-2. **Expiry** — `expires_at` is set to `discovered_at + lookback_hours
-   * expiry_factor`; today that is `60d × 24h × 0.3 = 432h ≈ 18d`
-   (`config/simulation.yaml` defaults). Pairs whose `expires_at` has
-   passed are marked `OBSOLETE` in the strategy's in-memory
-   `PairState`; new entries are blocked; existing positions continue
-   to close normally.
-3. **Auto-removal** — once the last open position for an obsolete
-   pair closes, `PairsStrategy.on_position_closed` physically
-   removes the pair from in-memory state and (for the
-   `on_symbols_untradeable` path) hard-deletes the row from
-   `discovered_pairs`.
+2. **Expiry** — `expires_at` is set to `discovered_at +
+   default_expiry_hours` (default 48h, see ADR-013 D2). A pair is
+   active while `expires_at > now()`; the strategy's in-memory
+   `_pairs` map stores the same `expires_at` value. New entries are
+   blocked for expired pairs; existing positions continue to close
+   normally.
+3. **Auto-removal** — once the last open position for an expired
+   pair closes, `PairsStrategy.on_position_closed` calls
+   `cleanup_pairs()`, which physically removes the pair from
+   in-memory state and hard-deletes the row from `discovered_pairs`.
+   The same cleanup is triggered by `on_symbols_untradeable` and
+   `on_pairs_invalidated`.
 
 Two operator-visible gaps surfaced in 2026-06-20 review:
 
@@ -98,31 +99,14 @@ expiry for a pair that just had a winning trade); the model
 already supports `expires_at: datetime` as the persisted
 timestamp, so the override is a non-breaking change.
 
-### D3 — Propagation: bot → CRUD (`expires_at = now()`) → `pairs:invalidate` → strategy listener
+### D3 — Propagation: bot publishes `pairs:invalidate` → strategy listener → CRUD (`expires_at = now()`)
 
 The bot handler does **not** reach into the strategy's internal
-`_pairs` dict (that violates the listener-mixin pattern and the
-project's "no direct component-to-component calls — use the event
-bus" rule). Instead:
+`_pairs` dict and does **not** mutate the DB directly (both violate
+the listener-mixin pattern and the project's "no direct
+component-to-component calls — use the event bus" rule). Instead:
 
-1. Bot calls `crud.invalidate_pair(strategy_type, pair)`. This is
-   a new method on `DiscoveredPairCRUD`:
-   ```
-   UPDATE discovered_pairs
-   SET expires_at = now()
-   WHERE strategy_type = $1
-     AND ((symbol_1 = $2 AND symbol_2 = $3)
-          OR (symbol_1 = $3 AND symbol_2 = $2))
-   ```
-   It returns the number of rows affected (0 or 1). The row
-   stays in the table until the next auto-discovery `save_pairs`
-   wipes it; `get_active_pairs` excludes it immediately because
-   `expires_at > now()` is now `False`. **No new column is
-   added**: `expires_at` is the existing "active until"
-   timestamp, and the manual invalidation simply moves it to
-   `now()`. The semantics of `expires_at` are unchanged
-   ("a pair is active while `expires_at > now()`").
-2. Bot publishes `pairs:invalidate` on the existing
+1. Bot publishes `pairs:invalidate` on the existing
    `pairs:*` stream family (new `StreamKey.PAIRS_INVALIDATE =
    "pairs:invalidate"` constant). Payload:
    ```json
@@ -132,21 +116,18 @@ bus" rule). Instead:
      "invalidated_at": "2026-06-20T12:34:56+00:00"
    }
    ```
-3. `PairsStrategy` consumes the event via a new
+2. `PairsStrategy` consumes the event via the
    `PairInvalidateListener` mixin (registered in
-   `Runner._register_all_callbacks` for any strategy that
-   subclasses it). `PairsStrategy.on_pairs_invalidated(event)`
+   `Runner._register_all_callbacks`). `PairsStrategy.on_pairs_invalidated(event)`
    iterates `event["invalidated_pairs"]` and, for each:
-   - sets `self._pairs[pair].status = PairStatus.OBSOLETE`
-   - sets `self._pairs[pair].expires_at = now`
-   - if no open positions exist for the pair, calls
-     `crud.delete_pair` (the existing hard-delete path) and
-     `_remove_pair` to physically drop the in-memory state; mirrors
-     the existing `on_symbols_untradeable` cleanup pattern
-   - if open positions exist, leaves the pair in `_pairs` as
-     OBSOLETE; the existing `on_position_closed` cleanup will
-     remove it once the last position closes
-4. The auto-discovery job's `_should_run` DB gate is unchanged
+   - calls `crud.invalidate_pair(strategy_type, pair)` (sets the DB
+     row's `expires_at = now()`);
+   - updates `self._pairs[pair].expires_at = now()`;
+   - calls `cleanup_pairs()`, which drops pairs with no open
+     positions from memory and DB, and keeps pairs with open
+     positions as exit-only until `on_position_closed` cleans them
+     up later.
+3. The auto-discovery job's `_should_run` DB gate is unchanged
    (it still queries `get_active_pairs` — the operator-invalidated
    row is already excluded by the `expires_at > now()` filter, so
    the job WILL re-run on its next scheduled tick and `save_pairs`
@@ -156,10 +137,10 @@ bus" rule). Instead:
    cleaned up by the next discovery cycle, with no separate
    audit-table bookkeeping.
 
-This preserves **ADR-009 D1**: the job never reaches into the
-strategy; the strategy never reaches into the job. The
-invalidation flows through the same event bus the discovery
-result does.
+This preserves **ADR-009 D1/D2**: the job never reaches into the
+strategy and never writes to `discovered_pairs`; the strategy is the
+sole writer. The invalidation flows through the same event bus the
+discovery result does.
 
 The `get_active_pairs` query is unchanged (still filters on
 `expires_at > now()`). The `save_pairs` (auto-discovery) query
@@ -237,6 +218,12 @@ branch; the two are distinct callback-data prefixes.
   but the DB does not carry an explicit "this was manually
   invalidated" signal. A future audit-trail need would add an
   `invalidated_at: datetime NULL` column.
+- **The bot is a pure publisher for invalidations.** This removes
+  the previous risk of the bot and the strategy making conflicting
+  DB writes, but it also means the bot cannot confirm that the
+  strategy processed the event. The UI reflects the event as
+  "requested" until the next status refresh reads the strategy's
+  live metrics.
 
 ### Neutral
 
@@ -284,7 +271,10 @@ self-consistent than adding a parallel boolean; (3) the next
 auto-discovery `save_pairs` cycle will wipe the invalidated
 row anyway, so the audit-trail value is bounded to the gap
 between invalidation and the next discovery tick (default
-~15 min).
+~15 min); (4) the `PairStatus` enum was removed in the T-037
+refactor — adding a new boolean status column would re-introduce
+a parallel status concept after `expires_at` was chosen as the
+single source of truth.
 
 The final design (D3) reuses `expires_at = now()` as the
 soft-delete marker and lets the next `save_pairs` cycle
@@ -304,15 +294,15 @@ is what keeps the in-memory state and the DB in sync; (3) the
 `pairs:invalidate` event is auditable in Redis Streams (the
 existing audit-trail story).
 
-### A4 — DB is the only source of truth (no in-memory obsolete state)
+### A4 — DB is the only source of truth (no in-memory state)
 
-Drop `PairState.status` entirely. The strategy reads
+Drop `PairsStrategy._pairs` entirely. The strategy reads
 `get_active_pairs()` from the DB on every entry evaluation;
-`obsolete` is the only flag.
+`expires_at` is the only flag.
 
 **Rejected** because: (1) every entry check would cost a DB
-round-trip, which the existing in-memory `OBSOLETE` state
-avoids; (2) the in-memory state is what `update_pairs` already
+round-trip, which the existing in-memory `_pairs` state avoids;
+(2) the in-memory state is what `on_discovered_pairs` already
 manages, so removing it would be a larger refactor than the
 audit-trail value justifies; (3) the in-memory state also drives
 the `_sync_symbol_callbacks` lifecycle, which the DB-only model
@@ -357,9 +347,11 @@ follow-up task if operators ask for it.
 
 ## Compliance
 
-- **ADR-009 D1** preserved: the job still does not reach into
-  the strategy. The new `pairs:invalidate` event is consumed by
-  the strategy's listener mixin, not by the job.
+- **ADR-009 D1/D2** preserved: the job still does not reach into
+  the strategy and does not write to `discovered_pairs`. The new
+  `pairs:invalidate` event is consumed by the strategy's listener
+  mixin, not by the job. `PairsStrategy` remains the sole writer to
+  `discovered_pairs`.
 - **ADR-008 D2** preserved: the manual invalidation is a
   Telegram button, not a scheduled job. No new `BaseJob`
   subclass is needed.
@@ -379,7 +371,7 @@ follow-up task if operators ask for it.
   `AsyncIOScheduler` writes from outside the Scheduler).
 - `src/strategies/pair_strategy.py::on_symbols_untradeable` — the
   existing pattern that `on_pairs_invalidated` mirrors
-  (OBSOLETE in memory + CRUD hard-delete when no open
+  (`expires_at = now()` + `cleanup_pairs()` when no open
   positions).
 - `src/data_operations/discovered_pairs.py::save_pairs` — the
   auto-discovery row-replace path, which gets a

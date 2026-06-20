@@ -10,19 +10,17 @@ Tests cover:
 
 import asyncio
 from datetime import datetime, timedelta, timezone
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import numpy as np
 import pandas as pd
 import pytest
 
-from src.domain import Position, PositionLeg, Signal
+from src.domain import Position, PositionLeg
 from src.pair_discovery import DiscoveryConfig, PairDiscoveryEngine
 from src.pair_discovery.models import DiscoveredPair
 from src.position_manager import BasePositionManager
 from src.strategies.pair_strategy import PairsStrategy, PairsStrategyConfig
-from src.streams.consumer import AsyncQueueConsumer
 from src.streams.publisher import AsyncQueuePublisher
 
 
@@ -54,6 +52,14 @@ def _make_cointegrated_prices(n: int, seed: int = 42) -> tuple[np.ndarray, np.nd
     return a, b
 
 
+def _event_for_pairs(pairs: list[DiscoveredPair]) -> dict:
+    """Build the ``pairs:updated`` event payload for a list of pairs."""
+    return {
+        "strategy_name": "pairs_strategy",
+        "pairs": [dp.to_dict() for dp in pairs],
+    }
+
+
 def _make_mock_client_from_df(prices_df: pd.DataFrame) -> MagicMock:
     """Build a mock BinanceClient that returns canned OHLCV data."""
     client = MagicMock()
@@ -80,7 +86,7 @@ def discovery_config():
         max_adf_pvalue=0.50,
         min_half_life_hours=0.01,
         max_half_life_hours=500.0,
-        expiry_factor=0.5,
+        default_expiry_hours=48.0,
         max_pairs=5,
         timeframe="1h",
         batch_size=1000,
@@ -112,7 +118,6 @@ def pair_strategy_with_discovery(mock_position_manager, mock_publisher):
         pair_source={
             "type": "discovered",
             "universe": ["BTCUSDT", "ETHUSDT", "SOLUSDT"],
-            "expiry_factor": 0.5,
             "auto_select": False,
         },
         price_tracker={"lookback_period": 10, "tick_accumulation_sec": 60},
@@ -216,7 +221,7 @@ async def test_discovery_respects_max_pairs(discovery_config, synthetic_price_da
 
 
 @pytest.mark.asyncio
-async def test_strategy_update_pairs(pair_strategy_with_discovery):
+async def test_strategy_on_discovered_pairs(pair_strategy_with_discovery):
     """Strategy accepts discovered pairs and tracks expiry."""
     now = datetime.now(timezone.utc)
     discovered = [
@@ -246,7 +251,7 @@ async def test_strategy_update_pairs(pair_strategy_with_discovery):
         ),
     ]
 
-    await pair_strategy_with_discovery.update_pairs(discovered)
+    await pair_strategy_with_discovery.on_discovered_pairs(_event_for_pairs(discovered))
 
     assert len(pair_strategy_with_discovery.pairs) == 2
     assert ("BTCUSDT", "ETHUSDT") in pair_strategy_with_discovery.pairs
@@ -267,7 +272,7 @@ async def test_strategy_update_pairs(pair_strategy_with_discovery):
 
     metrics = pair_strategy_with_discovery.get_metrics()
     assert len(metrics["active_pairs"]) == 2
-    assert len(metrics["obsolete_pairs"]) == 0
+    assert len(metrics["expired_pairs"]) == 0
 
 
 @pytest.mark.asyncio
@@ -289,7 +294,37 @@ async def test_strategy_expiry_blocks_entries(pair_strategy_with_discovery):
         ),
     ]
 
-    await pair_strategy_with_discovery.update_pairs(discovered)
+    # Add an active position so the expired pair is kept for exit-only.
+    position = Position(
+        id="test-pos-1",
+        strategy_type="pairs_strategy",
+        status="OPEN",
+        entry_time=now - timedelta(hours=2),
+        legs=[
+            PositionLeg(
+                id="leg1",
+                symbol="BTCUSDT",
+                side="LONG",
+                quantity=1.0,
+                entry_price=50000.0,
+                expected_entry_price=50000.0,
+            ),
+            PositionLeg(
+                id="leg2",
+                symbol="ETHUSDT",
+                side="SHORT",
+                quantity=16.5,
+                entry_price=3000.0,
+                expected_entry_price=3000.0,
+            ),
+        ],
+        metadata={"entry_z_score": 2.5, "ratio": 16.5},
+    )
+    pair_strategy_with_discovery.position_manager.get_active_positions = AsyncMock(
+        return_value=[position]
+    )
+
+    await pair_strategy_with_discovery.on_discovered_pairs(_event_for_pairs(discovered))
 
     from src.strategies.pair_strategy import SpreadAnalysis
 
@@ -329,7 +364,7 @@ async def test_strategy_expiry_allows_exits(pair_strategy_with_discovery):
         ),
     ]
 
-    await pair_strategy_with_discovery.update_pairs(discovered)
+    await pair_strategy_with_discovery.on_discovered_pairs(_event_for_pairs(discovered))
 
     position = Position(
         id="test-pos-1",
@@ -373,8 +408,10 @@ async def test_strategy_expiry_allows_exits(pair_strategy_with_discovery):
 
 
 @pytest.mark.asyncio
-async def test_strategy_update_replaces_old_pairs(pair_strategy_with_discovery):
-    """Updating pairs replaces old pairs and cleans up state."""
+async def test_strategy_discovery_adds_pairs_without_expiring_existing(
+    pair_strategy_with_discovery,
+):
+    """Discovery events add pairs; existing pairs keep their expiry."""
     now = datetime.now(timezone.utc)
 
     # First discovery
@@ -392,7 +429,7 @@ async def test_strategy_update_replaces_old_pairs(pair_strategy_with_discovery):
             lookback_days=30,
         ),
     ]
-    await pair_strategy_with_discovery.update_pairs(first)
+    await pair_strategy_with_discovery.on_discovered_pairs(_event_for_pairs(first))
     assert ("BTCUSDT", "ETHUSDT") in pair_strategy_with_discovery._last_entry_time
 
     # Second discovery replaces the first
@@ -410,18 +447,15 @@ async def test_strategy_update_replaces_old_pairs(pair_strategy_with_discovery):
             lookback_days=30,
         ),
     ]
-    await pair_strategy_with_discovery.update_pairs(second)
+    await pair_strategy_with_discovery.on_discovered_pairs(_event_for_pairs(second))
 
-    # BTC/ETH becomes OBSOLETE (still tracked), ETH/SOL is ACTIVE
+    # New pair is ACTIVE; old pair keeps its expiry (not automatically expired
+    # just because it is absent from a later discovery event).
     assert ("ETHUSDT", "SOLUSDT") in pair_strategy_with_discovery.pairs
-    assert (
-        pair_strategy_with_discovery._pairs[("ETHUSDT", "SOLUSDT")].status == "active"
-    )
+    assert pair_strategy_with_discovery._is_pair_active(("ETHUSDT", "SOLUSDT"))
     assert ("BTCUSDT", "ETHUSDT") in pair_strategy_with_discovery.pairs
-    assert (
-        pair_strategy_with_discovery._pairs[("BTCUSDT", "ETHUSDT")].status == "obsolete"
-    )
-    # Timing state preserved for obsolete pairs
+    assert pair_strategy_with_discovery._is_pair_active(("BTCUSDT", "ETHUSDT"))
+    # Timing state preserved for existing pairs
     assert ("BTCUSDT", "ETHUSDT") in pair_strategy_with_discovery._last_entry_time
 
 
@@ -431,7 +465,9 @@ async def test_strategy_update_replaces_old_pairs(pair_strategy_with_discovery):
 
 
 @pytest.mark.asyncio
-async def test_pair_discovery_job_should_run_when_db_empty(pair_strategy_with_discovery):
+async def test_pair_discovery_job_should_run_when_db_empty(
+    pair_strategy_with_discovery,
+):
     """PairDiscoveryJob._should_run returns True when DB has no active pairs.
 
     T-026: the gate is now a DB query against
@@ -456,9 +492,7 @@ async def test_pair_discovery_job_should_run_when_db_empty(pair_strategy_with_di
     )
 
     assert await job._should_run() is True
-    fake_crud.get_active_pairs.assert_awaited_once_with(
-        strategy_type="pairs_strategy"
-    )
+    fake_crud.get_active_pairs.assert_awaited_once_with(strategy_type="pairs_strategy")
 
 
 @pytest.mark.asyncio
@@ -489,22 +523,20 @@ async def test_pair_discovery_job_should_not_run_when_active_in_db(
     )
 
     assert await job._should_run() is False
-    fake_crud.get_active_pairs.assert_awaited_once_with(
-        strategy_type="pairs_strategy"
-    )
+    fake_crud.get_active_pairs.assert_awaited_once_with(strategy_type="pairs_strategy")
 
 
 @pytest.mark.asyncio
 async def test_pair_discovery_job_should_run_when_db_empty_after_expired(
     pair_strategy_with_discovery,
 ):
-    """PairDiscoveryJob._should_run is True when DB is empty (obsolete pairs
+    """PairDiscoveryJob._should_run is True when DB is empty (expired pairs
     in strategy state don't gate the job).
 
     T-026: the gate is the DB, not the strategy's ``_pairs``. The
-    strategy's keep/obsolete policy is separate. We mock the CRUD to
-    return ``[]`` and assert the job runs — the strategy's local
-    obsolete pair tracking does not gate the job.
+    strategy's cleanup is separate. We mock the CRUD to return ``[]``
+    and assert the job runs — the strategy's local expired pair tracking
+    does not gate the job.
     """
     from concurrent.futures import ProcessPoolExecutor
     from src.pair_discovery.job import PairDiscoveryJob
@@ -524,9 +556,9 @@ async def test_pair_discovery_job_should_run_when_db_empty_after_expired(
             lookback_days=30,
         ),
     ]
-    await pair_strategy_with_discovery.update_pairs(discovered)
-    # Strategy now has 1 obsolete pair; the DB has none (we never
-    # persisted via the engine — we just called update_pairs directly).
+    await pair_strategy_with_discovery.on_discovered_pairs(_event_for_pairs(discovered))
+    # Strategy now has 1 expired pair; the DB has none (we never
+    # persisted via the engine — we just called on_discovered_pairs directly).
     fake_crud = MagicMock()
     fake_crud.get_active_pairs = AsyncMock(return_value=[])
 
@@ -566,7 +598,7 @@ async def test_end_to_end_discovery_and_update(
     assert len(results) > 0
 
     # Step 2: Update strategy with discovered pairs
-    await pair_strategy_with_discovery.update_pairs(results)
+    await pair_strategy_with_discovery.on_discovered_pairs(_event_for_pairs(results))
 
     # Step 3: Verify strategy state
     assert len(pair_strategy_with_discovery.pairs) == len(results)
@@ -578,7 +610,7 @@ async def test_end_to_end_discovery_and_update(
     # Step 4: Verify metrics
     metrics = pair_strategy_with_discovery.get_metrics()
     assert len(metrics["active_pairs"]) == len(results)
-    assert len(metrics["obsolete_pairs"]) == 0
+    assert len(metrics["expired_pairs"]) == 0
     assert len(metrics["pair_expiry"]) == len(results)
 
 
@@ -603,7 +635,7 @@ async def test_end_to_end_expiry_cycle(pair_strategy_with_discovery):
         ),
     ]
 
-    await pair_strategy_with_discovery.update_pairs(discovered)
+    await pair_strategy_with_discovery.on_discovered_pairs(_event_for_pairs(discovered))
 
     # Initially active - use z_score=5.0 to ensure profitability
     from src.strategies.pair_strategy import SpreadAnalysis

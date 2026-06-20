@@ -216,22 +216,22 @@ class PairInvalidateListener(ABC):
     """Mixin for components that react to operator-driven pair
     invalidations (T-037; ADR-013 D3).
 
-    The Telegram bot publishes ``pairs:invalidate`` after
-    :meth:`src.data_operations.discovered_pairs.DiscoveredPairCRUD.invalidate_pair`
-    soft-deletes the row (sets ``expires_at = now()``). Subscribers
-    flip their in-memory state to OBSOLETE for the invalidated
-    pairs; the DB row is reclaimed by the next auto-discovery
-    ``save_pairs`` cycle.
+    The Telegram bot publishes ``pairs:invalidate`` as a pure
+    publisher; the strategy owns the ``discovered_pairs`` table writes.
+    Subscribers soft-delete the row (``expires_at = now()``) and mark
+    the in-memory pair expired. Expired pairs with no open positions
+    are physically dropped; pairs with open positions are kept for
+    exit-only processing until the last position closes.
 
     Implementations must:
-    - Mark the invalidated pair OBSOLETE in memory (entry-only-exit
-      blocked, existing positions continue to close normally)
-    - If no open positions exist for the pair, hard-delete the DB
-      row and physically drop the in-memory state (mirrors the
-      existing ``on_symbols_untradeable`` cleanup pattern)
-    - If open positions exist, leave the pair in-memory as
-      OBSOLETE; the existing ``on_position_closed`` cleanup will
-      remove it once the last position closes
+    - Persist the expiry by setting ``expires_at = now()`` in the DB.
+    - Mark the in-memory pair expired (new entries blocked, existing
+      positions continue to close normally).
+    - Clean up expired pairs with no open positions by hard-deleting
+      the DB row and removing the in-memory state.
+    - Leave expired pairs with open positions in memory; the
+      ``on_position_closed`` cleanup will remove them once the last
+      position closes.
     """
 
     @property

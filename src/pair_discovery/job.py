@@ -10,10 +10,9 @@ The job is **decoupled from the strategy** (T-026; ADR-009):
   If the DB has any active pairs for the strategy, the job skips;
   otherwise it runs discovery and publishes ``pairs:updated`` +
   ``discovery:completed`` events.
-- The strategy's keep/obsolete/lazy-delete policy lives in
-  :meth:`PairsStrategy.update_pairs` (it consumes the
-  ``pairs:updated`` event and decides which old pairs to obsolete).
-  The job does not reach into strategy internals.
+- The strategy owns the ``discovered_pairs`` table writes. It
+  consumes ``pairs:updated`` and persists/updates its in-memory
+  state directly.  The job does not reach into strategy internals.
 
 Per ADR-008 § Decision 3, the job is a **singleton** — one instance
 per runner, registered with the unified :class:`src.scheduler.Scheduler`.
@@ -37,7 +36,6 @@ from src.pair_discovery.engine import (
     analyze_pairs_sync,
     get_top_symbols_by_volume,
 )
-from src.pair_discovery.models import DiscoveredPair
 from src.scheduler.base import BaseJob
 from src.streams.publisher import BasePublisher
 from src.utils.alerts import publish_alert
@@ -51,9 +49,8 @@ class PairDiscoveryJob(BaseJob):
     → CPU analysis (process pool) → result publishing. It is
     **decoupled from the strategy** (the singleton holds no
     ``BaseStrategy`` reference; ``set_strategy`` /
-    ``clear_strategy`` are gone). The strategy's keep/obsolete
-    decision lives in :meth:`PairsStrategy.update_pairs` on the
-    ``pairs:updated`` event.
+    ``clear_strategy`` are gone). The strategy consumes ``pairs:updated``
+    and owns persistence of the discovered pairs.
 
     Scheduled by :class:`src.scheduler.Scheduler` and executed as an
     async background task.
@@ -229,9 +226,8 @@ class PairDiscoveryJob(BaseJob):
         The decision is a single async DB query against the
         ``discovered_pairs`` table (ADR-009 D1). The job does NOT
         reach into the strategy's internal pair state — that is a
-        strategy-side concern (the keep/obsolete policy lives in
-        :meth:`PairsStrategy.update_pairs` on the ``pairs:updated``
-        event).
+        strategy-side concern (the strategy consumes ``pairs:updated``
+        and owns persistence).
 
         Returns ``True`` iff the DB has no active pairs for the
         configured strategy. CRUD errors are swallowed and logged
@@ -248,9 +244,7 @@ class PairDiscoveryJob(BaseJob):
                 return False
             self.crud = DiscoveredPairCRUD(self.db_pool)
         try:
-            active = await self.crud.get_active_pairs(
-                strategy_type=self.strategy_name
-            )
+            active = await self.crud.get_active_pairs(strategy_type=self.strategy_name)
         except Exception as exc:
             logger.warning(
                 f"PairDiscoveryJob for '{self.strategy_name}': "
@@ -275,11 +269,7 @@ class PairDiscoveryJob(BaseJob):
             import re
 
             match = re.search(r"\d+", universe_config)
-            k = (
-                int(match.group())
-                if match
-                else self.discovery_config.universe_top_k
-            )
+            k = int(match.group()) if match else self.discovery_config.universe_top_k
             assert self.exchange_client is not None
             try:
                 symbols = await get_top_symbols_by_volume(self.exchange_client, k=k)
@@ -295,28 +285,19 @@ class PairDiscoveryJob(BaseJob):
     # ------------------------------------------------------------------
 
     async def publish_results(self, selected: List[Dict]) -> None:
-        """Persist + publish pair update and discovery completion events.
+        """Publish pair update and discovery completion events.
 
         Used by the scheduled auto-discovery flow. The manual
         ``/discover_pairs`` Telegram command (T-028) triggers the
         singleton via ``Scheduler.run_job_now``; this method is
         intentionally not part of the public manual flow.
 
-        Events are published ONLY after successful DB persistence.
-        Publishing before persistence causes a split-brain where the
-        strategy knows about the pair but the symbol set (derived from
-        DB state) is out of sync.
+        The strategy owns persistence of discovered pairs, so this
+        method only publishes ``pairs:updated``.  The strategy will
+        write to the DB and update its in-memory state when it
+        consumes the event.
         """
-        assert self.db_pool is not None
         assert self.publisher is not None
-        if self.crud is None:
-            self.crud = DiscoveredPairCRUD(self.db_pool)
-        try:
-            discovered_pairs = [DiscoveredPair.from_dict(dp) for dp in selected]
-            await self.crud.save_pairs(self.strategy_name, discovered_pairs)
-        except Exception as e:
-            logger.error(f"Failed to persist discovered pairs: {e}")
-            raise
 
         await self.publisher.publish(
             "pairs:updated",

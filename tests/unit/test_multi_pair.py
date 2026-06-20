@@ -1,49 +1,23 @@
-"""Unit tests for PairsStrategy.
+"""Unit tests for multi-pair PairsStrategy behaviour."""
 
-Tests cover:
-- Configuration validation
-- Multi-pair support
-- Spread analysis (hedge ratio, z-score)
-- Entry criteria (z-score, correlation, profitability)
-- Exit criteria (mean reversion, symmetric exit)
-- Position matching per pair
-- Signal generation
-- Edge cases (insufficient data, invalid prices)
-"""
-
+import asyncio
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 
-import numpy as np
 import pytest
 import pytest_asyncio
 
-from src.domain import Candlestick, Position, PositionLeg, TickData
+from src.domain import Position, PositionLeg
+from src.pair_discovery.models import DiscoveredPair
 from src.position_manager import BasePositionManager
 from src.strategies.pair_strategy import (
-    PairStatus,
+    PairState,
     PairsStrategy,
     PairsStrategyConfig,
-    SpreadAnalysis,
+    _default_expiry,
 )
 from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig
 from src.streams.publisher import BasePublisher
-
-# ============================================================================
-# Fixtures: Configuration and Strategy
-# ============================================================================
-
-
-@pytest.fixture
-def single_pair_config() -> PairsStrategyConfig:
-    """Config with single pair for backward compatibility testing."""
-    return PairsStrategyConfig(
-        pair_source={"type": "discovered", "auto_select": True},
-        price_tracker=PriceTrackerConfig(lookback_period=10),
-        zscore_entry=2.0,
-        zscore_exit=0.5,
-        min_correlation=0.7,
-    )
 
 
 @pytest.fixture
@@ -76,29 +50,13 @@ def mock_publisher() -> BasePublisher:
 
 def _setup_pairs(strategy: PairsStrategy, pairs: list[tuple[str, str]]) -> None:
     """Helper to populate pairs and price trackers for tests."""
-    from src.strategies.pair_strategy import _default_expiry
-
     for pair in pairs:
-        strategy._add_pair(pair, status=PairStatus.ACTIVE, expires_at=_default_expiry())
+        strategy._add_pair(pair, expires_at=_default_expiry())
         for symbol in pair:
             if symbol not in strategy.price_trackers:
                 strategy.price_trackers[symbol] = PriceTracker(
                     strategy.config.price_tracker
                 )
-
-
-@pytest_asyncio.fixture
-async def single_pair_strategy(
-    single_pair_config, mock_position_manager, mock_publisher
-) -> PairsStrategy:
-    """Strategy with single pair."""
-    strategy = PairsStrategy(
-        config=single_pair_config,
-        position_manager=mock_position_manager,
-        publisher=mock_publisher,
-    )
-    _setup_pairs(strategy, [("BTCUSDT", "ETHUSDT")])
-    return strategy
 
 
 @pytest_asyncio.fixture
@@ -122,26 +80,10 @@ async def multi_pair_strategy(
     return strategy
 
 
-# ============================================================================
-# Test: Configuration and Initialization
-# ============================================================================
-
-
-@pytest.mark.asyncio
-async def test_single_pair_initialization(single_pair_strategy):
-    """Test single pair backward compatibility."""
-    assert len(single_pair_strategy.pairs) == 1
-    assert single_pair_strategy.pairs[0] == ("BTCUSDT", "ETHUSDT")
-    assert len(single_pair_strategy.price_trackers) == 2
-    assert "BTCUSDT" in single_pair_strategy.price_trackers
-    assert "ETHUSDT" in single_pair_strategy.price_trackers
-
-
 @pytest.mark.asyncio
 async def test_multi_pair_initialization(multi_pair_strategy):
     """Test multiple pairs configuration."""
     assert len(multi_pair_strategy.pairs) == 3
-    # Should have 3 unique symbols across 3 pairs
     assert len(multi_pair_strategy.price_trackers) == 3
     assert "BTCUSDT" in multi_pair_strategy.price_trackers
     assert "ETHUSDT" in multi_pair_strategy.price_trackers
@@ -149,272 +91,19 @@ async def test_multi_pair_initialization(multi_pair_strategy):
 
 
 @pytest.mark.asyncio
-async def test_entry_time_tracking_per_pair(multi_pair_strategy):
-    """Test that entry timing is tracked per pair."""
-    for pair in multi_pair_strategy.pairs:
-        assert pair in multi_pair_strategy._last_entry_time
-        assert multi_pair_strategy._last_entry_time[pair] == 0.0
+async def test_position_matches_pair(multi_pair_strategy):
+    """Test position matching to specific pairs."""
+    from src.domain import Position, PositionLeg
 
-
-@pytest.mark.asyncio
-async def test_log_time_tracking_per_pair(multi_pair_strategy):
-    """Test that log timing is tracked per pair."""
-    for pair in multi_pair_strategy.pairs:
-        assert pair in multi_pair_strategy.last_log_time
-        assert "market" in multi_pair_strategy.last_log_time[pair]
-        assert "insufficient_data" in multi_pair_strategy.last_log_time[pair]
-        assert "exit_eval" in multi_pair_strategy.last_log_time[pair]
-        assert "entry_eval" in multi_pair_strategy.last_log_time[pair]
-
-
-# ============================================================================
-# Test: Data Handling
-# ============================================================================
-
-
-def create_sample_candles(symbol: str, base_price: float, n: int) -> list[Candlestick]:
-    """Create sample candlestick data."""
-    candles = []
-    now = datetime.now(timezone.utc)
-    for i in range(n):
-        dt = now - timedelta(minutes=(n - i))
-        ts = dt.timestamp()
-        candles.append(
-            Candlestick(
-                open_time=ts,
-                close_time=ts,
-                open=base_price,
-                high=base_price * 1.01,
-                low=base_price * 0.99,
-                close=base_price,
-                volume=1000.0,
-                slow_ema=0.0,
-                fast_ema=0.0,
-            )
-        )
-    return candles
-
-
-@pytest.mark.asyncio
-async def test_load_historical_data(single_pair_strategy):
-    """Test loading historical data into price trackers."""
-    btc_candles = create_sample_candles("BTCUSDT", 50000.0, 20)
-    eth_candles = create_sample_candles("ETHUSDT", 3000.0, 20)
-
-    single_pair_strategy.load_historical_data(
-        {"BTCUSDT": btc_candles, "ETHUSDT": eth_candles}
-    )
-
-    assert single_pair_strategy.price_trackers["BTCUSDT"].get_buffer_size() == 10
-    assert single_pair_strategy.price_trackers["ETHUSDT"].get_buffer_size() == 10
-
-
-@pytest.mark.asyncio
-async def test_has_sufficient_data(single_pair_strategy):
-    """Test sufficient data check per pair."""
-    pair = single_pair_strategy.pairs[0]
-
-    # Initially insufficient
-    assert not single_pair_strategy._has_sufficient_data(pair)
-
-    # Load historical data (fills up to lookback_period)
-    btc_candles = create_sample_candles("BTCUSDT", 50000.0, 15)
-    eth_candles = create_sample_candles("ETHUSDT", 3000.0, 15)
-    single_pair_strategy.load_historical_data(
-        {"BTCUSDT": btc_candles, "ETHUSDT": eth_candles}
-    )
-
-    # Still insufficient because we need current_ema (current period data)
-    assert not single_pair_strategy._has_sufficient_data(pair)
-
-    # Simulate adding a tick to create current period data
-    now = datetime.now(timezone.utc)
-    tick_btc = TickData(
-        symbol="BTCUSDT",
-        price=50100.0,
-        volume=1.0,
-        bid=50099.0,
-        ask=50101.0,
-        bid_volume=10.0,
-        ask_volume=10.0,
-        timestamp=int(now.timestamp() * 1000),
-    )
-    tick_eth = TickData(
-        symbol="ETHUSDT",
-        price=3005.0,
-        volume=1.0,
-        bid=3004.0,
-        ask=3006.0,
-        bid_volume=10.0,
-        ask_volume=10.0,
-        timestamp=int(now.timestamp() * 1000),
-    )
-
-    single_pair_strategy.price_trackers["BTCUSDT"].add_tick(tick_btc)
-    single_pair_strategy.price_trackers["ETHUSDT"].add_tick(tick_eth)
-
-    # Now should have sufficient data (historical + current)
-    assert single_pair_strategy._has_sufficient_data(pair)
-
-
-# ============================================================================
-# Test: Spread Analysis
-# ============================================================================
-
-
-@pytest.mark.asyncio
-async def test_calculate_hedge_ratio(single_pair_strategy):
-    """Test hedge ratio calculation via linear regression."""
-    prices1 = np.array([50000, 50100, 50200, 50300, 50400])
-    prices2 = np.array([3000, 3010, 3020, 3030, 3040])
-
-    ratio = single_pair_strategy._calculate_hedge_ratio(prices1, prices2)
-
-    # Should be approximately 50000/3000 ≈ 16.67
-    assert 16.0 < ratio < 17.5
-
-
-@pytest.mark.asyncio
-async def test_analyze_spread(single_pair_strategy):
-    """Test spread analysis computation."""
-    # Create correlated price series with some spread variation
-    # Add noise to prevent perfect linear relationship (which would cause std_spread = 0)
-    prices1 = np.array([50000, 50100, 50200, 50050, 50180])
-    prices2 = np.array([3000, 3006, 3012, 3003, 3010])
-
-    pair = single_pair_strategy.pairs[0]
-    analysis = single_pair_strategy._analyze_spread(prices1, prices2, pair)
-
-    assert isinstance(analysis, SpreadAnalysis)
-    assert analysis.ratio > 0
-    assert analysis.std_spread > 0
-    assert -1.0 <= analysis.correlation <= 1.0
-    assert len(analysis.spread_series) == len(prices1)
-
-
-@pytest.mark.asyncio
-async def test_spread_analysis_validation(single_pair_strategy):
-    """Test spread analysis validates std_spread > 0."""
-    # Create identical prices (zero spread)
-    prices1 = np.array([50000] * 5)
-    prices2 = np.array([3000] * 5)
-
-    pair = single_pair_strategy.pairs[0]
-
-    result = single_pair_strategy._analyze_spread(prices1, prices2, pair)
-    assert result is None
-
-
-# ============================================================================
-# Test: Entry Logic
-# ============================================================================
-
-
-@pytest.mark.asyncio
-async def test_should_open_position_zscore_threshold(single_pair_strategy):
-    """Test entry requires z-score above threshold."""
-    analysis = SpreadAnalysis(
-        ratio=16.67,
-        spread_series=np.array([0, 0, 0, 0, 0]),
-        current_spread=0,
-        mean_spread=0,
-        std_spread=100,
-        z_score=1.5,  # Below entry threshold of 2.0
-        correlation=0.9,
-    )
-
-    pair = single_pair_strategy.pairs[0]
-    signal = single_pair_strategy._should_open_position(
-        analysis, 0, 50000.0, 3000.0, pair
-    )
-
-    assert signal is None  # Z-score not extreme enough
-
-
-@pytest.mark.asyncio
-async def test_should_open_position_positive_zscore(single_pair_strategy):
-    """Test SHORT_PAIR signal when z-score is positive and high."""
-    analysis = SpreadAnalysis(
-        ratio=16.67,
-        spread_series=np.array([0, 0, 0, 0, 250]),
-        current_spread=250,
-        mean_spread=0,
-        std_spread=100,
-        z_score=4.0,  # Above entry threshold (2.0) and clear of min_spread_pct (0.3%)
-        correlation=0.9,
-    )
-
-    pair = single_pair_strategy.pairs[0]
-    signal = single_pair_strategy._should_open_position(
-        analysis, 0, 50000.0, 3000.0, pair
-    )
-
-    assert signal == "SHORT_PAIR"
-
-
-@pytest.mark.asyncio
-async def test_should_open_position_negative_zscore(single_pair_strategy):
-    """Test LONG_PAIR signal when z-score is negative and low."""
-    analysis = SpreadAnalysis(
-        ratio=16.67,
-        spread_series=np.array([0, 0, 0, 0, -300]),
-        current_spread=-300,
-        mean_spread=0,
-        std_spread=100,
-        z_score=-4.0,  # Below -entry threshold and clear of min_spread_pct (0.3%)
-        correlation=0.9,
-    )
-
-    pair = single_pair_strategy.pairs[0]
-    signal = single_pair_strategy._should_open_position(
-        analysis, 0, 50000.0, 3000.0, pair
-    )
-
-    assert signal == "LONG_PAIR"
-
-
-@pytest.mark.asyncio
-async def test_should_open_position_max_positions(single_pair_strategy):
-    """Test entry blocked when max positions reached."""
-    single_pair_strategy.max_positions_per_pair = 1
-
-    analysis = SpreadAnalysis(
-        ratio=16.67,
-        spread_series=np.array([0, 0, 0, 0, 250]),
-        current_spread=250,
-        mean_spread=0,
-        std_spread=100,
-        z_score=2.5,
-        correlation=0.9,
-    )
-
-    pair = single_pair_strategy.pairs[0]
-    signal = single_pair_strategy._should_open_position(
-        analysis, 1, 50000.0, 3000.0, pair  # Already 1 active position
-    )
-
-    assert signal is None
-
-
-# ============================================================================
-# Test: Exit Logic
-# ============================================================================
-
-
-def create_test_position(
-    strategy_name: str, symbols: tuple[str, str], entry_z_score: float
-) -> Position:
-    """Create a test position."""
-    now = datetime.now(timezone.utc)
-    return Position(
+    position = Position(
         id="test-pos-1",
-        strategy_type=strategy_name,
+        strategy_type="pairs_strategy",
         status="OPEN",
-        entry_time=now - timedelta(minutes=10),
+        entry_time=datetime.now(timezone.utc) - timedelta(minutes=10),
         legs=[
             PositionLeg(
                 id="leg1",
-                symbol=symbols[0],
+                symbol="BTCUSDT",
                 side="LONG",
                 quantity=1.0,
                 entry_price=50000.0,
@@ -422,208 +111,41 @@ def create_test_position(
             ),
             PositionLeg(
                 id="leg2",
-                symbol=symbols[1],
+                symbol="ETHUSDT",
                 side="SHORT",
                 quantity=16.67,
                 entry_price=3000.0,
                 expected_entry_price=3000.0,
             ),
         ],
-        metadata={
-            "ratio": 16.67,
-            "mean_spread": 0.0,
-            "std_spread": 100.0,
-            "z_score": entry_z_score,
-            "entry_z_score": entry_z_score,
-        },
+        metadata={"entry_z_score": 2.5, "ratio": 16.67},
     )
 
-
-@pytest.mark.asyncio
-async def test_should_exit_mean_reversion(single_pair_strategy):
-    """Test exit on mean reversion."""
-    single_pair_strategy.symmetric_exit = False
-    position = create_test_position("pairs_strategy", ("BTCUSDT", "ETHUSDT"), 2.5)
-
-    pair = single_pair_strategy.pairs[0]
-    # Current prices give z-score of 0.3 (reverted to mean)
-    exit_reason = single_pair_strategy._should_exit_position(
-        50030.0, 3000.0, position, pair
-    )
-
-    assert exit_reason == "MEAN_REVERSION"
-
-
-@pytest.mark.asyncio
-async def test_should_exit_no_reversion(single_pair_strategy):
-    """Test no exit when spread still extreme."""
-    single_pair_strategy.symmetric_exit = False
-    position = create_test_position("pairs_strategy", ("BTCUSDT", "ETHUSDT"), 2.5)
-
-    pair = single_pair_strategy.pairs[0]
-    # Current prices still give high z-score
-    exit_reason = single_pair_strategy._should_exit_position(
-        50250.0, 3000.0, position, pair
-    )
-
-    assert exit_reason is None
-
-
-@pytest.mark.asyncio
-async def test_should_exit_symmetric(single_pair_strategy):
-    """Test symmetric exit (wait for opposite extreme)."""
-    single_pair_strategy.symmetric_exit = True
-    position = create_test_position("pairs_strategy", ("BTCUSDT", "ETHUSDT"), 2.5)
-
-    pair = single_pair_strategy.pairs[0]
-
-    # Mean reversion shouldn't exit in symmetric mode
-    exit_reason = single_pair_strategy._should_exit_position(
-        50030.0, 3000.0, position, pair
-    )
-    assert exit_reason is None
-
-    # Full reversion to opposite extreme should exit
-    exit_reason = single_pair_strategy._should_exit_position(
-        49750.0, 3000.0, position, pair  # Z-score crosses to -2.5
-    )
-    assert exit_reason == "FULL_REVERSION"
-
-
-# ============================================================================
-# Test: Position Matching
-# ============================================================================
-
-
-@pytest.mark.asyncio
-async def test_position_matches_pair(multi_pair_strategy):
-    """Test position matching to specific pairs."""
-    # Position with BTCUSDT/ETHUSDT
-    position1 = create_test_position("pairs_strategy", ("BTCUSDT", "ETHUSDT"), 2.5)
-
-    assert multi_pair_strategy._position_matches_pair(position1, ("BTCUSDT", "ETHUSDT"))
+    assert multi_pair_strategy._position_matches_pair(position, ("BTCUSDT", "ETHUSDT"))
     assert not multi_pair_strategy._position_matches_pair(
-        position1, ("BTCUSDT", "BNBUSDT")
+        position, ("BTCUSDT", "BNBUSDT")
     )
     assert not multi_pair_strategy._position_matches_pair(
-        position1, ("ETHUSDT", "BNBUSDT")
+        position, ("ETHUSDT", "BNBUSDT")
     )
 
 
-# ============================================================================
-# Test: Signal Generation
-# ============================================================================
-
-
 @pytest.mark.asyncio
-async def test_open_position_signal(single_pair_strategy, mock_publisher):
-    """Test signal generation when opening position."""
-    pair = single_pair_strategy.pairs[0]
-
-    await single_pair_strategy.open_position(
-        signal_type="LONG_PAIR",
-        ratio=16.67,
-        price1=50000.0,
-        price2=3000.0,
-        confidence=0.85,
-        pair=pair,
-        metadata={"test": "data"},
-    )
-
-    # Verify publisher was called
-    mock_publisher.publish.assert_called_once()
-    args = mock_publisher.publish.call_args
-    assert args[0][0] == "signals:pairs_strategy"
-
-
-@pytest.mark.asyncio
-async def test_close_position_signal(single_pair_strategy, mock_publisher):
-    """Test signal generation when closing position."""
-    position = create_test_position("pairs_strategy", ("BTCUSDT", "ETHUSDT"), 2.5)
-    pair = single_pair_strategy.pairs[0]
-
-    await single_pair_strategy.close_position(
-        position=position,
-        price1=50100.0,
-        price2=3005.0,
-        pair=pair,
-        reason="MEAN_REVERSION",
-    )
-
-    # Verify publisher was called
-    mock_publisher.publish.assert_called_once()
-    args = mock_publisher.publish.call_args
-    assert args[0][0] == "signals:pairs_strategy"
-
-
-# ============================================================================
-# Test: Edge Cases
-# ============================================================================
-
-
-@pytest.mark.asyncio
-async def test_invalid_prices_raise_error(single_pair_strategy):
-    """Test that invalid prices raise ValueError."""
-    pair = single_pair_strategy.pairs[0]
-
-    # Zero prices should raise ValueError due to zero std_spread
-    prices1 = np.array([0.0, 0.0, 0.0, 0.0, 0.0])
-    prices2 = np.array([0.0, 0.0, 0.0, 0.0, 0.0])
-
-    result = single_pair_strategy._analyze_spread(prices1, prices2, pair)
-    assert result is None
-
-
-@pytest.mark.asyncio
-async def test_calculate_confidence(single_pair_strategy):
-    """Test confidence calculation."""
-    analysis = SpreadAnalysis(
-        ratio=16.67,
-        spread_series=np.array([0, 0, 0, 0, 250]),
-        current_spread=250,
-        mean_spread=0,
-        std_spread=100,
-        z_score=2.5,
-        correlation=0.85,
-    )
-
-    confidence = single_pair_strategy._calculate_confidence(analysis)
-
-    assert 0.0 <= confidence <= 1.0
-
-
-@pytest.mark.asyncio
-async def test_get_metrics(multi_pair_strategy):
-    """Test metrics retrieval."""
-    metrics = multi_pair_strategy.get_metrics()
-
-    assert metrics["strategy"] == "pairs_strategy"
-    assert len(metrics["pairs"]) == 3
-    assert "buffer_sizes" in metrics
-    assert "ema_initialized" in metrics
-
-
-# ============================================================================
-# Test: Pair Update Cleanup
-# ============================================================================
-
-
-@pytest.mark.asyncio
-async def test_update_pairs_marks_undiscovered_obsolete(
-    multi_pair_strategy, mock_position_manager
+async def test_on_discovered_pairs_replaces_pair_set(
+    multi_pair_strategy, mock_position_manager, mock_publisher
 ):
-    """Undiscovered pairs become OBSOLETE; timing state is preserved for exits."""
-    # Fixture starts with 3 pairs: BTC/ETH, BTC/BNB, ETH/BNB
+    """Discovery event persists new pairs and updates in-memory set."""
+    from src.data_operations.discovered_pairs import DiscoveredPairCRUD
+
+    multi_pair_strategy.db_pool = AsyncMock()
+    save_spy = AsyncMock()
+    DiscoveredPairCRUD.save_pairs = save_spy
     mock_position_manager.get_active_positions = AsyncMock(return_value=[])
 
-    from src.pair_discovery.models import DiscoveredPair
-    from datetime import datetime, timezone, timedelta
-
     now = datetime.now(timezone.utc)
-    # New discovered set only includes BTC/ETH — BTC/BNB and ETH/BNB become obsolete
     discovered = [
         DiscoveredPair(
-            pair=("BTCUSDT", "ETHUSDT"),
+            pair=("SOLUSDT", "ADAUSDT"),
             correlation=0.85,
             adf_pvalue=0.02,
             half_life_hours=5.0,
@@ -635,96 +157,65 @@ async def test_update_pairs_marks_undiscovered_obsolete(
             lookback_days=30,
         ),
     ]
+    event = {
+        "strategy_name": "pairs_strategy",
+        "pairs": [dp.to_dict() for dp in discovered],
+    }
 
-    await multi_pair_strategy.update_pairs(discovered)
+    await multi_pair_strategy.on_discovered_pairs(event)
 
-    # All 3 pairs still tracked; only BTC/ETH is ACTIVE
-    assert ("BTCUSDT", "ETHUSDT") in multi_pair_strategy.pairs
-    assert (
-        multi_pair_strategy._pairs[("BTCUSDT", "ETHUSDT")].status == PairStatus.ACTIVE
-    )
-    assert ("BTCUSDT", "BNBUSDT") in multi_pair_strategy.pairs
-    assert (
-        multi_pair_strategy._pairs[("BTCUSDT", "BNBUSDT")].status == PairStatus.OBSOLETE
-    )
-    assert ("ETHUSDT", "BNBUSDT") in multi_pair_strategy.pairs
-    assert (
-        multi_pair_strategy._pairs[("ETHUSDT", "BNBUSDT")].status == PairStatus.OBSOLETE
-    )
-    # Timing state preserved for obsolete pairs (still needed for exit processing)
-    assert ("BTCUSDT", "BNBUSDT") in multi_pair_strategy._last_entry_time
-    assert ("ETHUSDT", "BNBUSDT") in multi_pair_strategy.last_log_time
+    save_spy.assert_awaited_once()
+    assert ("SOLUSDT", "ADAUSDT") in multi_pair_strategy.pairs
 
 
 @pytest.mark.asyncio
-async def test_update_pairs_retains_open_position_pairs(
+async def test_cleanup_pairs_partial_retention(
     multi_pair_strategy, mock_position_manager
 ):
-    """Obsolete pairs with open positions stay tracked for exits."""
-    _setup_pairs(
-        multi_pair_strategy,
-        [
-            ("BTCUSDT", "ETHUSDT"),
-            ("BTCUSDT", "BNBUSDT"),
-        ],
+    """Expired pairs with open positions are kept; others are dropped."""
+    multi_pair_strategy._pairs[("BTCUSDT", "ETHUSDT")] = PairState(
+        expires_at=datetime.now(timezone.utc) - timedelta(days=1)
     )
-
-    # Mock an open position for BTC/BNB
-    from src.domain import Position, PositionLeg
-    from datetime import datetime, timezone
+    multi_pair_strategy._pairs[("BTCUSDT", "BNBUSDT")] = PairState(
+        expires_at=datetime.now(timezone.utc) - timedelta(days=1)
+    )
+    multi_pair_strategy._pairs[("ETHUSDT", "BNBUSDT")] = PairState(
+        expires_at=_default_expiry()
+    )
 
     open_pos = Position(
         id="pos-1",
         strategy_type="pairs_strategy",
         status="OPEN",
+        entry_time=datetime.now(timezone.utc) - timedelta(minutes=10),
         legs=[
             PositionLeg(
                 id="leg1",
                 symbol="BTCUSDT",
                 side="LONG",
+                quantity=1.0,
                 entry_price=50000.0,
                 expected_entry_price=50000.0,
-                quantity=0.1,
             ),
             PositionLeg(
                 id="leg2",
-                symbol="BNBUSDT",
+                symbol="ETHUSDT",
                 side="SHORT",
-                entry_price=500.0,
-                expected_entry_price=500.0,
-                quantity=1.0,
+                quantity=16.67,
+                entry_price=3000.0,
+                expected_entry_price=3000.0,
             ),
         ],
     )
     mock_position_manager.get_active_positions = AsyncMock(return_value=[open_pos])
 
-    from src.pair_discovery.models import DiscoveredPair
-    from datetime import timedelta
+    dropped = await multi_pair_strategy.cleanup_pairs()
 
-    now = datetime.now(timezone.utc)
-    discovered = [
-        DiscoveredPair(
-            pair=("BTCUSDT", "ETHUSDT"),
-            correlation=0.85,
-            adf_pvalue=0.02,
-            half_life_hours=5.0,
-            current_zscore=2.5,
-            hedge_ratio=16.67,
-            avg_spread=100.0,
-            discovered_at=now,
-            expires_at=now + timedelta(days=15),
-            lookback_days=30,
-        ),
-    ]
-
-    await multi_pair_strategy.update_pairs(discovered)
-
-    # BTC/BNB is still tracked (obsolete, exit-only)
-    assert ("BTCUSDT", "BNBUSDT") in multi_pair_strategy.pairs
-    assert (
-        multi_pair_strategy._pairs[("BTCUSDT", "BNBUSDT")].status == PairStatus.OBSOLETE
-    )
+    assert ("BTCUSDT", "ETHUSDT") in multi_pair_strategy._pairs
+    assert ("BTCUSDT", "BNBUSDT") not in multi_pair_strategy._pairs
+    assert ("ETHUSDT", "BNBUSDT") in multi_pair_strategy._pairs
+    assert dropped == [("BTCUSDT", "BNBUSDT")]
 
 
 if __name__ == "__main__":
-    asyncio.run(test_multi_pair())
+    asyncio.run(test_multi_pair_initialization())

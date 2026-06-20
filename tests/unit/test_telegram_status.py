@@ -6,7 +6,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from src.telegram_bot.handlers import _time_ago, handle_status_pairs_button
-from src.telegram_bot.keyboards import get_pairs_keyboard
 
 
 class TestTimeAgo:
@@ -80,7 +79,7 @@ class TestStatusPairsButton:
         fake_strategy = MagicMock()
         fake_strategy.get_metrics.return_value = {
             "active_pairs": [("BTCUSDT", "ETHUSDT"), ("SOLUSDT", "ADAUSDT")],
-            "obsolete_pairs": [],
+            "expired_pairs": [],
         }
         fake_runner = MagicMock()
         fake_runner.strategies = {"pairs_strategy": fake_strategy}
@@ -92,7 +91,10 @@ class TestStatusPairsButton:
             await handle_status_pairs_button(None, fake_message)
 
         fake_message.reply_text.assert_awaited_once()
-        text, kwargs = fake_message.reply_text.call_args.args[0], fake_message.reply_text.call_args.kwargs
+        text, kwargs = (
+            fake_message.reply_text.call_args.args[0],
+            fake_message.reply_text.call_args.kwargs,
+        )
         assert "Active: 2" in text
         assert "🚫 Invalidate" in text  # guidance text
 
@@ -134,7 +136,7 @@ class TestStatusPairsButton:
         fake_strategy = MagicMock()
         fake_strategy.get_metrics.return_value = {
             "active_pairs": [],
-            "obsolete_pairs": [("FOOUSDT", "BARUSDT")],
+            "expired_pairs": [("FOOUSDT", "BARUSDT")],
         }
         fake_runner = MagicMock()
         fake_runner.strategies = {"pairs_strategy": fake_strategy}
@@ -148,7 +150,7 @@ class TestStatusPairsButton:
         fake_message.reply_text.assert_awaited_once()
         text = fake_message.reply_text.call_args.args[0]
         assert "Active: 0" in text
-        assert "Obsolete (exit-only): 1" in text
+        assert "Expired (exit-only): 1" in text
 
         from tests.unit.test_telegram_bot_keyboards import _callback_data
 

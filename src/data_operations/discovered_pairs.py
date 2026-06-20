@@ -143,7 +143,8 @@ class DiscoveredPairCRUD:
         :meth:`PairsStrategy.on_pairs_invalidated`,
         :meth:`PairsStrategy.on_symbols_untradeable`). The Telegram
         bot MUST NOT call this directly — operators invalidate via
-        :meth:`invalidate_pair` (T-037; ADR-013 D3) which uses a
+        the ``pairs:invalidate`` event (T-037; ADR-013 D3), which the
+        strategy consumes and then calls :meth:`invalidate_pair` as a
         soft-delete (sets ``expires_at = now()``) so the row falls
         out of :meth:`get_active_pairs` immediately.
 
@@ -189,11 +190,14 @@ class DiscoveredPairCRUD:
         Matches either symbol ordering so the caller does not need
         to know how the pair was stored.
 
-        **This is the only soft-delete path** the bot may use.
-        Hard-delete (``delete_pair``) is reserved for the strategy's
-        exit-only cleanup once the last open position closes —
-        the bot must NOT call ``delete_pair`` directly (AGENTS.md
-        anti-pattern block + ADR-013 D3).
+        **This is the strategy-side soft-delete path.** The Telegram
+        bot MUST NOT call this method directly; it publishes a
+        ``pairs:invalidate`` event, and the strategy consumes it and
+        calls ``invalidate_pair`` here. Hard-delete (``delete_pair``)
+        is reserved for the strategy's exit-only cleanup once the
+        last open position closes — the bot must NOT call
+        ``delete_pair`` directly (AGENTS.md anti-pattern block +
+        ADR-013 D3).
 
         Args:
             strategy_type: Strategy identifier

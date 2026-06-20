@@ -266,9 +266,10 @@ class Runner:
         #    holds no ``BaseStrategy`` reference, no ``set_strategy`` /
         #    ``clear_strategy`` mutators. The "should I run?" decision
         #    is a DB query against ``discovered_pair_crud``
-        #    (``get_active_pairs(strategy_name)``). The strategy's
-        #    keep/obsolete policy lives in ``update_pairs`` on the
-        #    ``pairs:updated`` event. The runner injects ``crud`` at
+        #    (``get_active_pairs(strategy_name)``). The strategy owns
+        #    the ``discovered_pairs`` writes (it persists on
+        #    ``pairs:updated`` and handles invalidation/cleanup on
+        #    ``pairs:invalidate``). The runner injects ``crud`` at
         #    construction. The job starts disabled; the runner enables
         #    and resumes it when ``pairs_strategy`` starts (T-027).
         self.pair_discovery_job = PairDiscoveryJob(
@@ -362,10 +363,10 @@ class Runner:
                 )
 
             # Pair invalidate events (PairsStrategy only; T-037 / ADR-013 D3).
-            # The Telegram bot publishes ``pairs:invalidate`` after a
-            # soft-delete via ``crud.invalidate_pair``; the strategy
-            # flips its in-memory state to OBSOLETE for the listed pairs
-            # and physically cleans up rows that have no open positions.
+            # The Telegram bot publishes ``pairs:invalidate``; the strategy
+            # owns the DB write (sets ``expires_at = now()``), marks the
+            # in-memory pair expired, and physically cleans up pairs that
+            # have no open positions.
             if isinstance(strategy, PairInvalidateListener):
                 sc.register_callback(
                     StreamKey.PAIRS_INVALIDATE,
@@ -504,10 +505,7 @@ class Runner:
             if isinstance(strategy, MultivariantStrategy):
                 await strategy.load_pca_statistics()
 
-            if (
-                name == "pairs_strategy"
-                and self.pair_discovery_job is not None
-            ):
+            if name == "pairs_strategy" and self.pair_discovery_job is not None:
                 self.pair_discovery_job.enabled = True
                 self.scheduler.resume_job("pair_discovery")
                 self.scheduler.run_job_now("pair_discovery")

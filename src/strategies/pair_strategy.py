@@ -20,7 +20,7 @@ from uuid import uuid4
 import numpy as np
 from pydantic import BaseModel
 
-from src.domain import Candlestick, Position, Signal, TickData, TradeLeg
+from src.domain import Position, Signal, TickData, TradeLeg
 from src.monitoring.metrics import trading_signal_count
 from src.position_manager import BasePositionManager
 from src.strategies.base_strategy import BaseStrategy
@@ -74,7 +74,7 @@ class SpreadAnalysis:
     z_score: float
     correlation: float
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         """Validate spread analysis values."""
         if self.std_spread <= 0:
             raise ValueError(f"std_spread must be > 0, got {self.std_spread}")
@@ -82,22 +82,16 @@ class SpreadAnalysis:
             raise ValueError(f"correlation must be in [-1, 1], got {self.correlation}")
 
 
-class PairStatus:
-    """Lifecycle status for a tracked pair."""
-
-    ACTIVE = "active"
-    OBSOLETE = "obsolete"
-
-
 @dataclass
 class PairState:
     """Mutable state for a tracked pair.
 
     Replaces the scattered ``pair_expiry`` and ``discovered_pair_metadata``
-    dicts with a single per-pair object.
+    dicts with a single per-pair object.  A pair is considered active while
+    ``expires_at`` is in the future; once expired it is kept only to allow
+    existing positions to exit.
     """
 
-    status: str = PairStatus.ACTIVE
     expires_at: Optional[datetime] = None
     metadata: Optional[Any] = None
 
@@ -107,7 +101,6 @@ class PairSourceConfig(BaseModel):
 
     type: Literal["static", "discovered"] = "static"
     universe: list[str] | str = "top20"
-    expiry_factor: float = 0.5
     auto_select: bool = False
     lookback_days: int = 30
     universe_top_k: int = (
@@ -201,7 +194,7 @@ class PairsStrategy(
         if config.pair_source.type == "discovered":
             logger.info(
                 "PairsStrategy initialized in discovery mode. "
-                "Pairs will be set via update_pairs() when discovered."
+                "Pairs will be set via on_discovered_pairs() when discovered."
             )
         elif config.pair_source.type == "static":
             logger.warning(
@@ -218,6 +211,10 @@ class PairsStrategy(
         # Logging timers per pair
         self.log_interval = config.log_interval
         self.last_log_time: Dict[tuple[str, str], Dict[str, float]] = {}
+
+        # Periodic expired-pair cleanup (avoids DB query on every tick)
+        self._cleanup_interval_sec: float = 60.0
+        self._last_cleanup_time: float = 0.0
 
         logger.info(
             f"PairsStrategy initialized (discovery mode), "
@@ -257,12 +254,12 @@ class PairsStrategy(
             logger.error("Consumer not configured; cannot start listening.")
             return
 
-        # Load pairs from DB and active positions before starting.
-        # Use create_task so it runs in the background without blocking
-        # the synchronous start_listening interface.
+        # Bootstrap pairs from DB + active positions before starting.
+        # Only run when the in-memory set is empty so that pairs added
+        # via events before start_listening() are not cleared.
         try:
             loop = asyncio.get_running_loop()
-            loop.create_task(self._reload_pairs())
+            loop.create_task(self._bootstrap_pairs())
         except RuntimeError:
             # No running loop; skip async load
             logger.warning("No event loop running; skipping pair load")
@@ -282,11 +279,17 @@ class PairsStrategy(
     # Pair lifecycle helpers
     # ------------------------------------------------------------------
 
+    def _is_pair_active(self, pair: tuple[str, str]) -> bool:
+        """Return True if the pair is tracked and its expiry is in the future."""
+        state = self._pairs.get(pair)
+        if state is None or state.expires_at is None:
+            return False
+        return state.expires_at > datetime.now(timezone.utc)
+
     def _add_pair(
         self,
         pair: tuple[str, str],
         discovered: Any = None,
-        status: str = PairStatus.ACTIVE,
         expires_at: datetime | None = None,
     ) -> None:
         """Add (or re-activate) a pair, initializing all per-pair state.
@@ -295,92 +298,64 @@ class PairsStrategy(
         the desired behaviour when a discovered pair is refreshed with new
         metadata.
         """
-        self._pairs[pair] = PairState(
-            status=status, expires_at=expires_at, metadata=discovered
-        )
+        self._pairs[pair] = PairState(expires_at=expires_at, metadata=discovered)
         if pair not in self._last_entry_time:
             self._init_pair_timing(pair)
 
-    def _remove_pair(self, pair: tuple[str, str]) -> None:
-        """Physically remove a pair and all of its associated state."""
+    async def _drop_pair(self, pair: tuple[str, str]) -> None:
+        """Physically remove a pair and delete its DB row."""
         self._pairs.pop(pair, None)
         self._last_entry_time.pop(pair, None)
         self.last_log_time.pop(pair, None)
 
-    def _cleanup_expired_pairs(self) -> None:
-        """Mark pairs whose ``expires_at`` has passed as OBSOLETE.
+        if self.db_pool is not None:
+            try:
+                from src.data_operations.discovered_pairs import DiscoveredPairCRUD
 
-        Called from ``update_pairs()`` and entry evaluation so that expiry
-        is enforced even when no new discovery results arrive.
-        """
-        now = datetime.now(timezone.utc)
-        for pair, state in self._pairs.items():
-            if (
-                state.status == PairStatus.ACTIVE
-                and state.expires_at is not None
-                and now >= state.expires_at
-            ):
-                state.status = PairStatus.OBSOLETE
-                logger.info(
-                    f"Pair {pair[0]}/{pair[1]} expired at {state.expires_at}, "
-                    f"marked OBSOLETE"
+                crud = DiscoveredPairCRUD(self.db_pool)
+                await crud.delete_pair(self.strategy_name, pair)
+            except Exception as e:
+                logger.warning(
+                    f"Failed to delete pair {pair[0]}/{pair[1]} from DB: {e}"
                 )
 
-    async def _get_all_active_position_pairs(self) -> set[tuple[str, str]]:
-        """Return all unique pairs from active positions for this strategy.
+        await self._sync_symbol_callbacks()
 
-        Reconstructs pair tuples from position leg symbols, preserving
-        the original order (leg0 = pair[0], leg1 = pair[1]).
+    async def _expire_pair(self, pair: tuple[str, str]) -> None:
+        """Mark a pair expired in memory and in the DB.
+
+        Existing positions are allowed to close; new entries are blocked by
+        :meth:`_is_pair_active`.
         """
-        pairs: set[tuple[str, str]] = set()
-        try:
-            active_positions = await self.position_manager.get_active_positions(
-                strategy_type=self.strategy_name
+        state = self._pairs.get(pair)
+        if state is None:
+            return
+
+        now = datetime.now(timezone.utc)
+        state.expires_at = now
+
+        if self.db_pool is not None:
+            try:
+                from src.data_operations.discovered_pairs import DiscoveredPairCRUD
+
+                crud = DiscoveredPairCRUD(self.db_pool)
+                await crud.invalidate_pair(self.strategy_name, pair)
+            except Exception as e:
+                logger.warning(
+                    f"Failed to invalidate pair {pair[0]}/{pair[1]} in DB: {e}"
+                )
+
+    async def _bootstrap_pairs(self) -> None:
+        """One-time startup load of pairs from the DB + active positions."""
+        if self._pairs:
+            logger.info(
+                f"{self.strategy_name} already has {len(self._pairs)} pair(s); "
+                f"skipping bootstrap"
             )
-            for position in active_positions:
-                if len(position.legs) >= 2:
-                    pair = (position.legs[0].symbol, position.legs[1].symbol)
-                    pairs.add(pair)
-        except Exception as e:
-            logger.warning(
-                f"Failed to get active positions for pair reconstruction: {e}"
-            )
-        return pairs
+            return
 
-    async def _reload_pairs(self) -> None:
-        """Rebuild the in-memory pair set from the DB + active positions.
-
-        Called on startup and on the ``pairs:invalidate`` event
-        (T-037; ADR-013 D3). The method **resets** the in-memory
-        state first (``_pairs`` + ``_last_entry_time`` +
-        ``last_log_time``), then re-adds:
-
-        1. Non-expired DB-backed pairs as **ACTIVE** (via
-           :meth:`DiscoveredPairCRUD.get_active_pairs`).
-        2. Pairs that only exist because of an open position
-           (not in the DB) as **OBSOLETE** so new entries are
-           blocked while exits continue normally.
-
-        ``_sync_symbol_callbacks()`` is called at the end to
-        unregister tick callbacks for symbols that no longer appear
-        in any pair (e.g. the invalidated pair's symbols after a
-        reload with no open positions) and to register new ones.
-
-        The reset semantics matter: the in-memory state is wiped
-        before the rebuild, so a pair that was removed from the DB
-        (e.g. via ``crud.delete_pair`` or via the auto-discovery
-        ``save_pairs`` cycle reclaiming an invalidated row) does not
-        linger as a stale OBSOLETE entry. The previous
-        additive-only method was renamed from ``_load_pairs`` to
-        ``_reload_pairs`` in T-037 so the call site (the operator's
-        ``on_pairs_invalidated`` event handler) makes the reset
-        contract explicit.
-        """
         from src.data_operations.discovered_pairs import DiscoveredPairCRUD
 
-        # 0. Reset the in-memory state. The previous (stale) pair
-        # set, entry-time tracking, and per-pair log timers are
-        # dropped; the rebuild below re-populates them.
         self._pairs.clear()
         self._last_entry_time.clear()
         self.last_log_time.clear()
@@ -388,7 +363,6 @@ class PairsStrategy(
         discovered_pairs: list = []
         position_pairs: set[tuple[str, str]] = set()
 
-        # 1. Load non-expired discovered pairs from DB
         if self.db_pool is not None:
             try:
                 crud = DiscoveredPairCRUD(self.db_pool)
@@ -408,7 +382,6 @@ class PairsStrategy(
                 f"No db_pool available; skipping discovered pair load for {self.strategy_name}"
             )
 
-        # 2. Load pairs from active positions
         try:
             position_pairs = await self._get_all_active_position_pairs()
             if position_pairs:
@@ -421,60 +394,96 @@ class PairsStrategy(
                 f"Failed to load pairs from active positions for {self.strategy_name}: {e}"
             )
 
-        # 3. Populate _pairs from the freshly-loaded data
         for dp in discovered_pairs:
-            self._add_pair(
-                dp.pair,
-                discovered=dp,
-                status=PairStatus.ACTIVE,
-                expires_at=dp.expires_at,
-            )
+            self._add_pair(dp.pair, discovered=dp, expires_at=dp.expires_at)
 
         now = datetime.now(timezone.utc)
         for pair in position_pairs:
             if pair not in self._pairs:
-                self._add_pair(
-                    pair,
-                    status=PairStatus.OBSOLETE,
-                    expires_at=now,
-                )
+                self._add_pair(pair, expires_at=now)
 
         pairs_str = (
             ", ".join(f"{p[0]}/{p[1]}" for p in self.pairs) if self.pairs else "none"
         )
         logger.info(
-            f"{self.strategy_name} reloaded {len(self.pairs)} pair(s): {pairs_str}"
+            f"{self.strategy_name} bootstrapped {len(self.pairs)} pair(s): {pairs_str}"
         )
 
         await self._sync_symbol_callbacks()
 
+    async def cleanup_pairs(self) -> list[tuple[str, str]]:
+        """Remove expired pairs that have no active positions.
+
+        Expired pairs with open positions are kept in memory so exits can
+        continue.  Returns the list of pairs that were physically dropped.
+        """
+        now = datetime.now(timezone.utc)
+        dropped: list[tuple[str, str]] = []
+
+        for pair in list(self._pairs.keys()):
+            state = self._pairs[pair]
+            if state.expires_at is None or state.expires_at > now:
+                continue
+
+            active = await self._pair_has_active_positions(pair)
+            if active:
+                logger.info(
+                    f"Pair {pair[0]}/{pair[1]} expired; keeping for exit-only "
+                    f"({len(active)} active position(s))"
+                )
+                continue
+
+            await self._drop_pair(pair)
+            dropped.append(pair)
+            logger.info(
+                f"Dropped expired pair {pair[0]}/{pair[1]} (no active positions)"
+            )
+
+        return dropped
+
+    async def _pair_has_active_positions(self, pair: tuple[str, str]) -> list[Position]:
+        """Return active positions for a specific pair."""
+        try:
+            active = await self.position_manager.get_active_positions(
+                strategy_type=self.strategy_name
+            )
+            return [p for p in active if self._position_matches_pair(p, pair)]
+        except Exception as e:
+            logger.warning(
+                f"Failed to get active positions for {pair[0]}/{pair[1]}: {e}"
+            )
+            return []
+
+    async def _get_all_active_position_pairs(self) -> set[tuple[str, str]]:
+        """Return all unique pairs from active positions for this strategy."""
+        pairs: set[tuple[str, str]] = set()
+        try:
+            active_positions = await self.position_manager.get_active_positions(
+                strategy_type=self.strategy_name
+            )
+            for position in active_positions:
+                if len(position.legs) >= 2:
+                    pair = (position.legs[0].symbol, position.legs[1].symbol)
+                    pairs.add(pair)
+        except Exception as e:
+            logger.warning(
+                f"Failed to get active positions for pair reconstruction: {e}"
+            )
+        return pairs
+
     async def on_position_closed(self, position: Position) -> None:
         """Callback for ``positions:closed:<strategy_name>`` events.
 
-        When the last open position for an obsolete pair closes, physically
-        removes the pair so that exit logic no longer runs for it.
+        Cleans up any pairs that became safe to drop after the position closed.
         """
         if len(position.legs) < 2:
             return
 
         pair = (position.legs[0].symbol, position.legs[1].symbol)
-        state = self._pairs.get(pair)
-        if not state or state.status != PairStatus.OBSOLETE:
+        if pair not in self._pairs:
             return
 
-        try:
-            active = await self.position_manager.get_active_positions(
-                strategy_type=self.strategy_name
-            )
-            pair_active = [p for p in active if self._position_matches_pair(p, pair)]
-            if not pair_active:
-                self._remove_pair(pair)
-                logger.info(
-                    f"Removed obsolete pair {pair[0]}/{pair[1]} after last position closed"
-                )
-                await self._sync_symbol_callbacks()
-        except Exception as e:
-            logger.warning(f"Failed to clean up obsolete pair {pair}: {e}")
+        await self.cleanup_pairs()
 
     def _register_symbol(self, symbol: str) -> None:
         """Create PriceTracker and register tick callback for a new symbol."""
@@ -527,70 +536,43 @@ class PairsStrategy(
     async def on_symbols_untradeable(self, symbols: Set[str]) -> None:
         """Handle symbols that failed to open a position.
 
-        Marks pairs as OBSOLETE when active positions exist,
-        otherwise deletes them from DB and local tracking.
-        Publishes ``pairs:deleted`` when deletions occur.
+        Expires affected pairs so new entries are blocked; existing
+        positions continue to close.  Pairs with no active positions
+        are physically dropped and ``pairs:deleted`` is published.
         """
-        deleted_pairs: list[tuple[str, str]] = []
-        deleted_symbols: set[str] = set()
+        affected_pairs: list[tuple[str, str]] = []
 
         for pair in list(self._pairs.keys()):
             if pair[0] not in symbols and pair[1] not in symbols:
                 continue
+            affected_pairs.append(pair)
+            await self._expire_pair(pair)
 
-            try:
-                active = await self.position_manager.get_active_positions(
-                    strategy_type=self.strategy_name
-                )
-                pair_active = [
-                    p for p in active if self._position_matches_pair(p, pair)
-                ]
-            except Exception:
-                pair_active = []
+        dropped = await self.cleanup_pairs()
 
-            if pair_active:
-                self._pairs[pair].status = PairStatus.OBSOLETE
-                self._pairs[pair].expires_at = datetime.now(timezone.utc)
-                logger.warning(
-                    f"Marked pair {pair[0]}/{pair[1]} OBSOLETE "
-                    f"({len(pair_active)} active position(s))"
-                )
-            else:
-                self._remove_pair(pair)
-                logger.warning(
-                    f"Removed pair {pair[0]}/{pair[1]} (no active positions)"
-                )
-                if self.db_pool is not None:
-                    try:
-                        from src.data_operations.discovered_pairs import (
-                            DiscoveredPairCRUD,
-                        )
-
-                        crud = DiscoveredPairCRUD(self.db_pool)
-                        await crud.delete_pair(self.strategy_name, pair)
-                    except Exception as e:
-                        logger.warning(f"Failed to delete pair from DB: {e}")
-                deleted_pairs.append(pair)
+        if dropped and self.publisher is not None:
+            deleted_symbols: set[str] = set()
+            for pair in dropped:
                 deleted_symbols.update(pair)
-
-        if deleted_pairs and self.publisher is not None:
             await self.publisher.publish(
                 StreamKey.PAIRS_DELETED,
                 {
                     "data": json.dumps(
                         {
                             "strategy_name": self.strategy_name,
-                            "deleted_pairs": [list(p) for p in deleted_pairs],
+                            "deleted_pairs": [list(p) for p in dropped],
                             "symbols": sorted(deleted_symbols),
                         }
                     )
                 },
             )
 
-        await self._sync_symbol_callbacks()
-
     async def on_discovered_pairs(self, event: dict) -> None:
         """Handle pair update events from PairDiscoveryJob.
+
+        The strategy is the owner of the ``discovered_pairs`` table:
+        it persists the incoming discovery results and then updates
+        its in-memory state directly.
 
         Args:
             event: Dict with ``strategy_name`` and ``pairs`` keys.
@@ -603,42 +585,35 @@ class PairsStrategy(
 
         raw_pairs = event.get("pairs", [])
         discovered_pairs = [DiscoveredPair.from_dict(dp) for dp in raw_pairs]
-        await self.update_pairs(discovered_pairs)
+        if not discovered_pairs:
+            return
+
+        if self.db_pool is not None:
+            try:
+                from src.data_operations.discovered_pairs import DiscoveredPairCRUD
+
+                crud = DiscoveredPairCRUD(self.db_pool)
+                await crud.save_pairs(self.strategy_name, discovered_pairs)
+            except Exception as e:
+                logger.warning(f"Failed to save discovered pairs to DB: {e}")
+
+        for dp in discovered_pairs:
+            self._add_pair(dp.pair, discovered=dp, expires_at=dp.expires_at)
+
+        await self.cleanup_pairs()
+        await self._sync_symbol_callbacks()
+
+        logger.info(
+            f"Discovered {len(discovered_pairs)} pair(s) for {self.strategy_name}"
+        )
 
     async def on_pairs_invalidated(self, event: dict) -> None:
         """Handle operator-driven pair invalidations (T-037; ADR-013 D3).
 
-        The Telegram bot publishes ``pairs:invalidate`` after
-        :meth:`src.data_operations.discovered_pairs.DiscoveredPairCRUD.invalidate_pair`
-        soft-deletes the row (sets ``expires_at = now()``). The
-        strategy reacts by reloading its in-memory pair set from
-        the DB + active positions via :meth:`_reload_pairs`, which:
-
-        1. Resets the in-memory state (``_pairs`` +
-           ``_last_entry_time`` + ``last_log_time``).
-        2. Reads non-expired rows from the DB via
-           :meth:`DiscoveredPairCRUD.get_active_pairs` (the invalidated
-           row is excluded because ``expires_at = now() < now()``).
-        3. Adds DB-backed pairs as ACTIVE.
-        4. For pairs that only exist because of an open position
-           (not in the DB), adds them as OBSOLETE so new entries
-           are blocked while exits continue normally.
-        5. Calls :meth:`_sync_symbol_callbacks` to drop the
-           tick callback for any symbol that no longer appears in
-           a pair (the invalidated pair's symbols are unregistered
-           if no position is open for them).
-
-        Hard-delete of the soft-deleted DB row is the auto-discovery
-        job's responsibility (its ``save_pairs`` ``DELETE`` reclaims
-        the row on the next scheduled tick).
-
-        Args:
-            event: Dict with ``strategy_name`` and ``invalidated_pairs``
-                keys (post-parse shape from
-                :func:`src.streams.listeners.parse_pairs_invalidate`).
-                The strategy name must match this strategy; the
-                ``invalidated_pairs`` list is informational (the
-                reload is the source of truth, not the event payload).
+        The Telegram bot only publishes ``pairs:invalidate``; the strategy
+        is the owner of the ``discovered_pairs`` table, so it performs the
+        soft-delete (sets ``expires_at = now()``) and then cleans up any
+        pairs that no longer have open positions.
         """
         strategy_name = event.get("strategy_name")
         if strategy_name and strategy_name != self.strategy_name:
@@ -649,61 +624,14 @@ class PairsStrategy(
             return
 
         logger.info(
-            f"on_pairs_invalidated: reloading pairs after invalidate of "
+            f"on_pairs_invalidated: expiring "
             f"{[f'{p[0]}/{p[1]}' for p in invalidated_pairs]}"
         )
-        await self._reload_pairs()
 
-    # ------------------------------------------------------------------
-    # Public pair update API
-    # ------------------------------------------------------------------
+        for pair in invalidated_pairs:
+            await self._expire_pair(pair)
 
-    async def update_pairs(self, discovered_pairs: list) -> None:
-        """Update pair statuses from a list of DiscoveredPair objects.
-
-        Newly discovered pairs (or rediscovered pairs) become ACTIVE.
-        Pairs that are no longer in the discovered set become OBSOLETE
-        (exit-only).  Physical removal happens lazily via
-        ``on_closed_position`` once the last open position closes.
-
-        Symbol registration (PriceTrackers, tick callbacks) is handled
-        by ``_sync_symbol_callbacks()`` after the pair set is updated.
-        """
-        from src.pair_discovery.models import DiscoveredPair
-
-        current_pairs = set(self._pairs.keys())
-        discovered_set: set[tuple[str, str]] = set()
-
-        # Activate / re-activate discovered pairs
-        for dp in discovered_pairs:
-            if not isinstance(dp, DiscoveredPair):
-                logger.warning(f"Skipping non-DiscoveredPair item: {type(dp)}")
-                continue
-            pair = dp.pair
-            discovered_set.add(pair)
-            self._add_pair(
-                pair,
-                discovered=dp,
-                status=PairStatus.ACTIVE,
-                expires_at=dp.expires_at,
-            )
-
-        # Mark undiscovered or expired pairs as obsolete
-        for pair in current_pairs - discovered_set:
-            if self._pairs[pair].status == PairStatus.ACTIVE:
-                self._pairs[pair].status = PairStatus.OBSOLETE
-                self._pairs[pair].expires_at = datetime.now(timezone.utc)
-        self._cleanup_expired_pairs()
-
-        active_count = sum(
-            1 for s in self._pairs.values() if s.status == PairStatus.ACTIVE
-        )
-        obsolete_count = len(self._pairs) - active_count
-        logger.info(
-            f"Updated pairs: {active_count} active, {obsolete_count} obsolete, "
-            f"{len(self._pairs)} total"
-        )
-
+        await self.cleanup_pairs()
         await self._sync_symbol_callbacks()
 
     async def on_tick(self, tick: TickData) -> None:
@@ -711,6 +639,16 @@ class PairsStrategy(
         try:
             # Track last tick time per symbol
             self._last_tick_per_symbol[tick.symbol] = datetime.now(timezone.utc)
+
+            # Periodic background cleanup of expired pairs (throttled).
+            now = time.time()
+            if now - self._last_cleanup_time >= self._cleanup_interval_sec:
+                self._last_cleanup_time = now
+                try:
+                    asyncio.create_task(self.cleanup_pairs())
+                except RuntimeError:
+                    # No running loop in some test contexts; run inline.
+                    await self.cleanup_pairs()
 
             # Add tick to tracker
             tracker = self.price_trackers[tick.symbol]
@@ -747,13 +685,14 @@ class PairsStrategy(
     async def process_pair(self, pair: tuple[str, str]) -> None:
         """Process a single trading pair: analyze spread and manage positions."""
         try:
-            # Ensure pair state reflects expiry before managing exits/entries.
-            self._cleanup_expired_pairs()
-
             # Step 1: Get OHLC-average prices for spread analysis
             prices1, prices2 = self._get_avg_prices(pair)
-            current_price1 = self.price_trackers[pair[0]].current_candle.close
-            current_price2 = self.price_trackers[pair[1]].current_candle.close
+            candle1 = self.price_trackers[pair[0]].current_candle
+            candle2 = self.price_trackers[pair[1]].current_candle
+            if candle1 is None or candle2 is None:
+                return
+            current_price1 = candle1.close
+            current_price2 = candle2.close
 
             # Step 2: Analyze spread
             analysis = self._analyze_spread(prices1, prices2, pair)
@@ -795,7 +734,9 @@ class PairsStrategy(
         position_symbols = {leg.symbol for leg in position.legs}
         return position_symbols == set(pair)
 
-    def load_historical_data(self, ticks_histories: Dict[str, Candlestick]) -> None:
+    def load_historical_data(  # type: ignore[override]
+        self, ticks_histories: Dict[str, list[Any]]
+    ) -> None:
         """Load historical tick data into the price tracker.
 
         Args:
@@ -985,14 +926,12 @@ class PairsStrategy(
         else:
             return None  # Z-score not extreme enough
 
-        # Criterion 2: Check if pair is obsolete or expired (exit-only)
-        self._cleanup_expired_pairs()
-        state = self._pairs.get(pair)
-        if state is not None and state.status == PairStatus.OBSOLETE:
+        # Criterion 2: Check if pair is active (not expired)
+        if not self._is_pair_active(pair):
             self._log_throttled(
                 pair,
                 "entry_eval",
-                f"Pair {pair[0]}/{pair[1]} obsolete/expired, skipping entry",
+                f"Pair {pair[0]}/{pair[1]} expired, skipping entry",
             )
             return None
 
@@ -1005,10 +944,7 @@ class PairsStrategy(
             return None
 
         # Criterion 5: Check expected spread profit is meaningful relative to position value
-        if self.zscore_exit is not None:
-            z_change = abs(analysis.z_score) - self.zscore_exit
-        else:
-            z_change = abs(analysis.z_score)
+        z_change = abs(analysis.z_score) - self.zscore_exit
         expected_spread_profit = z_change * analysis.std_spread
         position_value = price1 + analysis.ratio * price2
         expected_profit_pct = (
@@ -1161,8 +1097,8 @@ class PairsStrategy(
         leg1_side = "BUY" if signal_type == "LONG_PAIR" else "SELL"
         leg2_side = "SELL" if signal_type == "LONG_PAIR" else "BUY"
 
-        leg1 = TradeLeg(symbol=pair[0], side=leg1_side, price=price1)
-        leg2 = TradeLeg(symbol=pair[1], side=leg2_side, ratio=ratio, price=price2)
+        leg1 = TradeLeg(symbol=pair[0], side=leg1_side, price=price1)  # type: ignore[arg-type]
+        leg2 = TradeLeg(symbol=pair[1], side=leg2_side, ratio=ratio, price=price2)  # type: ignore[arg-type]
 
         signal = Signal(
             id=str(uuid4()),
@@ -1170,7 +1106,7 @@ class PairsStrategy(
             signal_type="OPEN",
             legs=[leg1, leg2],
             confidence=confidence,
-            metadata=metadata,
+            metadata=metadata or {},
         )
 
         await self._publish_signal(signal)
@@ -1194,7 +1130,7 @@ class PairsStrategy(
             closing_leg = TradeLeg(
                 id=leg.id,
                 symbol=leg.symbol,
-                side=closing_side,
+                side=closing_side,  # type: ignore[arg-type]
                 quantity=leg.quantity,
                 price=price1 if leg.symbol == pair[0] else price2,
             )
@@ -1216,6 +1152,10 @@ class PairsStrategy(
 
     async def _publish_signal(self, signal: Signal) -> None:
         """Publish signal to Redis stream."""
+        if self.publisher is None:
+            logger.warning("No publisher configured; cannot publish signal")
+            return
+
         stream_name = f"signals:{self.strategy_name.lower()}"
         entry_id = await self.publisher.publish(
             stream_name, {"data": signal.model_dump_json()}
@@ -1232,8 +1172,6 @@ class PairsStrategy(
 
     def get_metrics(self) -> dict:
         """Return strategy metrics."""
-        now = datetime.now(timezone.utc)
-
         # Build per-symbol last tick times (ISO format, or None if no tick yet)
         last_tick_per_symbol = {
             sym: (
@@ -1263,14 +1201,10 @@ class PairsStrategy(
             "total_pairs": len(self.pairs),
             "pairs": self.pairs,
             "active_pairs": [
-                pair
-                for pair, state in self._pairs.items()
-                if state.status == PairStatus.ACTIVE
+                pair for pair in self._pairs if self._is_pair_active(pair)
             ],
-            "obsolete_pairs": [
-                pair
-                for pair, state in self._pairs.items()
-                if state.status == PairStatus.OBSOLETE
+            "expired_pairs": [
+                pair for pair in self._pairs if not self._is_pair_active(pair)
             ],
             "pair_expiry": {
                 f"{pair[0]}/{pair[1]}": (
@@ -1295,7 +1229,11 @@ class PairsStrategy(
 
     def _log_throttled(self, pair: tuple[str, str], key: str, message: str) -> None:
         """Log message only if log_interval has elapsed since last log for this pair."""
+        if pair not in self._pairs:
+            return
         current_time = time.time()
+        if pair not in self.last_log_time:
+            self._init_pair_timing(pair)
         if current_time - self.last_log_time[pair].get(key, 0) >= self.log_interval:
             logger.info(message)
             self.last_log_time[pair][key] = current_time
