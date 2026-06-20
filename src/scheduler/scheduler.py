@@ -19,8 +19,7 @@ Public API:
     ``job.setup()`` which the base class keeps sync).
   - :meth:`stop` — calls ``apscheduler.shutdown(wait=False)``. After
     ``stop()``, the ``Scheduler`` is one-shot; re-create it for a
-    fresh ``start()`` (matches the existing
-    ``Runner.stop() → Runner.start()`` cycle in ``switch_mode``).
+    fresh ``start()``.
   - :meth:`pause_job` / :meth:`resume_job` — pause and resume an
     individual job without stopping the scheduler.
   - :meth:`run_job_now` — run a job immediately in a background task

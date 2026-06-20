@@ -5,6 +5,7 @@ YAML files, and default values.
 """
 
 from pathlib import Path
+from typing import Literal
 
 import yaml
 from pydantic import BaseModel, Field
@@ -27,6 +28,23 @@ from src.trade_manager import TradeManagerConfig
 
 
 class TelegramConfig(PydanticBaseSettings):
+    """Telegram bot configuration.
+
+    Per ADR-011: the two-image deployment model means there is one bot
+    per image, with its own single credential set. The fields are
+    direct (not per-mode) and bound from the image's env vars at build
+    time. There is no ``mode`` flag and no ``active()`` helper — each
+    image carries only the creds it needs.
+
+    Env-var binding (per field, prefix ``TELEGRAM_``):
+
+    - ``TELEGRAM_BOT_TOKEN`` / ``TELEGRAM_API_ID`` / ``TELEGRAM_API_HASH`` / ``TELEGRAM_CHAT_ID``
+
+    Placeholders like ``your_*`` and empty strings are rejected at
+    startup by ``BinanceClient.__init__`` (T-019 § D3) for the API
+    secret; the bot surfaces a clearer error if the token is missing
+    when ``pyrogram.Client`` is built.
+    """
 
     bot_token: str = ""
     api_id: str = ""
@@ -59,6 +77,10 @@ class GlobalConfig(BaseModel):
 class Settings(PydanticBaseSettings):
     """System-wide configuration settings."""
 
+    mode: Literal["testnet", "live"] = Field(
+        default="testnet",
+        description="Active exchange mode (testnet/live); see ADR-011.",
+    )
     environment: str = Field(
         default="development",
         description="Environment (development/staging/production)",

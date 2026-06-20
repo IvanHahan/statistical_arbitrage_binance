@@ -132,7 +132,7 @@ async def test_circuit_breaker_state(client: BinanceClient):
     """Print circuit breaker and rate limiter status."""
     print("\n=== Client Status ===")
     status = client.get_status()
-    print(f"  Testnet: {status['testnet']}")
+    print(f"  Mode: {status['mode']}")
     print(f"  Circuit breaker state: {status['circuit_breaker_state']}")
     print(f"  Rate limit usage: {status['rate_limit_usage']:.1f}%")
 
@@ -141,16 +141,13 @@ async def main():
     config = BinanceRestClientConfig()
     print(f"API Key present: {bool(config.api_key)}")
     print(f"API Secret present: {bool(config.api_secret)}")
-    print(f"Testnet mode: {config.testnet}")
+    print(f"Mode: {config.mode}")
 
     if not config.api_key or not config.api_secret:
         print("\n❌ MISSING API CREDENTIALS")
         print("Expected env vars (with env_prefix='binance_'):")
-        print("  - binance_testnet_api_key")
-        print("  - binance_testnet_api_secret")
-        print("\nOr for live:")
-        print("  - binance_live_api_key")
-        print("  - binance_live_api_secret")
+        print("  - BINANCE_API_KEY")
+        print("  - BINANCE_API_SECRET")
         sys.exit(1)
 
     client = BinanceClient(config=config)

@@ -37,14 +37,14 @@ class BinanceWebSocketClient:
         self._stop = asyncio.Event()
         self._active_ws: set[websockets.WebSocketClientProtocol] = set()
 
-        logger.info(f"BinanceWebSocketClient initialized (testnet={config.testnet})")
+        logger.info(f"BinanceWebSocketClient initialized (mode={config.mode})")
 
     @staticmethod
     def _build_ws_url(
-        symbol_list: List[str], update: str, is_futures: bool, testnet: bool = False
+        symbol_list: List[str], update: str, is_futures: bool, mode: str = "testnet"
     ) -> str:
         """Build Binance combined stream URL."""
-        if testnet:
+        if mode == "testnet":
             base = (
                 "wss://stream.binancefuture.com"
                 if is_futures
@@ -94,7 +94,7 @@ class BinanceWebSocketClient:
             raise ValueError("At least one symbol must be provided")
 
         url = self._build_ws_url(
-            symbol_list, update, self.config.sdk == "futures", self.config.testnet
+            symbol_list, update, self.config.sdk == "futures", self.config.mode
         )
         logger.info(f"WebSocket subscribing: {url}")
 
@@ -161,7 +161,7 @@ class BinanceWebSocketClient:
     def get_status(self) -> Dict[str, Any]:
         """Get current WebSocket client status."""
         return {
-            "testnet": self.config.testnet,
+            "mode": self.config.mode,
             "sdk": self.config.sdk,
             "active_connections": len(self._active_ws),
         }

@@ -101,7 +101,7 @@ def _calibrate_price(price: float, pf: Dict[str, Any]) -> str:
 async def main() -> int:
     cfg = BinanceRestClientConfig()
     print("Loaded Binance config:")
-    print(f"  testnet = {cfg.testnet}")
+    print(f"  mode = {cfg.mode}")
     print(f"  api_key = {cfg.api_key[:8]}…  (len={len(cfg.api_key)})")
 
     client = BinanceClient(cfg)

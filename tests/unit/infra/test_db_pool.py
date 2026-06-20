@@ -81,12 +81,9 @@ class TestDatabasePoolInitializePassesSetup:
     async def test_initialize_passes_setup_to_create_pool(self):
         """``initialize`` must pass a ``setup`` kwarg to ``create_pool``."""
         config = DatabaseConfig(
-            testnet_host="localhost",
-            testnet_port=5432,
-            testnet_db_name="trading_db",
-            live_host="localhost",
-            live_port=5433,
-            live_db_name="trading_db",
+            host="localhost",
+            port=5432,
+            name="trading_db",
             user="postgres",
             password="postgres",
         )

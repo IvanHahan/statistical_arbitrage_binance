@@ -675,9 +675,12 @@ async def main():
 
     logger.info(f"Initializing Binance client")
 
-    # Override testnet if specified
+    # Override mode if --testnet is specified (the script defaults to
+    # testnet via the YAML; the flag forces it explicitly so live runs
+    # are intentional). ADR-011: mode is the image's mode, not a runtime
+    # switch on the config; the script's caller picks the right image.
     if args.testnet:
-        settings.binance.testnet = True
+        settings.binance.mode = "testnet"
 
     # Initialize client
     try:

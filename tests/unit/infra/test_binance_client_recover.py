@@ -19,7 +19,7 @@ def mock_binance_client():
     """Create a BinanceClient with mocked internal state."""
     client = BinanceClient.__new__(BinanceClient)
     client.config = MagicMock()
-    client.config.testnet = True
+    client.config.mode = "testnet"
     client.rate_limiter = MagicMock()
     client.circuit_breaker = MagicMock()
     client.circuit_breaker.allow_request = MagicMock(return_value=True)

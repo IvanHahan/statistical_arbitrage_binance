@@ -1,8 +1,8 @@
 # System Design Document
 
 **Project:** Statistical Arbitrage Trading Bot (Binance)
-**Version:** 2.7
-**Last Updated:** 2026-06-13
+**Version:** 2.8
+**Last Updated:** 2026-06-20
 
 ---
 
@@ -24,6 +24,8 @@ update this log.
 | [ADR-007](adrs/adr-007-telegram-notify-stream.md) | Outbound operator notifications travel via the `telegram:notify` Redis Stream (single consumer = the Telegram bot); deletes the three duplicated `_notify_telegram` direct-call helpers in `trade_manager` / `pair_discovery.job` / `position_reconciler.job` | Accepted |
 | [ADR-008](adrs/adr-008-unified-scheduler.md) | Unified scheduler abstraction — one `BaseJob` + one `Scheduler` (private `AsyncIOScheduler`); `PairDiscoveryJob` is a singleton with late-bound strategy; new scheduled work subclasses `BaseJob` and registers via `Scheduler` | Accepted |
 | [ADR-009](adrs/adr-009-pair-discovery-decoupling.md) | `PairDiscoveryJob` gates on the DB (queries `discovered_pair_crud.get_active_pairs(strategy_name)`), not the strategy; strategy owns the keep/obsolete decision in `update_pairs`; job loses the `strategy` constructor arg + the `set_strategy` / `clear_strategy` mutators; universe config moves from `PairSourceConfig` to `DiscoveryConfig`. Amends ADR-008 D3 (singleton stays; late-binding strategy reference goes away) | Accepted |
+| [ADR-010](adrs/adr-010-reconciler-per-symbol-netting.md) | Position reconciler compares per-symbol net qty, not per-(symbol, side); `_aggregate_db_positions` / `_aggregate_exchange_positions` return `Dict[str, float]` of signed net (LONG=+, SHORT=-, zero-net dropped); `Discrepancy.db_qty` / `exchange_qty` are absolute magnitudes, `side` is the sign of the net; dedup key keeps `(type, symbol, side)` shape across sign flips | Accepted |
+| [ADR-011](adrs/adr-011-one-image-per-mode.md) | One image per mode (binding for the per-image model): two static-mode images `app-testnet` + `app-live`; no `Runner.switch_mode` / `Mode` enum / `RunnerBusy` / `_mode_lock`; per-mode `BinanceClientConfig` / `DatabaseConfig` / `RedisConfig` collapse to single direct fields; per-mode `TelegramConfig` carries `testnet_*` + `live_*` parallel sets + `mode: Literal["testnet","live"]` + `TelegramConfig.active()`; Telegram UI drops the mode indicator + switch button + `/mode` command; static-guard test `tests/unit/test_runner_no_switch_mode.py` enforces the no-runtime-switch invariant. Supersedes ADR-005 § D4 (locked + idempotent `switch_mode`) and ADR-006 § D3 + § D4 (`Runner.switch_mode` host/port flip + testnet default); ADR-006 § D1 (two-stack topology) is preserved unchanged | Accepted |
 
 ---
 
@@ -1430,47 +1432,47 @@ statistical_arbitrage_binance/
         └── test_trade_manager_integration.py
 ```
 
-### 11.1 Per-mode infrastructure (T-020; binding — see ADR-006)
+### 11.1 Per-mode infrastructure (T-020 topology + T-034 binding per ADR-011)
 
-The local `docker-compose.yml` defines four services — one docker
-container per (mode, service) pair — so testnet and live share no
-PostgreSQL cluster and no `redis-server` process. The DB-name suffix
-trick (`trading_testnet` / `trading_live`) is **gone**; the topology
-is the identity. `POSTGRES_DB` is the same on both TimescaleDB
-containers (`trading_db`); the host port is what differs.
+The local `docker-compose.yml` defines six services — two docker
+containers per (mode, app-role) pair, plus the four shared
+infrastructure containers from T-020. Testnet and live share no
+PostgreSQL cluster, no `redis-server` process, no `trading_app`
+process, and no Telegram bot. Each app image is statically
+configured for one mode; the `MODE=testnet|live` env var is the
+single switch, read once at process start. There is no runtime
+mode flip.
 
-| Service             | Image                          | Host port | Container port | Volume                  |
-|---------------------|--------------------------------|-----------|----------------|-------------------------|
-| `timescaledb-testnet` | `timescale/timescaledb:2.11.2-pg15` | `5432`    | `5432`         | `tsdb_testnet`          |
-| `timescaledb-live`    | `timescale/timescaledb:2.11.2-pg15` | `5433`    | `5432`         | `tsdb_live`             |
-| `redis-testnet`       | `redis:7.2-alpine`            | `6379`    | `6379`         | `redis_testnet`         |
-| `redis-live`          | `redis:7.2-alpine`            | `6380`    | `6379`         | `redis_live`            |
+| Service                | Role               | Image                                   | Host port | Volume             |
+|------------------------|--------------------|-----------------------------------------|-----------|--------------------|
+| `timescaledb-testnet`  | DB (testnet)       | `timescale/timescaledb:2.11.2-pg15`      | `5432`    | `tsdb_testnet`     |
+| `timescaledb-live`     | DB (live)          | `timescale/timescaledb:2.11.2-pg15`      | `5433`    | `tsdb_live`        |
+| `redis-testnet`        | Stream bus (testnet) | `redis:7.2-alpine`                    | `6379`    | `redis_testnet`    |
+| `redis-live`           | Stream bus (live)  | `redis:7.2-alpine`                      | `6380`    | `redis_live`       |
+| `app-testnet`          | Trading engine (testnet) | `trading-engine:testnet-<sha>`     | `8000`    | `trading_logs`     |
+| `app-live`             | Trading engine (live)    | `trading-engine:live-<sha>`        | `8001`    | `trading_logs`     |
+| `migration-testnet`    | Alembic one-shot (testnet) | same image as `app-testnet`     | —         | —                  |
+| `migration-live`       | Alembic one-shot (live)    | same image as `app-live`        | —         | —                  |
 
-The `app` service resolves `DATABASE_HOST` / `DATABASE_PORT` /
-`REDIS_HOST` / `REDIS_PORT` from env vars
-(`DATABASE__TESTNET_HOST`, `DATABASE__LIVE_HOST`,
-`REDIS__TESTNET_HOST`, `REDIS__LIVE_HOST`, etc.) — no hard-coded
-service names. Defaults target the testnet stack (localhost:5432 /
-localhost:6379) so a fresh `make docker-up` connects to testnet.
-The operator opts into live by setting `BINANCE_TESTNET=false` AND
-ensuring the live stack is up (`make docker-up-live`).
+**Image-to-stack binding (T-034, ADR-011 D1).** `app-testnet` always points at `timescaledb-testnet` (port 5432) and `redis-testnet` (port 6379); `app-live` always points at `timescaledb-live` (port 5433) and `redis-live` (port 6380). The binding is expressed in the `docker-compose.yml` `environment:` block via per-image env vars (`DATABASE_HOST=timescaledb-testnet`, `DATABASE_HOST=timescaledb-live`); no derived `@property` views, no runtime flag. The two-stack topology from T-020 / ADR-006 § D1 is preserved unchanged; only the per-image *binding* to one of the two stacks changes.
 
-`DatabaseConfig` (`src/infra/db.py`) and `RedisConfig`
-(`src/infra/redis_client.py`) carry explicit per-mode pairs plus a
-`testnet: bool` flag. The existing `host` / `port` / `name` / `url`
-attributes are derived `@property` views that read from the active
-pair. The runner (`src/runner.py::Runner.switch_mode`) flips the
-flag; the new connection is verified alive (`SELECT 1` / `PING`
-round-trip) **before** `self.mode = new_mode` is committed; on
-failure the flag is rolled back to its previous value and the
-underlying `asyncpg.PostgresError` /
-`redis.exceptions.ConnectionError` is re-raised so the Telegram
-`handle_switch_mode` handler can surface a clear error.
+**Per-image env-var contract (ADR-011 D3, D4, D5).** Each `app-*` service sets a single set of credentials and a single `MODE` env var:
 
-Default mode is testnet (port 5432 / 6379); switching to live
-resolves to the live container (port 5433 / 6380). The runner is
-the only legitimate writer of the `testnet` flag; other code reads
-the derived properties only.
+- `MODE=testnet` (for `app-testnet`) or `MODE=live` (for `app-live`).
+- `BINANCE_API_KEY` / `BINANCE_API_SECRET` (single set; the prior T-019e `BINANCE_TESTNET_API_KEY` / `BINANCE_LIVE_API_KEY` names are no longer recognised).
+- `DATABASE_HOST` / `DATABASE_PORT` / `DATABASE_NAME` (single set; the prior `DATABASE__TESTNET_HOST` / `DATABASE__LIVE_HOST` names are no longer recognised).
+- `REDIS_HOST` / `REDIS_PORT` (single set; the prior `REDIS__TESTNET_HOST` / `REDIS__LIVE_HOST` names are no longer recognised).
+- `TELEGRAM_TESTNET_BOT_TOKEN` / `TELEGRAM_TESTNET_API_ID` / `TELEGRAM_TESTNET_API_HASH` / `TELEGRAM_TESTNET_CHAT_ID` (for `app-testnet`).
+- `TELEGRAM_LIVE_BOT_TOKEN` / `TELEGRAM_LIVE_API_ID` / `TELEGRAM_LIVE_API_HASH` / `TELEGRAM_LIVE_CHAT_ID` (for `app-live`).
+- `TelegramConfig` carries the full `testnet_*` + `live_*` parallel sets; `TelegramConfig.active()` returns the 4-tuple for the active mode based on `MODE`; the `TelegramBot` constructor reads `config.active()` and passes the result to `pyrogram.Client(...)` and `send_message(chat_id=...)`.
+
+**No runtime mode switch (ADR-011 D2).** `src/runner.py` no longer carries a `Mode` enum, a `Runner._mode_lock`, a `RunnerBusy` exception, or a `Runner.switch_mode` method. The Telegram UI no longer carries a `/mode` command, a `handle_switch_mode` handler, a `handle_mode_status` handler, a `_get_mode_label` keyboard helper, or the `[🧪 Testnet | 🔄 Switch to …]` row in the persistent reply keyboard. The static-guard test `tests/unit/test_runner_no_switch_mode.py` asserts that `src/runner.py` does not contain the strings `"switch_mode"`, `"Mode.TESTNET"`, `"Mode.LIVE"`, or `"RunnerBusy"`. The "switch" workflow becomes: stop the old container, build the new image, start the new container. The operator may have both running simultaneously for cross-validation; the cross-mode flip is a `docker compose restart`, not an in-process state mutation.
+
+**Per-mode Telegram bots.** Each image registers its own bot with BotFather; each image's `TelegramConfig` carries only its own bot's token. There is no shared chat; testnet alerts and live alerts do not mix. Operator creates a second Telegram bot before T-034d deploy (see ADR-011 "Deploy sequence" step 1).
+
+**Default mode is testnet when `MODE` is unset** (preserved from ADR-006 § D4 as a build-time default, not a runtime flag). `Settings()` with no `MODE` env var binds to `"testnet"`; an operator who wants to start a live image must explicitly set `MODE=live` in the `app-live` service's `environment:` block.
+
+**The two-stack Docker topology (ADR-006 § D1) is preserved unchanged.** Testnet and live still share no PostgreSQL cluster and no `redis-server` process. A `FLUSHDB` typo or a misbehaving migration in one mode still cannot affect the other. The DB-name suffix trick (`trading_testnet` / `trading_live`) is still gone; the topology is the identity. `POSTGRES_DB` is the same on both TimescaleDB containers (`trading_db`); the host port differs.
 
 ---
 

@@ -35,7 +35,7 @@ class MockWebSocketClient:
 
     def __init__(self):
         self.config = MagicMock()
-        self.config.testnet = True
+        self.config.mode = "testnet"
         self.config.sdk = "futures"
         self._stop = asyncio.Event()
         self._active_ws = set()

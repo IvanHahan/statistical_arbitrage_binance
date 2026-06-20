@@ -41,14 +41,14 @@ async def main():
         universe_top_k=discovery_cfg.get("universe_top_k", 100),
     )
 
-    # Binance client config (testnet from YAML)
+    # Binance client config (mode from YAML)
     binance_cfg = sim_config.get("binance", {})
-    testnet = binance_cfg.get("testnet", True)
+    mode = binance_cfg.get("mode", "testnet")
 
-    rest_config = BinanceRestClientConfig(testnet=testnet)
+    rest_config = BinanceRestClientConfig(mode=mode)
     client = BinanceClient(rest_config)
 
-    print(f"Mode: {'testnet' if rest_config.testnet else 'LIVE'}")
+    print(f"Mode: {rest_config.mode}")
     print(f"Fetching top {discovery_config.universe_top_k} symbols by volume...")
 
     top_symbols = await get_top_symbols_by_volume(client, k=discovery_config.universe_top_k)

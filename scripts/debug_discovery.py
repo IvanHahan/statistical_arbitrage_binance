@@ -23,7 +23,7 @@ async def main():
 
     discovery_config = DiscoveryConfig(universe_top_k=100)
 
-    print(f"Mode: {'testnet' if config.testnet else 'LIVE'}")
+    print(f"Mode: {config.mode}")
     print(f"Fetching top {discovery_config.universe_top_k} symbols by volume...")
 
     top_symbols = await get_top_symbols_by_volume(client, k=discovery_config.universe_top_k)
