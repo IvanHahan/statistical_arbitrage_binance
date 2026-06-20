@@ -62,7 +62,7 @@ class RedisStreamBackend(StreamTestBackend):
         """Setup Redis backend."""
         self.redis_client = RedisClient(
             RedisConfig(
-                testnet_host="localhost", testnet_port=6379, db=0, decode_responses=True
+                host="localhost", port=6379, db=0, decode_responses=True
             )
         )
         connected = await self.redis_client.connect()
@@ -420,7 +420,7 @@ class TestRedisStreamBackendSpecific:
 
         redis_client = RedisClient(
             RedisConfig(
-                testnet_host="localhost", testnet_port=6379, db=0, decode_responses=True
+                host="localhost", port=6379, db=0, decode_responses=True
             )
         )
         await redis_client.connect()
