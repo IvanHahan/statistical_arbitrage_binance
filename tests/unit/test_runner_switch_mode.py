@@ -401,6 +401,11 @@ class TestRunnerModeInit:
             patch("src.runner.BinanceWebSocketClient", MagicMock()),
         ):
             config = MagicMock()
+            # T-034b step 8: Runner.__init__ reads the static
+            # Settings.mode (top-level MODE env var), not the
+            # config.binance.testnet shim. The shim stays in place
+            # for switch_mode compat until T-034c deletes it.
+            config.mode = "testnet"
             config.binance.testnet = True
             config.binance.rate_limit_config = MagicMock()
             config.binance.retry_config = MagicMock()
@@ -420,6 +425,7 @@ class TestRunnerModeInit:
             patch("src.runner.BinanceWebSocketClient", MagicMock()),
         ):
             config = MagicMock()
+            config.mode = "live"
             config.binance.testnet = False
             config.binance.rate_limit_config = MagicMock()
             config.binance.retry_config = MagicMock()
@@ -439,6 +445,7 @@ class TestRunnerModeInit:
             patch("src.runner.BinanceWebSocketClient", MagicMock()),
         ):
             config = MagicMock()
+            config.mode = "testnet"
             config.binance.testnet = True
             config.binance.rate_limit_config = MagicMock()
             config.binance.retry_config = MagicMock()

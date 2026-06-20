@@ -128,7 +128,14 @@ class _CoreResources:
 class Runner:
     def __init__(self, config: Settings):
         self.config = config
-        self.mode: Mode = Mode.from_testnet(config.binance.testnet)
+        # Per ADR-011: the active mode is selected at image build time
+        # via the top-level ``MODE`` env var on ``Settings``. The Mode
+        # enum is preserved as a read-only view for T-034b callers
+        # (Telegram keyboards, status commands); T-034c deletes the
+        # enum along with ``Runner.switch_mode`` and ``Runner._mode_lock``.
+        self.mode: Mode = (
+            Mode.TESTNET if config.mode == "testnet" else Mode.LIVE
+        )
         self._mode_lock = asyncio.Lock()
 
         core = self._build_core_resources(config)
