@@ -9,8 +9,8 @@ These tests verify that the MarketDataCollector:
 - Recovers from transient errors
 
 Prerequisites:
-- BINANCE_TESTNET_API_KEY environment variable set
-- BINANCE_TESTNET_API_SECRET environment variable set
+- BINANCE_API_KEY environment variable set
+- BINANCE_API_SECRET environment variable set
 - Redis server running (for stream publication)
 - Internet connection
 - Access to Binance Futures testnet (https://testnet.binancefuture.com/)

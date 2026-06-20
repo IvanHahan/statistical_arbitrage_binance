@@ -12,17 +12,17 @@ from src.strategies.price_tracker import PriceTrackerConfig
 # Load .env from project root so credentials are available
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 
-# T-034b (ADR-011): the per-mode double credential fields are gone.
-# Each image carries one credential set. The test environment is
-# always testnet, so we read from the canonical single-set env vars
-# with a back-compat fallback to the old ``BINANCE_TESTNET_*`` names
-# in case the operator's local .env hasn't been rewritten yet.
-TESTNET_API_KEY = os.getenv("BINANCE_API_KEY") or os.getenv(
-    "BINANCE_TESTNET_API_KEY", ""
-)
-TESTNET_API_SECRET = os.getenv("BINANCE_API_SECRET") or os.getenv(
-    "BINANCE_TESTNET_API_SECRET", ""
-)
+# T-034b (ADR-011) + T-034d (ADR-012): the per-mode double
+# credential fields are gone. Each image carries one credential
+# set. The test environment is always testnet, so we read from the
+# canonical single-set env vars (`BINANCE_API_KEY` /
+# `BINANCE_API_SECRET`). The pre-T-034d back-compat fallback to
+# the old `BINANCE_TESTNET_*` names was removed in T-034d — the
+# operator's local `.env` should be migrated to the canonical
+# names at the same time. See the HANDOFF "Operator action"
+# entry for T-034d.
+TESTNET_API_KEY = os.getenv("BINANCE_API_KEY", "")
+TESTNET_API_SECRET = os.getenv("BINANCE_API_SECRET", "")
 
 from src.execution import ExecutionConfig, create_execution_engine
 from src.infra.exchange import BinanceClient

@@ -1,6 +1,6 @@
 # Makefile for Statistical Arbitrage Trading System
 
-.PHONY: help install install-dev test test-unit test-integration test-cov lint format type-check clean docker-up docker-down docker-up-testnet docker-up-live docker-up-both docker-down-testnet docker-down-live docker-down-both db-reset db-reset-testnet db-reset-live docker-logs docker-clean setup dev-start dev-stop run pre-commit
+.PHONY: help install install-dev test test-unit test-integration test-cov lint format type-check clean build docker-up docker-down docker-up-testnet docker-up-live docker-up-both docker-down-testnet docker-down-live docker-down-both docker-logs docker-clean setup dev-start dev-stop run pre-commit db-migrate-testnet db-migrate-live
 
 # Default target
 help:
@@ -18,21 +18,35 @@ help:
 	@echo "  check               - Run lint + type-check + test"
 	@echo "  clean               - Clean build artifacts and cache"
 	@echo ""
-	@echo "Docker infrastructure (T-020a — per-mode stacks; see ADR-006):"
-	@echo "  docker-up           - Start TESTNET stack only (default; safe local default)"
-	@echo "  docker-up-testnet   - Start timescaledb-testnet + redis-testnet"
-	@echo "  docker-up-live      - Start timescaledb-live + redis-live"
-	@echo "  docker-up-both      - Start all four (full isolation)"
+	@echo "Build (T-034d / ADR-012 — one image, two env files):"
+	@echo "  build               - Build the single trading-engine image"
+	@echo ""
+	@echo "Docker infrastructure (per-mode stacks; see ADR-006 + ADR-012):"
+	@echo "  docker-up           - Bring up the FULL testnet stack (default; safe local default)"
+	@echo "  docker-up-testnet   - Bring up timescaledb-testnet + redis-testnet + migration-testnet + app-testnet"
+	@echo "  docker-up-live      - Bring up timescaledb-live + redis-live + migration-live + app-live"
+	@echo "  docker-up-both      - Bring up both stacks (full isolation)"
 	@echo "  docker-down         - Stop whichever stack is up (with log of what was stopped)"
 	@echo "  docker-down-testnet - Stop testnet stack only"
 	@echo "  docker-down-live    - Stop live stack only"
-	@echo "  docker-down-both    - Stop all four"
+	@echo "  docker-down-both    - Stop both stacks"
 	@echo "  docker-logs         - Tail logs for whichever stack is up"
 	@echo "  docker-clean        - Stop everything + remove all volumes + prune"
 	@echo ""
-	@echo "Database operations:"
+	@echo "Database operations (per-mode, per ADR-012):"
+	@echo "  db-migrate-testnet  - Run Alembic migrations on the testnet DB only"
+	@echo "  db-migrate-live     - Run Alembic migrations on the live DB only"
+	@echo "  db-init-testnet     - Initialise the testnet DB with init_db.sql"
+	@echo "  db-init-live        - Initialise the live DB with init_db.sql"
 	@echo "  db-reset-testnet    - Drop the testnet volume and re-initialise"
 	@echo "  db-reset-live       - Drop the live volume and re-initialise"
+	@echo ""
+	@echo "Development (local Python with docker infra only):"
+	@echo "  dev-start-testnet   - Bring up the testnet infra only (no app container) for local Python"
+	@echo "  dev-start-live      - Bring up the live infra only (no app container) for local Python"
+	@echo "  dev-start-both      - Bring up both infra stacks (no app containers) for local Python"
+	@echo "  dev-stop            - Stop whichever stack is up"
+	@echo "  run                 - Run the trading system locally (uvicorn --reload)"
 
 # Installation
 install:
@@ -69,52 +83,60 @@ type-check:
 
 check: lint type-check test
 
+# Build (T-034d / ADR-012)
+# One image, two env files. The single `trading-engine:<sha>` image is
+# used by both `app-testnet` and `app-live` (each pointing at its own
+# `.env.testnet` / `.env.live`). The image is built once.
+build:
+	docker build -t trading-engine:latest .
+
 # Docker infrastructure
-# T-020a (see ADR-006): two docker containers per (mode, service) pair.
-# `make docker-up` (no args) brings up the TESTNET stack only — the safe
-# local default. Use `make docker-up-live` or `make docker-up-both` to
-# bring up the live stack or both.
+# T-034d (per ADR-012): each `docker-up-*` target brings up the FULL
+# per-mode stack (infra + per-mode `migration-*` one-shot + the
+# `app-*` service pointing at its env file). `make docker-up`
+# defaults to the testnet stack (the safe local default per ADR-006
+# § D4, preserved by ADR-012).
 
 docker-up:
-	@echo "[T-020a] Bringing up TESTNET stack (default; safe local default per ADR-006 § Decision 4)..."
-	docker-compose up -d timescaledb-testnet redis-testnet
+	@echo "[T-034d/ADR-012] Bringing up the FULL testnet stack (default; safe local default)..."
+	@make docker-up-testnet
 
 docker-up-testnet:
-	@echo "[T-020a] Bringing up TESTNET stack (timescaledb-testnet + redis-testnet)..."
-	docker-compose up -d timescaledb-testnet redis-testnet
+	@echo "[T-034d/ADR-012] Bringing up testnet stack: timescaledb-testnet + redis-testnet + migration-testnet + app-testnet..."
+	docker compose up -d timescaledb-testnet redis-testnet migration-testnet app-testnet
 
 docker-up-live:
-	@echo "[T-020a] Bringing up LIVE stack (timescaledb-live + redis-live)..."
-	docker-compose up -d timescaledb-live redis-live
+	@echo "[T-034d/ADR-012] Bringing up live stack: timescaledb-live + redis-live + migration-live + app-live..."
+	docker compose up -d timescaledb-live redis-live migration-live app-live
 
 docker-up-both:
-	@echo "[T-020a] Bringing up BOTH stacks (testnet + live)..."
-	docker-compose up -d timescaledb-testnet redis-testnet timescaledb-live redis-live
+	@echo "[T-034d/ADR-012] Bringing up BOTH stacks (testnet + live)..."
+	docker compose up -d timescaledb-testnet redis-testnet migration-testnet app-testnet timescaledb-live redis-live migration-live app-live
 
 docker-down:
-	@echo "[T-020a] Stopping whichever stack is up (use docker-down-testnet / docker-down-live / docker-down-both to be explicit)..."
-	docker-compose down
+	@echo "[T-034d/ADR-012] Stopping whichever stack is up (use docker-down-testnet / docker-down-live / docker-down-both to be explicit)..."
+	docker compose down
 
 docker-down-testnet:
-	@echo "[T-020a] Stopping TESTNET stack..."
-	docker-compose stop timescaledb-testnet redis-testnet
-	docker-compose rm -f timescaledb-testnet redis-testnet
+	@echo "[T-034d/ADR-012] Stopping testnet stack..."
+	docker compose stop timescaledb-testnet redis-testnet migration-testnet app-testnet
+	docker compose rm -f timescaledb-testnet redis-testnet migration-testnet app-testnet
 
 docker-down-live:
-	@echo "[T-020a] Stopping LIVE stack..."
-	docker-compose stop timescaledb-live redis-live
-	docker-compose rm -f timescaledb-live redis-live
+	@echo "[T-034d/ADR-012] Stopping live stack..."
+	docker compose stop timescaledb-live redis-live migration-live app-live
+	docker compose rm -f timescaledb-live redis-live migration-live app-live
 
 docker-down-both:
-	@echo "[T-020a] Stopping BOTH stacks..."
-	docker-compose stop timescaledb-testnet redis-testnet timescaledb-live redis-live
-	docker-compose rm -f timescaledb-testnet redis-testnet timescaledb-live redis-live
+	@echo "[T-034d/ADR-012] Stopping BOTH stacks..."
+	docker compose stop timescaledb-testnet redis-testnet migration-testnet app-testnet timescaledb-live redis-live migration-live app-live
+	docker compose rm -f timescaledb-testnet redis-testnet migration-testnet app-testnet timescaledb-live redis-live migration-live app-live
 
 docker-logs:
-	docker-compose logs -f
+	docker compose logs -f
 
 docker-clean:
-	docker-compose down -v
+	docker compose down -v
 	docker system prune -f
 
 # Development environment setup
@@ -125,7 +147,7 @@ setup: install-dev docker-up
 	make test-unit
 	@echo ""
 	@echo "Setup complete! Next steps:"
-	@echo "1. Copy .env.template to .env and configure your API keys"
+	@echo "1. Copy .env.testnet.template to .env.testnet and configure your API keys"
 	@echo "2. Run 'make test' to verify everything works"
 	@echo "3. Start developing!"
 
@@ -137,62 +159,86 @@ clean:
 	rm -rf build/ dist/ .coverage htmlcov/ .pytest_cache/ .mypy_cache/
 
 # Database operations
-# T-020a: db-init and db-reset default to the TESTNET stack. Use the
-# -testnet / -live suffixed targets explicitly to operate on either mode.
+# T-034d (per ADR-012): per-mode `db-migrate-testnet` and `db-migrate-live`
+# replace the previous `db-migrate` (which migrated both DBs in one go).
+# `scripts/migrate.py` already supports single-URL mode (it skips a DB
+# whose ALEMBIC_<MODE>_URL is unset), so each `db-migrate-*` target
+# passes the right URL to the right `migration-*` service.
 
 db-init:
-	docker-compose exec timescaledb-testnet psql -U postgres -d trading_db -f /docker-entrypoint-initdb.d/init_db.sql
+	docker compose exec timescaledb-testnet psql -U postgres -d trading_db -f /docker-entrypoint-initdb.d/init_db.sql
 
 db-init-testnet:
-	docker-compose exec timescaledb-testnet psql -U postgres -d trading_db -f /docker-entrypoint-initdb.d/init_db.sql
+	docker compose exec timescaledb-testnet psql -U postgres -d trading_db -f /docker-entrypoint-initdb.d/init_db.sql
 
 db-init-live:
-	docker-compose exec timescaledb-live psql -U postgres -d trading_db -f /docker-entrypoint-initdb.d/init_db.sql
+	docker compose exec timescaledb-live psql -U postgres -d trading_db -f /docker-entrypoint-initdb.d/init_db.sql
 
-# Run Alembic migrations manually against both testnet and live databases.
-# In normal docker-compose flows this is handled by the `migration` service.
-db-migrate:
-	docker-compose run --rm migration python scripts/migrate.py
+# Run Alembic migrations against a single per-mode database.
+# The `migration-*` service in docker-compose.yml is one-shot (restarts no,
+# command: ["python", "scripts/migrate.py"]) and uses
+# service_completed_successfully to block its `app-*` service.
+# These targets re-run migration against a running stack (e.g. after a
+# schema change), without needing to bring the stack down.
+db-migrate-testnet:
+	@echo "[T-034d/ADR-012] Running Alembic migrations on the testnet DB only..."
+	docker compose run --rm migration-testnet python scripts/migrate.py
+
+db-migrate-live:
+	@echo "[T-034d/ADR-012] Running Alembic migrations on the live DB only..."
+	docker compose run --rm migration-live python scripts/migrate.py
 
 db-stamp:
-	docker-compose run --rm migration /bin/sh -c ' \
-		ALEMBIC_DATABASE_URL="$$ALEMBIC_TESTNET_URL" alembic stamp 006 && \
-		ALEMBIC_DATABASE_URL="$$ALEMBIC_LIVE_URL" alembic stamp 006'
+	@echo "[T-034d/ADR-012] db-stamp is per-mode — use db-migrate-testnet or db-migrate-live"
 
 db-reset:
-	@echo "[T-020a] db-reset aliases to db-reset-testnet (safe local default)..."
+	@echo "[T-034d/ADR-012] db-reset aliases to db-reset-testnet (safe local default)..."
 	@make db-reset-testnet
 
 db-reset-testnet:
-	@echo "[T-020a] Resetting TESTNET volume (drops all testnet data; use with care)..."
-	docker-compose down timescaledb-testnet
+	@echo "[T-034d/ADR-012] Resetting TESTNET volume (drops all testnet data; use with care)..."
+	docker compose down timescaledb-testnet
 	docker volume rm statistical_arbitrage_binance_tsdb_testnet || true
-	docker-compose up -d timescaledb-testnet
+	docker compose up -d timescaledb-testnet
 	@sleep 5
 	@make db-init-testnet
 
 db-reset-live:
-	@echo "[T-020a] Resetting LIVE volume (drops all live data; use with EXTREME care)..."
-	docker-compose down timescaledb-live
+	@echo "[T-034d/ADR-012] Resetting LIVE volume (drops all live data; use with EXTREME care)..."
+	docker compose down timescaledb-live
 	docker volume rm statistical_arbitrage_binance_tsdb_live || true
-	docker-compose up -d timescaledb-live
+	docker compose up -d timescaledb-live
 	@sleep 5
 	@make db-init-live
 
-# Development workflow
-# T-020a: dev-start defaults to testnet (safe local default per ADR-006).
-# Use `dev-start-both` to bring up both stacks for live-stack experiments.
-dev-start: docker-up
-	@echo "Infrastructure services started (TESTNET stack)"
+# Development workflow (local Python with docker infra only)
+# T-034d (per ADR-012): `dev-start-*` brings up the per-mode INFRA
+# (timescaledb + redis) only — no migration, no app container. The
+# operator runs the app via `make run` (local Python, uvicorn --reload).
+# For the full stack in docker, use `make docker-up-<mode>` instead.
+dev-start-testnet: docker-up
+	@echo "Testnet infrastructure services started (no app container)"
 	@echo "TimescaleDB (testnet): localhost:5432"
 	@echo "Redis (testnet):       localhost:6379"
-	@echo "TimescaleDB (live):    localhost:5433 (only if docker-up-both)"
-	@echo "Redis (live):          localhost:6380 (only if docker-up-both)"
 	@echo "Prometheus: http://localhost:9090"
 	@echo "Grafana: http://localhost:3000"
+	@echo ""
+	@echo "Run the app locally: make run"
 
-dev-start-both: docker-up-both
-	@echo "Infrastructure services started (BOTH stacks)"
+dev-start-live:
+	@echo "[T-034d/ADR-012] Bringing up LIVE infra (no app container)..."
+	docker compose up -d timescaledb-live redis-live
+	@echo "Live infrastructure services started (no app container)"
+	@echo "TimescaleDB (live): localhost:5433"
+	@echo "Redis (live):       localhost:6380"
+	@echo ""
+	@echo "Run the app locally: make run (with MODE=live + .env.live)"
+
+dev-start-both:
+	docker compose up -d timescaledb-testnet redis-testnet timescaledb-live redis-live
+	@echo "BOTH infra stacks started (no app containers)"
+	@echo "Testnet: localhost:5432 (TSDB) + localhost:6379 (Redis)"
+	@echo "Live:    localhost:5433 (TSDB) + localhost:6380 (Redis)"
 
 dev-stop: docker-down
 	@echo "Infrastructure services stopped"
