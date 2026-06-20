@@ -88,12 +88,11 @@ class TelegramBot(TelegramNotificationListener):
 
     def __init__(self, config: TelegramConfig):
         self.config = config
-        self._active = config.active()
         self.bot = Client(
             "trading_bot",
-            api_id=self._active.api_id,
-            api_hash=self._active.api_hash,
-            bot_token=self._active.bot_token,
+            api_id=config.api_id,
+            api_hash=config.api_hash,
+            bot_token=config.bot_token,
         )
         self.consumer: Optional[RedisStreamConsumer] = None
         self._register_handlers()
@@ -177,7 +176,7 @@ class TelegramBot(TelegramNotificationListener):
     async def on_position_update(self, position: Position) -> None:
         """Handle position updates from the trades stream."""
         message = format_position_message(position)
-        await self.bot.send_message(chat_id=self._active.chat_id, text=message)
+        await self.bot.send_message(chat_id=self.config.chat_id, text=message)
 
     async def on_telegram_notification(
         self, notification: TelegramNotification
@@ -194,7 +193,7 @@ class TelegramBot(TelegramNotificationListener):
         """
         try:
             await self.bot.send_message(
-                chat_id=self._active.chat_id, text=notification.text
+                chat_id=self.config.chat_id, text=notification.text
             )
         except Exception:  # noqa: BLE001
             logger.debug("Failed to send Telegram notification")

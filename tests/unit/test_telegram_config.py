@@ -1,129 +1,79 @@
-"""Tests for the per-mode TelegramConfig model (T-034b step 5+6).
+"""Tests for the collapsed TelegramConfig model (T-034b step 5+6).
 
-Per ADR-011 § D5, the config carries a parallel testnet_*/live_* set of
-credentials and a mode field; TelegramBot reads config.active() to get
-the active 4-tuple. There is one bot per image (TelegramConfig carries
-both sets; the image's MODE env var selects the active one at build
-time). The single-credential fields (bot_token, api_id, api_hash,
-chat_id) are gone.
+Per ADR-011, the two-image deployment model means there is one bot
+per image, with its own single credential set. The fields are direct
+(not per-mode) and bound from the image's env vars at build time.
+There is no mode flag and no active() helper — each image carries
+only the creds it needs.
 """
 
 import pytest
 
-from src.utils.config import ActiveTelegramCreds, TelegramConfig
+from src.utils.config import TelegramConfig
 
 
 class TestTelegramConfigDefaults:
-    def test_default_mode_is_testnet(self):
-        assert TelegramConfig().mode == "testnet"
+    def test_default_bot_token(self):
+        assert TelegramConfig().bot_token == ""
 
-    def test_default_testnet_creds_are_empty(self):
-        cfg = TelegramConfig()
-        assert cfg.testnet_bot_token == ""
-        assert cfg.testnet_api_id == ""
-        assert cfg.testnet_api_hash == ""
-        assert cfg.testnet_chat_id == ""
+    def test_default_api_id(self):
+        assert TelegramConfig().api_id == ""
 
-    def test_default_live_creds_are_empty(self):
-        cfg = TelegramConfig()
-        assert cfg.live_bot_token == ""
-        assert cfg.live_api_id == ""
-        assert cfg.live_api_hash == ""
-        assert cfg.live_chat_id == ""
+    def test_default_api_hash(self):
+        assert TelegramConfig().api_hash == ""
+
+    def test_default_chat_id(self):
+        assert TelegramConfig().chat_id == ""
 
 
-class TestTelegramConfigActive:
-    def test_active_returns_testnet_creds_by_default(self):
+class TestTelegramConfigConstructor:
+    def test_construct_with_kwargs(self):
         cfg = TelegramConfig(
-            testnet_bot_token="tkn",
-            testnet_api_id="111",
-            testnet_api_hash="ahash",
-            testnet_chat_id="1",
-            live_bot_token="lkn",
-            live_api_id="999",
-            live_api_hash="lhash",
-            live_chat_id="2",
+            bot_token="0:0", api_id="1", api_hash="a" * 32, chat_id="1"
         )
-        active = cfg.active()
-        assert active == ActiveTelegramCreds(
-            bot_token="tkn", api_id="111", api_hash="ahash", chat_id="1"
-        )
-
-    def test_active_returns_testnet_creds_when_mode_explicitly_testnet(self):
-        cfg = TelegramConfig(
-            mode="testnet",
-            testnet_bot_token="tkn",
-            testnet_api_id="111",
-            testnet_api_hash="ahash",
-            testnet_chat_id="1",
-            live_bot_token="lkn",
-            live_api_id="999",
-            live_api_hash="lhash",
-            live_chat_id="2",
-        )
-        active = cfg.active()
-        assert active.bot_token == "tkn"
-        assert active.api_id == "111"
-        assert active.api_hash == "ahash"
-        assert active.chat_id == "1"
-
-    def test_active_returns_live_creds_when_mode_live(self):
-        cfg = TelegramConfig(
-            mode="live",
-            testnet_bot_token="tkn",
-            testnet_api_id="111",
-            testnet_api_hash="ahash",
-            testnet_chat_id="1",
-            live_bot_token="lkn",
-            live_api_id="999",
-            live_api_hash="lhash",
-            live_chat_id="2",
-        )
-        active = cfg.active()
-        assert active.bot_token == "lkn"
-        assert active.api_id == "999"
-        assert active.api_hash == "lhash"
-        assert active.chat_id == "2"
+        assert cfg.bot_token == "0:0"
+        assert cfg.api_id == "1"
+        assert cfg.api_hash == "a" * 32
+        assert cfg.chat_id == "1"
 
 
 class TestTelegramConfigEnvBinding:
-    def test_testnet_bot_token_binds_from_env(self, monkeypatch):
-        monkeypatch.setenv("TELEGRAM_TESTNET_BOT_TOKEN", "env-tkn")
+    def test_bot_token_binds_from_TELEGRAM_BOT_TOKEN(self, monkeypatch):
+        monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "env-token")
         cfg = TelegramConfig()
-        assert cfg.testnet_bot_token == "env-tkn"
+        assert cfg.bot_token == "env-token"
 
-    def test_live_bot_token_binds_from_env(self, monkeypatch):
-        monkeypatch.setenv("TELEGRAM_LIVE_BOT_TOKEN", "env-lkn")
+    def test_api_id_binds_from_TELEGRAM_API_ID(self, monkeypatch):
+        monkeypatch.setenv("TELEGRAM_API_ID", "env-id")
         cfg = TelegramConfig()
-        assert cfg.live_bot_token == "env-lkn"
+        assert cfg.api_id == "env-id"
 
-    def test_testnet_chat_id_binds_from_env(self, monkeypatch):
-        monkeypatch.setenv("TELEGRAM_TESTNET_CHAT_ID", "env-chat-1")
+    def test_api_hash_binds_from_TELEGRAM_API_HASH(self, monkeypatch):
+        monkeypatch.setenv("TELEGRAM_API_HASH", "env-hash")
         cfg = TelegramConfig()
-        assert cfg.testnet_chat_id == "env-chat-1"
+        assert cfg.api_hash == "env-hash"
 
-    def test_live_chat_id_binds_from_env(self, monkeypatch):
-        monkeypatch.setenv("TELEGRAM_LIVE_CHAT_ID", "env-chat-2")
+    def test_chat_id_binds_from_TELEGRAM_CHAT_ID(self, monkeypatch):
+        monkeypatch.setenv("TELEGRAM_CHAT_ID", "env-chat")
         cfg = TelegramConfig()
-        assert cfg.live_chat_id == "env-chat-2"
+        assert cfg.chat_id == "env-chat"
 
 
-class TestTelegramConfigSingleFieldsGone:
-    """Pre-flight regression: the 4 single fields are gone."""
+class TestTelegramConfigNoModeOrActive:
+    """Pre-flight regression: there is no mode field and no active()
+    helper on TelegramConfig. The two-image model means each image
+    carries only its own creds (no per-mode pair, no runtime switch)."""
 
-    @pytest.mark.parametrize(
-        "field_name",
-        ["bot_token", "api_id", "api_hash", "chat_id"],
-    )
-    def test_single_field_does_not_exist(self, field_name):
+    def test_no_mode_field(self):
         cfg = TelegramConfig()
-        assert not hasattr(cfg, field_name), (
-            f"TelegramConfig must not carry the single field "
-            f"{field_name!r} (T-034b step 5); the config is per-mode."
+        assert not hasattr(cfg, "mode"), (
+            "TelegramConfig must not carry a `mode` field; each image "
+            "has only its own creds (T-034b step 5+6 redesign)."
         )
 
-
-class TestTelegramConfigInvalidMode:
-    def test_invalid_mode_raises(self):
-        with pytest.raises(ValueError):
-            TelegramConfig(mode="staging")
+    def test_no_active_method(self):
+        cfg = TelegramConfig()
+        assert not hasattr(cfg, "active"), (
+            "TelegramConfig must not carry an `active()` helper; the "
+            "config is a single direct set, not a per-mode pair."
+        )
