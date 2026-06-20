@@ -10,12 +10,8 @@ import pytest_asyncio
 from src.domain import Position, PositionLeg
 from src.pair_discovery.models import DiscoveredPair
 from src.position_manager import BasePositionManager
-from src.strategies.pair_strategy import (
-    PairState,
-    PairsStrategy,
-    PairsStrategyConfig,
-    _default_expiry,
-)
+from src.strategies.pair_manager import PairState, _default_expiry
+from src.strategies.pair_strategy import PairsStrategy, PairsStrategyConfig
 from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig
 from src.streams.publisher import BasePublisher
 
@@ -121,11 +117,13 @@ async def test_position_matches_pair(multi_pair_strategy):
         metadata={"entry_z_score": 2.5, "ratio": 16.67},
     )
 
-    assert multi_pair_strategy._position_matches_pair(position, ("BTCUSDT", "ETHUSDT"))
-    assert not multi_pair_strategy._position_matches_pair(
+    assert multi_pair_strategy.pair_manager.position_matches_pair(
+        position, ("BTCUSDT", "ETHUSDT")
+    )
+    assert not multi_pair_strategy.pair_manager.position_matches_pair(
         position, ("BTCUSDT", "BNBUSDT")
     )
-    assert not multi_pair_strategy._position_matches_pair(
+    assert not multi_pair_strategy.pair_manager.position_matches_pair(
         position, ("ETHUSDT", "BNBUSDT")
     )
 
@@ -173,13 +171,13 @@ async def test_cleanup_pairs_partial_retention(
     multi_pair_strategy, mock_position_manager
 ):
     """Expired pairs with open positions are kept; others are dropped."""
-    multi_pair_strategy._pairs[("BTCUSDT", "ETHUSDT")] = PairState(
+    multi_pair_strategy.pair_manager._pairs[("BTCUSDT", "ETHUSDT")] = PairState(
         expires_at=datetime.now(timezone.utc) - timedelta(days=1)
     )
-    multi_pair_strategy._pairs[("BTCUSDT", "BNBUSDT")] = PairState(
+    multi_pair_strategy.pair_manager._pairs[("BTCUSDT", "BNBUSDT")] = PairState(
         expires_at=datetime.now(timezone.utc) - timedelta(days=1)
     )
-    multi_pair_strategy._pairs[("ETHUSDT", "BNBUSDT")] = PairState(
+    multi_pair_strategy.pair_manager._pairs[("ETHUSDT", "BNBUSDT")] = PairState(
         expires_at=_default_expiry()
     )
 
@@ -211,9 +209,9 @@ async def test_cleanup_pairs_partial_retention(
 
     dropped = await multi_pair_strategy.cleanup_pairs()
 
-    assert ("BTCUSDT", "ETHUSDT") in multi_pair_strategy._pairs
-    assert ("BTCUSDT", "BNBUSDT") not in multi_pair_strategy._pairs
-    assert ("ETHUSDT", "BNBUSDT") in multi_pair_strategy._pairs
+    assert ("BTCUSDT", "ETHUSDT") in multi_pair_strategy.pair_manager._pairs
+    assert ("BTCUSDT", "BNBUSDT") not in multi_pair_strategy.pair_manager._pairs
+    assert ("ETHUSDT", "BNBUSDT") in multi_pair_strategy.pair_manager._pairs
     assert dropped == [("BTCUSDT", "BNBUSDT")]
 
 

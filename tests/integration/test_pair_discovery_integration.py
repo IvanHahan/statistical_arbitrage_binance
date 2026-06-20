@@ -180,11 +180,8 @@ async def test_discovery_finds_cointegrated_pair(
     dp = results[0]
     assert dp.correlation >= discovery_config.min_correlation
     assert dp.adf_pvalue <= discovery_config.max_adf_pvalue
-    assert (
-        discovery_config.min_half_life_hours
-        <= dp.half_life_hours
-        <= discovery_config.max_half_life_hours
-    )
+    assert dp.half_life_hours >= discovery_config.min_half_life_hours
+    assert dp.half_life_hours <= discovery_config.max_half_life_hours
     assert dp.hedge_ratio > 0
     assert dp.expires_at > dp.discovered_at
 
@@ -430,7 +427,7 @@ async def test_strategy_discovery_adds_pairs_without_expiring_existing(
         ),
     ]
     await pair_strategy_with_discovery.on_discovered_pairs(_event_for_pairs(first))
-    assert ("BTCUSDT", "ETHUSDT") in pair_strategy_with_discovery._last_entry_time
+    assert ("BTCUSDT", "ETHUSDT") in pair_strategy_with_discovery.pair_manager._last_entry_time
 
     # Second discovery replaces the first
     second = [
@@ -452,11 +449,11 @@ async def test_strategy_discovery_adds_pairs_without_expiring_existing(
     # New pair is ACTIVE; old pair keeps its expiry (not automatically expired
     # just because it is absent from a later discovery event).
     assert ("ETHUSDT", "SOLUSDT") in pair_strategy_with_discovery.pairs
-    assert pair_strategy_with_discovery._is_pair_active(("ETHUSDT", "SOLUSDT"))
+    assert pair_strategy_with_discovery.pair_manager.is_active(("ETHUSDT", "SOLUSDT"))
     assert ("BTCUSDT", "ETHUSDT") in pair_strategy_with_discovery.pairs
-    assert pair_strategy_with_discovery._is_pair_active(("BTCUSDT", "ETHUSDT"))
+    assert pair_strategy_with_discovery.pair_manager.is_active(("BTCUSDT", "ETHUSDT"))
     # Timing state preserved for existing pairs
-    assert ("BTCUSDT", "ETHUSDT") in pair_strategy_with_discovery._last_entry_time
+    assert ("BTCUSDT", "ETHUSDT") in pair_strategy_with_discovery.pair_manager._last_entry_time
 
 
 # ============================================================================

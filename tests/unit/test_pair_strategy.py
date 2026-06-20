@@ -24,12 +24,11 @@ import pytest_asyncio
 from src.domain import Candlestick, Position, PositionLeg, TickData
 from src.pair_discovery.models import DiscoveredPair
 from src.position_manager import BasePositionManager
+from src.strategies.pair_manager import _default_expiry
 from src.strategies.pair_strategy import (
-    PairState,
     PairsStrategy,
     PairsStrategyConfig,
     SpreadAnalysis,
-    _default_expiry,
 )
 from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig
 from src.streams.publisher import BasePublisher
@@ -193,19 +192,21 @@ async def test_multi_pair_initialization(multi_pair_strategy):
 async def test_entry_time_tracking_per_pair(multi_pair_strategy):
     """Test that entry timing is tracked per pair."""
     for pair in multi_pair_strategy.pairs:
-        assert pair in multi_pair_strategy._last_entry_time
-        assert multi_pair_strategy._last_entry_time[pair] == 0.0
+        assert pair in multi_pair_strategy.pair_manager._last_entry_time
+        assert multi_pair_strategy.pair_manager._last_entry_time[pair] == 0.0
 
 
 @pytest.mark.asyncio
 async def test_log_time_tracking_per_pair(multi_pair_strategy):
     """Test that log timing is tracked per pair."""
     for pair in multi_pair_strategy.pairs:
-        assert pair in multi_pair_strategy.last_log_time
-        assert "market" in multi_pair_strategy.last_log_time[pair]
-        assert "insufficient_data" in multi_pair_strategy.last_log_time[pair]
-        assert "exit_eval" in multi_pair_strategy.last_log_time[pair]
-        assert "entry_eval" in multi_pair_strategy.last_log_time[pair]
+        assert pair in multi_pair_strategy.pair_manager._last_log_time
+        assert "market" in multi_pair_strategy.pair_manager._last_log_time[pair]
+        assert (
+            "insufficient_data" in multi_pair_strategy.pair_manager._last_log_time[pair]
+        )
+        assert "exit_eval" in multi_pair_strategy.pair_manager._last_log_time[pair]
+        assert "entry_eval" in multi_pair_strategy.pair_manager._last_log_time[pair]
 
 
 # ============================================================================
@@ -438,10 +439,7 @@ async def test_should_open_position_expired_pair_blocks_entry(
         publisher=mock_publisher,
     )
     pair = ("BTCUSDT", "ETHUSDT")
-    strategy._pairs[pair] = PairState(
-        expires_at=datetime.now(timezone.utc) - timedelta(days=1)
-    )
-    strategy._init_pair_timing(pair)
+    strategy._add_pair(pair, expires_at=datetime.now(timezone.utc) - timedelta(days=1))
 
     analysis = SpreadAnalysis(
         ratio=16.67,
@@ -628,11 +626,13 @@ async def test_position_matches_pair(multi_pair_strategy):
     """Test position matching to specific pairs."""
     position1 = create_test_position("pairs_strategy", ("BTCUSDT", "ETHUSDT"), 2.5)
 
-    assert multi_pair_strategy._position_matches_pair(position1, ("BTCUSDT", "ETHUSDT"))
-    assert not multi_pair_strategy._position_matches_pair(
+    assert multi_pair_strategy.pair_manager.position_matches_pair(
+        position1, ("BTCUSDT", "ETHUSDT")
+    )
+    assert not multi_pair_strategy.pair_manager.position_matches_pair(
         position1, ("BTCUSDT", "BNBUSDT")
     )
-    assert not multi_pair_strategy._position_matches_pair(
+    assert not multi_pair_strategy.pair_manager.position_matches_pair(
         position1, ("ETHUSDT", "BNBUSDT")
     )
 
@@ -827,7 +827,7 @@ async def test_bootstrap_pairs_rebuilds_from_empty_state(
     strategy.db_pool = None
     mock_position_manager.get_active_positions = AsyncMock(return_value=[])
 
-    await strategy._bootstrap_pairs()
+    await strategy.pair_manager.bootstrap()
 
     assert not strategy._pairs
 
@@ -843,13 +843,12 @@ async def test_bootstrap_pairs_skips_when_pairs_already_present(
         publisher=mock_publisher,
     )
     existing_pair = ("BTCUSDT", "ETHUSDT")
-    strategy._pairs[existing_pair] = PairState(expires_at=_default_expiry())
-    strategy._init_pair_timing(existing_pair)
+    strategy._add_pair(existing_pair, expires_at=_default_expiry())
 
     strategy.db_pool = None
     mock_position_manager.get_active_positions = AsyncMock(return_value=[])
 
-    await strategy._bootstrap_pairs()
+    await strategy.pair_manager.bootstrap()
 
     assert existing_pair in strategy._pairs
 
@@ -868,7 +867,7 @@ async def test_bootstrap_pairs_rebuilds_from_positions(
     strategy.db_pool = None
     mock_position_manager.get_active_positions = AsyncMock(return_value=[open_position])
 
-    await strategy._bootstrap_pairs()
+    await strategy.pair_manager.bootstrap()
 
     pair = ("BTCUSDT", "ETHUSDT")
     assert pair in strategy._pairs
@@ -929,8 +928,7 @@ async def test_on_pairs_invalidated_expires_pair(
         publisher=mock_publisher,
     )
     pair = ("BTCUSDT", "ETHUSDT")
-    strategy._pairs[pair] = PairState(expires_at=_default_expiry())
-    strategy._init_pair_timing(pair)
+    strategy._add_pair(pair, expires_at=_default_expiry())
 
     strategy.db_pool = AsyncMock()
     invalidate_spy = AsyncMock()
@@ -964,8 +962,7 @@ async def test_on_pairs_invalidated_keeps_pair_with_active_positions(
         publisher=mock_publisher,
     )
     pair = ("BTCUSDT", "ETHUSDT")
-    strategy._pairs[pair] = PairState(expires_at=_default_expiry())
-    strategy._init_pair_timing(pair)
+    strategy._add_pair(pair, expires_at=_default_expiry())
 
     strategy.db_pool = AsyncMock()
     invalidate_spy = AsyncMock()
@@ -999,10 +996,7 @@ async def test_cleanup_pairs_drops_expired_pair_without_positions(
         publisher=mock_publisher,
     )
     pair = ("BTCUSDT", "ETHUSDT")
-    strategy._pairs[pair] = PairState(
-        expires_at=datetime.now(timezone.utc) - timedelta(days=1)
-    )
-    strategy._init_pair_timing(pair)
+    strategy._add_pair(pair, expires_at=datetime.now(timezone.utc) - timedelta(days=1))
 
     strategy.db_pool = AsyncMock()
     delete_spy = AsyncMock()
@@ -1027,10 +1021,7 @@ async def test_cleanup_pairs_keeps_expired_pair_with_positions(
         publisher=mock_publisher,
     )
     pair = ("BTCUSDT", "ETHUSDT")
-    strategy._pairs[pair] = PairState(
-        expires_at=datetime.now(timezone.utc) - timedelta(days=1)
-    )
-    strategy._init_pair_timing(pair)
+    strategy._add_pair(pair, expires_at=datetime.now(timezone.utc) - timedelta(days=1))
 
     open_position = create_test_position("pairs_strategy", pair, 2.5)
     mock_position_manager.get_active_positions = AsyncMock(return_value=[open_position])
@@ -1052,14 +1043,11 @@ async def test_on_position_closed_triggers_cleanup(
         publisher=mock_publisher,
     )
     pair = ("BTCUSDT", "ETHUSDT")
-    strategy._pairs[pair] = PairState(
-        expires_at=datetime.now(timezone.utc) - timedelta(days=1)
-    )
-    strategy._init_pair_timing(pair)
+    strategy._add_pair(pair, expires_at=datetime.now(timezone.utc) - timedelta(days=1))
     mock_position_manager.get_active_positions = AsyncMock(return_value=[])
 
     cleanup_spy = AsyncMock(return_value=[])
-    strategy.cleanup_pairs = cleanup_spy  # type: ignore[method-assign]
+    strategy.pair_manager.cleanup = cleanup_spy  # type: ignore[method-assign]
 
     closed_position = create_test_position("pairs_strategy", pair, 2.5)
     await strategy.on_position_closed(closed_position)
@@ -1219,15 +1207,9 @@ async def test_get_metrics_pair_history_progress(single_pair_strategy):
     btc = progress[("BTCUSDT", "ETHUSDT")].get("BTCUSDT", {})
     eth = progress[("BTCUSDT", "ETHUSDT")].get("ETHUSDT", {})
     assert btc.get("accumulated", -1) == 0
-    assert (
-        btc.get("needed", -1)
-        == single_pair_strategy.config.price_tracker.lookback_period
-    )
+    assert btc.get("needed", -1) == single_pair_strategy.config.price_tracker.lookback_period
     assert eth.get("accumulated", -1) == 0
-    assert (
-        eth.get("needed", -1)
-        == single_pair_strategy.config.price_tracker.lookback_period
-    )
+    assert eth.get("needed", -1) == single_pair_strategy.config.price_tracker.lookback_period
 
 
 if __name__ == "__main__":
