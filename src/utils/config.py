@@ -5,6 +5,7 @@ YAML files, and default values.
 """
 
 from pathlib import Path
+from typing import Literal
 
 import yaml
 from pydantic import BaseModel, Field
@@ -59,6 +60,10 @@ class GlobalConfig(BaseModel):
 class Settings(PydanticBaseSettings):
     """System-wide configuration settings."""
 
+    mode: Literal["testnet", "live"] = Field(
+        default="testnet",
+        description="Active exchange mode (testnet/live); see ADR-011.",
+    )
     environment: str = Field(
         default="development",
         description="Environment (development/staging/production)",
