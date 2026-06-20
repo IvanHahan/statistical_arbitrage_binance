@@ -83,7 +83,7 @@ def default_config():
         max_adf_pvalue=0.10,
         min_half_life_hours=0.5,
         max_half_life_hours=500.0,
-        expiry_factor=0.5,
+        default_expiry_hours=48.0,
         max_pairs=5,
         timeframe="1h",
         batch_size=1000,
@@ -98,7 +98,7 @@ class TestDiscoveryConfig:
         assert cfg.max_adf_pvalue == 0.05
         assert cfg.min_half_life_hours == 2.0
         assert cfg.max_half_life_hours == 30.0
-        assert cfg.expiry_factor == 0.3
+        assert cfg.default_expiry_hours == 48.0
         assert cfg.max_pairs == 30
         assert cfg.timeframe == "1h"
         assert cfg.batch_size == 1000
@@ -108,6 +108,35 @@ class TestDiscoveryConfig:
         assert cfg.universe == "top100"
         assert cfg.universe_top_k == 100
         assert cfg.lookback_days == 30
+
+    def test_default_expiry_hours_default_is_48h(self):
+        """T-037 / ADR-013 D2: the binding default expiry is 48h.
+
+        The legacy ``expiry_factor`` field is gone; ``default_expiry_hours``
+        is the absolute cap in hours, decoupled from ``lookback_days``.
+        """
+        cfg = DiscoveryConfig()
+        assert cfg.default_expiry_hours == 48.0
+
+    def test_default_expiry_hours_rejects_zero_or_negative(self):
+        """``default_expiry_hours`` must be > 0 (a pair with 0h expiry
+        would be obsolete the moment it's discovered)."""
+        with pytest.raises(Exception):
+            DiscoveryConfig(default_expiry_hours=0)
+        with pytest.raises(Exception):
+            DiscoveryConfig(default_expiry_hours=-1)
+
+    def test_expiry_factor_field_is_gone(self):
+        """T-037 / ADR-013 D2: the legacy ``expiry_factor`` field is
+        removed from ``DiscoveryConfig``. Re-introducing it requires
+        a new ADR that supersedes ADR-013 D2 (AGENTS.md anti-pattern
+        block).
+        """
+        cfg = DiscoveryConfig()
+        assert not hasattr(cfg, "expiry_factor"), (
+            "DiscoveryConfig must not expose the legacy `expiry_factor` "
+            "field. Use `default_expiry_hours` instead (ADR-013 D2)."
+        )
 
     def test_custom_values(self):
         cfg = DiscoveryConfig(min_correlation=0.9, max_pairs=20)
@@ -470,7 +499,7 @@ class TestFilterAndRank:
         results = engine._filter_and_rank(pair_stats, lookback_days=30)
         assert len(results) == 1
         dp = results[0]
-        expected_hours = 30 * 24 * default_config.expiry_factor
+        expected_hours = default_config.default_expiry_hours
         actual_hours = (dp.expires_at - dp.discovered_at).total_seconds() / 3600
         assert actual_hours == pytest.approx(expected_hours, rel=1e-6)
 
@@ -500,7 +529,7 @@ class TestDiscover:
             max_adf_pvalue=0.50,
             min_half_life_hours=0.01,
             max_half_life_hours=500.0,
-            expiry_factor=0.5,
+            default_expiry_hours=48.0,
             max_pairs=5,
             timeframe="1h",
             batch_size=1000,

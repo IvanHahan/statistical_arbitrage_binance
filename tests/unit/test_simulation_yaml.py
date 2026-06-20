@@ -99,3 +99,40 @@ class TestSimulationYamlNoDeploymentOverrides:
             "simulation YAML carries strategy / execution / risk "
             "knobs only. See T-035 + ADR-012 § D1."
         )
+
+
+@pytest.mark.parametrize("yaml_path", SIMULATION_YAMLS, ids=lambda p: p.name)
+class TestSimulationYamlNoLegacyExpiryFactor:
+    """T-037 / ADR-013 D2: the legacy ``expiry_factor`` knob is gone.
+
+    The binding field is ``default_expiry_hours`` (absolute cap, default
+    48h); ``expiry_factor`` was a multiplier on ``lookback_days`` that
+    silently changed pair expiry when the analysis lookback was tuned.
+    Re-introducing it requires a new ADR that supersedes ADR-013 D2.
+    The ``discovery_engine:`` block is where it lived.
+    """
+
+    def test_no_expiry_factor_in_discovery_engine(self, yaml_path: Path) -> None:
+        """Neither YAML may set ``discovery_engine.expiry_factor``."""
+        data = _load_yaml(yaml_path)
+        discovery = data.get("discovery_engine", {}) or {}
+        assert "expiry_factor" not in discovery, (
+            f"{yaml_path.name} sets `discovery_engine.expiry_factor`. "
+            "T-037 / ADR-013 D2 removed the legacy `expiry_factor` "
+            "formula. Use `discovery_engine.default_expiry_hours` "
+            "(absolute cap, default 48h) instead. Re-introducing the "
+            "field requires a new ADR that supersedes ADR-013 D2 "
+            "(AGENTS.md anti-pattern block)."
+        )
+
+    def test_default_expiry_hours_is_48h(self, yaml_path: Path) -> None:
+        """The in-repo simulation YAMLs must set
+        ``discovery_engine.default_expiry_hours: 48`` (the binding
+        default per ADR-013 D2)."""
+        data = _load_yaml(yaml_path)
+        discovery = data.get("discovery_engine", {}) or {}
+        assert discovery.get("default_expiry_hours") == 48, (
+            f"{yaml_path.name} must set `discovery_engine.default_expiry_hours: 48` "
+            "(the binding default per T-037 / ADR-013 D2). Got "
+            f"{discovery.get('default_expiry_hours')!r}."
+        )

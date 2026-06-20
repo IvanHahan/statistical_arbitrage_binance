@@ -98,25 +98,30 @@ expiry for a pair that just had a winning trade); the model
 already supports `expires_at: datetime` as the persisted
 timestamp, so the override is a non-breaking change.
 
-### D3 — Propagation: bot → CRUD → `pairs:invalidate` → strategy listener
+### D3 — Propagation: bot → CRUD (`expires_at = now()`) → `pairs:invalidate` → strategy listener
 
 The bot handler does **not** reach into the strategy's internal
 `_pairs` dict (that violates the listener-mixin pattern and the
 project's "no direct component-to-component calls — use the event
 bus" rule). Instead:
 
-1. Bot calls `crud.invalidate_pair(strategy_type, pair)`. This is a
-   new soft-delete method on `DiscoveredPairCRUD`:
+1. Bot calls `crud.invalidate_pair(strategy_type, pair)`. This is
+   a new method on `DiscoveredPairCRUD`:
    ```
    UPDATE discovered_pairs
-   SET obsolete = true, expires_at = now()
+   SET expires_at = now()
    WHERE strategy_type = $1
      AND ((symbol_1 = $2 AND symbol_2 = $3)
           OR (symbol_1 = $3 AND symbol_2 = $2))
    ```
-   It returns the number of rows affected (0 or 1). The row stays
-   in the table for audit; `get_active_pairs` excludes it because
-   of the new `obsolete = false` filter.
+   It returns the number of rows affected (0 or 1). The row
+   stays in the table until the next auto-discovery `save_pairs`
+   wipes it; `get_active_pairs` excludes it immediately because
+   `expires_at > now()` is now `False`. **No new column is
+   added**: `expires_at` is the existing "active until"
+   timestamp, and the manual invalidation simply moves it to
+   `now()`. The semantics of `expires_at` are unchanged
+   ("a pair is active while `expires_at > now()`").
 2. Bot publishes `pairs:invalidate` on the existing
    `pairs:*` stream family (new `StreamKey.PAIRS_INVALIDATE =
    "pairs:invalidate"` constant). Payload:
@@ -142,20 +147,24 @@ bus" rule). Instead:
      OBSOLETE; the existing `on_position_closed` cleanup will
      remove it once the last position closes
 4. The auto-discovery job's `_should_run` DB gate is unchanged
-   (it still queries `get_active_pairs`, which now excludes
-   obsolete rows). An operator-invalidated pair therefore does
-   *not* trigger an immediate re-discovery — the next scheduled
-   tick is fine (default 900s).
+   (it still queries `get_active_pairs` — the operator-invalidated
+   row is already excluded by the `expires_at > now()` filter, so
+   the job WILL re-run on its next scheduled tick and `save_pairs`
+   will wipe the invalidated row as a side effect of the
+   `DELETE FROM discovered_pairs WHERE strategy_type = $1`). This
+   is the desired behavior: the operator-invalidated row is
+   cleaned up by the next discovery cycle, with no separate
+   audit-table bookkeeping.
 
 This preserves **ADR-009 D1**: the job never reaches into the
 strategy; the strategy never reaches into the job. The
 invalidation flows through the same event bus the discovery
 result does.
 
-The `get_active_pairs` query gains an `AND obsolete = false`
-filter. The `save_pairs` (auto-discovery) query gains a
-`WHERE obsolete = false` filter on its `DELETE` so it does not
-wipe operator-invalidated rows for audit.
+The `get_active_pairs` query is unchanged (still filters on
+`expires_at > now()`). The `save_pairs` (auto-discovery) query
+is unchanged. **No DB schema change is required**: the
+invalidation reuses the existing `expires_at` timestamp.
 
 ### D4 — Confirmation is a two-tap pattern (same shape as the close-position flow)
 
@@ -192,19 +201,16 @@ branch; the two are distinct callback-data prefixes.
 - The `expiry_factor` formula is gone, so a future operator
   who tunes `lookback_days` for analysis reasons cannot
   silently change pair expiry. The two knobs are now decoupled.
-- The `obsolete` column + partial index gives the operator a
-  queryable audit trail ("which pairs did I invalidate last
-  week?") via the new `crud.get_inactive_pairs` method.
+- **No new DB column, no new migration.** The invalidation
+  reuses the existing `expires_at` timestamp — a pair is active
+  while `expires_at > now()`; manual invalidation simply moves
+  `expires_at` to `now()`. The auto-discovery `save_pairs`
+  cycle cleans up the row on the next tick.
 - The two-tap confirm pattern matches the existing close-position
   flow; no new operator-mental-model.
 
 ### Negative
 
-- New DB column + index = a migration (`007_add_obsolete_to
-  _discovered_pairs.py`). Operators running old code must
-  migrate before the new code can start; the
-  `migration-testnet` + `migration-live` services in
-  `docker-compose.yml` handle this automatically.
 - The `expiry_factor` removal is a breaking change for any
   operator who tuned the value in their simulation YAML.
   Both in-repo YAMLs are updated in T-037b; any out-of-repo
@@ -223,41 +229,68 @@ branch; the two are distinct callback-data prefixes.
   list is bounded at 1 per event; bulk-invalidate is out of
   scope for T-037 and would need a different design (chunked
   publishes + `asyncio.gather`).
+- **Audit trail is implicit, not queryable.** Operator-invalidated
+  rows have `expires_at = now()` (close to `discovered_at` for a
+  recently-discovered pair); auto-expired rows have `expires_at
+  = discovered_at + 48h`. The pattern `expires_at < discovered_at
+  + 47h` would detect operator-invalidated rows after the fact,
+  but the DB does not carry an explicit "this was manually
+  invalidated" signal. A future audit-trail need would add an
+  `invalidated_at: datetime NULL` column.
 
 ### Neutral
 
-- The `obsolete` column is `BOOLEAN NOT NULL DEFAULT FALSE`,
-  so existing rows are not obsolete. The migration is
-  zero-downtime (additive).
 - The `pairs:invalidate` stream is a new event in the
   `pairs:*` family; it is a one-publisher / one-consumer
   event (the bot publishes; the strategy consumes) so it does
   not need the same fan-out shape as `pairs:updated`.
-- The `get_active_pairs` query filter is a `WHERE obsolete =
-  false` predicate; the existing `idx_discovered_pairs_expiry`
-  index is still used. A new partial index
-  `idx_discovered_pairs_active` on `(strategy_type) WHERE
-  obsolete = false` is added by the migration for the common
-  query path.
+- The `get_active_pairs` and `save_pairs` queries are
+  unchanged. The existing `idx_discovered_pairs_expiry` index
+  is still used; no new index is needed.
 
 ---
 
 ## Alternatives Considered
 
-### A1 — Hard delete from the bot (no `obsolete` column)
+### A1 — Hard delete from the bot (no `obsolete` column, no soft-delete)
 
 The bot calls `crud.delete_pair(strategy_type, pair)` directly,
 which removes the row from `discovered_pairs` and the strategy
-removes the in-memory state. This is the "no audit" path.
+removes the in-memory state. This is the "no audit, no
+soft-delete" path.
 
-**Rejected** because: (1) the operator loses the ability to ask
-"which pairs did I invalidate last week?"; (2) the
-`obsolete` boolean is a natural extension of the existing
-`PairState.status = OBSOLETE` in-memory enum, so the DB
-schema mirrors the in-memory model; (3) the migration cost is
-~20 LOC, so the audit trail is nearly free.
+**Rejected** because: (1) the operator cannot ask "which pairs
+did I invalidate last week?" — the row is gone; (2) the
+in-memory `OBSOLETE` state is exit-only (not removable), so
+the strategy-side cleanup is needed to physically drop the
+state — but the bot cannot reach into the strategy (anti-pattern
+#2), so the bot needs a soft-delete + an event so the strategy
+can do its own cleanup.
 
-### A2 — Reach into the strategy from the bot (`runner.invalidate_pair`)
+### A2 — Add an `obsolete BOOLEAN` column
+
+Same design as A1 but with a soft-delete column. The operator
+invalidation sets `obsolete = true, expires_at = now()`; the
+`get_active_pairs` query filters `AND obsolete = false`; the
+`save_pairs` DELETE filters `AND obsolete = false` so the audit
+trail survives the next auto-discovery cycle.
+
+**Rejected** because: (1) the audit trail is not the primary
+value (the operator's primary need is to drop a broken pair
+fast, not to query "which pairs did I invalidate last week?");
+(2) the `expires_at` field is the existing "active until"
+semantics, and re-using it for the soft-delete is more
+self-consistent than adding a parallel boolean; (3) the next
+auto-discovery `save_pairs` cycle will wipe the invalidated
+row anyway, so the audit-trail value is bounded to the gap
+between invalidation and the next discovery tick (default
+~15 min).
+
+The final design (D3) reuses `expires_at = now()` as the
+soft-delete marker and lets the next `save_pairs` cycle
+reclaim the row.
+
+### A3 — Reach into the strategy from the bot (`runner.invalidate_pair`)
 
 A new `Runner.invalidate_pair(strategy_name, pair)` method
 flips the in-memory state directly + writes the DB row. Tighter
@@ -271,7 +304,7 @@ is what keeps the in-memory state and the DB in sync; (3) the
 `pairs:invalidate` event is auditable in Redis Streams (the
 existing audit-trail story).
 
-### A3 — DB is the only source of truth (no in-memory obsolete state)
+### A4 — DB is the only source of truth (no in-memory obsolete state)
 
 Drop `PairState.status` entirely. The strategy reads
 `get_active_pairs()` from the DB on every entry evaluation;
@@ -285,7 +318,7 @@ audit-trail value justifies; (3) the in-memory state also drives
 the `_sync_symbol_callbacks` lifecycle, which the DB-only model
 would also have to replicate.
 
-### A4 — Single-tap Invalidate (no confirm)
+### A5 — Single-tap Invalidate (no confirm)
 
 The first tap immediately invalidates; the operator can recover
 by waiting for the next discovery cycle.
@@ -296,7 +329,7 @@ two-tap pattern is a 1-tap cost the operator can afford; the
 audit-trail cost (the `obsolete` column is still there) is
 already paid.
 
-### A5 — Keep `expiry_factor` and reduce `lookback_days` to 2
+### A6 — Keep `expiry_factor` and reduce `lookback_days` to 2
 
 `expiry_factor = 1.0` × `lookback_days = 2` = 48h. The formula
 is unchanged; only the YAML values change.
@@ -309,7 +342,7 @@ to do the math to know the effective expiry; (3) the new
 `default_expiry_hours` field is a one-line model change for a
 real semantic improvement.
 
-### A6 — Add a bulk "Invalidate all" button
+### A7 — Add a bulk "Invalidate all" button
 
 A `🗑 Invalidate all stale` button that flips every pair whose
 `expires_at` has passed to obsolete.

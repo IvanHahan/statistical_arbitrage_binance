@@ -83,11 +83,18 @@ class DiscoveryConfig(BaseModel):
     max_adf_pvalue: float = 0.05
     min_half_life_hours: float = 2.0
     max_half_life_hours: float = 30.0
-    expiry_factor: float = Field(
-        default=0.3,
+    default_expiry_hours: float = Field(
+        default=48.0,
+        gt=0,
         description=(
-            "Multiplier on the lookback window used to compute the "
-            "persisted expires_at timestamp for each discovered pair."
+            "Absolute expiry window in hours for each discovered pair. "
+            "The persisted expires_at timestamp is computed as "
+            "discovered_at + timedelta(hours=default_expiry_hours). "
+            "Replaces the legacy `lookback_hours * expiry_factor` "
+            "formula (T-037; ADR-013 D2): the expiry is an absolute cap, "
+            "decoupled from the analysis `lookback_days` knob, so a "
+            "future operator who tunes lookback_days for analysis "
+            "reasons does not silently change pair expiry."
         ),
     )
     max_pairs: int = Field(
