@@ -158,34 +158,36 @@ Extend the Statistical Arbitrage Trading Bot with advanced multivariate statisti
 
 ---
 
-## Per-mode deployment (Testnet + Live; binding — see ADR-011)
+## Per-mode deployment (Testnet + Live; binding — see ADR-012)
 
-The trading bot is deployed as **two separate Docker images**, each
-statically configured for one mode. The single-image architecture
-with the runtime `Runner.switch_mode` flip is gone; an operator
-reading `docker ps` sees which mode each container is configured
-for, and the `MODE=testnet|live` env var baked into the image is
-the single switch.
+The trading bot is deployed as **one image, two services** in
+`docker-compose.yml`, each pointing at a different env file. The
+single-image architecture with the runtime `Runner.switch_mode`
+flip is gone; the `MODE=testnet|live` env var lives in the env
+file (not the image), and each service selects its env file at
+compose time.
 
-**Per-image contract** (binding — see ADR-011 § D1, D3, D4, D5):
-- `app-testnet` (port 8000, container `trading_app_testnet`) is
-  built with `MODE=testnet`; it connects to `timescaledb-testnet`
+**Per-service contract** (binding — see ADR-012 § D1, D4; ADR-011 §
+D3, D4, D5):
+- `app-testnet` (port 8000, container `trading_app_testnet`) uses
+  the single `trading-engine:<sha>` image with
+  `env_file: - .env.testnet`; it connects to `timescaledb-testnet`
   (host port 5432) and `redis-testnet` (host port 6379) and uses
   the testnet Binance endpoint + testnet Telegram bot.
-- `app-live` (port 8001, container `trading_app_live`) is built
-  with `MODE=live`; it connects to `timescaledb-live` (host port
-  5433) and `redis-live` (host port 6380) and uses the live
-  Binance endpoint + live Telegram bot.
-- The image is the identity. An operator reading
-  `docker inspect trading_app_live` sees `Env.MODE=live`; an
-  operator who has only the testnet image cannot accidentally
-  start a live container.
-- The two images share no containers, no volumes (except a shared
-  `trading_logs` volume for log persistence), no credentials, no
-  Telegram bot, and no chat. Testnet alerts and live alerts never
-  interleave in the same conversation.
+- `app-live` (port 8001, container `trading_app_live`) uses the
+  same `trading-engine:<sha>` image with
+  `env_file: - .env.live`; it connects to `timescaledb-live`
+  (host port 5433) and `redis-live` (host port 6380) and uses
+  the live Binance endpoint + live Telegram bot.
+- The two services share no containers, no volumes (except a
+  shared `trading_logs` volume for log persistence), no
+  credentials, no Telegram bot, and no chat. Testnet alerts and
+  live alerts never interleave in the same conversation. Each
+  service's env file carries only its own creds — the testnet env
+  file never has live creds and vice versa.
 
-**Configuration contract** (binding — see ADR-011 § D3, D4, D5):
+**Configuration contract** (binding — see ADR-011 § D3, D4, D5;
+ADR-012 § D1):
 - `Settings.binance` carries a single set of credential fields
   (`api_key` / `api_secret`) bound from `BINANCE_API_KEY` /
   `BINANCE_API_SECRET`. The prior T-019e `BINANCE_TESTNET_API_KEY`
@@ -200,20 +202,23 @@ the single switch.
 - `RedisConfig` has direct `host` / `port` fields bound from
   `REDIS_HOST` / `REDIS_PORT`. The per-mode pair and the
   `testnet: bool` flag are gone. The `url` `@property` view stays.
-- `TelegramConfig` carries two parallel credential sets:
-  `testnet_bot_token` / `testnet_api_id` / `testnet_api_hash` /
-  `testnet_chat_id` and `live_bot_token` / `live_api_id` /
-  `live_api_hash` / `live_chat_id`. A `mode: Literal["testnet",
-  "live"]` field binds from the `MODE` env var (default
-  `"testnet"`). A new `TelegramConfig.active()` helper returns the
-  4-tuple for the active mode; `TelegramBot` reads it.
+- `TelegramConfig` carries a single set of fields (`bot_token` /
+  `api_id` / `api_hash` / `chat_id`) bound from
+  `TELEGRAM_BOT_TOKEN` / `TELEGRAM_API_ID` / `TELEGRAM_API_HASH` /
+  `TELEGRAM_CHAT_ID`. There is no per-mode pair on the config
+  (the original ADR-011 D5 8 per-mode + `active()` design was
+  reverted in `c6549e5` to a 4 single-set design matching the
+  Binance / DB / Redis collapse). Each env file carries its own
+  bot's creds: `.env.testnet` has the testnet bot token + chat
+  ID; `.env.live` has the live bot token + chat ID. Each image
+  registers its own bot with BotFather.
 - The credential guard (ADR-005 § D3) rejects empty strings and
   `your_*` placeholders at `BinanceClient.__init__` time. A bot
   started against a template `.env` file must fail fast, not
   silently authenticate to nothing.
 
 **Per-mode infrastructure** (binding — see ADR-006 § D1, preserved
-unchanged by ADR-011):
+unchanged by ADR-011 + ADR-012):
 - The local docker-compose defines four infrastructure services —
   `timescaledb-testnet` (port 5432), `timescaledb-live` (port
   5433), `redis-testnet` (port 6379), `redis-live` (port 6380) —
@@ -225,9 +230,10 @@ unchanged by ADR-011):
   same on both TimescaleDB containers (`trading_db`); the host
   port differs.
 - The four infrastructure services are unchanged from T-020; only
-  the per-image *binding* to one of the two stacks changes. The
-  `app-testnet` service sets `DATABASE_HOST=timescaledb-testnet`
-  and `REDIS_HOST=redis-testnet`; the `app-live` service sets
+  the per-service *binding* to one of the two stacks changes.
+  The `app-testnet` service's `.env.testnet` sets
+  `DATABASE_HOST=timescaledb-testnet` and `REDIS_HOST=redis-testnet`;
+  the `app-live` service's `.env.live` sets
   `DATABASE_HOST=timescaledb-live` and `REDIS_HOST=redis-live`.
 
 **No runtime mode switch** (binding — see ADR-011 § D2):
@@ -238,23 +244,23 @@ unchanged by ADR-011):
   `handle_mode_status` handler, a `_get_mode_label` keyboard
   helper, or the `[🧪 Testnet | 🔄 Switch to …]` row in the
   persistent reply keyboard.
-- The "switch" workflow becomes: stop the old container, build
-  the new image, start the new container. The operator may have
-  both running simultaneously for cross-validation; the
-  cross-mode flip is a `docker compose restart`, not an in-process
-  state mutation.
+- The "switch" workflow becomes: stop the old container, restart
+  the new compose service with the right env file. The operator
+  may have both running simultaneously for cross-validation; the
+  cross-mode flip is a `docker compose restart app-testnet` (or
+  `app-live`), not an in-process state mutation.
 - A static-guard test
   (`tests/unit/test_runner_no_switch_mode.py`) asserts that
   `src/runner.py` does not contain the strings `"switch_mode"`,
   `"Mode.TESTNET"`, `"Mode.LIVE"`, or `"RunnerBusy"`.
   Re-introducing them requires either deleting the test (caught
-  by code review) or superseding ADR-011 with a new ADR (per
-  methodology §14).
+  by code review) or superseding ADR-011 + ADR-012 with a new
+  ADR (per methodology §14).
 
 **Default mode is testnet when `MODE` is unset.** `Settings()`
 with no `MODE` env var binds to `"testnet"`; an operator who
-wants to start a live image must explicitly set `MODE=live` in
-the `app-live` service's `environment:` block.
+wants to start a live service must set `MODE=live` in
+`.env.live` (the env file used by `app-live`).
 
 **Why this is in scope:** every other section of this document
 assumes the bot can run in either mode without operator-side

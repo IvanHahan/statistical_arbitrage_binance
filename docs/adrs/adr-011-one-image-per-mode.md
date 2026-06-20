@@ -2,11 +2,13 @@
 
 | Field | Value |
 |---|---|
-| **Status** | Accepted |
+| **Status** | Superseded by [ADR-012](adr-012-one-image-two-env-files.md) |
 | **Date** | 2026-06-20 |
 | **Author** | Ivan Hahanov |
 | **Supersedes** | ADR-005 § Decision 4 (locked + idempotent `Runner.switch_mode`); ADR-006 § Decision 3 (`Runner.switch_mode` flips host/port via `testnet: bool` flag) and § Decision 4 (default mode is testnet when `BINANCE_TESTNET` is unset) |
-| **Superseded by** | — |
+| **Superseded by** | [ADR-012](adr-012-one-image-two-env-files.md) (one image, two env files; supersedes § D1 only — D2-D8 + ADR-006 § D1 topology are preserved) |
+
+> **Note:** ADR-012 (this supersession) supersedes § D1 only — the two-image model. § D2 (no runtime mode switch), § D3 (single-set Binance creds), § D4 (single-set DB / Redis), § D5 (single-set Telegram), § D6 + D7 (Telegram UI cleanup), and § D8 (anti-pattern rule) remain binding. The D1 decision text below is left immutable per methodology §14 — the historical record of the original two-image decision is preserved for any future audit that needs to reconstruct the design history.
 
 ---
 

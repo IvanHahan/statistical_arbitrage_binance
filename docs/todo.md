@@ -1,18 +1,18 @@
 # todo.md
 
-**Session Date:** 2026-06-20 (T-034a closed; T-034b in progress)
+**Session Date:** 2026-06-20 (T-034d in progress)
 **Time Budget:** rest of day; ≤1-day slice per sub-task per methodology §2/§3
-**Session Goal:** Land T-034b (config + Settings simplification) + T-034c (Runner + Telegram UI simplification — the actual breaking change) on the same branch `refactor/t-034-one-image-per-mode` cut from `main` after T-033 lands. T-034a (planning + ADR + docs + tracker) is already done. T-034b step 1 (Settings.mode) ✅ pushed (`f9f5b22`); T-034b step 2 (BinanceClientConfig collapse) ✅ pushed (`ddea034`); T-034b step 3 (DatabaseConfig collapse) ✅ pushed (`73049d8`); T-034b step 4 (RedisConfig collapse) ✅ pushed (`2a8a46f`); T-034b steps 5+6 redesign + step 7 ✅ pushed (`c6549e5`); T-034b step 8 (Runner plumbing reads static `Settings.mode`) ✅ pushed (`e615dd6`); T-034b step 9 (final pre-flight + HANDOFF refresh) ✅ pushed (`308d2c6`); T-034c (Runner + Telegram UI simplification) ✅ code-complete this session, commit pending. T-034d (docker / Makefile / prod compose split) follows in the next session per the same branch.
+**Session Goal:** Land T-034d (deploy-visible half of ADR-012: one image, two env files) on the same branch `refactor/t-034-one-image-per-mode`. T-034a (planning + ADR-011 + docs + tracker) ✅ done. T-034b (config + Settings simplification) ✅ 8 commits pushed (`f9f5b22`, `ddea034`, `73049d8`, `2a8a46f`, `cf02820`-reverted-by-`c6549e5`, `c6549e5`, `e615dd6`, `308d2c6`). T-034c (Runner + Telegram UI simplification — the actual breaking change) ✅ 1 commit pushed (`7399567`): `Mode` enum + `RunnerBusy` + `_mode_lock` + `switch_mode` + the Telegram UI for mode switching all deleted. T-034a/b/c ✅. T-034d (this session) writes ADR-012 (supersedes ADR-011 § D1 only — D2-D8 preserved) + implements the deploy-visible change: `docker-compose.yml` + `docker-compose.prod.yml` split into `app-testnet` + `app-live`; per-mode env templates (`.env.testnet.template` + `.env.live.template`); `migration` service split into per-mode; Makefile per-mode targets; `make build` (single image); tests/integration/test_docker_compose_config.py + 3 integration test docstrings + tests/integration/conftest.py back-compat fallback updated.
 
 ---
 
 ## Active Tasks for This Session
 
-### T-034 — [refactor] One image per mode (ADR-011)
+### T-034 — [refactor] One image, two env files (ADR-012; supersedes ADR-011 § D1 only)
 
-**From tracker.md:** full spec is in `docs/TRACKER.md` T-034 entry; ADR-011 binds the architectural decision. T-034a is the planning slice (done in this session). T-034b/c/d are the implementation slices, one per session.
+**From tracker.md:** full spec is in `docs/TRACKER.md` T-034 entry; ADR-012 binds the architectural decision (one image, two env files; supersedes ADR-011 § D1 only — the two-image model — but preserves ADR-011 § D2-D8: no runtime switch, single-set creds, Telegram UI cleanup, anti-pattern rule). T-034a is the planning slice (done in 2026-06-20). T-034b/c are code-complete on `refactor/t-034-one-image-per-mode`. T-034d (this session) is the deploy-visible half.
 
-**Sub-task order for the next 3 sessions (per ≤1-day-slice rule):**
+**Sub-task order (per ≤1-day-slice rule):**
 
 #### T-034b (S2) — Config + Settings simplification (next session)
 
@@ -109,51 +109,54 @@ The actual breaking change. Order within T-034c:
 17. Pre-flight: `rg "switch_mode|Mode\.TESTNET|Mode\.LIVE|RunnerBusy|_mode_lock" src/ tests/` returns 0 matches (the static-guard test asserts this in CI).
 18. HANDOFF refresh per §4 schema.
 
-#### T-034d (S4) — Docker / Makefile / prod compose split (next+2 session)
+#### T-034d (S4) — One image, two env files (compose + Makefile + env templates) (this session)
 
-The deploy-visible change. Order within T-034d:
+The deploy-visible change. Per **ADR-012** (one image, two env files; supersedes ADR-011 § D1 only — D2-D8 preserved): single `trading-engine:<sha>` image used by both `app-testnet` and `app-live` services; per-service `env_file:` (`.env.testnet` / `.env.live`) carries `MODE=testnet|live` + the service's creds; `Dockerfile` is unchanged (no per-mode Dockerfile); `make build` produces the single image. The earlier T-034d plan that called for `Dockerfile.base` + `Dockerfile.testnet` + `Dockerfile.live` is superseded by the operator's "one image, two env files" instinct; the image is byte-identical except for `MODE`, so the two-image model was over-claimed.
 
-1. Rename the current `Dockerfile` to `Dockerfile.base`.
-2. Add `Dockerfile.testnet`: `FROM app-base:local AS testnet` (or `FROM app-base` + `ENV MODE=testnet`).
-3. Add `Dockerfile.live`: same shape, `ENV MODE=live`.
-4. `docker-compose.yml`: rename `app:` service to `app-testnet:`; set `MODE=testnet`, testnet creds, `DATABASE_HOST=timescaledb-testnet`, `REDIS_HOST=redis-testnet`, testnet Telegram env vars. Port stays `8000:8000`.
-5. `docker-compose.yml`: add `app-live:` service; set `MODE=live`, live creds, `DATABASE_HOST=timescaledb-live`, `REDIS_HOST=redis-live`, live Telegram env vars. Port `8001:8000`.
-6. `docker-compose.yml`: split `migration:` into `migration-testnet:` + `migration-live:`, each pointing only at its own DB.
-7. `docker-compose.prod.yml`: same split. `trading-engine-blue` becomes `trading-engine-testnet`; `trading-engine-green` becomes `trading-engine-live`. Drop the nginx LB (or reconfigure). The per-mode env vars (testnet_* / live_*) become single-set env vars.
-8. Makefile: `docker-up` (testnet default), `docker-up-testnet`, `docker-up-live`, `docker-up-both`; `dev-start-testnet` / `dev-start-live` / `dev-start-both`; `db-migrate-testnet` / `db-migrate-live`; new `build-testnet` / `build-live` targets.
-9. New `.env.testnet.template` + `.env.live.template` per-image env templates (each carries only its own set).
-10. Update `AGENTS.md` "Commands" to mention the new make targets (already updated in T-034a; verify it's accurate).
-11. `make build-testnet && make build-live` produce the two local images.
+Order within T-034d (one cohesive code commit; per-ADR-012 this is the deploy-visible half of T-034):
+
+1. `docker-compose.yml`: rename `app:` service to `app-testnet:`; `env_file: - .env.testnet`; `MODE=testnet` in the env file; `DATABASE_HOST=timescaledb-testnet` + `REDIS_HOST=redis-testnet` in the env file; testnet Telegram creds in the env file. Port `8000:8000`.
+2. `docker-compose.yml`: add `app-live:` service; same `trading-engine:<sha>` image; `env_file: - .env.live`; `MODE=live` in the env file; `DATABASE_HOST=timescaledb-live` + `REDIS_HOST=redis-live`; live Telegram creds. Port `8001:8000`.
+3. `docker-compose.yml`: split `migration:` into `migration-testnet:` + `migration-live:`, each running once and pointing only at its own DB (the migration service uses `service_completed_successfully` to block its `app-*` service). `scripts/migrate.py` already supports single-URL mode (it skips a DB whose `ALEMBIC_<MODE>_URL` is unset), so no script change.
+4. `docker-compose.yml`: drop the per-mode double env var block (the `DATABASE__TESTNET_HOST` / `DATABASE__LIVE_HOST` / `REDIS__TESTNET_HOST` / `REDIS__LIVE_HOST` lines that the original `app:` service carried). The per-service env file replaces them.
+5. `docker-compose.prod.yml`: same split. `trading-engine-blue` → `trading-engine-testnet` (port 8000, env_file: .env.testnet, MODE=testnet); `trading-engine-green` → `trading-engine-live` (port 8001, env_file: .env.live, MODE=live). Drop the nginx LB (per `AGENTS.md` repo-layout note). Drop the per-mode double env var block. Drop the `green` profile + `DEPLOYMENT_COLOR` labels. Both services use the same `image: ${DOCKER_REGISTRY}/trading-engine:${APP_VERSION}` (or a per-service tag if the operator wants per-mode canary in CI — but the simpler model is one image, two services).
+6. Makefile: `make build` (single image, replaces `make build-testnet` / `make build-live`); `make docker-up` (testnet default); `make docker-up-testnet` (full testnet stack: infra + migration + app-testnet); `make docker-up-live` (full live stack); `make docker-up-both`; `make docker-down-*` split; `make db-migrate-testnet` + `make db-migrate-live` (split from the single `make db-migrate`); `make dev-start-testnet` + `make dev-start-live` + `make dev-start-both` (new for dev hot-reload).
+7. Env templates: delete `.env.template` (single, superseded by the per-mode siblings); create `.env.testnet.template` (MODE=testnet, testnet creds, testnet DB/Redis host defaults); create `.env.live.template` (MODE=live, live creds, live DB/Redis host defaults). `.env.staging.tmpl` + `.env.production.tmpl` stay as-is (they were already single-set per the T-034b rewrite; verify MODE is present).
+8. `tests/integration/test_docker_compose_config.py`: update `_app_services` helper to find `app-testnet` + `app-live` (dev) or `trading-engine-testnet` + `trading-engine-live` (prod) instead of the single `app` or `trading-engine-*` (blue/green). Update `test_per_mode_db_hosts_present` to assert `DATABASE_HOST` / `DATABASE_PORT` per service + the per-service infra binding (e.g., `app-testnet` → `timescaledb-testnet`, `app-live` → `timescaledb-live`); drop the `DATABASE__TESTNET_*` / `DATABASE__LIVE_*` assertions.
+9. `tests/integration/conftest.py:20-25` back-compat fallback (`os.getenv("BINANCE_API_KEY") or os.getenv("BINANCE_TESTNET_API_KEY", "")`): **removed** — T-034d rewrites the prod compose + the env templates, so the operator's local `.env` should be migrated to the canonical names at the same time. The operator action is: rename `BINANCE_TESTNET_API_KEY` → `BINANCE_API_KEY` + `BINANCE_TESTNET_API_SECRET` → `BINANCE_API_SECRET` in the local `.env`.
+10. Update 3 integration test docstrings referencing old env var names: `tests/integration/test_binance_futures_client_integration.py` (lines 6-7), `tests/integration/test_market_collector_integration.py` (lines 12-13), `tests/integration/test_market_collector_prefetch_integration.py` (lines 16-17). Update `tests/conftest.py:33` comment about the old env var names.
+11. `AGENTS.md`: drop `Dockerfile.testnet` + `Dockerfile.live` lines (repo layout); drop `build-testnet` + `build-live` lines (commands); add `make build` (single image). Update the anti-pattern block to reference ADR-012 (already done in the docs commit).
 12. `docker compose -f docker-compose.yml config` valid for both `app-testnet` and `app-live` services.
 13. `make lint && make type-check && make test-unit && make test-integration` all green.
-14. HANDOFF refresh per §4 schema. Update the "Operational Runbook" section to mention the new two-container ops model.
+14. HANDOFF refresh per §4 schema. Update the "Operational Runbook" section to mention the new two-service ops model: `docker logs trading_app_testnet` for testnet, `docker logs trading_app_live` for live.
 
-**Operator action before T-034d deploy** (per ADR-011 "Deploy sequence" step 1): create a second Telegram bot via BotFather; record the testnet and live bot tokens, API IDs/hashes, and chat IDs.
+**Operator action before T-034d deploy** (per ADR-012 "Deploy sequence" step 1): create a second Telegram bot via BotFather; record the testnet and live bot tokens, API IDs/hashes, and chat IDs. Each env file carries only its own bot's creds.
+
+**Operator action at the same time** (per T-034d step 9): rename `BINANCE_TESTNET_API_KEY` → `BINANCE_API_KEY` + `BINANCE_TESTNET_API_SECRET` → `BINANCE_API_SECRET` in the local `.env` (the back-compat fallback in `tests/integration/conftest.py` is removed).
 
 ---
 
 ## Session Priorities
 
 **Must complete (P0):**
-- T-034b (S2) — config + settings simplification. 9 steps, each a small commit; the slice is `~1 day` per methodology §2/§3. **Status: 🔵 100% complete.** Step 1 (Settings.mode + `MODE` env binding) ✅ pushed in `f9f5b22`. Step 2 (BinanceClientConfig collapse) ✅ pushed in `ddea034`. Step 3 (DatabaseConfig collapse) ✅ pushed in `73049d8`. Step 4 (RedisConfig collapse) ✅ pushed in `2a8a46f`. Steps 5+6 redesign + step 7 ✅ pushed in `c6549e5`. Step 8 (Runner plumbing reads static `Settings.mode`) ✅ pushed in `e615dd6`. Step 9 (final pre-flight + HANDOFF refresh) ✅ pushed in `308d2c6`. T-034c and T-034d follow.
-- T-034c (S3) — Runner + Telegram UI simplification (the actual breaking change). **Status: 🔵 100% code-complete this session, commit pending.** `class Mode` enum + `class RunnerBusy` + `Runner._mode_lock` + `self.mode: Mode = ...` + `async def switch_mode` (~120 LOC body) all deleted from `src/runner.py`; `testnet: bool` shim deleted from `BinanceClientConfig` / `DatabaseConfig` / `RedisConfig`; `_get_mode_label()` + the first row of `get_main_keyboard` deleted from `keyboards.py`; `handle_switch_mode` + `handle_mode_status` + `_get_mode_label` import + `/mode` help line deleted from `handlers.py`; `/mode` command + `^🧪 Testnet$|^💰 Live$` + `^🔄 Switch to .*` regexes deleted from `bot.py::_register_handlers`. 6 operator scripts (`compute_pca_statistics.py` / `debug_discovery.py` / `diag_pairs_margin.py` / `diagnose_pair_open_close.py` / `run_discovery_with_simulation_config.py` / `test_pair_trading.py`) + 2 YAML configs (`config/simulation.yaml` + `config/simulation_multivariant.yaml`) + 4 integration tests (`tests/integration/conftest.py` + `test_execution_engine_set_leverage.py` + `test_binance_client_circuit_breaker.py` + `test_collector_restart_strategy_ticks.py`) + 1 unit test (`tests/unit/infra/test_binance_client_recover.py`) + 4 unit test files (`tests/conftest.py` + `test_binance_config.py` + `test_db_config.py` + `test_redis_config.py`) updated. `tests/unit/test_runner_switch_mode.py` (659 LOC) deleted; new `tests/unit/test_runner_no_switch_mode.py` (7 static-guard tests) created. 26 files, 119 insertions, 1080 deletions. `make test-unit` 730/730; `make type-check` 281 errors (was 282; **−1 net**); 0 new E501s in touched files. Pre-flight greps clean on `src/`. The two-image model is now binding under CI (the static-guard test catches any re-introduction).
+- T-034d (S4) — One image, two env files (the deploy-visible half of ADR-012). **Status: 🔵 in progress this session.** Per ADR-012 § D1 + D2 (one image, two env files; supersedes ADR-011 § D1 only — D2-D8 preserved): single `trading-engine:<sha>` image used by both `app-testnet` and `app-live` services; per-service `env_file:` (`.env.testnet` / `.env.live`); `Dockerfile` is unchanged (no per-mode Dockerfile); `make build` produces the single image (no `build-testnet` / `build-live`); `migration` service split into `migration-testnet` + `migration-live` (one per mode); `docker-compose.prod.yml` blue/green → testnet/live, drop nginx LB, drop per-mode double env vars. Steps: (1) `docker-compose.yml` rename `app:` → `app-testnet:` + add `app-live:` + per-service `env_file:`; (2) split `migration:` into per-mode; (3) `docker-compose.prod.yml` same split + drop nginx + drop per-mode double env block + drop `green` profile; (4) Makefile `make build` + per-mode `docker-up-*` + `db-migrate-testnet` / `db-migrate-live` + `dev-start-*`; (5) delete `.env.template` + create `.env.testnet.template` + `.env.live.template`; (6) `tests/integration/test_docker_compose_config.py` update `_app_services` helper + `test_per_mode_db_hosts_present`; (7) remove `tests/integration/conftest.py:20-25` back-compat fallback; (8) update 3 integration test docstrings + `tests/conftest.py:33` comment; (9) HANDOFF refresh per §4. Validation: `make test-unit` 730/730 unchanged; `make test-integration` 48/48 + 1 skipped unchanged + the docker_compose_config tests pass; `make type-check` 281 errors unchanged; `make lint` 0 new errors; `docker compose -f docker-compose.yml config` valid for both `app-testnet` and `app-live` services.
 
-**Should complete next+1 session (P1):**
-- T-034c (S3) — runner + Telegram UI simplification, after T-034b. ~½ day. **Status: ⚪ 0%.**
-
-**Could complete next+2 session (P2):**
-- T-034d (S4) — docker / Makefile / prod compose split, after T-034c. ~1 day. **Status: ⚪ 0%.**
+**Done (✅):**
+- T-034a (S1) — planning + ADR-011 + docs + tracker (docs-only). ✅ shipped in `359a0d0` + `023f470`.
+- T-034b (S2) — config + Settings simplification. **✅ 8 commits pushed.** `f9f5b22` (Settings.mode), `ddea034` (BinanceClientConfig), `73049d8` (DatabaseConfig), `2a8a46f` (RedisConfig), `cf02820` (initial 8 per-mode Telegram design — later reverted), `c6549e5` (4 single-set Telegram + env template rewrite), `e615dd6` (Runner reads static Settings.mode), `308d2c6` (final pre-flight + HANDOFF refresh).
+- T-034c (S3) — Runner + Telegram UI simplification. **✅ 1 commit pushed in `7399567`.** `class Mode` enum + `class RunnerBusy` + `Runner._mode_lock` + `self.mode: Mode = ...` + `async def switch_mode` (~120 LOC body) all deleted from `src/runner.py`; `testnet: bool` shim deleted from `BinanceClientConfig` / `DatabaseConfig` / `RedisConfig`; `_get_mode_label()` + the first row of `get_main_keyboard` deleted from `keyboards.py`; `handle_switch_mode` + `handle_mode_status` + `_get_mode_label` import + `/mode` help line deleted from `handlers.py`; `/mode` command + `^🧪 Testnet$|^💰 Live$` + `^🔄 Switch to .*` regexes deleted from `bot.py::_register_handlers`. 6 operator scripts + 2 YAML configs + 4 integration tests + 5 unit test files updated. `tests/unit/test_runner_switch_mode.py` (659 LOC) deleted; new `tests/unit/test_runner_no_switch_mode.py` (7 static-guard tests) created. 26 files, 119 insertions, 1080 deletions. `make test-unit` 730/730; `make type-check` 281 errors (was 282; **−1 net**); 0 new E501s in touched files. Pre-flight greps clean on `src/`.
 
 **Could complete if time (P3):**
 - T-033 commit + push (close cooldown tuning, currently uncommitted on `main`).
 - T-027 / T-031 / T-032 PR push (each is a PR-ready branch that just needs to be pushed + CI-linked).
 
 **Anti-patterns to avoid (per methodology §11):**
-- ❌ Bundling T-034b + c + d into one commit (mixed scope; per git-workflow skill: "Mixing refactor + feature in the same commit"). Each sub-task is a separate commit on the same branch.
-- ❌ Deleting `Runner.switch_mode` in T-034b (T-034b is a behaviour-preserving config-model refactor; the `Mode` enum + `switch_mode` are still in place with no-op shims, and they are deleted only in T-034c). The T-034c step is the breaking change; T-034b makes the new config model work *alongside* the old one.
-- ❌ Re-introducing a `testnet: bool` flag on the configs after T-034b lands (the per-mode config pair is gone; the configs are direct fields).
-- ❌ Skipping the static-guard test in T-034c — it's the test that catches a future regression where someone re-adds `switch_mode` or `Mode.TESTNET`.
-- ❌ Editing ADR-011 mid-implementation to back-rationalize a code change (methodology §14 violation; if a design decision needs to change, write a new ADR that supersedes).
+- ❌ Bundling T-034d (compose + Makefile + env + tests) into one mega-commit. Per git-workflow skill: "Mixing refactor + feature in the same commit". T-034d is split into 2 commits: docs (ADR-012 + ADR-011 status + AGENTS + scope + design + todo + tracker + handoff) + code (compose + Makefile + env templates + tests).
+- ❌ Editing ADR-011 D1's decision text instead of writing ADR-012 (methodology §14 violation; the only mutable part of a superseded ADR is the Status field). The operator initially proposed editing ADR-011 directly; the methodology SSOT forbids it. ADR-012 was written instead; the supersession is mechanical (Status field edit only on ADR-011).
+- ❌ Re-introducing per-mode `Dockerfile.testnet` / `Dockerfile.live` / per-mode `build-testnet` / `build-live` Makefile targets. The one-image two-env-files model is binding under ADR-012.
+- ❌ Re-introducing a `testnet: bool` flag on the configs (the per-mode config pair is gone; the configs are direct fields per ADR-011 § D3/D4/D5).
+- ❌ Skipping the static-guard test in `tests/unit/test_runner_no_switch_mode.py` — it enforces the no-runtime-switch invariant that ADR-011 § D2 binds.
+- ❌ Skipping the back-compat fallback removal at `tests/integration/conftest.py:20-25` — the operator's local `.env` migration is part of T-034d (step 9 of the new plan).
 - ❌ Opening the PR before T-034d lands (T-034a is docs-only; T-034b/c/d are the code commits; the PR-worthy commits are T-034c + T-034d combined, or 3 separate PRs if the operator prefers).
 
 ---
@@ -241,6 +244,7 @@ By end of the next session, we should have:
 
 | Date       | Version | Changes                                                                                                          | Author |
 |------------|---------|-------------------------------------------------------------------------------------------------------------------|--------|
+| 2026-06-20 | 2.0     | **T-034d in progress this session.** New `docs/adrs/adr-012-one-image-two-env-files.md` (~280 LOC; supersedes ADR-011 § D1 only — D2-D8 preserved). ADR-011 Status field edited to `Superseded by ADR-012` (mechanical; D1 decision text immutable per methodology §14). T-034d plan rewritten: one image + two env files (no `Dockerfile.testnet` / `Dockerfile.live`; no `build-testnet` / `build-live`); `docker-compose.yml` `app:` → `app-testnet:` + new `app-live:` (per-service `env_file:`); `migration` split into per-mode; `docker-compose.prod.yml` blue/green → testnet/live + drop nginx; per-mode env templates (`.env.testnet.template` + `.env.live.template`); Makefile `make build` + per-mode targets; test_docker_compose_config.py + conftest back-compat fallback updates. Scope § Per-mode deployment rewritten. Design v2.9. AGENTS.md: dropped Dockerfile.testnet/live + build-testnet/live; anti-pattern rule updated to reference ADR-012. | Dev    |
 | 2026-06-20 | 1.0     | Initial todo.md for T-034a planning slice (docs-only) + T-034b/c/d per-session work plans                        | Dev    |
 | 2026-06-20 | 1.9     | T-034b step 9 (final pre-flight + HANDOFF refresh) ✅ pushed in `308d2c6`; T-034c (Runner + Telegram UI simplification — the actual breaking change) ✅ code-complete; 26 files, 119 insertions, 1080 deletions; 730/730 unit tests; 281 mypy errors (-1 net); 0 new E501s in touched files; pre-flight greps clean; session priorities + success checkboxes updated | Dev |
 | 2026-06-20 | 1.8     | T-034b step 8 (Runner plumbing reads static `Settings.mode`) ✅ pushed in `e615dd6`; T-034b step 9 (final pre-flight + HANDOFF refresh) ✅ code-complete; session priorities + success checkboxes updated | Dev |
