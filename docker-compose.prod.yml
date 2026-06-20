@@ -34,11 +34,11 @@ services:
     networks:
       - trading-net
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U trading"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 30s
+      test: ["CMD-SHELL", "psql -U trading -d ${DATABASE__TESTNET_DB_NAME} -c 'SELECT 1' >/dev/null"]
+      interval: 5s
+      timeout: 10s
+      retries: 10
+      start_period: 0s
     restart: always
     logging:
       driver: json-file
@@ -65,11 +65,11 @@ services:
     networks:
       - trading-net
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U trading"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 30s
+      test: ["CMD-SHELL", "psql -U trading -d ${DATABASE__LIVE_DB_NAME} -c 'SELECT 1' >/dev/null"]
+      interval: 5s
+      timeout: 10s
+      retries: 10
+      start_period: 0s
     restart: always
     logging:
       driver: json-file

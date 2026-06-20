@@ -92,6 +92,26 @@ Tracks tasks, acceptance criteria, status, owners, and evidence for the trading 
 - Dependencies: T-034 (the broader one-image two-env-files refactor); the fix is on the same branch as T-034.
 - Notes: The T-034b design claim that "the runner passes `mode=Settings.mode`" was never implemented in code — the runner used `self.config.mode` directly. The T-035 fix corrects this gap by enforcing the unification at the Settings level via a model validator (which runs after pydantic's env-var binding + the YAML merge, so it overrides both sources). The fix is minimal: 1 model_validator + 1 docstring update + 2 YAML block removals + 12 new tests. Re-introducing a `binance: {mode: ...}` or `redis: {host: ...}` block in the simulation YAML would be caught by `tests/unit/test_simulation_yaml.py` (the first line of defence) and by the `_unify_binance_mode` validator (the second line of defence at runtime).
 
+## T-036 — [hotfix] Migration container race against TimescaleDB startup (regression from T-034 split)
+- Status: 🔵 in progress
+- Owner: Dev
+- Branch: `hotfix/migration-startup-race` (cut from `refactor/t-034-one-image-per-mode`).
+- Scope: `docker compose up` fails with `psycopg2.OperationalError: connection to server at "timescaledb-testnet" (...) port 5432 failed: FATAL: the database system is starting up` for both `migration-testnet` and `migration-live`. The `depends_on: condition: service_healthy` gate in `docker-compose.yml` (testnet lines 18-20 + live lines 36-38) waits for `pg_isready -U postgres -d trading_db` to pass, but the `start_period: 10s` window lets the healthcheck pass even when the DB is mid-recovery (WAL replay, `init_db.sql` running). The old single `migration:` service ran testnet first, then live — sequential, so live got more time. T-034d split into two parallel `migration-testnet` + `migration-live` containers that hit both DBs at the same instant, exposing the race.
+- Design: add retry-with-exponential-backoff to `scripts/migrate.py` (defence in depth — the script handles transient connection failures itself; compose-level timing is left alone because the same race could re-appear with any future compose config). The retry wraps the `alembic current` (state detection) AND the `alembic upgrade head` / `alembic stamp head` (the actual migration); only transient errors are retried (matched against a small allowlist of phrases: `the database system is starting up`, `connection refused`, `could not connect to server`, `server closed the connection unexpectedly`, `connection reset`); non-transient errors (e.g. schema errors, missing revision) fail fast. Default budget: 30 attempts, 1s initial backoff, 2x growth, 10s cap → up to ~5 minutes total.
+- Decision: **Retry in the script, not the compose healthcheck.** A stricter healthcheck (`psql -c "SELECT 1"` instead of `pg_isready`) would be a second line of defence but doesn't fix the root issue: any time two services depend on a third, there is a race window between the healthcheck passing and the consumer's first request. Pushing the retry into the consumer (`scripts/migrate.py`) is the only place that actually sees the transient failure, and the only place that can decide what counts as a transient failure (e.g. `alembic current` on a fresh DB is allowed to fail with the legacy-hint message; that's not transient — it's how we detect the legacy state). The script-level retry is the cleanest seam.
+- Acceptance criteria:
+  - [ ] `scripts/migrate.py` gains a `_run_alembic_with_retry(url, *args)` helper that retries on transient errors and fails fast on others
+  - [ ] `detect_state` + `migrate_one` use the retry helper instead of the raw `run_alembic` (so both `alembic current` and `alembic upgrade head` are protected)
+  - [ ] Transient-error allowlist is documented inline; backoff schedule is documented inline; max retries is a module constant
+  - [ ] New `tests/unit/test_migrate.py` (≥6 tests): transient error retried until success; transient error retried until budget exhausted (returns non-zero); non-transient error fails fast; `detect_state` retries on transient; `migrate_one` retries on transient; sleep is monkeypatched so tests are fast
+  - [ ] `make test-unit` green; new tests +1 net from the test count
+  - [ ] `make lint` 0 new errors in touched files
+  - [ ] `make type-check` 0 new errors in touched files (note: `scripts/` is not in the mypy `src` target, but `make type-check` still runs over the touched test file)
+  - [ ] Manual smoke: `docker compose down -v && docker compose up` runs both `migration-testnet` and `migration-live` to completion on the first try (the regression scenario)
+- Evidence: pending — branch `hotfix/migration-startup-race`, commit pending.
+- Dependencies: T-034d (the docker-compose split that exposed the race); the fix ships in the same PR as T-034.
+- Notes: The compose-level `pg_isready` healthcheck stays as-is for now; tightening it (`start_period: 0` + a real `SELECT 1` probe) is a follow-up if operators see the retry budget being consumed in practice. Keeping the fix scope to one file + one test file keeps the change small enough to land inside the T-034 PR.
+
 ## T-033 — [hotfix] Per-position close cooldown: 1 failure → 15 min skip (2026-06-20)
 - Status: ✅ done (uncommitted on `main`)
 - Owner: Dev
@@ -158,8 +178,8 @@ Tracks tasks, acceptance criteria, status, owners, and evidence for the trading 
 
 ## Task Numbering
 
-**Current highest number:** T-034  
-**Next task:** T-035
+**Current highest number:** T-036  
+**Next task:** T-037
 
 ---
 
