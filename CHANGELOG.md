@@ -1,0 +1,40 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [1.2.0] - 2026-06-20
+
+### Features
+
+- Add Settings.mode field bound to MODE env var (f9f5b22)
+- Per-mode TelegramConfig + TelegramBot reads active() (cf02820)
+
+### Bug Fixes
+
+- Unify Settings.mode with BinanceClientConfig.mode (4cc2811)
+
+### Refactoring
+
+- One image two env files (compose + Makefile + env templates + tests) (c1895fb)
+- Delete runtime mode switch + Telegram UI for mode switch (7399567)
+- Runner.__init__ reads static Settings.mode (e615dd6)
+- Collapse TelegramConfig to 4 single fields + env rewrite (c6549e5)
+- Collapse RedisConfig to single direct host/port fields (2a8a46f)
+- Collapse DatabaseConfig to single direct host/port/name fields (73049d8)
+- Collapse BinanceClientConfig to single credential set (ddea034)
+
+### Documentation
+
+- HANDOFF + TRACKER refresh per methodology §4 (T-035 ✅ 100%) (7139535)
+- HANDOFF + TRACKER + todo refresh per methodology §4 (T-034 ✅ 100%) (df907eb)
+- ADR-012 one image two env files + ADR-011 status edit (104ffee)
+- Step 9 final pre-flight + HANDOFF refresh per methodology §4 (308d2c6)
+- Add ADR-011 one image per mode; record T-034 in TRACKER + HANDOFF + SCOPE + DESIGN + AGENTS (359a0d0)
+
+[Unreleased]: https://github.com/IvanHahan/statistical_arbitrage_binance/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/IvanHahan/statistical_arbitrage_binance/compare/v1.1.3...v1.2.0

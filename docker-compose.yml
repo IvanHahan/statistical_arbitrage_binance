@@ -5,6 +5,17 @@ services:
   # `scripts/migrate.py` already supports single-URL mode (it skips a DB
   # whose `ALEMBIC_<MODE>_URL` is unset), so no script change is needed.
   # Per ADR-012 (one image, two env files; T-034d).
+  #
+  # T-036: `scripts/migrate.py` retries transient connection errors
+  # (e.g. `FATAL: the database system is starting up`) with exponential
+  # backoff — the parallel `migration-testnet` + `migration-live` services
+  # both hit their DBs at the same instant, which exposes a race that the
+  # old sequential single `migration` service accidentally avoided. The
+  # retry is the only place that can tell transient errors from
+  # legacy/schema errors (see `scripts/migrate.py:TRANSIENT_ERROR_HINTS`).
+  # The `timescaledb-*` healthcheck also tightens to `psql SELECT 1` with
+  # `start_period: 0s` so `service_healthy` is not gated on the WAL-replay
+  # grace window.
   # ============================================================================
   migration-testnet:
     build:
@@ -149,11 +160,11 @@ services:
       - trading_network
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d trading_db"]
+      test: ["CMD-SHELL", "psql -U postgres -d trading_db -c 'SELECT 1' >/dev/null"]
       interval: 5s
       timeout: 10s
-      retries: 5
-      start_period: 10s
+      retries: 10
+      start_period: 0s
 
   # ============================================================================
   # TimescaleDB — LIVE stack (host port 5433).
@@ -174,11 +185,11 @@ services:
       - trading_network
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d trading_db"]
+      test: ["CMD-SHELL", "psql -U postgres -d trading_db -c 'SELECT 1' >/dev/null"]
       interval: 5s
       timeout: 10s
-      retries: 5
-      start_period: 10s
+      retries: 10
+      start_period: 0s
 
   # ============================================================================
   # Redis — TESTNET stack (host port 6379).

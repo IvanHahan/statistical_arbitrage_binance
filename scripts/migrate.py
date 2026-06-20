@@ -22,11 +22,25 @@ Environment variables:
 Either ``postgresql+asyncpg://`` or ``postgresql+psycopg2://`` URLs are
 accepted; they are normalised to the sync ``postgresql+psycopg2://`` driver
 when handed to Alembic (Alembic runs synchronously).
+
+Transient connection failures (T-036) — the script retries any
+``alembic`` subprocess that exits non-zero with a transient-error message
+(see :data:`TRANSIENT_ERROR_HINTS`). The retry is bounded by
+:data:`MAX_RETRIES` with exponential backoff starting at
+:data:`INITIAL_BACKOFF_S` and capped at :data:`MAX_BACKOFF_S`. The motivation
+is the docker-compose race where ``depends_on: service_healthy`` passes on
+``pg_isready`` while the database is still mid-recovery
+(``FATAL: the database system is starting up``); the migration container
+then fails its first connection attempt. The retry is at the script level
+because the script is the only place that can distinguish a transient
+connection error from a fatal schema/legacy error and decide whether to
+keep trying.
 """
 
 import os
 import subprocess
 import sys
+import time
 
 LATEST_REVISION = "head"
 
@@ -35,6 +49,31 @@ LEGACY_HINTS = (
     "alembic_version",
     "is not a recognized",
 )
+
+# Substrings (case-insensitive) that mark a connection as transient. The
+# ``alembic`` subprocess is treated as retriable when its combined stdout +
+# stderr contains any of these. Anything else fails fast — that is the path
+# that catches real schema/legacy errors and routes them to
+# ``alembic stamp head`` (legacy) or a non-zero exit (schema bug).
+TRANSIENT_ERROR_HINTS = (
+    "the database system is starting up",
+    "the database system is shutting down",
+    "connection refused",
+    "could not connect to server",
+    "could not translate host name",
+    "server closed the connection unexpectedly",
+    "connection reset",
+    "connection timed out",
+    "operationalerror",
+)
+
+# Retry budget. 30 attempts * exponential backoff (1s, 2s, 4s, ..., 10s cap)
+# gives ~5 minutes of total wall-clock, which is well above the
+# ~100-200 ms observed WAL-replay window in the T-036 regression log and
+# well below the 5-10 minute it takes for `docker compose up` to give up.
+MAX_RETRIES = 30
+INITIAL_BACKOFF_S = 1.0
+MAX_BACKOFF_S = 10.0
 
 
 def to_sync_url(url: str) -> str:
@@ -56,9 +95,50 @@ def run_alembic(url: str, *args: str) -> subprocess.CompletedProcess:
     )
 
 
+def is_transient_error(combined_output: str) -> bool:
+    """Return True if the combined alembic stdout+stderr looks transient."""
+    lower = combined_output.lower()
+    return any(hint in lower for hint in TRANSIENT_ERROR_HINTS)
+
+
+def run_alembic_with_retry(url: str, *args: str) -> subprocess.CompletedProcess:
+    """Run an alembic CLI command, retrying on transient connection errors.
+
+    Non-transient failures (schema error, missing revision, etc.) are returned
+    immediately on the first attempt so that the legacy-detection path in
+    :func:`detect_state` still works — ``alembic current`` on a legacy
+    database is *supposed* to fail with ``Can't locate revision identified by
+    ...``; retrying that would mask the legacy state and treat it as fresh.
+
+    Total budget is :data:`MAX_RETRIES` subprocess invocations
+    (default 30) with exponential backoff from
+    :data:`INITIAL_BACKOFF_S` capped at :data:`MAX_BACKOFF_S`
+    (default 1s → 10s, ~5 min wall-clock). The last attempt is *not*
+    followed by a sleep — there is no point sleeping if we have no retry left.
+    """
+    backoff = INITIAL_BACKOFF_S
+    result: subprocess.CompletedProcess
+    for attempt in range(1, MAX_RETRIES + 1):
+        result = run_alembic(url, *args)
+        if result.returncode == 0:
+            return result
+        if not is_transient_error(result.stdout + result.stderr):
+            return result
+        if attempt >= MAX_RETRIES:
+            return result
+        print(
+            f"  Transient connection error on attempt {attempt}/{MAX_RETRIES}; "
+            f"retrying in {backoff:.1f}s...",
+            file=sys.stderr,
+        )
+        time.sleep(backoff)
+        backoff = min(backoff * 2, MAX_BACKOFF_S)
+    return result  # pragma: no cover — loop returns on the last iteration
+
+
 def detect_state(url: str) -> str:
     """Return one of: 'fresh', 'tracked', 'legacy'."""
-    result = run_alembic(url, "current")
+    result = run_alembic_with_retry(url, "current")
     combined = (result.stdout + result.stderr).lower()
     if result.returncode != 0:
         if any(hint.lower() in combined for hint in LEGACY_HINTS):
@@ -93,7 +173,7 @@ def migrate_one(label: str, url: str) -> int:
         print(f"[{label}] State={state}; applying migrations...")
         action = ("upgrade", "head")
 
-    result = run_alembic(url, *action)
+    result = run_alembic_with_retry(url, *action)
     sys.stdout.write(result.stdout)
     sys.stderr.write(result.stderr)
     return result.returncode
