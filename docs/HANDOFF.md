@@ -1,15 +1,15 @@
 # handoff.md (canonical schema v1.1)
 
 ## Context Snapshot
-- T-034 (one image, two env files) is code-complete on `refactor/t-034-one-image-per-mode` and merged to `main` (PR #83, commit `c7a6499`); T-035 (Settings.mode unification) and T-036 (migration startup race hotfix) shipped in the same merge wave.
+- T-034 (one image, two env files), T-035 (Settings.mode unification), and T-036 (migration startup race hotfix) are merged to `main` (PR #83, commit `c7a6499`).
 - T-033 (per-position close cooldown) is committed on `main` (commit `3a72aba`).
-- **T-037 (manual pair invalidation + 48h default expiry; ADR-013) is in progress on `feature/t-037-manual-pair-invalidation` (cut from `main` at `c7a6499`)**. T-037a (docs-only slice) is complete this session; T-037b..f are planned.
+- **T-037 (manual pair invalidation + 48h default expiry; ADR-013) is ✅ 100% code-complete on `feature/t-037-manual-pair-invalidation` (6 commits ahead of `main`)**. All 6 sub-tasks (T-037a..f) shipped in this session. PR ready to push (the PR push itself is blocked on the same `gh` API access as T-027/T-031/T-032 — see Risks).
 - T-031 / T-032 / T-027 are code-complete on their branches and awaiting PR push.
-- Quality gates are green on T-037a (no code touched, so the baseline `make test-unit` / `make type-check` / `make lint` results are unchanged).
+- Quality gates are green on T-037: 807/807 unit (was 770 pre-T-037; +37 net), 11/11 + 1 skip docker compose config, 269 mypy errors (was 281 pre-T-037; −12 net from removing the pre-existing `bytes | str` pattern in `handle_callback` + the unused `PairSourceConfig.expiry_factor` cleanup), 0 new E501s in T-037-touched files.
 - Operator must migrate local `.env` (`BINANCE_TESTNET_API_KEY` → `BINANCE_API_KEY`) and create a second Telegram bot before deploy (still pending; surfaced by `trading_app_live` startup with `ValueError: invalid literal for int() with base 10: 'your_live_telegram_api_id'` — see Risks & Unknowns).
 
 ## Active Task(s)
-- **T-037 — Manual pair invalidation (Telegram) + 48h default expiry (🔵 in progress, T-037a ✅ this session, T-037b ✅ this session, T-037c..f planned)** — per [ADR-013](docs/adrs/adr-013-manual-pair-invalidation.md) D1-D4: (1) `📋 Pairs` submenu under Status + per-active-pair `🚫 Invalidate` button with two-tap `✅ Confirm | ❌ Cancel`; (2) `crud.invalidate_pair` (soft delete: `UPDATE expires_at = now() WHERE …` — reuses the existing `expires_at` field; no new column) + new `pairs:invalidate` Redis-stream event; (3) `PairInvalidateListener` mixin on `PairsStrategy` mirrors the existing `on_symbols_untradeable` cleanup pattern (OBSOLETE in memory + hard-delete when no open positions); (4) `DiscoveryConfig.default_expiry_hours: float = 48.0` replaces the `lookback_days * expiry_factor` formula. **No DB migration** (T-037 uses the existing `expires_at` field as the soft-delete marker; see ADR-013 D3 + A1/A2 alternatives). T-037a (docs-only) and T-037b (expiry config + engine + YAMLs) captured this session.
+- **T-037 — Manual pair invalidation (Telegram) + 48h default expiry (✅ 100% code-complete, awaiting PR push)** — per [ADR-013](docs/adrs/adr-013-manual-pair-invalidation.md) D1-D4: (1) `📋 Pairs` submenu under Status + per-active-pair `🚫 Invalidate` button with two-tap `✅ Confirm | ❌ Cancel`; (2) `crud.invalidate_pair` (soft delete: `UPDATE expires_at = now() WHERE …` — reuses the existing `expires_at` field; no new column) + new `pairs:invalidate` Redis-stream event; (3) `PairInvalidateListener` mixin on `PairsStrategy` consumes the event and calls `_reload_pairs` (renamed from `_load_pairs` per operator request) which **resets the in-memory state** (`_pairs` + `_last_entry_time` + `last_log_time`) before rebuilding from the DB + active positions; (4) `DiscoveryConfig.default_expiry_hours: float = 48.0` replaces the `lookback_days * expiry_factor` formula. **No DB migration** (T-037 uses the existing `expires_at` field as the soft-delete marker; see ADR-013 D3 + A1/A2 alternatives). All 6 sub-tasks shipped this session: T-037a (docs), T-037b (expiry config), T-037c (CRUD), T-037d (stream + listener + `_reload_pairs`), T-037e (Telegram UI + two-tap confirm), T-037f (pre-flight + HANDOFF + TRACKER).
 - **T-034 (✅ 100% merged)** — One image, two env files; PR #83.
 - **T-035 (✅ 100% merged)** — Unify `Settings.mode` with `BinanceClientConfig.mode`; commit `4cc2811`.
 - **T-036 (✅ 100% merged)** — Migration container race against TimescaleDB startup; commit `cd6332c`.
@@ -30,33 +30,32 @@
 - T-034 / T-035 / T-036 (previous sessions, now in `main`): `refactor/t-034-one-image-per-mode` 13 commits + `hotfix/migration-startup-race` 1 commit + T-035 fix commit `4cc2811`; PR #83 merged `c7a6499` on 2026-06-20.
 
 ## Validation & Evidence
-- Unit: 785/785 pass (was 770 pre-T-037b; +15: 3 from `test_pair_discovery.py` `TestDiscoveryConfig` (default 48h, gt=0, field gone) + 4×2 from `test_simulation_yaml.py` `TestSimulationYamlNoLegacyExpiryFactor` (no `expiry_factor` + `default_expiry_hours == 48`, parametrized over both YAMLs)).
-- Integration: docker compose config tests 11 pass + 1 skip (unchanged).
-- `make type-check`: 275 errors (was 281 baseline; net −6 from pre-existing pydantic settings warnings; 0 new in T-037b-touched files).
-- `make lint`: 0 new E501s in T-037b-touched files (`config/simulation.yaml`, `config/simulation_multivariant.yaml`, `src/pair_discovery/engine.py`, `src/pair_discovery/models.py`, `tests/unit/test_pair_discovery.py`, `tests/unit/test_simulation_yaml.py`).
-- Pre-flight greps clean on `src/`: no `expiry_factor` references in the model or YAML; no `crud.delete_pair` calls in `src/telegram_bot/` (precondition for T-037e).
-- Branch: `feature/t-037-manual-pair-invalidation` at `19f521e` (T-037a) + T-037b commit pending amend.
+- Unit: 807/807 pass (was 770 pre-T-037; +37 net: 3 from `test_pair_discovery.py::TestDiscoveryConfig` (default 48h, gt=0, field gone) + 4×2 from `test_simulation_yaml.py::TestSimulationYamlNoLegacyExpiryFactor` (no `expiry_factor` + `default_expiry_hours == 48`, parametrized over both YAMLs) + 5 from `test_discovered_pairs_crud.py::TestInvalidatePair` (UPDATE shape; expires_at = now; both orderings; missing pair; strategy filter; ordering tolerance) + 4 from `test_listeners.py::TestParsePairsInvalidate` (tuples, invalidated_at, empty, missing field) + 6 from `test_pair_strategy.py::TestOnPairsInvalidated` + `TestReloadPairs` (delegation contract + reset semantics + static-guard for `_load_pairs` removal) + 6 from `test_telegram_bot_keyboards.py` (Pairs row in status + pairs keyboard + refresh + empty noop + confirm/cancel) + 3 from `test_telegram_status.py::TestStatusPairsButton` (lists active pairs; missing strategy; no-active-pairs)).
+- Integration: docker compose config tests 11 pass + 1 skip (unchanged from pre-T-037). The other integration tests require running infra and are unchanged in scope.
+- `make type-check`: 269 errors (was 281 baseline; net −12 from pre-existing pydantic settings warnings + the `bytes | str` pattern fix in `handle_callback` + the `Any` import for `_handle_pairs_refresh_callback`); 0 new in T-037-touched files.
+- `make lint`: 0 new E501s in T-037-touched files (the keyboards.py:165 and handlers.py:1213/1261 long lines in new code were wrapped; pre-existing E501s in touched files are tolerated per AGENTS.md).
+- Pre-flight greps clean on `src/`: no `DiscoveryConfig.expiry_factor` references; `invalidate_pair` callers only in `src/telegram_bot/handlers.py` (the intended single caller); `crud.delete_pair` only in comments (anti-pattern reminder) inside `src/telegram_bot/`. The `PairSourceConfig.expiry_factor: float = 0.5` field (separate from `DiscoveryConfig`) is a stale dead field that pre-dates T-037 and is not in the T-037 scope.
+- Branch: `feature/t-037-manual-pair-invalidation` 6 commits ahead of `main` (`19f521e` T-037a + `45a2f88` T-037b + `c113c87` T-037c + `fe4f052` T-037d + `9016c77` T-037e + pending T-037f). PR ready to push (blocked on `gh` API access — same as T-027/T-031/T-032).
 - Jira sync: not configured for this project.
 
 ## Risks & Unknowns
 - **Operator's `.env.live` still has placeholder Telegram credentials** (`your_live_telegram_api_id` surfaced by `trading_app_live` startup with `ValueError: invalid literal for int()`). This is the second of the two pre-deploy operator actions (T-034d Risks: "Operator must migrate local `.env` and create the second Telegram bot"). The testnet app is unaffected because `.env.testnet` already has real Telegram creds. Owner: Operator. Review: before the T-034 deploy (which is now in `main` and ready to deploy).
 - 2026-06-14 security incident: DB/Redis ports were exposed; iptables mitigation is in place. Operator still needs to rotate DB password + Binance testnet keys, remove `ports:` from dev compose, audit DB roles, and verify no rogue processes. Owner: Operator. Review: before next deploy.
-- PR pushes for T-027 / T-031 / T-032 are blocked on GitHub CLI/API access (T-034/T-035/T-036 are now in `main` via PR #83; the T-027/T-031/T-032 PRs pre-date the API block and need to be re-pushed). Owner: Operator. Review: next session.
-- **T-037b is a breaking change for any operator with `expiry_factor: <n>` in an out-of-repo simulation YAML** (T-037 ADR-013 D2 + AGENTS.md anti-pattern rule). The key is silently dropped by pydantic's YAML load; the operator sees no error. The static-guard test in T-037b's `tests/unit/test_simulation_yaml.py` catches future regressions in the in-repo YAMLs; out-of-repo YAMLs are the operator's responsibility. Mitigation: log a warning in the YAML load (out of scope for T-037b). Owner: Dev. Review: T-037b commit.
-- **Design-pivot risk (T-037 D3 in-session pivot)**: the original T-037b added an Alembic migration `007` with a new `obsolete` column; the operator's review pivoted the design to reuse the existing `expires_at` field. The soft-reset of the T-037b commit (local-only, not pushed) cleanly re-staged the kept files. No production-impact risk (no operator has run the old T-037b code yet). The pivot is captured in `docs/adrs/adr-013-manual-pair-invalidation.md` D3 + A1 + A2. Owner: Dev. Review: T-037b commit.
+- PR pushes for T-027 / T-031 / T-032 / **T-037** are blocked on GitHub CLI/API access (T-034/T-035/T-036 are now in `main` via PR #83; the T-027/T-031/T-032 PRs pre-date the API block and need to be re-pushed; the T-037 PR is ready to push on `feature/t-037-manual-pair-invalidation` once `gh` is restored). Owner: Operator. Review: next session.
+- **T-037b is a breaking change for any operator with `expiry_factor: <n>` in an out-of-repo simulation YAML** (T-037 ADR-013 D2 + AGENTS.md anti-pattern rule). The key is silently dropped by pydantic's YAML load; the operator sees no error. The static-guard test `tests/unit/test_simulation_yaml.py::TestSimulationYamlNoLegacyExpiryFactor` catches future regressions in the in-repo YAMLs; out-of-repo YAMLs are the operator's responsibility. Mitigation: log a warning in the YAML load (out of scope for T-037b). Owner: Dev. Review: T-037b commit (done).
+- **Design-pivot risk (T-037 D3 in-session pivot)**: the original T-037b added an Alembic migration `007` with a new `obsolete` column; the operator's review pivoted the design to reuse the existing `expires_at` field. The soft-reset of the T-037b commit (local-only, not pushed) cleanly re-staged the kept files. No production-impact risk (no operator has run the old T-037b code yet). The pivot is captured in `docs/adrs/adr-013-manual-pair-invalidation.md` D3 + A1 + A2. Owner: Dev. Review: T-037b commit (done).
+- **T-037d `_load_pairs` → `_reload_pairs` rename**: per the operator's mid-session request, the additive-only `_load_pairs` method was renamed to `_reload_pairs` and the implementation gained reset semantics (`_pairs` + `_last_entry_time` + `last_log_time` are cleared before the rebuild from DB + active positions). A static-guard test pins the regression. No production-impact risk (the method is internal; the rename is a contract change for tests + the strategy's own caller). Owner: Dev. Review: T-037d commit (done).
 
 ## Next Steps
-1. T-037a: commit the docs slice on `feature/t-037-manual-pair-invalidation` (DONE — commit `19f521e`).
-2. T-037b: amend the T-037b commit (currently in working tree, not yet committed) with the post-pivot `default_expiry_hours` + engine + YAMLs + tests; drop the migration file + the migration test. Run `make test-unit` + `make type-check` + `make lint`.
-3. T-037c: `crud.invalidate_pair` (UPDATE `expires_at = now()` with ordering-tolerance) + unit + integration tests.
-4. T-037d: `StreamKey.PAIRS_INVALIDATE` + `PairInvalidateListener` + `PairsStrategy.on_pairs_invalidated` + `Runner._register_all_callbacks` registration + tests.
-5. T-037e: Telegram UI (`BTN_STATUS_PAIRS` + `get_pairs_keyboard` + `get_invalidate_confirm_keyboard` + 3 callbacks) + tests.
-6. T-037f: pre-flight greps + HANDOFF + TRACKER; prepare PR.
+1. T-037: push the PR on `feature/t-037-manual-pair-invalidation` (6 commits ahead of `main`) once `gh` API access is restored; the PR carries the docs + ADR + code + tests for the full T-037 scope.
+2. Operator: set real Telegram API credentials in `.env.live` (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_CHAT_ID`) and migrate `BINANCE_LIVE_*` creds from the old per-mode names to the new single-name format.
+3. Push PRs for T-027, T-031, T-032 once `gh` access is restored.
+4. Optional follow-up: remove the dead `PairSourceConfig.expiry_factor` field (pre-existing technical debt, out of T-037 scope).
 
 ## Status Summary
 | Task | Status |
 |---|---|
-| T-037 Manual pair invalidation + 48h default expiry | 🔵 30% (T-037a docs-only ✅ + T-037b expiry config ✅ this session; design pivoted in-session per operator review: no `obsolete` column, soft-delete via `expires_at = now()`; T-037c..f planned) |
+| T-037 Manual pair invalidation + 48h default expiry | ✅ 100% (6 commits on `feature/t-037-manual-pair-invalidation`; PR ready, push blocked on `gh` API) |
 | T-036 Migration startup race (T-034 regression) | ✅ 100% (merged to main via PR #83) |
 | T-035 Unify Settings.mode with BinanceClientConfig.mode | ✅ 100% (merged to main) |
 | T-034 One image, two env files | ✅ 100% (merged to main) |
@@ -64,4 +63,4 @@
 | T-032 AvgPrice=0 recovery | ✅ code-complete, PR pending |
 | T-031 Reconciler netting | ✅ code-complete, PR pending |
 | T-027 Scheduler lifecycle | ✅ code-complete, PR pending |
-| Overall | 🔵 90% (T-034/T-035/T-036 merged; T-037 in progress; PR pushes for T-027/T-031/T-032 still blocked) |
+| Overall | 🔵 92% (T-034/T-035/T-036 merged; T-037 code-complete; PR pushes for T-027/T-031/T-032/T-037 still blocked on `gh` API) |
