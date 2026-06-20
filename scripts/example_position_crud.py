@@ -18,9 +18,9 @@ async def example_usage():
 
     # Initialize database connection
     db_config = DatabaseConfig(
-        testnet_host="localhost",
-        testnet_port=5432,
-        testnet_db_name="trading_db",
+        host="localhost",
+        port=5432,
+        name="trading_db",
         user="postgres",
         password="postgres",
     )
