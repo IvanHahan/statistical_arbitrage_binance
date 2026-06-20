@@ -103,6 +103,31 @@ def parse_pairs_deleted(raw: dict) -> dict:
     return json.loads(raw["data"])
 
 
+def parse_pairs_invalidate(raw: dict) -> dict:
+    """Parse ``pairs:invalidate`` payload (T-037; ADR-013 D3).
+
+    The publisher serialises ``invalidated_pairs`` as a JSON array of
+    ``[sym1, sym2]`` lists. Downstream consumers (``PairsStrategy``)
+    use the pair tuple as a ``dict`` key, so we rehydrate each entry
+    back to a tuple (mirrors the ``parse_discovered_pairs_event``
+    round-trip convention for ``pairs:updated``).
+
+    ``invalidated_at`` is kept as an ISO string; consumers that need
+    a ``datetime`` can call :func:`datetime.fromisoformat` (the
+    publisher uses ``default=str`` in
+    ``src/telegram_bot/handlers.py`` so the field is already a
+    JSON-safe value).
+    """
+    payload = json.loads(raw["data"])
+    pairs = payload.get("invalidated_pairs", [])
+    rehydrated: list[tuple[str, str]] = []
+    for entry in pairs:
+        if isinstance(entry, list) and len(entry) == 2:
+            rehydrated.append((entry[0], entry[1]))
+    payload["invalidated_pairs"] = rehydrated
+    return cast(dict, payload)
+
+
 # ---------------------------------------------------------------------------
 # Stream key constants
 # ---------------------------------------------------------------------------
@@ -115,6 +140,7 @@ class StreamKey:
     MARKET_DATA_ALL = "market_data:all"
     SYMBOLS_UNTRADEABLE = "symbols:untradeable"
     PAIRS_UPDATED = "pairs:updated"
+    PAIRS_INVALIDATE = "pairs:invalidate"
     PAIRS_DELETED = "pairs:deleted"
     DISCOVERY_COMPLETED = "discovery:completed"
     EXECUTED_TRADES = "executed_trades"
@@ -183,6 +209,46 @@ class PairDiscoveryListener(ABC):
 
     async def on_discovered_pairs(self, event: dict) -> None:
         """Called when the pair discovery job publishes new pairs."""
+        pass
+
+
+class PairInvalidateListener(ABC):
+    """Mixin for components that react to operator-driven pair
+    invalidations (T-037; ADR-013 D3).
+
+    The Telegram bot publishes ``pairs:invalidate`` after
+    :meth:`src.data_operations.discovered_pairs.DiscoveredPairCRUD.invalidate_pair`
+    soft-deletes the row (sets ``expires_at = now()``). Subscribers
+    flip their in-memory state to OBSOLETE for the invalidated
+    pairs; the DB row is reclaimed by the next auto-discovery
+    ``save_pairs`` cycle.
+
+    Implementations must:
+    - Mark the invalidated pair OBSOLETE in memory (entry-only-exit
+      blocked, existing positions continue to close normally)
+    - If no open positions exist for the pair, hard-delete the DB
+      row and physically drop the in-memory state (mirrors the
+      existing ``on_symbols_untradeable`` cleanup pattern)
+    - If open positions exist, leave the pair in-memory as
+      OBSOLETE; the existing ``on_position_closed`` cleanup will
+      remove it once the last position closes
+    """
+
+    @property
+    @abstractmethod
+    def strategy_name(self) -> str:
+        """Strategy name used to build the stream key."""
+        ...
+
+    async def on_pairs_invalidated(self, event: dict) -> None:
+        """Called with the parsed ``pairs:invalidate`` payload.
+
+        Payload shape (post-parse):
+        - ``strategy_name``: ``str`` — the originating strategy
+        - ``invalidated_pairs``: ``list[tuple[str, str]]`` — the
+          pair tuples to mark OBSOLETE
+        - ``invalidated_at``: ``str`` — ISO timestamp of the event
+        """
         pass
 
 

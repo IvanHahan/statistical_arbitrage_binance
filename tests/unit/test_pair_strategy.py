@@ -1217,3 +1217,165 @@ async def test_untradeable_ignores_unrelated_pairs(
     await multi_pair_strategy.on_symbols_untradeable({"SOLUSDT"})
 
     assert len(multi_pair_strategy.pairs) == 3
+
+
+# ============================================================================
+# Tests: on_pairs_invalidated (T-037 / ADR-013 D3)
+#
+# The handler is intentionally thin: it delegates to
+# ``_reload_pairs()`` which resets the in-memory state and re-reads
+# the DB (where the invalidated row is now excluded by
+# ``expires_at = now() < now()``) and re-syncs the in-memory state +
+# symbol callbacks. The tests below pin the delegation contract:
+# the handler must call ``_reload_pairs()`` iff the event targets
+# this strategy and carries a non-empty ``invalidated_pairs`` list.
+# The actual ``_reload_pairs`` semantics are covered by the
+# ``TestReloadPairs`` class below.
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_on_pairs_invalidated_calls_reload_pairs(single_pair_strategy):
+    """The handler must call ``_reload_pairs()`` when the event
+    targets this strategy with a non-empty ``invalidated_pairs``
+    list. The reload is the source of truth for the post-invalidate
+    state."""
+    reload_spy = AsyncMock()
+    single_pair_strategy._reload_pairs = reload_spy  # type: ignore[method-assign]
+
+    event = {
+        "strategy_name": "pairs_strategy",
+        "invalidated_pairs": [("BTCUSDT", "ETHUSDT")],
+        "invalidated_at": "2026-06-20T12:34:56+00:00",
+    }
+    await single_pair_strategy.on_pairs_invalidated(event)
+
+    reload_spy.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_on_pairs_invalidated_does_not_call_reload_for_other_strategy(
+    single_pair_strategy,
+):
+    """If the event's ``strategy_name`` does not match this
+    strategy, the handler must NOT call ``_reload_pairs()`` (the
+    event is silently ignored)."""
+    reload_spy = AsyncMock()
+    single_pair_strategy._reload_pairs = reload_spy  # type: ignore[method-assign]
+
+    event = {
+        "strategy_name": "other_strategy",
+        "invalidated_pairs": [("BTCUSDT", "ETHUSDT")],
+        "invalidated_at": "2026-06-20T12:34:56+00:00",
+    }
+    await single_pair_strategy.on_pairs_invalidated(event)
+
+    reload_spy.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_on_pairs_invalidated_does_not_call_reload_for_empty_list(
+    single_pair_strategy,
+):
+    """An empty ``invalidated_pairs`` list must NOT trigger a
+    reload (defensive: a malformed event with an empty list must
+    not crash, and a reload with no change is wasted work)."""
+    reload_spy = AsyncMock()
+    single_pair_strategy._reload_pairs = reload_spy  # type: ignore[method-assign]
+
+    event = {
+        "strategy_name": "pairs_strategy",
+        "invalidated_pairs": [],
+        "invalidated_at": "2026-06-20T12:34:56+00:00",
+    }
+    await single_pair_strategy.on_pairs_invalidated(event)
+
+    reload_spy.assert_not_called()
+
+
+# ============================================================================
+# Tests: _reload_pairs reset semantics
+#
+# The renamed method must reset the in-memory state (``_pairs`` +
+# ``_last_entry_time`` + ``last_log_time``) before rebuilding from
+# the DB + active positions. This is the contract that fixes the
+# "stale OBSOLETE pair after the row is gone from the DB" bug: a
+# pair that is removed from the DB (e.g. via the auto-discovery
+# ``save_pairs`` cycle reclaiming an invalidated row) must not
+# linger in the in-memory state after a reload.
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_reload_pairs_resets_state_then_rebuilds(
+    single_pair_strategy, mock_position_manager
+):
+    """``_reload_pairs`` must clear ``_pairs`` / ``_last_entry_time``
+    / ``last_log_time`` before adding DB-backed + position-backed
+    pairs back. The previous (stale) state is wiped, not added
+    to."""
+    # Pre-populate with a stale OBSOLETE pair that is NOT in the
+    # DB and NOT in active positions. After the reload, the stale
+    # pair must be gone.
+    stale_pair = ("FOOUSDT", "BARUSDT")
+    single_pair_strategy._pairs[stale_pair] = PairState(
+        status=PairStatus.OBSOLETE,
+        expires_at=datetime.now(timezone.utc) - timedelta(days=1),
+    )
+    single_pair_strategy._init_pair_timing(stale_pair)
+    assert stale_pair in single_pair_strategy._pairs
+
+    # No DB pool + no active positions → reload finds nothing.
+    single_pair_strategy.db_pool = None
+    mock_position_manager.get_active_positions = AsyncMock(return_value=[])
+
+    await single_pair_strategy._reload_pairs()
+
+    # Stale pair is gone (reset wiped it; rebuild added nothing).
+    assert stale_pair not in single_pair_strategy._pairs
+    assert stale_pair not in single_pair_strategy._last_entry_time
+    assert stale_pair not in single_pair_strategy.last_log_time
+    # The single_pair_strategy fixture starts with BTC/ETH — also gone.
+    assert ("BTCUSDT", "ETHUSDT") not in single_pair_strategy._pairs
+
+
+@pytest.mark.asyncio
+async def test_reload_pairs_rebuilds_from_position_backed_branch(
+    single_pair_strategy, mock_position_manager
+):
+    """Position-backed pairs (no DB row, open position) must be
+    re-added as OBSOLETE after the reset."""
+    open_position = create_test_position(
+        "pairs_strategy", ("BTCUSDT", "ETHUSDT"), 2.5
+    )
+    single_pair_strategy.db_pool = None
+    mock_position_manager.get_active_positions = AsyncMock(
+        return_value=[open_position]
+    )
+
+    await single_pair_strategy._reload_pairs()
+
+    # The pair is back, as OBSOLETE, via the position-backed branch
+    state = single_pair_strategy._pairs[("BTCUSDT", "ETHUSDT")]
+    assert state.status == PairStatus.OBSOLETE
+    # Position-backed pairs get fresh _last_entry_time + last_log_time
+    assert ("BTCUSDT", "ETHUSDT") in single_pair_strategy._last_entry_time
+    assert ("BTCUSDT", "ETHUSDT") in single_pair_strategy.last_log_time
+
+
+@pytest.mark.asyncio
+async def test_reload_pairs_old_method_name_is_gone():
+    """The legacy ``_load_pairs`` name is gone. The reset + rebuild
+    semantics live in ``_reload_pairs`` only. Static-guard test
+    against the regression that re-introduces the old name as an
+    alias."""
+    from src.strategies import pair_strategy
+
+    assert not hasattr(pair_strategy.PairsStrategy, "_load_pairs"), (
+        "PairsStrategy must not expose the legacy `_load_pairs` "
+        "method. The reset + rebuild semantics live in "
+        "`_reload_pairs` (T-037). Re-introducing the old name as "
+        "an alias would invite a future contributor to call the "
+        "additive (non-reset) variant by accident."
+    )
+    assert hasattr(pair_strategy.PairsStrategy, "_reload_pairs")

@@ -3,7 +3,7 @@
 import json
 from datetime import datetime, timezone
 
-from src.streams.listeners import parse_discovered_pairs_event
+from src.streams.listeners import parse_discovered_pairs_event, parse_pairs_invalidate
 
 
 class TestParseDiscoveredPairsEvent:
@@ -222,3 +222,77 @@ class TestParseDiscoveredPairsEvent:
 
         assert "expires_at" not in result["pairs"][0]
         assert "discovered_at" not in result["pairs"][0]
+
+
+class TestParsePairsInvalidate:
+    """T-037 / ADR-013 D3: the ``pairs:invalidate`` parser must
+    rehydrate the ``invalidated_pairs`` list of ``[sym1, sym2]``
+    lists back to a list of tuples so downstream consumers
+    (``PairsStrategy.on_pairs_invalidated``) can use the pair
+    tuple as a ``dict`` key.
+    """
+
+    def test_converts_pair_lists_to_tuples(self):
+        raw = {
+            "data": json.dumps(
+                {
+                    "strategy_name": "pairs_strategy",
+                    "invalidated_pairs": [
+                        ["BTCUSDT", "ETHUSDT"],
+                        ["SOLUSDT", "ADAUSDT"],
+                    ],
+                    "invalidated_at": "2026-06-20T12:34:56+00:00",
+                }
+            )
+        }
+
+        result = parse_pairs_invalidate(raw)
+
+        assert result["strategy_name"] == "pairs_strategy"
+        assert result["invalidated_pairs"] == [
+            ("BTCUSDT", "ETHUSDT"),
+            ("SOLUSDT", "ADAUSDT"),
+        ]
+        for pair in result["invalidated_pairs"]:
+            assert isinstance(pair, tuple)
+
+    def test_invalidated_at_is_preserved(self):
+        raw = {
+            "data": json.dumps(
+                {
+                    "strategy_name": "pairs_strategy",
+                    "invalidated_pairs": [["BTCUSDT", "ETHUSDT"]],
+                    "invalidated_at": "2026-06-20T12:34:56+00:00",
+                }
+            )
+        }
+
+        result = parse_pairs_invalidate(raw)
+        assert result["invalidated_at"] == "2026-06-20T12:34:56+00:00"
+
+    def test_empty_invalidated_pairs_list(self):
+        raw = {
+            "data": json.dumps(
+                {
+                    "strategy_name": "pairs_strategy",
+                    "invalidated_pairs": [],
+                    "invalidated_at": "2026-06-20T12:34:56+00:00",
+                }
+            )
+        }
+
+        result = parse_pairs_invalidate(raw)
+        assert result["invalidated_pairs"] == []
+
+    def test_missing_invalidated_pairs_field_defaults_to_empty(self):
+        raw = {
+            "data": json.dumps(
+                {
+                    "strategy_name": "pairs_strategy",
+                    "invalidated_at": "2026-06-20T12:34:56+00:00",
+                }
+            )
+        }
+
+        result = parse_pairs_invalidate(raw)
+        assert result["invalidated_pairs"] == []

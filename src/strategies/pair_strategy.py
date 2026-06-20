@@ -28,6 +28,7 @@ from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig
 from src.streams.consumer import BaseConsumer
 from src.streams.listeners import (
     PairDiscoveryListener,
+    PairInvalidateListener,
     PositionCloseListener,
     StreamKey,
     SymbolUntradeableListener,
@@ -154,6 +155,7 @@ class PairsStrategy(
     BaseStrategy,
     PositionCloseListener,
     PairDiscoveryListener,
+    PairInvalidateListener,
     SymbolUntradeableListener,
 ):
     """Statistical arbitrage strategy for correlated asset pairs."""
@@ -260,7 +262,7 @@ class PairsStrategy(
         # the synchronous start_listening interface.
         try:
             loop = asyncio.get_running_loop()
-            loop.create_task(self._load_pairs())
+            loop.create_task(self._reload_pairs())
         except RuntimeError:
             # No running loop; skip async load
             logger.warning("No event loop running; skipping pair load")
@@ -345,14 +347,43 @@ class PairsStrategy(
             )
         return pairs
 
-    async def _load_pairs(self) -> None:
-        """Load pairs on startup from persistent storage.
+    async def _reload_pairs(self) -> None:
+        """Rebuild the in-memory pair set from the DB + active positions.
 
-        Discovered pairs become ACTIVE.  Pairs that only exist because of
-        an open position (not in the DB) become OBSOLETE so that new
-        entries are blocked while exits are still allowed.
+        Called on startup and on the ``pairs:invalidate`` event
+        (T-037; ADR-013 D3). The method **resets** the in-memory
+        state first (``_pairs`` + ``_last_entry_time`` +
+        ``last_log_time``), then re-adds:
+
+        1. Non-expired DB-backed pairs as **ACTIVE** (via
+           :meth:`DiscoveredPairCRUD.get_active_pairs`).
+        2. Pairs that only exist because of an open position
+           (not in the DB) as **OBSOLETE** so new entries are
+           blocked while exits continue normally.
+
+        ``_sync_symbol_callbacks()`` is called at the end to
+        unregister tick callbacks for symbols that no longer appear
+        in any pair (e.g. the invalidated pair's symbols after a
+        reload with no open positions) and to register new ones.
+
+        The reset semantics matter: the in-memory state is wiped
+        before the rebuild, so a pair that was removed from the DB
+        (e.g. via ``crud.delete_pair`` or via the auto-discovery
+        ``save_pairs`` cycle reclaiming an invalidated row) does not
+        linger as a stale OBSOLETE entry. The previous
+        additive-only method was renamed from ``_load_pairs`` to
+        ``_reload_pairs`` in T-037 so the call site (the operator's
+        ``on_pairs_invalidated`` event handler) makes the reset
+        contract explicit.
         """
         from src.data_operations.discovered_pairs import DiscoveredPairCRUD
+
+        # 0. Reset the in-memory state. The previous (stale) pair
+        # set, entry-time tracking, and per-pair log timers are
+        # dropped; the rebuild below re-populates them.
+        self._pairs.clear()
+        self._last_entry_time.clear()
+        self.last_log_time.clear()
 
         discovered_pairs: list = []
         position_pairs: set[tuple[str, str]] = set()
@@ -390,7 +421,7 @@ class PairsStrategy(
                 f"Failed to load pairs from active positions for {self.strategy_name}: {e}"
             )
 
-        # 3. Populate _pairs
+        # 3. Populate _pairs from the freshly-loaded data
         for dp in discovered_pairs:
             self._add_pair(
                 dp.pair,
@@ -412,7 +443,7 @@ class PairsStrategy(
             ", ".join(f"{p[0]}/{p[1]}" for p in self.pairs) if self.pairs else "none"
         )
         logger.info(
-            f"{self.strategy_name} loaded {len(self.pairs)} pair(s): {pairs_str}"
+            f"{self.strategy_name} reloaded {len(self.pairs)} pair(s): {pairs_str}"
         )
 
         await self._sync_symbol_callbacks()
@@ -573,6 +604,55 @@ class PairsStrategy(
         raw_pairs = event.get("pairs", [])
         discovered_pairs = [DiscoveredPair.from_dict(dp) for dp in raw_pairs]
         await self.update_pairs(discovered_pairs)
+
+    async def on_pairs_invalidated(self, event: dict) -> None:
+        """Handle operator-driven pair invalidations (T-037; ADR-013 D3).
+
+        The Telegram bot publishes ``pairs:invalidate`` after
+        :meth:`src.data_operations.discovered_pairs.DiscoveredPairCRUD.invalidate_pair`
+        soft-deletes the row (sets ``expires_at = now()``). The
+        strategy reacts by reloading its in-memory pair set from
+        the DB + active positions via :meth:`_reload_pairs`, which:
+
+        1. Resets the in-memory state (``_pairs`` +
+           ``_last_entry_time`` + ``last_log_time``).
+        2. Reads non-expired rows from the DB via
+           :meth:`DiscoveredPairCRUD.get_active_pairs` (the invalidated
+           row is excluded because ``expires_at = now() < now()``).
+        3. Adds DB-backed pairs as ACTIVE.
+        4. For pairs that only exist because of an open position
+           (not in the DB), adds them as OBSOLETE so new entries
+           are blocked while exits continue normally.
+        5. Calls :meth:`_sync_symbol_callbacks` to drop the
+           tick callback for any symbol that no longer appears in
+           a pair (the invalidated pair's symbols are unregistered
+           if no position is open for them).
+
+        Hard-delete of the soft-deleted DB row is the auto-discovery
+        job's responsibility (its ``save_pairs`` ``DELETE`` reclaims
+        the row on the next scheduled tick).
+
+        Args:
+            event: Dict with ``strategy_name`` and ``invalidated_pairs``
+                keys (post-parse shape from
+                :func:`src.streams.listeners.parse_pairs_invalidate`).
+                The strategy name must match this strategy; the
+                ``invalidated_pairs`` list is informational (the
+                reload is the source of truth, not the event payload).
+        """
+        strategy_name = event.get("strategy_name")
+        if strategy_name and strategy_name != self.strategy_name:
+            return
+
+        invalidated_pairs = event.get("invalidated_pairs", []) or []
+        if not invalidated_pairs:
+            return
+
+        logger.info(
+            f"on_pairs_invalidated: reloading pairs after invalidate of "
+            f"{[f'{p[0]}/{p[1]}' for p in invalidated_pairs]}"
+        )
+        await self._reload_pairs()
 
     # ------------------------------------------------------------------
     # Public pair update API

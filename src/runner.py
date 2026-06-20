@@ -33,10 +33,12 @@ from src.strategies.multivariant_strategy import MultivariantStrategy
 from src.streams.consumer import RedisStreamConsumer
 from src.streams.listeners import (
     PairDiscoveryListener,
+    PairInvalidateListener,
     PositionCloseListener,
     StreamKey,
     SymbolUntradeableListener,
     parse_discovered_pairs_event,
+    parse_pairs_invalidate,
     parse_position,
     parse_signal,
     parse_tick_data,
@@ -357,6 +359,18 @@ class Runner:
                     StreamKey.PAIRS_UPDATED,
                     strategy.on_discovered_pairs,
                     parser=parse_discovered_pairs_event,
+                )
+
+            # Pair invalidate events (PairsStrategy only; T-037 / ADR-013 D3).
+            # The Telegram bot publishes ``pairs:invalidate`` after a
+            # soft-delete via ``crud.invalidate_pair``; the strategy
+            # flips its in-memory state to OBSOLETE for the listed pairs
+            # and physically cleans up rows that have no open positions.
+            if isinstance(strategy, PairInvalidateListener):
+                sc.register_callback(
+                    StreamKey.PAIRS_INVALIDATE,
+                    strategy.on_pairs_invalidated,
+                    parser=parse_pairs_invalidate,
                 )
 
             # Position close events (PairsStrategy only)
