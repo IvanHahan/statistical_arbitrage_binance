@@ -1,167 +1,234 @@
 # todo.md
 
-**Session Date:** 2026-06-12 (continued)
+**Session Date:** 2026-06-20 (T-034a closed; T-034b opens)
 **Time Budget:** rest of day; ≤1-day slice per sub-task per methodology §2/§3
-**Session Goal:** Land T-021 planning slice (ADR-007 + TRACKER + DESIGN + HANDOFF); no code changes this session. Pickup next session ships T-021a–d in 4 commits on `refactor/t-021-telegram-notify-stream`. T-020 PR is still the carry-over deliverable from the previous session.
+**Session Goal:** Land T-034b (config + Settings simplification) on a new branch `refactor/t-034-one-image-per-mode` cut from `main` after T-033 lands. T-034a (planning + ADR + docs + tracker) is already done in this session. T-034c and T-034d follow in the next two sessions per the same branch.
 
 ---
 
 ## Active Tasks for This Session
 
-### T-021 — [refactor] Outbound operator notifications via `telegram:notify` Redis Stream (PLANNING ONLY, this session)
+### T-034 — [refactor] One image per mode (ADR-011)
 
-**From tracker.md:** full spec is in `docs/TRACKER.md` T-021 entry; ADR-007 binds the architectural decision; this todo is the per-sub-task order and acceptance checklist for the implementation.
+**From tracker.md:** full spec is in `docs/TRACKER.md` T-034 entry; ADR-011 binds the architectural decision. T-034a is the planning slice (done in this session). T-034b/c/d are the implementation slices, one per session.
 
-**Sub-task order for next session (per ≤1-day-slice rule):**
+**Sub-task order for the next 3 sessions (per ≤1-day-slice rule):**
 
-1. **T-021a — Stream key + Pydantic model + listener mixin + `publish_alert` helper** (additive, safe; commit 1; no PR-worthy change yet)
-   - `src/streams/listeners.py`: add `StreamKey.TELEGRAM_NOTIFY = "telegram:notify"` + `TelegramNotificationListener` mixin (mirrors `TradeSignalListener` / `ExecutedTradesListener`)
-   - `src/domain.py`: add `TelegramNotification(BaseModel)` with `text: str` and `level: Literal["info","warning","error"] = "info"`
-   - `src/utils/alerts.py` (new): `async def publish_alert(publisher, text, level="info")` — one-line wrapper around `publisher.publish(StreamKey.TELEGRAM_NOTIFY, {"data": TelegramNotification(text=text, level=level).model_dump_json()})`
-   - `tests/unit/test_publish_alert.py` (new): round-trip test asserting the published payload shape
-2. **T-021b — Telegram bot consumer wiring** (additive, safe; commit 2; no PR-worthy change yet)
-   - `src/telegram_bot/bot.py::_setup_consumer`: register a second `register_callback(StreamKey.TELEGRAM_NOTIFY, self.on_telegram_notification, parser=lambda data: TelegramNotification(**json.loads(data["data"])))` alongside the existing `TRADES_STREAM` registration
-   - `src/telegram_bot/bot.py::on_telegram_notification(notification)`: send `notification.text` via `self.bot.send_message(chat_id=self.config.chat_id, ...)`; swallow transport errors with the existing `logger.debug(...)` pattern
-   - `tests/unit/test_telegram_bot_consumer.py` (new): wiring test asserting the bot's `_setup_consumer` registers a callback on `StreamKey.TELEGRAM_NOTIFY` with the right parser
-3. **T-021c — Delete the three `_notify_telegram` helpers; replace the three call sites with `publish_alert`** (breaking, **PR-worthy**; commit 3)
-   - `src/trade_manager.py`: delete `_notify_telegram` (lines 423-433); replace the one call site (in `_notify_execution_failure`, line 421) with `await publish_alert(self.publisher, msg, level="error")`
-   - `src/pair_discovery/job.py`: delete `_notify_telegram` (lines 256-266); replace the call sites with `await publish_alert(self.publisher, msg, level="info"|"warning")`
-   - `src/position_reconciler/job.py`: delete `_notify_telegram` (lines 246-263); replace the call sites similarly
-   - Update the three pre-existing test files (`tests/unit/test_trade_manager.py`, `tests/unit/test_pair_discovery.py`, `tests/integration/test_position_reconciler_integration.py`) to the publisher-capture style — assert on the published `TelegramNotification` payload instead of mocking `trading_bot.bot.send_message`
-   - Pre-flight: `rg "from src\.telegram_bot\.bot import" --type=py` should return exactly one match in `src/` after this sub-task (`main.py:13`)
-4. **T-021d — Validation + docs** (commit 4; merge commit on green)
-   - `make lint && make type-check && make test-unit && make test-integration` all green
-   - Coverage ≥80 % on changed lines (SCOPE SLO)
-   - DESIGN § 6 stream table row already added this session (planning); HANDOFF/TRACKER refresh post-merge
-   - Pre-flight greps: `rg "_notify_telegram" --type=py` empty in `src/`; `rg "from src\.telegram_bot\.bot import" --type=py` returns the single `main.py` match
+#### T-034b (S2) — Config + Settings simplification (next session)
 
-**Acceptance (full criteria; from TRACKER.md T-021):**
-- `StreamKey.TELEGRAM_NOTIFY = "telegram:notify"` defined in `src/streams/listeners.py`
-- `TelegramNotification` Pydantic model in `src/domain.py` with `text` and `level`
-- `TelegramNotificationListener` mixin in `src/streams/listeners.py`
-- `src/utils/alerts.py::publish_alert(publisher, text, level="info")` helper
-- `TelegramBot._setup_consumer` registers the new callback
-- `TelegramBot.on_telegram_notification` is the only place that calls `self.bot.send_message(...)` for alerts
-- Three `_notify_telegram` methods deleted; three call sites replaced with `publish_alert`
-- Three lazy `from src.telegram_bot.bot import trading_bot` imports gone; pre-flight `rg "from src\.telegram_bot\.bot import"` returns exactly one match (`main.py:13`)
-- New unit tests: `test_publish_alert.py` round-trip; `test_telegram_bot_consumer.py` wiring; 3 test files updated to publisher-capture style
-- `make lint && make type-check && make test-unit && make test-integration` all green
-- Coverage ≥80 % on changed lines
-- `docs/design.md` § 6 row already added (this planning slice); TRACKER / HANDOFF updated post-merge
+This is a **behaviour-preserving refactor of the config model**. The runtime `Runner.switch_mode` still works during this slice because the runner reads the static `Mode` constant rather than a runtime flag. The breaking change (deleting `Runner.switch_mode` etc.) is in T-034c.
 
-**Session-specific notes:**
-- T-021a and T-021b are additive and safe (no call-site changes); can be committed without PR review.
-- T-021c is the breaking sub-task; this is the PR-worthy commit.
-- T-021d is the merge commit on green.
-- Branch: `refactor/t-021-telegram-notify-stream` (TBD; cut from `main` after T-020 PR is merged to avoid `src/runner.py` conflict risk on the test side).
-- Independent of T-019 and T-020. T-019 is ✅ (PR #56 merged). T-020 is at 🔵 95 % (T-020f pending). T-020's switch_mode rewrite touches `src/runner.py`; T-021 does not touch `src/runner.py` at all, so the two PRs can be in flight simultaneously.
-- Risk: the new `StreamKey.TELEGRAM_NOTIFY` constant is added in T-021a; if a future contributor races a `TelegramBot` change between T-021b and T-021c, the callback is registered but no producer publishes yet. Low risk; the testnet stream is empty until T-021c ships the first producer.
+**Order within T-034b (each step is a small commit, no PR-worthy change yet):**
 
-**Expected progress this session (this planning slice, already done):**
-- ✅ ADR-007 created at `docs/adrs/adr-007-telegram-notify-stream.md` (~330 LOC, binding per methodology §14)
-- ✅ TRACKER v1.15 — T-021 added to Active Tasks (4 sub-tasks T-021a–d); T-022/023/024 added to Backlog
-- ✅ DESIGN § 0 Decision Log gains ADR-007 row; § 6 stream table gains `telegram:notify` row; DESIGN bumped to v2.7
-- ✅ HANDOFF refreshed per §4 schema — new Active Task entry (T-021 at ⚪ 0 %), 4 new Decisions Made entries (ADR-007 binding, swallow moves to consumer, T-022/023/024 non-binding, level-is-metadata), 4 new Risks & Unknowns entries (reorder, level metadata, T-022/023/024 evidence, T-024 Path A vs B), Next Steps reprioritised with T-021 at the top, Status Summary gains T-021 row
-- ⏸ No code changes yet. Branch cut, T-021a/b/c/d commits, and PR push happen in the next session.
+1. **`Settings.mode: Literal["testnet", "live"]` field + `MODE` env binding.**
+   - `src/utils/config.py`: add `mode: str = Field(default="testnet", description="...")` on `Settings` (top-level, not nested) so it binds from the `MODE` env var. Default `"testnet"` per ADR-011 D1 (safe local default; build-time, not runtime).
+   - Tests: `tests/unit/test_settings.py::test_mode_env_var_binds_from_MODE` (or extend the existing settings test file). Cases: `MODE` unset → `"testnet"`; `MODE=testnet` → `"testnet"`; `MODE=live` → `"live"`; `MODE=staging` → `ValueError` at `Settings.__init__` (defensive — accepted values are `"testnet"` / `"live"`).
+
+2. **`BinanceClientConfig` collapses to a single `api_key` / `api_secret` field.**
+   - `src/infra/exchange/binance_client.py`: replace `testnet_api_key` / `testnet_api_secret` / `live_api_key` / `live_api_secret` (4 fields) with `api_key` / `api_secret` (2 fields). The `testnet: bool` flag is gone. Bind from `BINANCE_API_KEY` / `BINANCE_API_SECRET` (clean break; the prior T-019e `BINANCE_TESTNET_API_KEY` / `BINANCE_LIVE_API_KEY` names are no longer recognised).
+   - `BinanceClientConfig` gains a new `ws_url: str` property that returns `wss://testnet.binancefuture.com/ws/...` or `wss://fstream.binance.com/ws/...` based on `Settings.mode` (the config is constructed with `mode=` from `Settings`). Actually, simpler: `BinanceClientConfig` takes a `mode: str` arg in its constructor (default `"testnet"`); the URL derivation is local to the config. The runner passes `config.binance.mode` when building the config.
+   - Update `BinanceClient.__init__` to drop the `testnet: bool` kwarg; the WS URL builder reads `self.config.mode`.
+   - Update `BinanceWebSocketClient.__init__` similarly.
+   - Tests: `tests/unit/test_binance_config.py` — rewrite the per-mode env-binding tests; the new tests assert `api_key` binds from `BINANCE_API_KEY` only, and `ws_url` resolves correctly for `mode="testnet"` and `mode="live"`. The prior `testnet_api_key` / `live_api_key` env binding tests are deleted. **Coverage target:** ≥80% on the new fields.
+   - Pre-flight: `rg "testnet_api_key|live_api_key" src/ tests/` returns 0 matches after this step (the four fields are gone).
+
+3. **`DatabaseConfig` collapses to single direct `host` / `port` fields.**
+   - `src/infra/db.py`: remove `testnet_host` / `testnet_port` / `testnet_db_name` / `live_host` / `live_port` / `live_db_name` (6 fields) and the `testnet: bool` flag. Promote `testnet_host` / `testnet_port` (or `live_host` / `live_port`, picked by `MODE`) to direct `host` / `port` fields bound from `DATABASE_HOST` / `DATABASE_PORT`. The `name` and `url` `@property` views stay.
+   - The `mode: str = "testnet"` arg is added to `DatabaseConfig.__init__` (or the config is constructed from `Settings` which already has `mode`).
+   - Update all callers (`src/runner.py::_build_core_resources`, scripts, tests) to pass the new single host/port.
+   - Tests: `tests/unit/infra/test_db_config.py` (new, ~50 LOC) — assert that `DatabaseConfig(host="x", port=5432, mode="testnet")` and `DatabaseConfig(host="y", port=5433, mode="live")` produce the expected `url`. The prior per-mode env-binding tests are deleted.
+   - Pre-flight: `rg "testnet_host|live_host|testnet_port|live_port" src/ tests/` returns 0 matches after this step.
+
+4. **`RedisConfig` collapses to single direct `host` / `port` fields.**
+   - `src/infra/redis_client.py`: same shape as DatabaseConfig. Remove `testnet_host` / `testnet_port` / `live_host` / `live_port` (4 fields) and the `testnet: bool` flag. Promote to direct `host` / `port` fields bound from `REDIS_HOST` / `REDIS_PORT`. The `url` `@property` view stays.
+   - Tests: `tests/unit/infra/test_redis_config.py` (new, ~30 LOC) — same shape as the db test.
+   - Pre-flight: `rg "testnet_host|live_host" src/infra/redis_client.py` returns 0 matches.
+
+5. **`TelegramConfig` gains `testnet_*` + `live_*` parallel sets + `mode` + `active()`.**
+   - `src/utils/config.py`: replace the 4 single fields (`bot_token`, `api_id`, `api_hash`, `chat_id`) with 8 fields: `testnet_bot_token`, `testnet_api_id`, `testnet_api_hash`, `testnet_chat_id`, `live_bot_token`, `live_api_id`, `live_api_hash`, `live_chat_id`. Add `mode: str = "testnet"` (binds from `MODE`). Add a small `ActiveTelegramCreds` model (4-tuple of `bot_token` / `api_id` / `api_hash` / `chat_id`). Add `TelegramConfig.active() -> ActiveTelegramCreds` that returns the active set based on `self.mode`.
+   - The env-var binding is the existing `env_prefix = "TELEGRAM_"`, so the new fields bind from `TELEGRAM_TESTNET_BOT_TOKEN`, `TELEGRAM_LIVE_BOT_TOKEN`, etc.
+   - Tests: `tests/unit/test_telegram_config.py` (new, ~80 LOC) — assert that `TelegramConfig(mode="testnet").active()` returns the testnet tuple, `TelegramConfig(mode="live").active()` returns the live tuple; assert env-var binding for the new fields.
+   - Update `tests/integration/conftest.py::testnet_binance_futures_client` (which uses `BinanceRestClientConfig` with both `testnet_*` and `live_*` mirror sets) to collapse to the new single set.
+
+6. **`TelegramBot` reads `config.active()`.**
+   - `src/telegram_bot/bot.py::TelegramBot.__init__`: replace `config.bot_token` / `config.api_id` / `config.api_hash` with the 4-tuple from `config.active()`. Pass the active values to `pyrogram.Client(...)`. Use `active.chat_id` in `on_position_update` + `on_telegram_notification` (replace `self.config.chat_id`).
+   - Tests: `tests/unit/test_telegram_bot_consumer.py` — the bot construction tests now pass a `TelegramConfig(mode="testnet")` and assert the testnet creds are read; add a sibling test that asserts the live creds are read when `mode="live"`.
+
+7. **Env-var template rewrite.**
+   - `.env.template`: drop the per-mode double env vars (`BINANCE_TESTNET_API_KEY` + `BINANCE_LIVE_API_KEY`; `DATABASE__TESTNET_HOST` + `DATABASE__LIVE_HOST`; `REDIS__TESTNET_HOST` + `REDIS__LIVE_HOST`; the old single `TELEGRAM_BOT_TOKEN` etc.). Add `MODE=testnet` (default). Add a comment block at the top: "T-034: per-mode env vars removed; use `MODE=testnet` or `MODE=live` to select the active set. See `docs/adrs/adr-011-one-image-per-mode.md`."
+   - `.env.staging.tmpl` + `.env.production.tmpl`: same rewrite.
+   - `tests/conftest.py::test_env` dict: drop the per-mode double env vars; add `MODE=testnet`; the testnet creds are the only set (the live creds are gone from the test fixture — the test environment is always testnet).
+
+8. **Runner plumbing reads the static `Settings.mode`.**
+   - `src/runner.py`: `Runner.__init__` reads `self.mode = Mode.from_settings(config)` — wait, `Mode` is going away in T-034c. For T-034b, the runner reads the static `Settings.mode` (no `Mode` enum value mutation; the `Mode` enum still exists as a read-only value for now). Concretely: `self.mode: str = config.mode` (just a string). The `switch_mode` body still works because it flips the `testnet: bool` flags on the configs; after T-034b those flags are gone, so `switch_mode` is non-functional until T-034c deletes it. **The T-034b code path must NOT call `switch_mode` (it would crash).** The T-034a planning is explicit: T-034b is a behaviour-preserving refactor of the *config model*; `switch_mode` still compiles and still passes its unit tests if the configs were kept compatible. The cleanest path: in T-034b, the configs gain a no-op shim `testnet: bool` field that defaults to `True` and is ignored — `Runner.switch_mode` is preserved in shape but does nothing useful (the configs' `host` / `port` are already direct; the flag flip has no effect). `switch_mode` is then deleted in T-034c.
+   - This is the only "ugly" step in T-034b. Alternative: delete `switch_mode` now and accept the loss of the testnet/live unit test coverage until T-034c adds the new no-switch-mode tests. The plan default is the shim (preserves the T-034a claim that T-034b is behaviour-preserving). The implementation slice can choose the clean path if the shim is too awkward.
+   - Tests: `tests/unit/test_runner_switch_mode.py` — the file is preserved through T-034b (it still compiles because the configs' `testnet: bool` shim exists) and deleted in T-034c. The T-034b tests verify that `Runner.switch_mode` is a no-op (the flag flips on the shim, but the `host` / `port` are already direct and don't read the flag).
+
+9. **Validation + docs (T-034b close).**
+   - `make lint && make type-check && make test-unit` all green.
+   - Coverage ≥80% on changed lines (per AGENTS.md / SCOPE SLO).
+   - `rg "testnet_api_key|live_api_key|testnet_host|live_host|testnet_port|live_port|testnet_db_name|live_db_name" src/` returns 0 matches.
+   - `rg "BINANCE_TESTNET_API_KEY|BINANCE_LIVE_API_KEY|DATABASE__TESTNET_HOST|DATABASE__LIVE_HOST|REDIS__TESTNET_HOST|REDIS__LIVE_HOST" src/ tests/ .env*` returns 0 matches (env templates are rewritten).
+   - `rg "settings.binance.testnet|settings.database.testnet|settings.redis.testnet" src/ tests/` returns 0 matches (the per-config `testnet: bool` flags are gone).
+   - HANDOFF refresh per §4 schema (T-034b Active Task row, Decisions Made additions, Status Summary row, Next Steps re-prioritised for T-034c).
+   - Pre-flight: `rg "Mode\.from_testnet|Mode\.TESTNET|Mode\.LIVE" src/ tests/` still returns matches (the `Mode` enum is still in place; T-034c deletes it).
+
+**Acceptance (full criteria; from TRACKER.md T-034b):**
+- `BinanceClientConfig` has a single `api_key` / `api_secret` field bound from `BINANCE_API_KEY` / `BINANCE_API_SECRET`. The 4 prior fields (`testnet_api_key` / `testnet_api_secret` / `live_api_key` / `live_api_secret`) are deleted.
+- `DatabaseConfig` has direct `host` / `port` / `name` fields bound from `DATABASE_HOST` / `DATABASE_PORT` / `DATABASE_NAME`. The 6 prior per-mode fields and the `testnet: bool` flag are deleted.
+- `RedisConfig` has direct `host` / `port` fields bound from `REDIS_HOST` / `REDIS_PORT`. The 4 prior per-mode fields and the `testnet: bool` flag are deleted.
+- `TelegramConfig` carries 8 fields (`testnet_bot_token`, `testnet_api_id`, `testnet_api_hash`, `testnet_chat_id`, `live_bot_token`, `live_api_id`, `live_api_hash`, `live_chat_id`) + a `mode: str = "testnet"` field + an `active()` helper.
+- `TelegramBot.__init__` reads `config.active()` and passes the result to `pyrogram.Client(...)` + `send_message(chat_id=...)`.
+- `Settings.mode: str = "testnet"` binds from `MODE` env var.
+- Env-var templates (`.env.template`, `.env.staging.tmpl`, `.env.production.tmpl`) rewritten: per-mode double env vars gone, `MODE=testnet` (or `live`) is the switch.
+- `tests/conftest.py` + `tests/integration/conftest.py` env dicts updated; new tests for `TelegramConfig.active()` + `DatabaseConfig` + `RedisConfig` env binding; `tests/unit/test_binance_config.py` rewritten for the single-set model.
+- `make lint && make type-check && make test-unit && make test-integration` all green.
+- Coverage ≥80% on changed lines.
+- Pre-flight greps: `rg "testnet_api_key|live_api_key|testnet_host|live_host|testnet_port|live_port" src/ tests/` returns 0; `rg "BINANCE_TESTNET_API_KEY|BINANCE_LIVE_API_KEY" .` returns 0 (env templates rewritten); `rg "settings.binance.testnet|settings.database.testnet|settings.redis.testnet" src/ tests/` returns 0.
+
+#### T-034c (S3) — Runner + Telegram UI simplification (next+1 session)
+
+The actual breaking change. Order within T-034c:
+
+1. Delete `class Mode(Enum)` from `src/runner.py`.
+2. Delete `class RunnerBusy(Exception)` from `src/runner.py`.
+3. Delete `Runner._mode_lock` from `Runner.__init__`.
+4. Delete `Runner.mode: Mode = Mode.from_testnet(config.binance.testnet)` (replace with nothing — the runner has no "current mode" property).
+5. Delete `async def switch_mode(self, testnet: bool) -> bool` (the whole ~120 LOC body, `src/runner.py:573-696`).
+6. Delete `from src/runner import Mode, RunnerBusy` imports (from `tests/unit/test_runner_switch_mode.py` and any other file that imports them).
+7. Delete the `Mode` enum shim fields on `BinanceClientConfig` / `DatabaseConfig` / `RedisConfig` (the `testnet: bool` no-op shim from T-034b is deleted; the configs are pure direct fields).
+8. Delete `handle_switch_mode` + `handle_mode_status` from `src/telegram_bot/handlers.py` (~50 LOC each).
+9. Delete the `[🧪 Testnet | 🔄 Switch to …]` row + `_get_mode_label` from `src/telegram_bot/keyboards.py` (~20 LOC).
+10. Remove `testnet: bool` arg from `get_main_keyboard()`.
+11. Delete the `/mode` command registration + the `^🔄 Switch to .*` regex + the `^🧪 Testnet$|^💰 Live$` regex from `src/telegram_bot/bot.py::_register_handlers`.
+12. Remove the `"/mode - Switch between testnet and live trading\n"` line from `handle_help`.
+13. Update all `get_main_keyboard(testnet=...)` callers (in `handlers.py` and `bot.py: _handle_start` / `_handle_stop`) to call without arg.
+14. Delete `tests/unit/test_runner_switch_mode.py` (~600 LOC).
+15. Add `tests/unit/test_runner_no_switch_mode.py` static-guard test (~40 LOC) asserting `src/runner.py` does not contain the strings `"switch_mode"`, `"Mode.TESTNET"`, `"Mode.LIVE"`, or `"RunnerBusy"`.
+16. `make lint && make type-check && make test-unit && make test-integration` all green.
+17. Pre-flight: `rg "switch_mode|Mode\.TESTNET|Mode\.LIVE|RunnerBusy|_mode_lock" src/ tests/` returns 0 matches (the static-guard test asserts this in CI).
+18. HANDOFF refresh per §4 schema.
+
+#### T-034d (S4) — Docker / Makefile / prod compose split (next+2 session)
+
+The deploy-visible change. Order within T-034d:
+
+1. Rename the current `Dockerfile` to `Dockerfile.base`.
+2. Add `Dockerfile.testnet`: `FROM app-base:local AS testnet` (or `FROM app-base` + `ENV MODE=testnet`).
+3. Add `Dockerfile.live`: same shape, `ENV MODE=live`.
+4. `docker-compose.yml`: rename `app:` service to `app-testnet:`; set `MODE=testnet`, testnet creds, `DATABASE_HOST=timescaledb-testnet`, `REDIS_HOST=redis-testnet`, testnet Telegram env vars. Port stays `8000:8000`.
+5. `docker-compose.yml`: add `app-live:` service; set `MODE=live`, live creds, `DATABASE_HOST=timescaledb-live`, `REDIS_HOST=redis-live`, live Telegram env vars. Port `8001:8000`.
+6. `docker-compose.yml`: split `migration:` into `migration-testnet:` + `migration-live:`, each pointing only at its own DB.
+7. `docker-compose.prod.yml`: same split. `trading-engine-blue` becomes `trading-engine-testnet`; `trading-engine-green` becomes `trading-engine-live`. Drop the nginx LB (or reconfigure). The per-mode env vars (testnet_* / live_*) become single-set env vars.
+8. Makefile: `docker-up` (testnet default), `docker-up-testnet`, `docker-up-live`, `docker-up-both`; `dev-start-testnet` / `dev-start-live` / `dev-start-both`; `db-migrate-testnet` / `db-migrate-live`; new `build-testnet` / `build-live` targets.
+9. New `.env.testnet.template` + `.env.live.template` per-image env templates (each carries only its own set).
+10. Update `AGENTS.md` "Commands" to mention the new make targets (already updated in T-034a; verify it's accurate).
+11. `make build-testnet && make build-live` produce the two local images.
+12. `docker compose -f docker-compose.yml config` valid for both `app-testnet` and `app-live` services.
+13. `make lint && make type-check && make test-unit && make test-integration` all green.
+14. HANDOFF refresh per §4 schema. Update the "Operational Runbook" section to mention the new two-container ops model.
+
+**Operator action before T-034d deploy** (per ADR-011 "Deploy sequence" step 1): create a second Telegram bot via BotFather; record the testnet and live bot tokens, API IDs/hashes, and chat IDs.
 
 ---
 
 ## Session Priorities
 
 **Must complete (P0):**
-- T-021 planning slice: ADR-007 + TRACKER + DESIGN + HANDOFF refreshed per methodology §4/§14. **Status: ✅ done this session.**
+- T-034b (S2) — config + settings simplification, as the next session. 9 steps, each a small commit; the slice is `~1 day` per methodology §2/§3. **Status: ⚪ 0% (planning slice done in T-034a; implementation in next session).**
 
-**Should complete next session (P1):**
-- T-021a (stream key + Pydantic model + listener mixin + `publish_alert` helper). **Time-box: 30 min.**
-- T-021b (bot consumer wiring). **Time-box: 30 min.**
+**Should complete next+1 session (P1):**
+- T-034c (S3) — runner + Telegram UI simplification, after T-034b. ~½ day. **Status: ⚪ 0%.**
 
-**Could complete next session (P2):**
-- T-021c (delete 3 `_notify_telegram` helpers, replace 3 call sites, update 3 test files). **Time-box: 60 min.**
+**Could complete next+2 session (P2):**
+- T-034d (S4) — docker / Makefile / prod compose split, after T-034c. ~1 day. **Status: ⚪ 0%.**
 
 **Could complete if time (P3):**
-- T-021d (validation + docs + PR push). **Time-box: 45 min.**
+- T-033 commit + push (close cooldown tuning, currently uncommitted on `main`).
+- T-027 / T-031 / T-032 PR push (each is a PR-ready branch that just needs to be pushed + CI-linked).
 
 **Anti-patterns to avoid (per methodology §11):**
-- ❌ Bundling T-021a + b + c into one commit (mixed scope; per git-workflow skill: "Mixing refactor + feature in the same commit").
-- ❌ Skipping the wiring test for T-021b "because it's just `register_callback`" — it's the test that catches a future regression where someone drops the new callback.
-- ❌ Putting the best-effort `try/except: logger.debug(...)` swallow back in the producers after T-021c — that contradicts ADR-007 § Decision 2.
-- ❌ Editing ADR-007 mid-implementation to back-rationalize a code change (methodology §14 violation; if a design decision needs to change, write a new ADR that supersedes).
-- ❌ Opening the PR before T-021c lands — T-021a and T-021b are additive; the breaking change is in T-021c.
+- ❌ Bundling T-034b + c + d into one commit (mixed scope; per git-workflow skill: "Mixing refactor + feature in the same commit"). Each sub-task is a separate commit on the same branch.
+- ❌ Deleting `Runner.switch_mode` in T-034b (T-034b is a behaviour-preserving config-model refactor; the `Mode` enum + `switch_mode` are still in place with no-op shims, and they are deleted only in T-034c). The T-034c step is the breaking change; T-034b makes the new config model work *alongside* the old one.
+- ❌ Re-introducing a `testnet: bool` flag on the configs after T-034b lands (the per-mode config pair is gone; the configs are direct fields).
+- ❌ Skipping the static-guard test in T-034c — it's the test that catches a future regression where someone re-adds `switch_mode` or `Mode.TESTNET`.
+- ❌ Editing ADR-011 mid-implementation to back-rationalize a code change (methodology §14 violation; if a design decision needs to change, write a new ADR that supersedes).
+- ❌ Opening the PR before T-034d lands (T-034a is docs-only; T-034b/c/d are the code commits; the PR-worthy commits are T-034c + T-034d combined, or 3 separate PRs if the operator prefers).
 
 ---
 
 ## Context for This Session
 
-**What happened last session (T-020 close-out + planning):**
-- T-020 implementation slice shipped (T-020a–e code-complete; T-020f validation + docs done in this session too). Branch `infra/t-020-two-stack-testnet-live` carries 3 commits (planning + T-020a+b+c+e + T-020d) on top of `origin/main` at `2c0c97f`. PR is the only remaining gate.
-- T-019 PR #56 already merged to `main` (`2c0c97f`); T-019 is ✅.
-- 580/580 unit tests pass; 1 pre-existing test failure (`test_consumer_group_isolation`) is unrelated to T-020.
-
-**What this session's audit surfaced:**
-- 2026-06-12 audit (run alongside the T-020 close-out) found four structural issues orthogonal to T-020. T-021 binds the fix for finding 1 (the duplicated `_notify_telegram` direct calls); T-022/023/024 are non-binding cleanup for findings 2-4. See TRACKER T-021 / T-022 / T-023 / T-024 for the full entries.
+**What happened in the T-034a planning slice (this session, just done):**
+- ADR-011 written at `docs/adrs/adr-011-one-image-per-mode.md` (~280 LOC, 8 binding decisions).
+- TRACKER T-034 entry added with 4 sub-tasks T-034a/b/c/d.
+- SCOPE § "Per-mode deployment" replaces § "Switching Modes" (binding under ADR-011).
+- DESIGN § 0 Decision Log gains ADR-011 row; § 11.1 rewritten; version bumped to 2.8.
+- HANDOFF refreshed per §4: T-034 in Active Task; ADR-011 decisions in Decisions Made; per-mode deploy sequence in Next Steps; Status Summary gains T-034 row.
+- AGENTS.md gains new anti-pattern rule + commands + repo layout updates.
+- This `docs/todo.md` created for the T-034b per-session work plan (granular per-step breakdown).
 
 **Current blockers/dependencies:**
-- None for T-021. T-022/023/024 are follow-up cleanup tasks.
+- T-033 needs to land first (commit + push + PR merge) so the runner state is clean for the T-034b/c/d changes. The T-034b branch (`refactor/t-034-one-image-per-mode`) is cut from `main` after T-033 lands.
+- T-027 / T-031 / T-032 PRs are independent and can land in parallel; they don't touch the per-mode code paths.
 
 **Environment notes:**
 - Local docker daemon assumed running; Redis is **not** running in this dev environment (the pre-existing `test_consumer_group_isolation` failure is the symptom).
-- Branch state: T-021 planning slice is on `main` via the docs updates; no code branch yet.
-- `tests/conftest.py:31-40` currently sets `DATABASE_HOST=localhost` + `DATABASE_NAME=test_trading_db` + `BINANCE_TESTNET=true`. No change needed for T-021.
+- `tests/conftest.py` currently sets the per-mode double env vars; the T-034b step 7 rewrites this to a single set + `MODE=testnet`.
+- The current `BinanceClient.__init__` rejects `your_*` and empty strings (T-019 § D3). The T-034b step 2 keeps this guard on the new single `api_key` field.
+- The current `Mode` enum is `class Mode(Enum)` with `TESTNET` / `LIVE` and `from_testnet(bool)` / `testnet` / `db_suffix` accessors. T-034c deletes this whole class.
 
 ---
 
-## Success Criteria for This Session
+## Success Criteria for T-034b (next session)
 
-By end of session, we should have:
-- [x] ADR-007 created at `docs/adrs/adr-007-telegram-notify-stream.md` (binding per methodology §14)
-- [x] TRACKER v1.15 with T-021 in Active Tasks (4 sub-tasks), T-022/023/024 in Backlog
-- [x] DESIGN § 0 Decision Log + § 6 stream table updated; DESIGN bumped to v2.7
-- [x] HANDOFF refreshed per methodology §4 (Active Task, Decisions Made, Risks, Next Steps, Status Summary)
-
-If we don't complete everything:
-- N/A — the planning slice is the session's deliverable and is complete.
+By end of the next session, we should have:
+- [ ] `BinanceClientConfig` collapses to single `api_key` / `api_secret` field (T-034b step 2)
+- [ ] `DatabaseConfig` collapses to single direct `host` / `port` fields (T-034b step 3)
+- [ ] `RedisConfig` collapses to single direct `host` / `port` fields (T-034b step 4)
+- [ ] `TelegramConfig` gains 8 fields + `mode` + `active()` (T-034b step 5)
+- [ ] `TelegramBot` reads `config.active()` (T-034b step 6)
+- [ ] Env-var templates rewritten (T-034b step 7)
+- [ ] `Settings.mode` + `MODE` env binding (T-034b step 1)
+- [ ] Runner plumbing reads static `Settings.mode` (T-034b step 8, with the `Mode` enum shim preserved until T-034c)
+- [ ] `make lint && make type-check && make test-unit && make test-integration` all green
+- [ ] Pre-flight greps: `rg "testnet_api_key|live_api_key|testnet_host|live_host|testnet_port|live_port" src/ tests/` → 0
+- [ ] Pre-flight greps: `rg "BINANCE_TESTNET_API_KEY|BINANCE_LIVE_API_KEY|DATABASE__TESTNET_HOST|DATABASE__LIVE_HOST|REDIS__TESTNET_HOST|REDIS__LIVE_HOST" .` → 0
+- [ ] HANDOFF + TRACKER refresh per §4 / §5
 
 ---
 
 ## Time Boxing
 
-**Estimated breakdown (for next session's implementation slice):**
-- T-021a (stream key + Pydantic model + listener mixin + helper): ~30 min
-- T-021b (bot consumer wiring): ~30 min
-- T-021c (delete 3 helpers + replace 3 call sites + update 3 test files): ~60 min
-- T-021d (validation + docs + PR push): ~45 min
-- Buffer for cross-doc consistency + commit/push: ~30 min
-- **Total:** ~195 min (~3.25 hours). Realistic in a single session.
+**Estimated breakdown for T-034b (next session):**
+- Step 1 (Settings.mode + env binding): ~10 min
+- Step 2 (BinanceClientConfig): ~30 min
+- Step 3 (DatabaseConfig): ~20 min
+- Step 4 (RedisConfig): ~15 min
+- Step 5 (TelegramConfig): ~30 min
+- Step 6 (TelegramBot reads active()): ~20 min
+- Step 7 (env templates): ~15 min
+- Step 8 (Runner plumbing): ~20 min
+- Step 9 (validation + docs): ~30 min
+- Buffer for cross-doc consistency + commit per step: ~30 min
+- **Total:** ~220 min (~3.5 hours). Realistic in a single session.
 
----
+**Estimated breakdown for T-034c (next+1 session):**
+- 15 small steps; ~½ day total. Most are delete-only.
 
-## Notes & Reminders
-
-**Before starting (this session, done):**
-- [x] Read HANDOFF, TRACKER, ADR-006, todo, design §6 stream table, src/streams/listeners.py, src/telegram_bot/bot.py, src/trade_manager.py, src/pair_discovery/job.py, src/position_reconciler/job.py
-- [x] Confirmed T-019 PR #56 is merged on `main` (`2c0c97f`)
-- [x] Confirmed T-020 branch is at `c375de2` + `64407a4` + `64a5b6c` (3 commits) on top of `origin/main`; PR push is the only remaining gate
-- [x] Confirmed the four audit findings (3 lazy `_notify_telegram` direct calls + 1 keyboards import + 1 event_bus dead package + 1 symbol_registry gap)
-
-**During session (this session, done):**
-- [x] ADR-007 written: binding, immutable per methodology §14, captures the `telegram:notify` stream + `TelegramNotification` model + listener mixin + `publish_alert` helper + single-consumer pattern + deletion of the 3 helpers + reorder risk accepted + rejected Notifier-injection / pub-sub / stream-consolidation alternatives
-- [x] TRACKER T-021 added (Active, ⚪ 0%) with 4 sub-tasks T-021a–d; T-022/023/024 added (Backlog, ⚪ 0%)
-- [x] DESIGN Decision Log + § 6 stream table + version bump
-- [x] HANDOFF refresh per §4 schema
-
-**After session (this session, done):**
-- [x] Planning slice committed (in-memory only; no branch)
-- [x] No PR push this session (T-021 is a planning slice; no code changes)
-- [x] No git operations needed this session
+**Estimated breakdown for T-034d (next+2 session):**
+- 14 small steps; ~1 day total. Mostly docker / Makefile work.
 
 ---
 
 ## Relationship to Other Documents
 
-- **tracker.md** — T-021 status (⚪ 0%), sub-tasks a–d, v1.15 changelog row; T-022/023/024 in Backlog
-- **handoff.md** — Active Task = T-021, Decisions Made cites ADR-007, Risks has 4 new entries, Next Steps reprioritised, Status Summary gains T-021 row
-- **design.md** — § 0 Decision Log gains ADR-007 row; § 6 stream table gains `telegram:notify` row; version bumped to v2.7
-- **adrs/adr-007-telegram-notify-stream.md** — Binding ADR (methodology §14)
+- **tracker.md** — T-034 status (🔵 0%), sub-tasks a–d, v1.25 changelog row
+- **handoff.md** — Active Task = T-034, Decisions Made cites ADR-011, Next Steps reprioritised with T-034b at the top, Status Summary gains T-034 row
+- **scope.md** — "Per-mode deployment" replaces "Switching Modes (Testnet ↔ Live)" (binding under ADR-011)
+- **design.md** — § 0 Decision Log gains ADR-011 row; § 11.1 rewritten; version bumped to 2.8
+- **adrs/adr-011-one-image-per-mode.md** — Binding ADR (methodology §14); supersedes ADR-005 § D4 + ADR-006 § D3 + § D4
+- **AGENTS.md** — new anti-pattern rule forbids re-introducing the runtime mode switch; commands updated; repo layout updated
 - **methodology §3, §4, §5, §6, §14** — session protocol, handoff schema, task format, DoD gates, ADRs
 
 ---
@@ -170,6 +237,4 @@ If we don't complete everything:
 
 | Date       | Version | Changes                                                                                                          | Author |
 |------------|---------|-------------------------------------------------------------------------------------------------------------------|--------|
-| 2026-06-12 | 1.0     | Initial todo.md for T-020 planning slice (committed in `c375de2`)                                                | Dev    |
-| 2026-06-12 | 1.1     | Implementation-session todo: T-020a → b → c → d → e → f                                                          | Dev    |
-| 2026-06-12 | 1.2     | T-021 planning slice todo: ADR-007 + TRACKER T-021/022/023/024 + DESIGN §6 + HANDOFF refreshed; no code this session, T-021 implementation is next session | Dev    |
+| 2026-06-20 | 1.0     | Initial todo.md for T-034a planning slice (docs-only) + T-034b/c/d per-session work plans                        | Dev    |
