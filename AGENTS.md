@@ -32,8 +32,13 @@
 - format:         `make format`         (black + isort src tests)
 - type-check:     `make type-check`     (mypy src)
 - run:            `make run`            (uvicorn src.main:app --reload, port 8000)
-- docker-up:      `make docker-up`      (Redis, Postgres, etc.)
+- docker-up:      `make docker-up`      (testnet stack + app-testnet, the safe local default)
+- docker-up-testnet: `make docker-up-testnet`  (testnet stack only)
+- docker-up-live:    `make docker-up-live`     (live stack + app-live)
+- docker-up-both:    `make docker-up-both`     (testnet + live, full isolation)
 - docker-down:    `make docker-down`
+- build-testnet:  `make build-testnet`   (build `trading-engine:testnet-<sha>` image)
+- build-live:     `make build-live`      (build `trading-engine:live-<sha>` image)
 - setup:          `make setup`          (install-dev + docker-up)
 
 After any code change run `make lint && make type-check && make test-unit` at minimum.
@@ -42,6 +47,12 @@ Run `make test-integration` if you touched `src/streams/`, `src/execution/`,
 
 ## Repo layout
 ```
+docker-compose.yml          Two-image dev compose: app-testnet (port 8000) + app-live (port 8001); plus the four shared infrastructure services (timescaledb-testnet/live, redis-testnet/live) and the two per-mode one-shot migration services. See ADR-011.
+docker-compose.prod.yml     Production compose: same two-image split, with separate env files per image (`.env.testnet.template` / `.env.live.template`). No nginx LB (blue/green canary pattern is less useful when the two images target different exchanges; per-mode canary in CI instead).
+Dockerfile                  Shared build steps (app-base image).
+Dockerfile.testnet          Thin: `FROM app-base`, `ENV MODE=testnet`, app-testnet image. See ADR-011 § D1.
+Dockerfile.live             Thin: `FROM app-base`, `ENV MODE=live`, app-live image. See ADR-011 § D1.
+
 src/
 ├── main.py              FastAPI entry point
 ├── runner.py            Orchestrator: ProcessPoolExecutor + lifecycle; registers jobs with the Scheduler
@@ -117,6 +128,7 @@ active work see `docs/TRACKER.md`; for session-to-session continuity see `docs/H
 - Bypassing `src/scheduler/Scheduler` to write directly to `AsyncIOScheduler` (ADR-008 D2: `Scheduler` is the single writer; new scheduled work goes through `BaseJob` + `Scheduler`).
 - Re-introducing a per-strategy `PairDiscoveryJob` surface (multi-instance `Dict[str, PairDiscoveryJob]`; removed in T-025 / ADR-008 D3 — `PairDiscoveryJob` is a singleton with late-bound strategy; bring back only with a new ADR that supersedes ADR-008 D3).
 - Reaching into `PairsStrategy` (or any other strategy) from `PairDiscoveryJob` — the job's view of "should I run?" is a DB query against `discovered_pair_crud.get_active_pairs(strategy_name)` (ADR-009 D1). The strategy's keep/obsolete decisions live in `update_pairs` on the `pairs:updated` event. Re-introducing `set_strategy` / `clear_strategy` / any `self._strategy` reach-in on the job requires a new ADR that supersedes ADR-009 D1/D3.
+- Bypassing the two-image model by re-introducing `Runner.switch_mode` or any runtime mode flag (testnet/live, `Mode.TESTNET` / `Mode.LIVE`, `RunnerBusy`, `Runner._mode_lock`, `/mode` command, `handle_switch_mode` / `handle_mode_status` handlers, `_get_mode_label` keyboard helper, `[🧪 Testnet | 🔄 Switch to …]` keyboard row, per-mode `testnet_*` / `live_*` config pairs on `BinanceClientConfig` / `DatabaseConfig` / `RedisConfig`, or the per-mode `DATABASE__TESTNET_*` / `DATABASE__LIVE_*` / `REDIS__TESTNET_*` / `REDIS__LIVE_*` / `BINANCE_TESTNET_*` / `BINANCE_LIVE_*` env vars). The two-image model is binding under [ADR-011](docs/adrs/adr-011-one-image-per-mode.md); the static-guard test `tests/unit/test_runner_no_switch_mode.py` enforces the no-runtime-switch invariant. Re-introducing the runtime mode switch or the per-mode double env vars requires a new ADR that supersedes ADR-011.
 
 ## Skills that auto-load
 - `methodology` — process SSOT (DoD, handoff, PR checklist, branching, coverage) + templates

@@ -1,7 +1,7 @@
 # scope.md
 
-**Version:** 1.1
-**Last updated:** 2026-06-03
+**Version:** 1.2
+**Last updated:** 2026-06-20
 **Status:** Active — defines project boundaries and success criteria
 
 ---
@@ -158,82 +158,113 @@ Extend the Statistical Arbitrage Trading Bot with advanced multivariate statisti
 
 ---
 
-## Switching Modes (Testnet ↔ Live)
+## Per-mode deployment (Testnet + Live; binding — see ADR-011)
 
-The trading bot runs against either Binance testnet or live. The
-mode is selected by the `BINANCE_TESTNET` environment variable and
-flipped at runtime via the Telegram `/mode` command (or
-`Runner.switch_mode()` programmatically).
+The trading bot is deployed as **two separate Docker images**, each
+statically configured for one mode. The single-image architecture
+with the runtime `Runner.switch_mode` flip is gone; an operator
+reading `docker ps` sees which mode each container is configured
+for, and the `MODE=testnet|live` env var baked into the image is
+the single switch.
 
-**Configuration contract** (binding — see ADR-005 § Decision 1):
-- `Settings.binance` is the single source of truth. There is no
-  `Settings.binance_rest`; a separate field is structurally forbidden.
-- All credentials live in `Settings.binance`:
-  `testnet_api_key`, `testnet_api_secret`, `live_api_key`,
-  `live_api_secret`. The active key pair is selected by the `testnet`
-  boolean (property `api_key` / `api_secret`).
-- Env-var naming uses pydantic-settings'
-  `env_prefix = "binance_"` (so top-level fields are
-  `BINANCE_TESTNET_API_KEY`, `BINANCE_LIVE_API_KEY`, etc.) plus
-  `env_nested_delimiter = "__"` (so sub-fields of nested configs are
-  `BINANCE_RATE_LIMIT_CONFIG__LIMIT_PER_MINUTE`).
-  Legacy names (`BINANCE_API_KEY`, `BINANCE_SECRET_KEY`,
-  `BINANCE_API_SECRET`, `BINANCE_USE_TESTNET`) are **not**
-  recognised and produce silent no-ops if set.
-- The credential guard rejects empty strings and `your_*` placeholders
-  at `BinanceClient.__init__` time. A bot started against a template
-  `.env` file must fail fast, not silently authenticate to nothing.
-- Switching modes serialises on `Runner._mode_lock`. A
-  same-value call is a no-op that never takes the lock; a
-  different-value call from a concurrent caller raises `RunnerBusy`
-  rather than racing on shared component state.
+**Per-image contract** (binding — see ADR-011 § D1, D3, D4, D5):
+- `app-testnet` (port 8000, container `trading_app_testnet`) is
+  built with `MODE=testnet`; it connects to `timescaledb-testnet`
+  (host port 5432) and `redis-testnet` (host port 6379) and uses
+  the testnet Binance endpoint + testnet Telegram bot.
+- `app-live` (port 8001, container `trading_app_live`) is built
+  with `MODE=live`; it connects to `timescaledb-live` (host port
+  5433) and `redis-live` (host port 6380) and uses the live
+  Binance endpoint + live Telegram bot.
+- The image is the identity. An operator reading
+  `docker inspect trading_app_live` sees `Env.MODE=live`; an
+  operator who has only the testnet image cannot accidentally
+  start a live container.
+- The two images share no containers, no volumes (except a shared
+  `trading_logs` volume for log persistence), no credentials, no
+  Telegram bot, and no chat. Testnet alerts and live alerts never
+  interleave in the same conversation.
 
-**Per-mode infrastructure** (binding — see ADR-006):
-- The local docker-compose defines four services — `timescaledb-testnet`
-  (host port 5432), `timescaledb-live` (host port 5433), `redis-testnet`
-  (host port 6379), `redis-live` (host port 6380) — so testnet and live
-  share no PostgreSQL cluster and no `redis-server` process. A
-  `FLUSHDB` typo or a misbehaving migration in one mode can no
-  longer affect the other. The DB-name suffix trick
-  (`trading_testnet` / `trading_live`) is **gone**; the topology is
-  the identity. `POSTGRES_DB` is the same on both TimescaleDB
-  containers (`trading_db`); the host port differs.
-- `DatabaseConfig` and `RedisConfig` carry explicit per-mode pairs
+**Configuration contract** (binding — see ADR-011 § D3, D4, D5):
+- `Settings.binance` carries a single set of credential fields
+  (`api_key` / `api_secret`) bound from `BINANCE_API_KEY` /
+  `BINANCE_API_SECRET`. The prior T-019e `BINANCE_TESTNET_API_KEY`
+  / `BINANCE_LIVE_API_KEY` env-var names are no longer recognised
+  (clean break).
+- `DatabaseConfig` has direct `host` / `port` fields bound from
+  `DATABASE_HOST` / `DATABASE_PORT`. The per-mode pair
   (`testnet_host` / `testnet_port` / `testnet_db_name` /
-  `live_host` / `live_port` / `live_db_name` and
-  `testnet_host` / `testnet_port` / `live_host` / `live_port`
-  respectively) plus a `testnet: bool` flag the runner flips on
-  `Runner.switch_mode`. The existing `host` / `port` / `name` /
-  `url` attributes are derived `@property` views that read from
-  the active pair. The runner is the only legitimate writer of
-  the flag. Env-var binding uses the project-wide
-  `env_nested_delimiter = "__"` (ADR-005 § Decision 2): the
-  canonical names are `DATABASE__TESTNET_HOST`,
-  `DATABASE__LIVE_HOST`, `REDIS__TESTNET_HOST`, `REDIS__LIVE_HOST`,
-  etc.
-- `Runner.switch_mode` flips the `testnet` flag on both configs
-  (host/port follows from the derived properties), then runs a
-  `SELECT 1` / `PING` round-trip against the new container
-  **before** committing `self.mode = new_mode`. A connect failure
-  rolls the flag back to its previous value, closes the
-  half-initialised pool, and re-raises the underlying
-  `asyncpg.PostgresError` / `redis.exceptions.ConnectionError` so
-  the Telegram `handle_switch_mode` handler can surface a clear
-  error. The runner is left on the previous mode (the old
-  container's resources are still available; a follow-up
-  `Runner.start()` re-opens them).
-- Default mode is **testnet** when `BINANCE_TESTNET` is unset.
-  `DatabaseConfig()` / `RedisConfig()` with no env vars connect to
-  `localhost:5432` / `localhost:6379` (the local testnet stack).
-  The operator opts into live by setting `BINANCE_TESTNET=false`
-  AND ensuring the live stack is up (`make docker-up-live`). This
-  was confirmed with the operator on 2026-06-12.
+  `live_host` / `live_port` / `live_db_name`) and the `testnet:
+  bool` flag are gone. The `name` / `url` `@property` views stay
+  (cheap and used by tests).
+- `RedisConfig` has direct `host` / `port` fields bound from
+  `REDIS_HOST` / `REDIS_PORT`. The per-mode pair and the
+  `testnet: bool` flag are gone. The `url` `@property` view stays.
+- `TelegramConfig` carries two parallel credential sets:
+  `testnet_bot_token` / `testnet_api_id` / `testnet_api_hash` /
+  `testnet_chat_id` and `live_bot_token` / `live_api_id` /
+  `live_api_hash` / `live_chat_id`. A `mode: Literal["testnet",
+  "live"]` field binds from the `MODE` env var (default
+  `"testnet"`). A new `TelegramConfig.active()` helper returns the
+  4-tuple for the active mode; `TelegramBot` reads it.
+- The credential guard (ADR-005 § D3) rejects empty strings and
+  `your_*` placeholders at `BinanceClient.__init__` time. A bot
+  started against a template `.env` file must fail fast, not
+  silently authenticate to nothing.
+
+**Per-mode infrastructure** (binding — see ADR-006 § D1, preserved
+unchanged by ADR-011):
+- The local docker-compose defines four infrastructure services —
+  `timescaledb-testnet` (port 5432), `timescaledb-live` (port
+  5433), `redis-testnet` (port 6379), `redis-live` (port 6380) —
+  so testnet and live share no PostgreSQL cluster and no
+  `redis-server` process. A `FLUSHDB` typo or a misbehaving
+  migration in one mode can no longer affect the other. The
+  DB-name suffix trick (`trading_testnet` / `trading_live`) is
+  **gone**; the topology is the identity. `POSTGRES_DB` is the
+  same on both TimescaleDB containers (`trading_db`); the host
+  port differs.
+- The four infrastructure services are unchanged from T-020; only
+  the per-image *binding* to one of the two stacks changes. The
+  `app-testnet` service sets `DATABASE_HOST=timescaledb-testnet`
+  and `REDIS_HOST=redis-testnet`; the `app-live` service sets
+  `DATABASE_HOST=timescaledb-live` and `REDIS_HOST=redis-live`.
+
+**No runtime mode switch** (binding — see ADR-011 § D2):
+- `src/runner.py` no longer carries a `Mode` enum, a
+  `Runner._mode_lock`, a `RunnerBusy` exception, or a
+  `Runner.switch_mode` method. The Telegram UI no longer carries
+  a `/mode` command, a `handle_switch_mode` handler, a
+  `handle_mode_status` handler, a `_get_mode_label` keyboard
+  helper, or the `[🧪 Testnet | 🔄 Switch to …]` row in the
+  persistent reply keyboard.
+- The "switch" workflow becomes: stop the old container, build
+  the new image, start the new container. The operator may have
+  both running simultaneously for cross-validation; the
+  cross-mode flip is a `docker compose restart`, not an in-process
+  state mutation.
+- A static-guard test
+  (`tests/unit/test_runner_no_switch_mode.py`) asserts that
+  `src/runner.py` does not contain the strings `"switch_mode"`,
+  `"Mode.TESTNET"`, `"Mode.LIVE"`, or `"RunnerBusy"`.
+  Re-introducing them requires either deleting the test (caught
+  by code review) or superseding ADR-011 with a new ADR (per
+  methodology §14).
+
+**Default mode is testnet when `MODE` is unset.** `Settings()`
+with no `MODE` env var binds to `"testnet"`; an operator who
+wants to start a live image must explicitly set `MODE=live` in
+the `app-live` service's `environment:` block.
 
 **Why this is in scope:** every other section of this document
 assumes the bot can run in either mode without operator-side
-ceremony. The current implementation has four independent defects
-that block that (see TRACKER T-019a-f + ADR-005 for the full list).
-The contract above is the acceptance criteria for closing the gap.
+ceremony. The pre-ADR-011 single-image + runtime-flip
+implementation had three operator-visible problems (accidental
+mode flips in production; two Telegram bots forced into one
+chat; the runtime switch was a workaround for single-image
+limits). The two-image model with no runtime switch addresses
+all three; the per-image contract above is the acceptance
+criteria for the new model.
 
 ---
 
