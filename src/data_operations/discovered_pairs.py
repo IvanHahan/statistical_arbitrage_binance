@@ -138,6 +138,15 @@ class DiscoveredPairCRUD:
         Matches either symbol ordering so the caller does not need to
         know how the pair was stored.
 
+        **Reserved for the strategy's exit-only cleanup path** (see
+        :meth:`PairsStrategy.on_position_closed`,
+        :meth:`PairsStrategy.on_pairs_invalidated`,
+        :meth:`PairsStrategy.on_symbols_untradeable`). The Telegram
+        bot MUST NOT call this directly — operators invalidate via
+        :meth:`invalidate_pair` (T-037; ADR-013 D3) which uses a
+        soft-delete (sets ``expires_at = now()``) so the row falls
+        out of :meth:`get_active_pairs` immediately.
+
         Args:
             strategy_type: Strategy identifier
             pair: Tuple of (symbol_1, symbol_2)
@@ -161,6 +170,63 @@ class DiscoveredPairCRUD:
         count = int(result.split()[-1]) if result else 0
         if count:
             logger.warning(f"Deleted pair {pair[0]}/{pair[1]} for {strategy_type}")
+        return count
+
+    async def invalidate_pair(
+        self,
+        strategy_type: str,
+        pair: tuple[str, str],
+    ) -> int:
+        """Soft-delete a single discovered pair for a strategy.
+
+        Sets ``expires_at = now()`` so the row falls out of
+        :meth:`get_active_pairs` immediately (T-037; ADR-013 D3).
+        The row stays in the table until the next auto-discovery
+        ``save_pairs`` cycle wipes it as a side effect of its
+        ``DELETE FROM discovered_pairs WHERE strategy_type = $1``
+        query.
+
+        Matches either symbol ordering so the caller does not need
+        to know how the pair was stored.
+
+        **This is the only soft-delete path** the bot may use.
+        Hard-delete (``delete_pair``) is reserved for the strategy's
+        exit-only cleanup once the last open position closes —
+        the bot must NOT call ``delete_pair`` directly (AGENTS.md
+        anti-pattern block + ADR-013 D3).
+
+        Args:
+            strategy_type: Strategy identifier
+            pair: Tuple of (symbol_1, symbol_2)
+
+        Returns:
+            Number of rows updated (0 or 1). 0 means the pair was
+            not in the table (already invalidated, or never
+            discovered); 1 means the row's expires_at is now in
+            the past.
+        """
+        now = datetime.now(timezone.utc)
+        async with self.db_pool.acquire() as conn:
+            result = await conn.execute(
+                """
+                UPDATE discovered_pairs
+                SET expires_at = $1
+                WHERE strategy_type = $2
+                  AND ((symbol_1 = $3 AND symbol_2 = $4)
+                       OR (symbol_1 = $4 AND symbol_2 = $3))
+                """,
+                now,
+                strategy_type,
+                pair[0],
+                pair[1],
+            )
+
+        count = int(result.split()[-1]) if result else 0
+        if count:
+            logger.warning(
+                f"Invalidated pair {pair[0]}/{pair[1]} for {strategy_type} "
+                f"(expires_at set to {now.isoformat()})"
+            )
         return count
 
     async def delete_expired_pairs(self) -> int:
