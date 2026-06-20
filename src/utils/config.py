@@ -27,12 +27,74 @@ from src.pair_discovery.models import DiscoveryConfig
 from src.trade_manager import TradeManagerConfig
 
 
-class TelegramConfig(PydanticBaseSettings):
+class ActiveTelegramCreds(BaseModel):
+    """The active Telegram credentials for the current image.
 
-    bot_token: str = ""
-    api_id: str = ""
-    api_hash: str = ""
-    chat_id: str = ""
+    Returned by ``TelegramConfig.active()`` so the bot (``pyrogram.Client``)
+    and the outbound alert path can read a single 4-tuple rather than
+    branching on ``mode`` at every call site. See ADR-011 § D5.
+    """
+
+    bot_token: str
+    api_id: str
+    api_hash: str
+    chat_id: str
+
+
+class TelegramConfig(PydanticBaseSettings):
+    """Telegram bot configuration.
+
+    Per ADR-011 § D5: the config carries a parallel ``testnet_*`` /
+    ``live_*`` set of credentials and a ``mode`` field; the bot reads
+    ``config.active()`` to get the active 4-tuple. The two-image
+    deployment model means there is one bot per image, with its own
+    credentials; the active set is selected at build time.
+
+    Env-var binding (per field, prefix ``TELEGRAM_``):
+
+    - ``TELEGRAM_TESTNET_BOT_TOKEN`` / ``TELEGRAM_LIVE_BOT_TOKEN``
+    - ``TELEGRAM_TESTNET_API_ID`` / ``TELEGRAM_LIVE_API_ID``
+    - ``TELEGRAM_TESTNET_API_HASH`` / ``TELEGRAM_LIVE_API_HASH``
+    - ``TELEGRAM_TESTNET_CHAT_ID`` / ``TELEGRAM_LIVE_CHAT_ID``
+    - ``TELEGRAM_MODE`` (also bound from top-level ``MODE``; the runner
+      sets ``config.telegram.mode = settings.mode`` in step 8).
+    """
+
+    testnet_bot_token: str = ""
+    testnet_api_id: str = ""
+    testnet_api_hash: str = ""
+    testnet_chat_id: str = ""
+    live_bot_token: str = ""
+    live_api_id: str = ""
+    live_api_hash: str = ""
+    live_chat_id: str = ""
+    mode: Literal["testnet", "live"] = Field(
+        default="testnet",
+        description=(
+            "Active Telegram credential set. The runner wires this from "
+            "Settings.mode at boot (T-034b step 8). ADR-011 § D5."
+        ),
+    )
+
+    def active(self) -> ActiveTelegramCreds:
+        """Return the active 4-tuple of credentials for ``self.mode``.
+
+        Callers (e.g. ``TelegramBot.__init__``) cache the result and
+        pass it to ``pyrogram.Client(...)`` + ``send_message(chat_id=...)``.
+        """
+        if self.mode == "live":
+            return ActiveTelegramCreds(
+                bot_token=self.live_bot_token,
+                api_id=self.live_api_id,
+                api_hash=self.live_api_hash,
+                chat_id=self.live_chat_id,
+            )
+        return ActiveTelegramCreds(
+            bot_token=self.testnet_bot_token,
+            api_id=self.testnet_api_id,
+            api_hash=self.testnet_api_hash,
+            chat_id=self.testnet_chat_id,
+        )
 
     class Config:
         env_prefix = "TELEGRAM_"

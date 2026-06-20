@@ -46,10 +46,11 @@ def _build_bot(monkeypatch) -> TelegramBot:
     from src.utils.config import TelegramConfig
 
     cfg = TelegramConfig(
-        api_id="1",
-        api_hash="a" * 32,
-        bot_token="0:0",
-        chat_id="1",
+        mode="testnet",
+        testnet_api_id="1",
+        testnet_api_hash="a" * 32,
+        testnet_bot_token="0:0",
+        testnet_chat_id="1",
     )
     fake_client_cls = MagicMock()
     fake_client = MagicMock()
@@ -142,7 +143,7 @@ async def test_on_telegram_notification_calls_send_message(
         TelegramNotification(text="alert!", level="error")
     )
     assert captured == {
-        "chat_id": bot.config.chat_id,
+        "chat_id": bot._active.chat_id,
         "text": "alert!",
     }
 

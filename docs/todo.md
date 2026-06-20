@@ -2,7 +2,7 @@
 
 **Session Date:** 2026-06-20 (T-034a closed; T-034b in progress)
 **Time Budget:** rest of day; ≤1-day slice per sub-task per methodology §2/§3
-**Session Goal:** Land T-034b (config + Settings simplification) on a new branch `refactor/t-034-one-image-per-mode` cut from `main` after T-033 lands. T-034a (planning + ADR + docs + tracker) is already done. T-034b step 1 (Settings.mode) ✅ pushed (`f9f5b22`); T-034b step 2 (BinanceClientConfig collapse) ✅ pushed (`ddea034`); T-034b step 3 (DatabaseConfig collapse) ✅ pushed (`73049d8`); T-034b step 4 (RedisConfig collapse) ✅ code-complete, commit pending this session. T-034c and T-034d follow in the next two sessions per the same branch.
+**Session Goal:** Land T-034b (config + Settings simplification) on a new branch `refactor/t-034-one-image-per-mode` cut from `main` after T-033 lands. T-034a (planning + ADR + docs + tracker) is already done. T-034b step 1 (Settings.mode) ✅ pushed (`f9f5b22`); T-034b step 2 (BinanceClientConfig collapse) ✅ pushed (`ddea034`); T-034b step 3 (DatabaseConfig collapse) ✅ pushed (`73049d8`); T-034b step 4 (RedisConfig collapse) ✅ pushed (`2a8a46f`); T-034b steps 5+6 (TelegramConfig per-mode + TelegramBot reads active()) ✅ code-complete, commit pending this session. T-034c and T-034d follow in the next two sessions per the same branch.
 
 ---
 
@@ -135,7 +135,7 @@ The deploy-visible change. Order within T-034d:
 ## Session Priorities
 
 **Must complete (P0):**
-- T-034b (S2) — config + settings simplification. 9 steps, each a small commit; the slice is `~1 day` per methodology §2/§3. **Status: 🔵 44% (4 of 9 steps done).** Step 1 (Settings.mode + `MODE` env binding) ✅ pushed in `f9f5b22`. Step 2 (BinanceClientConfig collapse) ✅ pushed in `ddea034`. Step 3 (DatabaseConfig collapse) ✅ pushed in `73049d8`. Step 4 (RedisConfig collapse) ✅ code-complete, commit pending this session. Steps 5-9 to follow.
+- T-034b (S2) — config + settings simplification. 9 steps, each a small commit; the slice is `~1 day` per methodology §2/§3. **Status: 🔵 55% (5 of 9 steps done; steps 5+6 combined into one commit).** Step 1 (Settings.mode + `MODE` env binding) ✅ pushed in `f9f5b22`. Step 2 (BinanceClientConfig collapse) ✅ pushed in `ddea034`. Step 3 (DatabaseConfig collapse) ✅ pushed in `73049d8`. Step 4 (RedisConfig collapse) ✅ pushed in `2a8a46f`. Steps 5+6 (TelegramConfig per-mode + TelegramBot reads active()) ✅ code-complete, commit pending this session. Steps 7-9 to follow.
 
 **Should complete next+1 session (P1):**
 - T-034c (S3) — runner + Telegram UI simplification, after T-034b. ~½ day. **Status: ⚪ 0%.**
@@ -185,9 +185,9 @@ The deploy-visible change. Order within T-034d:
 By end of the next session, we should have:
 - [x] `BinanceClientConfig` collapses to single `api_key` / `api_secret` field (T-034b step 2) — done in `ddea034`
 - [x] `DatabaseConfig` collapses to single direct `host` / `port` / `name` fields (T-034b step 3) — done in `73049d8`
-- [x] `RedisConfig` collapses to single direct `host` / `port` fields (T-034b step 4) — code-complete, commit pending this session
-- [ ] `TelegramConfig` gains 8 fields + `mode` + `active()` (T-034b step 5)
-- [ ] `TelegramBot` reads `config.active()` (T-034b step 6)
+- [x] `RedisConfig` collapses to single direct `host` / `port` fields (T-034b step 4) — done in `2a8a46f`
+- [x] `TelegramConfig` gains 8 fields + `mode` + `active()` (T-034b step 5) — code-complete, commit pending this session
+- [x] `TelegramBot` reads `config.active()` (T-034b step 6) — code-complete, commit pending this session (combined with step 5)
 - [ ] Env-var templates rewritten (T-034b step 7)
 - [x] `Settings.mode` + `MODE` env binding (T-034b step 1) — done in `f9f5b22`
 - [ ] Runner plumbing reads static `Settings.mode` (T-034b step 8, with the `Mode` enum shim preserved until T-034c)
@@ -238,6 +238,7 @@ By end of the next session, we should have:
 | Date       | Version | Changes                                                                                                          | Author |
 |------------|---------|-------------------------------------------------------------------------------------------------------------------|--------|
 | 2026-06-20 | 1.0     | Initial todo.md for T-034a planning slice (docs-only) + T-034b/c/d per-session work plans                        | Dev    |
+| 2026-06-20 | 1.4     | T-034b step 4 (RedisConfig collapse) ✅ pushed in `2a8a46f`; T-034b steps 5+6 (TelegramConfig per-mode + TelegramBot reads active()) ✅ code-complete; session priorities + success checkboxes updated | Dev |
 | 2026-06-20 | 1.3     | T-034b step 3 (DatabaseConfig collapse) ✅ pushed in `73049d8`; T-034b step 4 (RedisConfig collapse) ✅ code-complete; session priorities + success checkboxes updated | Dev |
 | 2026-06-20 | 1.2     | T-034b step 2 (BinanceClientConfig collapse) ✅ pushed in `ddea034`; T-034b step 3 (DatabaseConfig collapse) ✅ code-complete; session priorities + success checkboxes updated | Dev |
 | 2026-06-20 | 1.1     | T-034b step 1 (Settings.mode) ✅ done in `f9f5b22`; T-034b step 2 (BinanceClientConfig collapse) ✅ code-complete; session priorities + success checkboxes updated | Dev |
