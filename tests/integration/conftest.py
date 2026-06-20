@@ -12,20 +12,17 @@ from src.strategies.price_tracker import PriceTrackerConfig
 # Load .env from project root so credentials are available
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 
-# Use testnet credentials for both testnet and live fields in integration tests.
-# We always keep testnet=True so tests never hit the real live exchange.
-#
-# Env-var binding (see ADR-005 § Decision 4): BinanceClientConfig uses
-# `env_prefix = "binance_"` plus `env_nested_delimiter = "__"`, so the
-# canonical names are BINANCE_TESTNET_API_KEY (top-level) and
-# BINANCE_RATE_LIMIT_CONFIG__LIMIT_PER_MINUTE (nested). The earlier
-# `.env.template` and `.env.*.tmpl` files used different names
-# (BINANCE_API_KEY, BINANCE_USE_TESTNET, BINANCE_API_SECRET) that
-# never bound; the legacy BINANCE_TESTNET_API_KEY shape is the
-# canonical top-level form, and the developer's existing .env
-# continues to work without a rename.
-TESTNET_API_KEY = os.getenv("BINANCE_TESTNET_API_KEY", "")
-TESTNET_API_SECRET = os.getenv("BINANCE_TESTNET_API_SECRET", "")
+# T-034b (ADR-011): the per-mode double credential fields are gone.
+# Each image carries one credential set. The test environment is
+# always testnet, so we read from the canonical single-set env vars
+# with a back-compat fallback to the old ``BINANCE_TESTNET_*`` names
+# in case the operator's local .env hasn't been rewritten yet.
+TESTNET_API_KEY = os.getenv("BINANCE_API_KEY") or os.getenv(
+    "BINANCE_TESTNET_API_KEY", ""
+)
+TESTNET_API_SECRET = os.getenv("BINANCE_API_SECRET") or os.getenv(
+    "BINANCE_TESTNET_API_SECRET", ""
+)
 
 from src.execution import ExecutionConfig, create_execution_engine
 from src.infra.exchange import BinanceClient
@@ -51,10 +48,9 @@ async def testnet_binance_futures_client():
     """
     client = BinanceClient(
         config=BinanceRestClientConfig(
-            testnet_api_key=TESTNET_API_KEY,
-            testnet_api_secret=TESTNET_API_SECRET,
-            live_api_key=TESTNET_API_KEY,
-            live_api_secret=TESTNET_API_SECRET,
+            api_key=TESTNET_API_KEY,
+            api_secret=TESTNET_API_SECRET,
+            mode="testnet",
             testnet=True,
             rate_limit_config=RateLimitConfig(limit_per_minute=1200),
             retry_config=RetryConfig(max_retries=3),
@@ -72,10 +68,9 @@ async def binance_ws_client():
     """
     client = BinanceWebSocketClient(
         BinanceClientConfig(
-            testnet_api_key=TESTNET_API_KEY,
-            testnet_api_secret=TESTNET_API_SECRET,
-            live_api_key=TESTNET_API_KEY,
-            live_api_secret=TESTNET_API_SECRET,
+            api_key=TESTNET_API_KEY,
+            api_secret=TESTNET_API_SECRET,
+            mode="testnet",
             testnet=True,
         )
     )

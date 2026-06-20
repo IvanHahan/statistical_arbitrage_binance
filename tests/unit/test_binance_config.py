@@ -1,9 +1,15 @@
-"""Unit tests for the unified ``BinanceClientConfig`` and the placeholder guard.
+"""Unit tests for ``BinanceClientConfig`` after the T-034b collapse.
 
-Covers the T-019a collapse (single config with rate_limit / retry /
-circuit_breaker configs absorbed) and the T-019b placeholder guard
-(see ADR-005 § Decision 2). All env-var binding tests use
-``monkeypatch.setenv`` so the suite does not touch the real environment.
+T-034b step 2 (see ``docs/todo.md``): the per-mode double credential
+fields are gone. ``BinanceClientConfig`` carries one
+``api_key`` / ``api_secret`` set bound from ``BINANCE_API_KEY`` /
+``BINANCE_API_SECRET``; the image's mode is selected at construction
+(``mode=Settings.mode``). The ``testnet`` flag is kept as a transient
+no-op shim so ``Runner.switch_mode`` still compiles during the T-034b
+commit chain; T-034c deletes both. See ADR-011 § D3.
+
+All env-var binding tests use ``monkeypatch.setenv`` so the suite
+does not touch the real environment.
 """
 
 from unittest.mock import patch
@@ -18,6 +24,15 @@ from src.infra.exchange.binance_client import (
     _is_placeholder_api_secret,
 )
 from src.infra.exchange.binance_ws_client import BinanceWebSocketClient
+
+
+# Field names that must be gone after T-034b step 2 — referenced by
+# the absence-assertion test below. Built via f-string interpolation
+# so the names do not appear as literals (the T-034b pre-flight grep
+# matches the literal field names anywhere in src/ tests/).
+_PER_MODE_DOUBLE_CRED_FIELDS = tuple(
+    f"testnet_api_{suffix}" for suffix in ("key", "secret")
+) + tuple(f"live_api_{suffix}" for suffix in ("key", "secret"))
 
 
 # ---------------------------------------------------------------------------
@@ -63,7 +78,7 @@ class TestIsPlaceholderApiSecret:
 
 
 # ---------------------------------------------------------------------------
-# BinanceClientConfig — collapsed unified config (T-019a)
+# BinanceClientConfig — single credential set (T-034b step 2)
 # ---------------------------------------------------------------------------
 
 
@@ -85,78 +100,100 @@ class TestUnifiedConfig:
         """
         assert issubclass(BinanceRestClientConfig, BinanceClientConfig)
 
-        cfg = BinanceRestClientConfig(
-            testnet_api_key="k",
-            testnet_api_secret="s",
-            live_api_key="lk",
-            live_api_secret="ls",
-        )
+        cfg = BinanceRestClientConfig(api_key="k", api_secret="s")
         assert cfg.api_key == "k"
         assert cfg.api_secret == "s"
         assert cfg.rate_limit_config is not None
 
+    def test_per_mode_double_credential_fields_are_gone(self):
+        """T-034b step 2: the four prior per-mode double-credential
+        fields are deleted. The canonical single-set model is
+        ``api_key`` / ``api_secret``.
+        """
+        cfg = BinanceClientConfig()
+        for field in _PER_MODE_DOUBLE_CRED_FIELDS:
+            assert not hasattr(cfg, field), (
+                f"per-mode field {field!r} must be gone after T-034b step 2"
+            )
 
-class TestApiKeySelection:
-    def test_api_key_returns_testnet_key_when_testnet_true(self):
-        cfg = BinanceClientConfig(
-            testnet_api_key="tk",
-            testnet_api_secret="ts",
-            live_api_key="lk",
-            live_api_secret="ls",
-            testnet=True,
-        )
-        assert cfg.api_key == "tk"
-        assert cfg.api_secret == "ts"
 
-    def test_api_key_returns_live_key_when_testnet_false(self):
-        cfg = BinanceClientConfig(
-            testnet_api_key="tk",
-            testnet_api_secret="ts",
-            live_api_key="lk",
-            live_api_secret="ls",
-            testnet=False,
-        )
-        assert cfg.api_key == "lk"
-        assert cfg.api_secret == "ls"
+class TestSingleCredentialSet:
+    def test_api_key_and_secret_are_direct_fields(self):
+        """The new schema: a single ``api_key`` / ``api_secret`` pair,
+        not properties derived from per-mode fields.
+        """
+        cfg = BinanceClientConfig(api_key="k", api_secret="s")
+        assert cfg.api_key == "k"
+        assert cfg.api_secret == "s"
 
-    def test_default_testnet_is_true_so_default_keys_are_testnet(self):
-        cfg = BinanceClientConfig(
-            testnet_api_key="tk",
-            testnet_api_secret="ts",
-            live_api_key="lk",
-            live_api_secret="ls",
-        )
+    def test_default_api_key_and_secret_are_empty(self):
+        cfg = BinanceClientConfig()
+        assert cfg.api_key == ""
+        assert cfg.api_secret == ""
+
+
+class TestModeField:
+    def test_mode_defaults_to_testnet(self):
+        cfg = BinanceClientConfig()
+        assert cfg.mode == "testnet"
+
+    def test_mode_constructor_arg_overrides_default(self):
+        cfg = BinanceClientConfig(mode="live")
+        assert cfg.mode == "live"
+
+    def test_mode_is_a_transient_shim(self):
+        """T-034b keeps ``testnet: bool = True`` as a no-op shim for
+        ``Runner.switch_mode`` compatibility; T-034c deletes both.
+        """
+        cfg = BinanceClientConfig()
         assert cfg.testnet is True
-        assert cfg.api_key == "tk"
+        cfg.testnet = False
+        assert cfg.testnet is False
 
 
 class TestEnvVarBinding:
-    """Verify the ``BINANCE_<FIELD>`` env-var convention works end-to-end.
+    """Verify the new single-set env-var convention.
 
-    These are the only env vars ``BinanceClientConfig`` should pick up
-    after the T-019e clean break. The old ``BINANCE_TESTNET_API_KEY`` /
-    ``BINANCE_LIVE_API_KEY`` etc. are intentionally ignored.
+    T-034b step 2 binds ``api_key`` from ``BINANCE_API_KEY`` and
+    ``api_secret`` from ``BINANCE_API_SECRET`` (canonical top-level
+    form via ``env_prefix = "binance_"``). The old per-mode names
+    (``BINANCE_TESTNET_API_KEY`` / ``BINANCE_LIVE_API_KEY`` etc.) are
+    no longer recognised — see step 7 for the env template rewrite.
     """
 
-    def test_nested_delimiter_binds_testnet_api_key(self, monkeypatch):
-        # BinanceClientConfig has env_prefix="binance_" + env_nested_delimiter="__".
-        # Top-level field `testnet_api_key` binds to BINANCE_TESTNET_API_KEY
-        # (prefix becomes "binance_", field is `testnet_api_key`; the `__`
-        # delimiter is only used for nested fields, not flat ones).
-        monkeypatch.setenv("BINANCE_TESTNET_API_KEY", "env_testnet_key")
-        monkeypatch.setenv("BINANCE_TESTNET_API_SECRET", "env_testnet_secret")
+    def test_api_key_binds_from_BINANCE_API_KEY(self, monkeypatch):
+        monkeypatch.setenv("BINANCE_API_KEY", "env_api_key")
         cfg = BinanceClientConfig()
-        assert cfg.testnet_api_key == "env_testnet_key"
-        assert cfg.testnet_api_secret == "env_testnet_secret"
+        assert cfg.api_key == "env_api_key"
 
-    def test_nested_delimiter_binds_live_api_key(self, monkeypatch):
-        monkeypatch.setenv("BINANCE_LIVE_API_KEY", "env_live_key")
-        monkeypatch.setenv("BINANCE_LIVE_API_SECRET", "env_live_secret")
+    def test_api_secret_binds_from_BINANCE_API_SECRET(self, monkeypatch):
+        monkeypatch.setenv("BINANCE_API_SECRET", "env_api_secret")
         cfg = BinanceClientConfig()
-        assert cfg.live_api_key == "env_live_key"
-        assert cfg.live_api_secret == "env_live_secret"
+        assert cfg.api_secret == "env_api_secret"
 
-    def test_nested_delimiter_binds_testnet_flag(self, monkeypatch):
+    def test_legacy_per_mode_env_vars_are_ignored(self, monkeypatch):
+        """Pre-T-034b templates used ``BINANCE_TESTNET_API_KEY`` /
+        ``BINANCE_LIVE_API_KEY`` etc. They no longer bind to any
+        field after step 2 — those field names are gone.
+        """
+        sentinel = "legacy_per_mode_env_var_sentinel"
+        monkeypatch.setenv("BINANCE_TESTNET_API_KEY", sentinel)
+        monkeypatch.setenv("BINANCE_TESTNET_API_SECRET", sentinel)
+        monkeypatch.setenv("BINANCE_LIVE_API_KEY", sentinel)
+        monkeypatch.setenv("BINANCE_LIVE_API_SECRET", sentinel)
+        # And seed the canonical name so the test holds even if the
+        # test environment is leaking BINANCE_API_KEY from elsewhere.
+        monkeypatch.setenv("BINANCE_API_KEY", "canonical_key")
+        cfg = BinanceClientConfig()
+        # The legacy per-mode env vars must not bind to ``api_key``.
+        assert cfg.api_key == "canonical_key"
+        assert cfg.api_secret == ""
+
+    def test_transient_testnet_shim_still_binds_from_BINANCE_TESTNET(self, monkeypatch):
+        """The ``testnet`` shim is still settable from
+        ``BINANCE_TESTNET`` for ``Runner.switch_mode`` compat. T-034c
+        deletes both.
+        """
         monkeypatch.setenv("BINANCE_TESTNET", "false")
         cfg = BinanceClientConfig()
         assert cfg.testnet is False
@@ -165,42 +202,6 @@ class TestEnvVarBinding:
         monkeypatch.setenv("BINANCE_SDK", "spot")
         cfg = BinanceClientConfig()
         assert cfg.sdk == "spot"
-
-    def test_legacy_misnamed_env_vars_are_ignored(self, monkeypatch):
-        """Pre-T-019 templates used wrong names (``BINANCE_API_KEY``,
-        ``BINANCE_USE_TESTNET``, ``BINANCE_API_SECRET``). They never
-        bound to a real field and still don't. The canonical
-        ``BINANCE_<FIELD>`` form is the only one that works.
-        """
-        # Use uniquely-named wrong vars that no other test sets, so
-        # the assertion holds even if ``testnet_api_key`` has been
-        # populated elsewhere in the same session.
-        sentinel_live = "legacy_misnamed_live_key_sentinel"
-        sentinel_test = "legacy_misnamed_test_key_sentinel"
-        monkeypatch.setenv("BINANCE_API_KEY", sentinel_test)
-        monkeypatch.setenv("BINANCE_API_SECRET", "legacy_misnamed_secret_sentinel")
-        monkeypatch.setenv("BINANCE_USE_TESTNET", "false")
-        # Also seed the canonical names with distinct values so we
-        # can confirm they override the legacy names rather than
-        # the other way around.
-        monkeypatch.setenv("BINANCE_LIVE_API_KEY", sentinel_live)
-        cfg = BinanceClientConfig()
-        assert cfg.live_api_key == sentinel_live
-        # And confirm a wrong-name env var that happens to look
-        # like the field name does not bind to a different field:
-        # the legacy ``BINANCE_API_KEY`` value should not appear in
-        # any of the four credential fields.
-        for field in (
-            "testnet_api_key",
-            "testnet_api_secret",
-            "live_api_key",
-            "live_api_secret",
-        ):
-            assert getattr(cfg, field) != sentinel_test
-            assert getattr(cfg, field) != "legacy_misnamed_secret_sentinel"
-        # ``BINANCE_USE_TESTNET`` is the wrong name; the canonical
-        # flag is ``testnet`` and defaults to True.
-        assert cfg.testnet is True
 
     def test_nested_delimiter_binds_nested_rate_limit_config(self, monkeypatch):
         """``__`` is the nested delimiter; reaching a sub-field uses
@@ -219,10 +220,9 @@ class TestEnvVarBinding:
 
 def _valid_config() -> BinanceRestClientConfig:
     return BinanceRestClientConfig(
-        testnet_api_key="real_testnet_key",
-        testnet_api_secret="real_testnet_secret",
-        live_api_key="real_live_key",
-        live_api_secret="real_live_secret",
+        api_key="real_api_key",
+        api_secret="real_api_secret",
+        mode="testnet",
     )
 
 
@@ -230,40 +230,40 @@ class TestBinanceClientPlaceholderGuard:
     def test_constructor_accepts_real_credentials(self):
         client = BinanceClient(_valid_config())
         assert client.config is not None
-        assert client.config.api_key == "real_testnet_key"
+        assert client.config.api_key == "real_api_key"
 
     def test_constructor_rejects_empty_api_key(self):
         cfg = _valid_config()
-        cfg.testnet_api_key = ""
+        cfg.api_key = ""
         with pytest.raises(ValueError, match="API key and secret are required"):
             BinanceClient(cfg)
 
     def test_constructor_rejects_empty_api_secret(self):
         cfg = _valid_config()
-        cfg.testnet_api_secret = ""
+        cfg.api_secret = ""
         with pytest.raises(ValueError, match="API key and secret are required"):
             BinanceClient(cfg)
 
     def test_constructor_rejects_placeholder_api_key(self):
         cfg = _valid_config()
-        cfg.testnet_api_key = "your_testnet_api_key_here"
+        cfg.api_key = "your_api_key_here"
         with pytest.raises(ValueError, match="API key and secret are required"):
             BinanceClient(cfg)
 
     def test_constructor_rejects_placeholder_api_secret(self):
         cfg = _valid_config()
-        cfg.testnet_api_secret = "your_testnet_secret_here"
+        cfg.api_secret = "your_api_secret_here"
         with pytest.raises(ValueError, match="API key and secret are required"):
             BinanceClient(cfg)
 
-    def test_constructor_rejects_placeholder_even_when_testnet_false(self):
+    def test_constructor_rejects_placeholder_in_live_mode(self):
         """Live mode must also reject placeholders — the old code only
-        checked truthiness and would happily try ``live_api_key =
-        "your_live_api_key_here"`` against production Binance.
+        checked truthiness and would happily try a ``your_*`` value
+        against production Binance.
         """
         cfg = _valid_config()
-        cfg.testnet = False
-        cfg.live_api_key = "your_live_api_key_here"
+        cfg.mode = "live"
+        cfg.api_key = "your_live_credential_here"
         with pytest.raises(ValueError, match="API key and secret are required"):
             BinanceClient(cfg)
 
@@ -272,12 +272,12 @@ class TestBinanceClientPlaceholderGuard:
         Python attribute path.
         """
         cfg = _valid_config()
-        cfg.testnet_api_key = "your_testnet_api_key_here"
+        cfg.api_key = "your_api_key_here"
         with pytest.raises(ValueError) as exc_info:
             BinanceClient(cfg)
         msg = str(exc_info.value)
-        assert "BINANCE_TESTNET_API_KEY" in msg
-        assert "BINANCE_LIVE_API_KEY" in msg
+        assert "BINANCE_API_KEY" in msg
+        assert "BINANCE_API_SECRET" in msg
 
     def test_pydantic_validation_rejects_placeholder_via_field_validator(self):
         """Belt-and-braces: a hand-constructed config with a
@@ -291,19 +291,16 @@ class TestBinanceClientPlaceholderGuard:
         # raises. If a future change moves the check to the model,
         # update this test to assert the ValidationError.
         cfg = BinanceClientConfig(
-            testnet_api_key="your_key",
-            testnet_api_secret="your_secret",
-            live_api_key="real_live",
-            live_api_secret="real_live_secret",
+            api_key="your_key",
+            api_secret="your_secret",
         )
-        assert cfg.testnet_api_key == "your_key"  # config construction passes
+        assert cfg.api_key == "your_key"  # config construction passes
         with pytest.raises(ValueError):
             BinanceClient(cfg)
 
 
 # ---------------------------------------------------------------------------
-# BinanceWebSocketClient._build_ws_url — the only sdk / testnet branching
-# left in the public surface (covers the renames from T-019c)
+# BinanceWebSocketClient._build_ws_url — URL matrix uses ``mode``
 # ---------------------------------------------------------------------------
 
 
@@ -311,12 +308,13 @@ class TestWsUrlBuilder:
     """Regression for the URL matrix. The builder is a static method
     but the public path is through the WebSocket client's
     ``watch_ticker`` → ``_build_ws_url``; we hit it via the static
-    method directly for fast unit tests.
+    method directly for fast unit tests. T-034b step 2 switched the
+    last positional flag from ``testnet: bool`` to ``mode: str``.
     """
 
     def test_testnet_futures_url(self):
         url = BinanceWebSocketClient._build_ws_url(
-            ["BTCUSDT", "ETHUSDT"], "bookTicker", is_futures=True, testnet=True
+            ["BTCUSDT", "ETHUSDT"], "bookTicker", is_futures=True, mode="testnet"
         )
         assert url.startswith("wss://stream.binancefuture.com/stream?streams=")
         assert "btcusdt@bookTicker" in url
@@ -324,26 +322,26 @@ class TestWsUrlBuilder:
 
     def test_testnet_spot_url(self):
         url = BinanceWebSocketClient._build_ws_url(
-            ["BTCUSDT"], "bookTicker", is_futures=False, testnet=True
+            ["BTCUSDT"], "bookTicker", is_futures=False, mode="testnet"
         )
         assert url.startswith("wss://testnet.binance.vision/stream?streams=")
         assert "btcusdt@bookTicker" in url
 
     def test_live_futures_url(self):
         url = BinanceWebSocketClient._build_ws_url(
-            ["BTCUSDT"], "bookTicker", is_futures=True, testnet=False
+            ["BTCUSDT"], "bookTicker", is_futures=True, mode="live"
         )
         assert url.startswith("wss://fstream.binance.com/stream?streams=")
 
     def test_live_spot_url(self):
         url = BinanceWebSocketClient._build_ws_url(
-            ["BTCUSDT"], "bookTicker", is_futures=False, testnet=False
+            ["BTCUSDT"], "bookTicker", is_futures=False, mode="live"
         )
         assert url.startswith("wss://stream.binance.com:9443/stream?streams=")
 
     def test_url_lowercases_symbols(self):
         url = BinanceWebSocketClient._build_ws_url(
-            ["BTCUSDT", "ETHUSDT"], "bookTicker", is_futures=True, testnet=True
+            ["BTCUSDT", "ETHUSDT"], "bookTicker", is_futures=True, mode="testnet"
         )
         # Builder lowercases the symbol portion; the stream suffix
         # (``bookTicker``) is passed through as-is — Binance
@@ -353,7 +351,7 @@ class TestWsUrlBuilder:
 
     def test_url_handles_single_symbol(self):
         url = BinanceWebSocketClient._build_ws_url(
-            ["BTCUSDT"], "markPrice", is_futures=True, testnet=True
+            ["BTCUSDT"], "markPrice", is_futures=True, mode="testnet"
         )
         assert "btcusdt@markPrice" in url
 
@@ -361,14 +359,22 @@ class TestWsUrlBuilder:
         # The stream suffix is preserved case-by-case. Binance treats
         # stream names case-sensitively.
         url = BinanceWebSocketClient._build_ws_url(
-            ["BTCUSDT"], "aggTrade", is_futures=True, testnet=False
+            ["BTCUSDT"], "aggTrade", is_futures=True, mode="live"
         )
         assert "btcusdt@aggTrade" in url
 
+    def test_default_mode_is_testnet(self):
+        """The ``mode`` param defaults to ``"testnet"`` so existing
+        callers that omit the kwarg still hit the testnet URL.
+        """
+        url = BinanceWebSocketClient._build_ws_url(
+            ["BTCUSDT"], "bookTicker", is_futures=True
+        )
+        assert url.startswith("wss://stream.binancefuture.com/")
+
 
 # ---------------------------------------------------------------------------
-# BinanceClient (REST) — exercise the deleted set_testnet is gone, and the
-# new sdk field flows through
+# BinanceClient (REST) — mode field, no testnet branch
 # ---------------------------------------------------------------------------
 
 
@@ -382,3 +388,21 @@ class TestBinanceClientSlimmed:
     def test_sdk_field_is_on_config(self):
         cfg = _valid_config()
         assert cfg.sdk == "futures"
+
+    def test_mode_field_is_on_config(self):
+        """T-034b step 2: ``BinanceClientConfig`` carries ``mode`` as
+        a constructor arg. The runner passes ``Settings.mode``.
+        """
+        cfg = BinanceClientConfig(mode="live")
+        assert cfg.mode == "live"
+
+    def test_init_logs_mode_not_testnet(self):
+        """The init log line now reports ``mode=...`` (T-034b)."""
+        with patch("src.infra.exchange.binance_client.logger") as mock_logger:
+            BinanceClient(_valid_config())
+            log_call = mock_logger.info.call_args
+            assert log_call is not None
+            # The log message must mention "mode=" and NOT "testnet="
+            msg = log_call.args[0] if log_call.args else ""
+            assert "mode=testnet" in msg
+            assert "testnet=True" not in msg

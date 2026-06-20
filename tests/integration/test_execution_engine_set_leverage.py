@@ -41,8 +41,9 @@ class TestSetLeverageIdempotency:
         )
 
         config = BinanceRestClientConfig(
-            testnet_api_key=TESTNET_API_KEY or "k",
-            testnet_api_secret=TESTNET_API_SECRET or "s",
+            api_key=TESTNET_API_KEY or "k",
+            api_secret=TESTNET_API_SECRET or "s",
+            mode="testnet",
             testnet=True,
         )
         binance = BinanceClient(config)
@@ -65,8 +66,9 @@ class TestSetLeverageIdempotency:
         )
 
         config = BinanceRestClientConfig(
-            testnet_api_key=TESTNET_API_KEY or "k",
-            testnet_api_secret=TESTNET_API_SECRET or "s",
+            api_key=TESTNET_API_KEY or "k",
+            api_secret=TESTNET_API_SECRET or "s",
+            mode="testnet",
             testnet=True,
         )
         binance = BinanceClient(config)
@@ -89,8 +91,9 @@ class TestSetLeverageIdempotency:
         )
 
         config = BinanceRestClientConfig(
-            testnet_api_key=TESTNET_API_KEY or "k",
-            testnet_api_secret=TESTNET_API_SECRET or "s",
+            api_key=TESTNET_API_KEY or "k",
+            api_secret=TESTNET_API_SECRET or "s",
+            mode="testnet",
             testnet=True,
         )
         binance = BinanceClient(config)

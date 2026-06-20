@@ -29,19 +29,22 @@ def config_dir():
 def test_env():
     """Set up test environment variables.
 
-    Per ADR-006 (T-020d): the per-mode host/port pair is the canonical
-    env-var form. The legacy DATABASE_HOST / DATABASE_NAME flat vars
-    are kept for any test that reads them directly; tests that
-    construct ``DatabaseConfig()`` from these vars will resolve the
-    active pair via the ``testnet`` flag (default True → testnet).
+    T-034b (ADR-011): the per-mode double env-var pair
+    (``BINANCE_TESTNET_API_KEY`` / ``BINANCE_LIVE_API_KEY`` etc.) is
+    gone. The test fixture carries one credential set bound from
+    ``BINANCE_API_KEY`` / ``BINANCE_API_SECRET``; the test environment
+    is always testnet (no separate live credentials in the test
+    fixture). Steps 3 (DatabaseConfig) and 4 (RedisConfig) collapse the
+    corresponding per-mode host/port pairs in the same shape.
     """
     test_vars = {
-        "BINANCE_TESTNET_API_KEY": "test_api_key",
-        "BINANCE_TESTNET_API_SECRET": "test_secret_key",
-        "BINANCE_LIVE_API_KEY": "live_api_key",
-        "BINANCE_LIVE_API_SECRET": "live_secret_key",
+        # Single credential set (T-034b step 2)
+        "BINANCE_API_KEY": "test_api_key",
+        "BINANCE_API_SECRET": "test_secret_key",
+        # Transient shim; T-034c deletes. Tied to the runner's
+        # switch_mode flag flip during the T-034b commit chain.
         "BINANCE_TESTNET": "true",
-        # Per-mode pair (T-020d)
+        # Per-mode pair (T-020d) — collapsed in steps 3/4
         "DATABASE__TESTNET_HOST": "localhost",
         "DATABASE__TESTNET_PORT": "5432",
         "DATABASE__TESTNET_DB_NAME": "test_trading_db",

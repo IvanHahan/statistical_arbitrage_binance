@@ -39,8 +39,9 @@ pytestmark = pytest.mark.integration
 @pytest.fixture
 def client():
     config = BinanceRestClientConfig(
-        testnet_api_key=TESTNET_API_KEY or "k",
-        testnet_api_secret=TESTNET_API_SECRET or "s",
+        api_key=TESTNET_API_KEY or "k",
+        api_secret=TESTNET_API_SECRET or "s",
+        mode="testnet",
         testnet=True,
         rate_limit_config=RateLimitConfig(limit_per_minute=1200),
         retry_config=RetryConfig(max_retries=3),
