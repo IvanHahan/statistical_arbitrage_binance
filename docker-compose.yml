@@ -1,21 +1,38 @@
 services:
   # ============================================================================
-  # Database migrations — run once before the app starts.
-  # Alembic is the single source of truth for schema; init_db.sql only enables
-  # the TimescaleDB extension. The runner migrates both the testnet and live
-  # stacks, then exits and blocks the app via service_completed_successfully.
+  # Database migrations — one per mode. Each runs once before its `app-*`
+  # service starts and blocks startup via `service_completed_successfully`.
+  # `scripts/migrate.py` already supports single-URL mode (it skips a DB
+  # whose `ALEMBIC_<MODE>_URL` is unset), so no script change is needed.
+  # Per ADR-012 (one image, two env files; T-034d).
   # ============================================================================
-  migration:
+  migration-testnet:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: trading_migration
+    container_name: trading_migration_testnet
     environment:
       ALEMBIC_TESTNET_URL: postgresql+asyncpg://postgres:postgres@timescaledb-testnet:5432/trading_db
-      ALEMBIC_LIVE_URL: postgresql+asyncpg://postgres:postgres@timescaledb-live:5432/trading_db
+    env_file:
+      - .env.testnet
     depends_on:
       timescaledb-testnet:
         condition: service_healthy
+    command: ["python", "scripts/migrate.py"]
+    networks:
+      - trading_network
+    restart: "no"
+
+  migration-live:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: trading_migration_live
+    environment:
+      ALEMBIC_LIVE_URL: postgresql+asyncpg://postgres:postgres@timescaledb-live:5432/trading_db
+    env_file:
+      - .env.live
+    depends_on:
       timescaledb-live:
         condition: service_healthy
     command: ["python", "scripts/migrate.py"]
@@ -24,40 +41,28 @@ services:
     restart: "no"
 
   # ============================================================================
-  # FastAPI Application (env-driven; connects to testnet or live stack
-  # depending on DATABASE__* / REDIS__* env vars; default = testnet.
-  # See ADR-006 and T-020a.)
+  # FastAPI Application — two services, one image, two env files.
+  # Per ADR-012: the single `trading-engine` image is used by both
+  # `app-testnet` and `app-live`. The per-service env file carries
+  # `MODE=testnet|live` + the service's Binance / DB / Redis / Telegram
+  # creds. The `MODE` env var is the single switch; read once at process
+  # start; never mutated. No runtime mode switch (ADR-011 § D2).
   # ============================================================================
-  app:
+  app-testnet:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: trading_app
+    container_name: trading_app_testnet
+    image: trading-engine:latest
     ports:
       - "8000:8000"
     env_file:
-      - .env
+      - .env.testnet
     environment:
       - ENVIRONMENT=production
       - DEBUG=false
-      # Per-mode env vars (see ADR-006). Default to testnet (localhost:5432
-      # / localhost:6379) so a fresh `make docker-up` connects to the
-      # testnet stack. To point at the live stack, set DATABASE__TESTNET=false
-      # in the .env (the runner flips the flag via Runner.switch_mode).
-      - DATABASE__TESTNET_HOST=${DATABASE__TESTNET_HOST:-localhost}
-      - DATABASE__TESTNET_PORT=${DATABASE__TESTNET_PORT:-5432}
-      - DATABASE__TESTNET_DB_NAME=${DATABASE__TESTNET_DB_NAME:-trading_db}
-      - DATABASE__LIVE_HOST=${DATABASE__LIVE_HOST:-localhost}
-      - DATABASE__LIVE_PORT=${DATABASE__LIVE_PORT:-5433}
-      - DATABASE__LIVE_DB_NAME=${DATABASE__LIVE_DB_NAME:-trading_db}
-      - REDIS__TESTNET_HOST=${REDIS__TESTNET_HOST:-localhost}
-      - REDIS__TESTNET_PORT=${REDIS__TESTNET_PORT:-6379}
-      - REDIS__LIVE_HOST=${REDIS__LIVE_HOST:-localhost}
-      - REDIS__LIVE_PORT=${REDIS__LIVE_PORT:-6380}
-      - DATABASE_USER=${DATABASE_USER:-postgres}
-      - DATABASE_PASSWORD=${DATABASE_PASSWORD:-postgres}
     depends_on:
-      migration:
+      migration-testnet:
         condition: service_completed_successfully
       timescaledb-testnet:
         condition: service_healthy
@@ -82,11 +87,51 @@ services:
       retries: 3
       start_period: 10s
 
+  app-live:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: trading_app_live
+    image: trading-engine:latest
+    ports:
+      - "8001:8000"
+    env_file:
+      - .env.live
+    environment:
+      - ENVIRONMENT=production
+      - DEBUG=false
+    depends_on:
+      migration-live:
+        condition: service_completed_successfully
+      timescaledb-live:
+        condition: service_healthy
+      redis-live:
+        condition: service_healthy
+    volumes:
+      - ./src:/app/src
+      - ./config:/app/config
+      - ./logs:/app/logs
+    networks:
+      - trading_network
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 300s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
   # ============================================================================
   # TimescaleDB — TESTNET stack (host port 5432).
-  # See ADR-006: POSTGRES_DB is the same on both stacks (trading_db);
-  # the host port is the operator-facing identity. No `_testnet` /
-  # `_live` suffix on the DB name — the topology IS the identity.
+  # See ADR-006 § D1 (two-stack topology; preserved unchanged by ADR-012):
+  # `POSTGRES_DB` is the same on both stacks (`trading_db`); the host
+  # port is the operator-facing identity. No `_testnet` / `_live` suffix
+  # on the DB name — the topology IS the identity.
   # ============================================================================
   timescaledb-testnet:
     image: timescale/timescaledb:2.11.2-pg15

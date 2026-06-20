@@ -152,6 +152,22 @@ class TestModeField:
             "testnet: bool is gone after T-034c; use cfg.mode instead"
         )
 
+    def test_BINANCE_MODE_env_var_still_binds(self, monkeypatch):
+        """T-035 keeps ``mode`` on ``BinanceClientConfig`` (it carries
+        the per-image mode for the URL selection in ``BinanceClient``
+        and the WS URL builder). The ``BINANCE_MODE`` env var binds to
+        it (via pydantic-settings ``env_prefix = "binance_"``).
+
+        The unification with ``Settings.mode`` (top-level) is
+        enforced at the ``Settings`` level by the
+        ``_unify_binance_mode`` model validator
+        (``src/utils/config.py``) — see
+        ``tests/unit/test_settings.py::TestBinanceModeUnification``.
+        """
+        monkeypatch.setenv("BINANCE_MODE", "live")
+        cfg = BinanceClientConfig()
+        assert cfg.mode == "live"
+
 
 class TestEnvVarBinding:
     """Verify the new single-set env-var convention.

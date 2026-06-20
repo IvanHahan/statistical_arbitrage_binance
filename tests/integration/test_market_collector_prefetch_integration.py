@@ -13,8 +13,8 @@ testnet:
   must not block start().
 
 Prerequisites:
-- BINANCE_TESTNET_API_KEY environment variable set
-- BINANCE_TESTNET_API_SECRET environment variable set
+- BINANCE_API_KEY environment variable set
+- BINANCE_API_SECRET environment variable set
 - Internet connection
 - Access to Binance Futures testnet (https://testnet.binancefuture.com/)
 

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from pydantic_settings import BaseSettings as PydanticBaseSettings
 
 from src.execution import ExecutionConfig
@@ -108,6 +108,40 @@ class Settings(PydanticBaseSettings):
 
     class Config:
         env_nested_delimiter = "__"
+
+    @model_validator(mode="after")
+    def _unify_binance_mode(self) -> "Settings":
+        """Unify ``Settings.binance.mode`` with ``Settings.mode`` (T-035).
+
+        ``Settings.mode`` (top-level, bound from the ``MODE`` env var)
+        is the source of truth for the per-image mode (testnet / live).
+        ``Settings.binance.mode`` is a separate field on
+        ``BinanceClientConfig`` (bound from the ``BINANCE_MODE`` env
+        var, or a stray ``binance.mode`` field in the simulation YAML,
+        or the pydantic default ``"testnet"``). The two can drift,
+        which is a bug: the binance client connects to whichever
+        endpoint ``BinanceClientConfig.mode == "testnet"`` selects,
+        regardless of the per-image ``MODE`` env var.
+
+        ADR-012 § D1 binds the image's mode to the env file
+        (``.env.testnet`` / ``.env.live``); the per-mode ``MODE`` env
+        var is the source of truth. This validator makes
+        ``Settings.binance.mode`` follow ``Settings.mode`` so the
+        two can never disagree, regardless of whether the
+        discrepancy came from the YAML, the ``BINANCE_MODE`` env
+        var, or the pydantic default.
+
+        The validator runs after pydantic's env-var binding + the
+        YAML merge, so it overrides any of those sources. The
+        ``binance: {mode: testnet}`` block in the simulation YAML
+        (and the ``BINANCE_MODE`` env var) is now dead config — the
+        runner reads ``Settings.mode`` (which is the per-image
+        ``MODE`` env var) and the validator propagates it to
+        ``Settings.binance.mode``.
+        """
+        if self.binance.mode != self.mode:
+            self.binance.mode = self.mode
+        return self
 
     def propagate_global_config(self):
         """Copy global_config fields into configs that don't have explicit values.

@@ -103,9 +103,22 @@ class BinanceClientConfig(BaseSettings):
     image's mode is fixed at build time — there is no runtime mode
     flag flip on the config. See ADR-011 § D3.
 
+    T-035: ``mode`` is kept on this config (the binance client
+    reads ``self.config.mode`` to select the testnet vs mainnet
+    endpoint). The ``Settings`` class (``src/utils/config.py``) has
+    a ``_unify_binance_mode`` model validator that overrides
+    ``Settings.binance.mode`` to match ``Settings.mode`` (the
+    top-level ``MODE`` env var), so a stray ``binance.mode`` field
+    in the simulation YAML (or a stray ``BINANCE_MODE`` env var)
+    cannot silently override the per-image ``MODE`` env var and
+    connect the runner to the wrong exchange. See ADR-012 § D1.
+
     Environment variables (via ``pydantic-settings``):
         BINANCE_API_KEY: API key (top-level field)
         BINANCE_API_SECRET: API secret (top-level field)
+        BINANCE_MODE: testnet / live (default: "testnet"; unified
+            with Settings.mode at the Settings level by the
+            ``_unify_binance_mode`` model validator)
         BINANCE_SDK: "futures" or "spot" (default: "futures")
         BINANCE_RATE_LIMIT_CONFIG__LIMIT_PER_MINUTE: nested knob example
             (rate_limit_config.limit_per_minute via env_nested_delimiter "__")

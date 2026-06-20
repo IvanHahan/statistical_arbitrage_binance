@@ -29,11 +29,11 @@ def config_dir():
 def test_env():
     """Set up test environment variables.
 
-    T-034b (ADR-011): the per-mode double env-var pair
-    (``BINANCE_TESTNET_API_KEY`` / ``BINANCE_LIVE_API_KEY`` etc.) is
-    GONE in step 7. The test fixture carries one credential set bound
-    from ``BINANCE_API_KEY`` / ``BINANCE_API_SECRET`` + one DB / Redis
-    set + ``MODE=testnet``. The test environment is always testnet (no
+    T-034b (ADR-011) + T-034d (ADR-012): the per-mode double env-var
+    pair (``BINANCE_TESTNET_API_KEY`` / ``BINANCE_LIVE_API_KEY`` etc.)
+    is GONE. The test fixture carries one credential set bound from
+    ``BINANCE_API_KEY`` / ``BINANCE_API_SECRET`` + one DB / Redis set
+    + ``MODE=testnet``. The test environment is always testnet (no
     separate live credentials in the test fixture).
     """
     test_vars = {
