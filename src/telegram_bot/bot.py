@@ -44,6 +44,7 @@ from .handlers import (
     handle_statistics_button,
     handle_status_button,
     handle_status_collector_button,
+    handle_status_pairs_button,
     handle_status_risk_button,
     handle_status_scheduler_button,
     handle_status_strategy_button,
@@ -65,6 +66,7 @@ from .keyboards import (
     BTN_STATISTICS,
     BTN_STATUS,
     BTN_STATUS_COLLECTOR,
+    BTN_STATUS_PAIRS,
     BTN_STATUS_RISK,
     BTN_STATUS_SCHEDULER,
     BTN_STATUS_STRATEGY,
@@ -164,6 +166,9 @@ class TelegramBot(TelegramNotificationListener):
         )
         self.bot.on_message(filters.regex(f"^{BTN_STATUS_SCHEDULER}$"))(
             handle_status_scheduler_button
+        )
+        self.bot.on_message(filters.regex(f"^{BTN_STATUS_PAIRS}$"))(
+            handle_status_pairs_button
         )
 
     async def on_position_update(self, position: Position) -> None:

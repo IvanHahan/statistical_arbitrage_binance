@@ -31,6 +31,7 @@ BTN_STATUS_COLLECTOR = "📡 Collector"
 BTN_STATUS_STRATEGY = "📊 Strategy"
 BTN_STATUS_RISK = "🛡 Risk"
 BTN_STATUS_SCHEDULER = "⏱ Scheduler"
+BTN_STATUS_PAIRS = "📋 Pairs"
 
 
 def get_main_keyboard() -> ReplyKeyboardMarkup:
@@ -161,10 +162,80 @@ def get_status_keyboard() -> ReplyKeyboardMarkup:
             [KeyboardButton(BTN_BACK)],
             [KeyboardButton(BTN_STATUS_COLLECTOR)],
             [KeyboardButton(BTN_STATUS_STRATEGY), KeyboardButton(BTN_STATUS_RISK)],
-            [KeyboardButton(BTN_STATUS_SCHEDULER)],
+            [
+                KeyboardButton(BTN_STATUS_SCHEDULER),
+                KeyboardButton(BTN_STATUS_PAIRS),
+            ],
         ],
         resize_keyboard=True,
         is_persistent=True,
+    )
+
+
+def get_pairs_keyboard(
+    pairs: list[tuple[str, str]],
+) -> InlineKeyboardMarkup:
+    """Build the inline keyboard for the Status → Pairs submenu (T-037).
+
+    Each currently-active pair gets a `🚫 Invalidate <X>/<Y>` button
+    that opens the two-tap confirm flow (see
+    :func:`get_invalidate_confirm_keyboard`). A `🔄 Refresh` row at
+    the bottom lets the operator re-read the strategy's pair list
+    without leaving the submenu.
+
+    An empty ``pairs`` list renders the single "No active pairs"
+    no-op button (mirrors :func:`get_strategies_keyboard`).
+    """
+    if not pairs:
+        return InlineKeyboardMarkup(
+            [
+                [
+                    InlineKeyboardButton(
+                        "No active pairs", callback_data="noop"
+                    )
+                ],
+            ]
+        )
+
+    rows = []
+    for sym_1, sym_2 in pairs:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    f"🚫 Invalidate {sym_1}/{sym_2}",
+                    callback_data=f"invalidate:{sym_1}:{sym_2}",
+                )
+            ]
+        )
+    rows.append(
+        [InlineKeyboardButton("🔄 Refresh", callback_data="pairs_refresh")]
+    )
+    return InlineKeyboardMarkup(rows)
+
+
+def get_invalidate_confirm_keyboard(
+    sym_1: str, sym_2: str
+) -> InlineKeyboardMarkup:
+    """Build the two-tap confirm keyboard for pair invalidation (T-037).
+
+    Replaces the per-pair Invalidate row with `✅ Confirm` + `❌
+    Cancel` buttons. The Confirm button fires the action (which
+    ends up calling ``crud.invalidate_pair`` + publishing
+    ``pairs:invalidate``); Cancel restores the original list.
+    """
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton(
+                    "✅ Confirm",
+                    callback_data=f"invalidate_confirm:{sym_1}:{sym_2}",
+                ),
+                InlineKeyboardButton(
+                    "❌ Cancel",
+                    callback_data=f"invalidate_cancel:{sym_1}:{sym_2}",
+                ),
+            ]
+        ]
     )
 
 
