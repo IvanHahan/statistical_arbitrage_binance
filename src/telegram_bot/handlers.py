@@ -14,7 +14,6 @@ from src.trade_manager import get_trade_manager
 from src.utils.visualization import draw_bar_chart, draw_pie_chart
 
 from .keyboards import (
-    _get_mode_label,
     get_main_keyboard,
     get_positions_keyboard,
     get_status_keyboard,
@@ -283,7 +282,6 @@ async def handle_help(client: Client, message: Message) -> None:
         "/start_all_strategies - Start all trading strategies\n"
         "/start - Start the trading bot\n"
         "/stop - Stop the trading bot\n"
-        "/mode - Switch between testnet and live trading\n"
         "/help - Show this help message\n"
         "/menu - Show a keyboard to start/pause strategies\n"
         "/strategies - List available strategies and status\n"
@@ -294,9 +292,7 @@ async def handle_help(client: Client, message: Message) -> None:
 
 async def handle_menu(client: Client, message: Message) -> None:
     """Show persistent keyboard for main actions."""
-    runner = get_runner()
-    testnet = runner.mode.testnet if runner else True
-    await message.reply_text("Main menu:", reply_markup=get_main_keyboard(testnet))
+    await message.reply_text("Main menu:", reply_markup=get_main_keyboard())
 
 
 async def handle_list_strategies(client: Client, message: Message) -> None:
@@ -682,87 +678,10 @@ async def handle_status_scheduler_button(client: Client, message: Message) -> No
 
 async def handle_back_button(client: Client, message: Message) -> None:
     """Handle Back button to return to main keyboard."""
-    runner = get_runner()
-    testnet = runner.mode.testnet if runner else True
     await message.reply_text(
         "Main Menu",
-        reply_markup=get_main_keyboard(testnet),
+        reply_markup=get_main_keyboard(),
     )
-
-
-async def handle_mode_status(client: Client, message: Message) -> None:
-    """Handle click on the mode indicator button (no-op, just show status).
-
-    Surfaces the resolved host/port (not just the DB name) so the
-    operator can verify against ``docker ps`` that the runner is talking
-    to the expected container. See ADR-006 § Decision 3.
-    """
-    runner = get_runner()
-    if not runner:
-        await message.reply_text("Runner not initialized.")
-        return
-
-    testnet = runner.mode.testnet
-    label = _get_mode_label(testnet)
-    db_host = runner.config.database.host
-    db_port = runner.config.database.port
-    db_name = runner.config.database.name
-    redis_host = runner.config.redis.host
-    redis_port = runner.config.redis.port
-    redis_db = runner.config.redis.db
-    await message.reply_text(
-        f"{label} Mode\n"
-        f"Database: {db_host}:{db_port}/{db_name}\n"
-        f"Redis:    {redis_host}:{redis_port}/{redis_db}"
-    )
-
-
-async def handle_switch_mode(client: Client, message: Message) -> None:
-    """Switch between testnet and live trading modes.
-
-    On a connect failure against the new container, ``Runner.switch_mode``
-    rolls the ``testnet`` flag back to its previous value and re-raises
-    the underlying ``asyncpg.PostgresError`` / ``redis.ConnectionError``.
-    This handler reports the error to the operator and the runner is
-    left on the previous mode (the old container's resources will need
-    a follow-up ``start()`` from the operator to be re-opened — the
-    runner has already ``.close()``-d them in the switch attempt).
-    """
-    runner = get_runner()
-    if not runner:
-        await message.reply_text("Runner not initialized.")
-        return
-
-    current_testnet = runner.mode.testnet
-    new_testnet = not current_testnet
-
-    await message.reply_text(
-        f"Switching from {_get_mode_label(current_testnet)} to {_get_mode_label(new_testnet)}..."
-    )
-
-    try:
-        success = await runner.switch_mode(new_testnet)
-        if success:
-            label = _get_mode_label(new_testnet)
-            await message.reply_text(
-                f"✅ Switched to {label} mode.\n"
-                f"Database: {runner.config.database.host}:"
-                f"{runner.config.database.port}/{runner.config.database.name}\n"
-                f"Redis:    {runner.config.redis.host}:"
-                f"{runner.config.redis.port}/{runner.config.redis.db}",
-                reply_markup=get_main_keyboard(new_testnet),
-            )
-        else:
-            await message.reply_text(
-                "⚠️ Cannot switch mode: close all positions first.",
-                reply_markup=get_main_keyboard(current_testnet),
-            )
-    except Exception as e:
-        logger.error(f"Failed to switch mode: {e}")
-        await message.reply_text(
-            f"⚠️ Failed to switch mode: {e}",
-            reply_markup=get_main_keyboard(current_testnet),
-        )
 
 
 async def handle_main_stats_button(client: Client, message: Message) -> None:

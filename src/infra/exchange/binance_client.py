@@ -100,15 +100,12 @@ class BinanceClientConfig(BaseSettings):
     Each image carries one credential set bound to ``BINANCE_API_KEY``
     / ``BINANCE_API_SECRET``; the image's mode is selected at
     construction (the runner passes ``mode=Settings.mode``). The
-    ``testnet`` flag is kept as a transient no-op shim so
-    ``Runner.switch_mode`` still compiles during the T-034b commit
-    chain; T-034c deletes both. See ADR-011 § D3.
+    image's mode is fixed at build time — there is no runtime mode
+    flag flip on the config. See ADR-011 § D3.
 
     Environment variables (via ``pydantic-settings``):
         BINANCE_API_KEY: API key (top-level field)
         BINANCE_API_SECRET: API secret (top-level field)
-        BINANCE_TESTNET: Transient shim (T-034c deletes); ignored
-            for URL/host resolution.
         BINANCE_SDK: "futures" or "spot" (default: "futures")
         BINANCE_RATE_LIMIT_CONFIG__LIMIT_PER_MINUTE: nested knob example
             (rate_limit_config.limit_per_minute via env_nested_delimiter "__")
@@ -116,7 +113,6 @@ class BinanceClientConfig(BaseSettings):
 
     api_key: str = ""
     api_secret: str = ""
-    testnet: bool = True  # transient shim for Runner.switch_mode; T-034c deletes
     mode: str = "testnet"  # constructor arg; runner passes Settings.mode
     sdk: str = "futures"  # 'futures' or 'spot'
     rate_limit_config: RateLimitConfig = RateLimitConfig()

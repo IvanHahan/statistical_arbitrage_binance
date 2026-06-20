@@ -30,10 +30,9 @@ class RedisConfig(PydanticBaseSettings):
     ``trading_testnet`` / ``trading_live`` cross-mode db-index split
     was rejected by ADR-006 § Decision 1; the topology is the identity.
 
-    The ``testnet: bool`` field is a **transient no-op shim** kept so
-    ``Runner.switch_mode`` still compiles during the T-034b commit chain.
-    It is **not** consulted by ``host`` / ``port`` / ``url`` (those are
-    direct). T-034c deletes both the shim and ``switch_mode``.
+    The image's connection is fixed at build time — there is no
+    runtime mode flag flip on the config (T-034c deleted the prior
+    shim under ADR-011).
     """
 
     host: str = Field(
@@ -41,14 +40,6 @@ class RedisConfig(PydanticBaseSettings):
     )
     port: int = Field(
         default=6379, description="Redis port (set at image build)"
-    )
-    testnet: bool = Field(
-        default=True,
-        description=(
-            "DEPRECATED: no-op shim. The two-image model means the "
-            "active connection is selected at build time, not runtime. "
-            "T-034c deletes this field along with Runner.switch_mode."
-        ),
     )
 
     db: int = Field(default=0, description="Redis logical database number (within-mode)")

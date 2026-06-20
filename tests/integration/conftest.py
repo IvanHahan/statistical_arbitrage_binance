@@ -43,15 +43,17 @@ from src.trade_manager import TradeManager, TradeManagerConfig
 async def testnet_binance_futures_client():
     """Create a BinanceClient instance connected to testnet.
 
-    Uses testnet credentials for both key slots so that switch_mode tests
-    have valid credentials without ever hitting the real live exchange.
+    The test environment is always testnet (the test runner is
+    ``app-testnet`` per ADR-011). The fixture reads the image's single
+    credential set from ``BINANCE_API_KEY`` / ``BINANCE_API_SECRET``
+    (with a back-compat fallback to the old per-mode env var names for
+    the operator's local ``.env``).
     """
     client = BinanceClient(
         config=BinanceRestClientConfig(
             api_key=TESTNET_API_KEY,
             api_secret=TESTNET_API_SECRET,
             mode="testnet",
-            testnet=True,
             rate_limit_config=RateLimitConfig(limit_per_minute=1200),
             retry_config=RetryConfig(max_retries=3),
             circuit_breaker_config=CircuitBreakerConfig(failure_threshold=5),
@@ -64,14 +66,13 @@ async def testnet_binance_futures_client():
 async def binance_ws_client():
     """Create a BinanceWebSocketClient connected to testnet.
 
-    Uses testnet credentials for both key slots.
+    Uses the test environment's single credential set.
     """
     client = BinanceWebSocketClient(
         BinanceClientConfig(
             api_key=TESTNET_API_KEY,
             api_secret=TESTNET_API_SECRET,
             mode="testnet",
-            testnet=True,
         )
     )
     yield client

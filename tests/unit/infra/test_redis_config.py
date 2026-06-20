@@ -1,10 +1,10 @@
-"""Tests for the collapsed RedisConfig model (T-034b step 4).
+"""Tests for the collapsed RedisConfig model (T-034b step 4 + T-034c).
 
 Per ADR-011, the config carries a single direct set of host/port fields
 bound from REDIS_HOST / REDIS_PORT (or REDIS__HOST / REDIS__PORT when
 nested in Settings). The 4 prior per-mode fields and the testnet: bool
-flag are gone; testnet: bool is kept as a transient no-op shim and is
-deleted in T-034c.
+flag are gone; T-034c deleted the testnet: bool shim entirely along
+with ``Runner.switch_mode``.
 """
 
 import pytest
@@ -21,9 +21,6 @@ class TestRedisConfigDefaults:
 
     def test_default_db(self):
         assert RedisConfig().db == 0
-
-    def test_default_testnet_shim_is_true(self):
-        assert RedisConfig().testnet is True
 
     def test_url_uses_direct_fields(self):
         cfg = RedisConfig(host="redis.example.com", port=6379, db=2)
@@ -77,23 +74,15 @@ class TestRedisConfigPerModeFieldsGone:
         )
 
 
-class TestRedisConfigShimSemantics:
-    """The testnet: bool shim is a no-op: host/port/url are direct
-    and do not read the flag. This is the T-034b behaviour-preserving
-    invariant; T-034c deletes the shim."""
+class TestRedisConfigNoTestnetShim:
+    """T-034c deletes the ``testnet: bool`` shim along with
+    ``Runner.switch_mode``. The image's mode is set at build time via
+    ``Settings.mode``; there is no runtime flag flip on the config.
+    See ADR-011 § D3.
+    """
 
-    def test_flipping_testnet_does_not_change_host(self):
-        cfg = RedisConfig(host="a.example.com", port=1111, db=1)
-        cfg.testnet = False
-        assert cfg.host == "a.example.com"
-
-    def test_flipping_testnet_does_not_change_port(self):
-        cfg = RedisConfig(host="a.example.com", port=1111, db=1)
-        cfg.testnet = False
-        assert cfg.port == 1111
-
-    def test_flipping_testnet_does_not_change_url(self):
-        cfg = RedisConfig(host="a.example.com", port=1111, db=1)
-        before = cfg.url
-        cfg.testnet = False
-        assert cfg.url == before
+    def test_testnet_field_is_gone(self):
+        cfg = RedisConfig()
+        assert not hasattr(cfg, "testnet"), (
+            "testnet: bool is gone after T-034c; use Settings.mode instead"
+        )

@@ -1,11 +1,11 @@
-"""Tests for the collapsed DatabaseConfig model (T-034b step 3).
+"""Tests for the collapsed DatabaseConfig model (T-034b step 3 + T-034c).
 
 Per ADR-011, the config carries a single direct set of host/port/name
 fields bound from DATABASE_HOST / DATABASE_PORT / DATABASE_NAME (or
 DATABASE__HOST / DATABASE__PORT / DATABASE__NAME when nested in
 Settings). The 6 prior per-mode fields and the testnet: bool flag are
-gone; testnet: bool is kept as a transient no-op shim and is deleted
-in T-034c.
+gone; T-034c deleted the testnet: bool shim entirely along with
+``Runner.switch_mode``.
 """
 
 import pytest
@@ -25,9 +25,6 @@ class TestDatabaseConfigDefaults:
 
     def test_default_user(self):
         assert DatabaseConfig().user == "postgres"
-
-    def test_default_testnet_shim_is_true(self):
-        assert DatabaseConfig().testnet is True
 
     def test_url_uses_direct_fields(self):
         cfg = DatabaseConfig(
@@ -110,30 +107,15 @@ class TestDatabaseConfigPerModeFieldsGone:
         )
 
 
-class TestDatabaseConfigShimSemantics:
-    """The testnet: bool shim is a no-op: host/port/name are direct
-    and do not read the flag. This is the T-034b behaviour-preserving
-    invariant; T-034c deletes the shim."""
+class TestDatabaseConfigNoTestnetShim:
+    """T-034c deletes the ``testnet: bool`` shim along with
+    ``Runner.switch_mode``. The image's mode is set at build time via
+    ``Settings.mode``; there is no runtime flag flip on the config.
+    See ADR-011 § D3.
+    """
 
-    def test_flipping_testnet_does_not_change_host(self):
-        cfg = DatabaseConfig(host="a.example.com", port=1111, name="a")
-        cfg.testnet = False
-        assert cfg.host == "a.example.com"
-
-    def test_flipping_testnet_does_not_change_port(self):
-        cfg = DatabaseConfig(host="a.example.com", port=1111, name="a")
-        cfg.testnet = False
-        assert cfg.port == 1111
-
-    def test_flipping_testnet_does_not_change_name(self):
-        cfg = DatabaseConfig(host="a.example.com", port=1111, name="a")
-        cfg.testnet = False
-        assert cfg.name == "a"
-
-    def test_flipping_testnet_does_not_change_url(self):
-        cfg = DatabaseConfig(
-            host="a.example.com", port=1111, name="a", user="u", password="p"
+    def test_testnet_field_is_gone(self):
+        cfg = DatabaseConfig()
+        assert not hasattr(cfg, "testnet"), (
+            "testnet: bool is gone after T-034c; use Settings.mode instead"
         )
-        before = cfg.url
-        cfg.testnet = False
-        assert cfg.url == before

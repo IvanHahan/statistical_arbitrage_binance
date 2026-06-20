@@ -33,17 +33,15 @@ BTN_STATUS_RISK = "🛡 Risk"
 BTN_STATUS_SCHEDULER = "⏱ Scheduler"
 
 
-def _get_mode_label(testnet: bool) -> str:
-    return "🧪 Testnet" if testnet else "💰 Live"
+def get_main_keyboard() -> ReplyKeyboardMarkup:
+    """Build persistent reply keyboard for main actions.
 
-
-def get_main_keyboard(testnet: bool = True) -> ReplyKeyboardMarkup:
-    """Build persistent reply keyboard for main actions."""
-    mode_label = _get_mode_label(testnet)
-    switch_label = f"🔄 Switch to {_get_mode_label(not testnet)}"
+    Per ADR-011: the image's mode (testnet/live) is selected at build
+    time, not at runtime. The mode indicator + runtime switch are gone
+    from the keyboard. To change modes, restart the other image.
+    """
     return ReplyKeyboardMarkup(
         [
-            [KeyboardButton(mode_label), KeyboardButton(switch_label)],
             [KeyboardButton(BTN_POSITIONS), KeyboardButton(BTN_STRATEGIES)],
             [KeyboardButton(BTN_DISCOVER_PAIRS), KeyboardButton(BTN_STATISTICS)],
             [KeyboardButton(BTN_STATUS), KeyboardButton(BTN_START_ALL)],

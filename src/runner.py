@@ -1,9 +1,14 @@
-"""FastAPI application entry point with health check endpoint."""
+"""FastAPI application entry point with health check endpoint.
+
+Per ADR-011: the two-image deployment model means the active mode
+(testnet/live) is selected at image build time via the top-level
+``MODE`` env var on ``Settings``. There is no runtime mode switch
+on ``Runner`` — to change modes, restart the other image.
+"""
 
 import asyncio
 import json
 from concurrent.futures import ProcessPoolExecutor
-from enum import Enum
 from typing import Any, Dict, List, Optional, Set
 
 from src.data_operations.discovered_pairs import DiscoveredPairCRUD
@@ -42,42 +47,6 @@ from src.utils.config import Settings
 from src.utils.logging import logger
 
 
-class Mode(Enum):
-    """Runner operating mode.
-
-    Mirrors the active testnet flag on ``Settings.binance`` and is the
-    single read-site for mode-aware UI (Telegram keyboards, status
-    commands). See ADR-005 § Decision 3.
-    """
-
-    TESTNET = "testnet"
-    LIVE = "live"
-
-    @property
-    def testnet(self) -> bool:
-        """Back-compat boolean read for the WS URL builder and old call sites."""
-        return self is Mode.TESTNET
-
-    @property
-    def db_suffix(self) -> str:
-        return self.value
-
-    @classmethod
-    def from_testnet(cls, testnet: bool) -> "Mode":
-        return cls.TESTNET if testnet else cls.LIVE
-
-
-class RunnerBusy(Exception):
-    """Raised when ``Runner.switch_mode`` is invoked while another
-    different-value mode switch is in progress.
-
-    Same-value calls short-circuit before acquiring the lock and never
-    raise this. See ADR-005 § Decision 3.
-    """
-
-    pass
-
-
 def _parse_symbols_payload(raw: dict) -> Set[str]:
     """Parse a ``{"symbols": [...]}`` payload into a set.
 
@@ -95,8 +64,8 @@ class _CoreResources:
     """Bundle of external-dependency objects owned by ``Runner``.
 
     Returned by ``Runner._build_core_resources``; fields are plain
-    attributes with no behaviour. Keeps ``__init__`` and ``switch_mode``
-    in lockstep without introducing a new public type.
+    attributes with no behaviour. Keeps the construction site
+    (the only place these are built) in one place.
     """
 
     __slots__ = (
@@ -128,15 +97,6 @@ class _CoreResources:
 class Runner:
     def __init__(self, config: Settings):
         self.config = config
-        # Per ADR-011: the active mode is selected at image build time
-        # via the top-level ``MODE`` env var on ``Settings``. The Mode
-        # enum is preserved as a read-only view for T-034b callers
-        # (Telegram keyboards, status commands); T-034c deletes the
-        # enum along with ``Runner.switch_mode`` and ``Runner._mode_lock``.
-        self.mode: Mode = (
-            Mode.TESTNET if config.mode == "testnet" else Mode.LIVE
-        )
-        self._mode_lock = asyncio.Lock()
 
         core = self._build_core_resources(config)
         self.db = core.db
@@ -157,11 +117,9 @@ class Runner:
         """Construct the external-dependency objects (DB pool, Redis,
         exchange REST + WS clients, scheduler, process pool).
 
-        Used both by ``__init__`` and by ``switch_mode`` so the two paths
-        stay in lockstep. Returns a small namespace; caller assigns onto
-        ``self``. The returned objects are not yet connected — call
-        ``db.initialize()`` / ``redis.connect()`` before use (see
-        ``start()``).
+        Returns a small namespace; caller assigns onto ``self``. The
+        returned objects are not yet connected — call ``db.initialize()``
+        / ``redis.connect()`` before use (see ``start()``).
 
         The ``Scheduler`` is built empty here; jobs are constructed in
         ``_setup`` and passed via ``Scheduler.add_job``. ADR-008 D5:
@@ -180,9 +138,8 @@ class Runner:
         """Reset all component-level attributes to their pre-``_setup`` state.
 
         ``_setup`` is the single creator of these objects. Calling this
-        before re-running ``_setup`` (e.g. from ``switch_mode``) guarantees
-        a clean rebuild with no leftover references to the old mode's
-        containers or exchange client.
+        before re-running ``_setup`` (e.g. in a future restart path)
+        guarantees a clean rebuild.
         """
         self.position_manager = None
         self.market_collector = None
@@ -576,125 +533,6 @@ class Runner:
         await self.db.close()
         await self.redis.disconnect()
         logger.info("Runner fully stopped.")
-
-    async def switch_mode(self, testnet: bool) -> bool:
-        """Switch between testnet and live trading modes.
-
-        Idempotent on same-value (no-op, returns ``True`` without taking
-        the lock). Different-value switches serialise on ``_mode_lock``;
-        a concurrent different-value call raises ``RunnerBusy`` instead
-        of corrupting shared state. See ADR-005 § Decision 3.
-
-        On a connect failure against the new mode's container, the
-        ``testnet`` flag is rolled back to its previous value and the
-        underlying ``asyncpg.PostgresError`` / ``redis.exceptions.ConnectionError``
-        is re-raised so the caller (Telegram ``handle_switch_mode``) can
-        surface a clear error. See ADR-006 § Decision 3.
-        """
-        new_mode = Mode.from_testnet(testnet)
-        if self.mode is new_mode:
-            logger.debug(f"switch_mode({testnet}): no-op, already in {self.mode.value}")
-            return True
-
-        if self._mode_lock.locked():
-            raise RunnerBusy(
-                f"Runner is already switching mode; current={self.mode.value}, "
-                f"requested={new_mode.value}"
-            )
-
-        async with self._mode_lock:
-            # Re-check inside the lock: a same-value call may have
-            # arrived while we waited and already returned True.
-            if self.mode is new_mode:
-                return True
-
-            active = await self.position_manager.get_all_active_positions()
-            if active:
-                logger.warning(
-                    f"Refusing mode switch: {len(active)} active position(s) open"
-                )
-                return False
-
-            running = [name for name, s in self.strategies.items() if s.is_listening]
-
-            await self.stop()
-
-            # Save previous flag values so we can roll back on connect
-            # failure (ADR-006 § Decision 3). The runner is the only
-            # legitimate writer of these flags.
-            prev_db_testnet = self.config.database.testnet
-            prev_redis_testnet = self.config.redis.testnet
-
-            # Flip the flags; ``host`` / ``port`` / ``name`` / ``url``
-            # are derived @property views on DatabaseConfig / RedisConfig
-            # and reflect the new mode immediately.
-            self.config.database.testnet = testnet
-            self.config.redis.testnet = testnet
-            self.config.binance.testnet = testnet
-
-            # Re-init core resources against the new mode's container
-            core = self._build_core_resources(self.config)
-            self.db = core.db
-            self.redis = core.redis
-            self.exchange_client = core.exchange_client
-            self.exchange_ws_client = core.exchange_ws_client
-            self.scheduler = core.scheduler
-            self.process_pool = core.process_pool
-
-            # Connect-verify: round-trip a SELECT 1 / PING against the
-            # new container BEFORE committing the mode flip. On failure
-            # we restore the previous flags, close the half-initialised
-            # pool, and re-raise so the caller (Telegram) can surface the
-            # error. The runner is left on the previous mode with the
-            # previous container's resources still available (they were
-            # ``.close()``-d in ``stop()`` above; a follow-up ``start()``
-            # by the caller would re-open them).
-            try:
-                await self.db.initialize()
-                await self.db.fetchval("SELECT 1")
-                redis_ok = await self.redis.connect()
-                if not redis_ok:
-                    raise RuntimeError(
-                        f"Redis PING failed at {self.config.redis.host}:"
-                        f"{self.config.redis.port}"
-                    )
-            except Exception as exc:
-                # Roll back flag values so the runner's config surface
-                # matches the previous mode.
-                self.config.database.testnet = prev_db_testnet
-                self.config.redis.testnet = prev_redis_testnet
-                self.config.binance.testnet = prev_db_testnet
-                try:
-                    await self.db.close()
-                except Exception:
-                    pass
-                logger.error(
-                    f"Mode switch to {new_mode.value} failed at "
-                    f"{self.config.database.host}:{self.config.database.port} "
-                    f"(DB) / {self.config.redis.host}:{self.config.redis.port} "
-                    f"(Redis); rolled back to {prev_db_testnet and 'testnet' or 'live'}: {exc}"
-                )
-                raise
-
-            # Connect-verify succeeded — commit the mode flip and
-            # recreate downstream components.
-            self.mode = new_mode
-
-            # Reset component references so _setup() recreates them
-            self._reset_components()
-
-            await self.start()
-
-            for name in running:
-                await self.start_strategy(name)
-
-            logger.info(
-                f"Switched to {new_mode.value} mode "
-                f"(DB host={self.config.database.host} port={self.config.database.port} "
-                f"db={self.config.database.name}, "
-                f"Redis host={self.config.redis.host} port={self.config.redis.port})"
-            )
-            return True
 
 
 _runner: Optional[Runner] = None

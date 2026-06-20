@@ -4,9 +4,9 @@ T-034b step 2 (see ``docs/todo.md``): the per-mode double credential
 fields are gone. ``BinanceClientConfig`` carries one
 ``api_key`` / ``api_secret`` set bound from ``BINANCE_API_KEY`` /
 ``BINANCE_API_SECRET``; the image's mode is selected at construction
-(``mode=Settings.mode``). The ``testnet`` flag is kept as a transient
-no-op shim so ``Runner.switch_mode`` still compiles during the T-034b
-commit chain; T-034c deletes both. See ADR-011 § D3.
+(``mode=Settings.mode``). T-034c deleted the runtime mode switch
+(``Runner.switch_mode``) and the ``testnet: bool`` shim that supported
+it; the image's mode is fixed at build time. See ADR-011 § D3.
 
 All env-var binding tests use ``monkeypatch.setenv`` so the suite
 does not touch the real environment.
@@ -141,14 +141,16 @@ class TestModeField:
         cfg = BinanceClientConfig(mode="live")
         assert cfg.mode == "live"
 
-    def test_mode_is_a_transient_shim(self):
-        """T-034b keeps ``testnet: bool = True`` as a no-op shim for
-        ``Runner.switch_mode`` compatibility; T-034c deletes both.
+    def test_testnet_field_is_gone(self):
+        """T-034c deletes the ``testnet: bool`` shim along with
+        ``Runner.switch_mode``. The image's mode is set at construction
+        via ``mode=Settings.mode``; there is no runtime flag flip.
+        See ADR-011 § D3.
         """
         cfg = BinanceClientConfig()
-        assert cfg.testnet is True
-        cfg.testnet = False
-        assert cfg.testnet is False
+        assert not hasattr(cfg, "testnet"), (
+            "testnet: bool is gone after T-034c; use cfg.mode instead"
+        )
 
 
 class TestEnvVarBinding:
@@ -189,14 +191,20 @@ class TestEnvVarBinding:
         assert cfg.api_key == "canonical_key"
         assert cfg.api_secret == ""
 
-    def test_transient_testnet_shim_still_binds_from_BINANCE_TESTNET(self, monkeypatch):
-        """The ``testnet`` shim is still settable from
-        ``BINANCE_TESTNET`` for ``Runner.switch_mode`` compat. T-034c
-        deletes both.
+    def test_BINANCE_TESTNET_env_var_no_longer_binds(self, monkeypatch):
+        """T-034c deletes the ``testnet: bool`` shim along with its
+        env-var binding ``BINANCE_TESTNET``. The image's mode is set
+        via ``Settings.mode`` (the top-level ``MODE`` env var), not via
+        a per-config flag. See ADR-011 § D3.
         """
         monkeypatch.setenv("BINANCE_TESTNET", "false")
         cfg = BinanceClientConfig()
-        assert cfg.testnet is False
+        # The shim field is gone; setting the env var has no effect on
+        # the config (pydantic-settings ignores unknown env vars by
+        # default). The mode defaults to "testnet" and is settable via
+        # the constructor.
+        assert cfg.mode == "testnet"
+        assert not hasattr(cfg, "testnet")
 
     def test_nested_delimiter_binds_sdk(self, monkeypatch):
         monkeypatch.setenv("BINANCE_SDK", "spot")

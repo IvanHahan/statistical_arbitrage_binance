@@ -42,9 +42,6 @@ def test_env():
         # Single credential set (T-034b step 2)
         "BINANCE_API_KEY": "test_api_key",
         "BINANCE_API_SECRET": "test_secret_key",
-        # Transient shim; T-034c deletes. Tied to the runner's
-        # switch_mode flag flip during the T-034b commit chain.
-        "BINANCE_TESTNET": "true",
         # Direct host/port/name (T-034b steps 3+4)
         "DATABASE_HOST": "localhost",
         "DATABASE_PORT": "5432",

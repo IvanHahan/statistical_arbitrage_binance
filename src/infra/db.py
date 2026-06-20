@@ -47,10 +47,9 @@ class DatabaseConfig(PydanticBaseSettings):
     - Nested in ``Settings``: ``DATABASE__HOST`` / ``DATABASE__PORT`` /
       ``DATABASE__NAME`` (``env_nested_delimiter = "__"``).
 
-    The ``testnet: bool`` field is a **transient no-op shim** kept so
-    ``Runner.switch_mode`` still compiles during the T-034b commit chain.
-    It is **not** consulted by ``host`` / ``port`` / ``name`` (those are
-    direct fields). T-034c deletes both the shim and ``switch_mode``.
+    The image's connection is fixed at build time — there is no
+    runtime mode flag flip on the config (T-034c deleted the prior
+    shim under ADR-011).
     """
 
     host: str = Field(
@@ -62,14 +61,6 @@ class DatabaseConfig(PydanticBaseSettings):
     name: str = Field(
         default="trading_db",
         description="TimescaleDB database name (set at image build)",
-    )
-    testnet: bool = Field(
-        default=True,
-        description=(
-            "DEPRECATED: no-op shim. The two-image model means the "
-            "active connection is selected at build time, not runtime. "
-            "T-034c deletes this field along with Runner.switch_mode."
-        ),
     )
 
     user: str = Field(default="postgres", description="Database user")

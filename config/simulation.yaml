@@ -23,7 +23,7 @@ logging:
   log_dir: ./logs/
 
 binance:
-  testnet: true
+  mode: testnet
 
 market_collector:
   symbols:

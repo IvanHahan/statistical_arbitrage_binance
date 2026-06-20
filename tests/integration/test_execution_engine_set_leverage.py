@@ -4,12 +4,12 @@ T-014: ``set_leverage`` must swallow the Binance ``-4028`` "no need to
 change leverage" error so re-applying the same leverage is a no-op.
 Mirrors the existing swallow in ``set_margin_type``.
 
-These tests instantiate a real ``BinanceClient`` with ``testnet=True``.
-Even though each test patches ``_request`` to simulate the error, the
-tests are integration-class: ``testnet=True`` is the runtime mode flag
-for the real testnet endpoint, and any future change that drops the
-patch will hit the live testnet. Categorising as integration matches
-the project's convention for ``test_binance_client_errors.py`` and
+These tests instantiate a real ``BinanceClient`` in testnet mode (the
+test runner is ``app-testnet`` per ADR-011). Even though each test
+patches ``_request`` to simulate the error, the tests are
+integration-class: any future change that drops the patch will hit
+the live testnet. Categorising as integration matches the project's
+convention for ``test_binance_client_errors.py`` and
 ``test_binance_client_circuit_breaker.py``.
 """
 
@@ -44,7 +44,6 @@ class TestSetLeverageIdempotency:
             api_key=TESTNET_API_KEY or "k",
             api_secret=TESTNET_API_SECRET or "s",
             mode="testnet",
-            testnet=True,
         )
         binance = BinanceClient(config)
         # Replace the underlying _request with one that raises -4028.
@@ -69,7 +68,6 @@ class TestSetLeverageIdempotency:
             api_key=TESTNET_API_KEY or "k",
             api_secret=TESTNET_API_SECRET or "s",
             mode="testnet",
-            testnet=True,
         )
         binance = BinanceClient(config)
         binance._request = AsyncMock(
@@ -94,7 +92,6 @@ class TestSetLeverageIdempotency:
             api_key=TESTNET_API_KEY or "k",
             api_secret=TESTNET_API_SECRET or "s",
             mode="testnet",
-            testnet=True,
         )
         binance = BinanceClient(config)
         binance._request = AsyncMock(
