@@ -1,0 +1,120 @@
+# IBKR Trading Engine Configuration (T-033c; ADR-011 D6)
+#
+# Loaded by the `app-ibkr` service (port 8001) via the
+# `create_app(exchange="ibkr", config_path="config/ibkr.yaml")` factory
+# introduced in T-033d. The IB Gateway container (TWS) lives at
+# `ibkr-gateway-paper` (4002) / `ibkr-gateway-live` (4001); the
+# `gateway_host` / `gateway_port` below point at the active mode's
+# container from inside the docker-compose network.
+#
+# The IB Gateway **container's** env vars (`TWS_USERID` /
+# `TWS_PASSWORD` / `TWS_MODE`) are set on the `ibkr-gateway-paper` /
+# `ibkr-gateway-live` services in `docker-compose.yml`, not here. This
+# file holds the **client-side** connection target.
+#
+# The stock universe + full stock pair strategy are deferred to T-033f
+# (IBKR adapter implementation) — the `pairs_strategy` block below is
+# a placeholder pointing at US large-caps and will be expanded when the
+# adapter is in place. The minimum needed for T-033c to pass
+# `Settings.from_yaml("config/ibkr.yaml")` is the `ibkr:` config block
+# + a stock universe stub for the collector.
+
+environment: production
+
+global_config:
+  commission_rate: 0.0       # IBKR commission is per-share; set per-stock in T-033f
+  backoff_entry_sec: 10.0
+
+risk_manager:
+  stop_loss_pct: 0.03
+  take_profit_pct: 0.1
+  trailing_stop_pct: 0.003
+  trailing_stop_activation_pct: 0.005
+  price_tracker:
+    tick_accumulation_sec: 60
+  max_holding_period: 8640000
+
+logging:
+  verbosity: INFO
+  debug: false
+  log_dir: ./logs/
+
+ibkr:
+  paper: true
+  gateway_host: ibkr-gateway-paper   # container name in docker-compose network
+  gateway_port: 4002                 # 4002 paper, 4001 live (IB convention)
+  client_id: 1
+  account: ""                        # e.g. DU1234567 — set via IBKR_ACCOUNT env
+  rate_limit_config:
+    limit_per_minute: 60             # IBKR classic API pacing; conservative default
+    window_size_seconds: 60
+    retry_after_ms: 100
+  retry_config:
+    max_retries: 3
+    base_backoff_ms: 100
+    max_backoff_ms: 5000
+  circuit_breaker_config:
+    failure_threshold: 5
+    recovery_timeout_seconds: 60
+    success_threshold: 3
+
+market_collector:
+  symbols:
+    # Stock universe stub (T-033f will replace with the full cointegrated-pair
+    # universe once the IBKR adapter is built and pair discovery is wired for
+    # stocks). Defaults to a small set of US large-caps so the collector has
+    # something to subscribe to during T-033c/T-033d integration tests.
+    - AAPL
+    - MSFT
+    - GOOGL
+    - AMZN
+    - NVDA
+
+execution:
+  execution_mode: exchange
+  # NOTE: T-033c reuses the existing ``ExecutionConfig`` (Literal
+  # ``futures`` / ``spot``) with ``client_type: spot`` as the closest
+  # fit for IBKR stocks. T-033f (IBKR adapter) will add a ``stock``
+  # mode to ``ExecutionConfig`` and switch this to ``stock``. Until
+  # then: no leverage_ratio, no margin_mode (spot clients per
+  # ``src/execution/base.py`` MUST NOT provide these).
+  client_type: spot
+
+position_manager:
+  mode: hybrid
+
+strategies:
+
+  pairs_strategy:
+    pair_source:
+      type: discovered
+      auto_select: true
+    price_tracker:
+      tick_accumulation_sec: 60
+      lookback_period: 1000
+    zscore_entry: 2.0
+    zscore_exit: 0.5
+    min_correlation: 0.5
+    backoff_entry_sec: 300
+    symmetric_exit: false
+    max_positions_per_pair: 4
+    min_spread_pct: 0.003
+
+discovery_engine:
+  min_correlation: 0.5
+  max_adf_pvalue: 0.05
+  min_half_life_hours: 24.0          # stocks mean-revert slower than crypto; 1 day floor
+  max_half_life_hours: 240.0         # ~10 trading days
+  expiry_factor: 0.3
+  max_pairs: 30
+  timeframe: "1h"
+  batch_size: 100
+  semaphore_limit: 5
+  check_interval_sec: 3600           # hourly; stocks have less price action than crypto
+  universe: stock_universe           # placeholder; T-033f replaces with the real source
+  universe_top_k: 100
+  lookback_days: 180
+
+trade_manager:
+  max_positions: 8
+  position_budget_usd: 5000.0

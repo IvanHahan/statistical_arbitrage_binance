@@ -1,0 +1,106 @@
+# Binance Trading Engine Configuration (T-033c; ADR-011 D6)
+#
+# Loaded by the `app-binance` service (port 8000) via the
+# `create_app(exchange="binance", config_path="config/binance.yaml")`
+# factory introduced in T-033d. The legacy `config/simulation.yaml`
+# stays in-tree for `scripts/run_simulation.py` and the `scripts/diag_*`
+# tools; this file is the production-app config for the Binance process.
+#
+# Per-process env vars live in the `app-binance` block of
+# `docker-compose.yml` (per ADR-011 D3 / ADR-005 D4):
+#   BINANCE_TESTNET_API_KEY / BINANCE_TESTNET_API_SECRET /
+#   BINANCE_LIVE_API_KEY / BINANCE_LIVE_API_SECRET / BINANCE_TESTNET /
+#   TELEGRAM_BOT_TOKEN / TELEGRAM_API_ID / TELEGRAM_API_HASH /
+#   TELEGRAM_CHAT_ID / DATABASE__TESTNET_HOST / REDIS__TESTNET_HOST /
+#   etc. (see .env.template for the full key list)
+
+environment: production
+
+global_config:
+  commission_rate: 0.0005
+  backoff_entry_sec: 10.0
+
+risk_manager:
+  stop_loss_pct: 0.03
+  take_profit_pct: 0.1
+  trailing_stop_pct: 0.003
+  trailing_stop_activation_pct: 0.005
+  price_tracker:
+    tick_accumulation_sec: 60
+  max_holding_period: 8640000
+
+logging:
+  verbosity: INFO
+  debug: false
+  log_dir: ./logs/
+
+binance:
+  testnet: true
+  sdk: futures
+
+market_collector:
+  symbols:
+    - BTCUSDT
+
+execution:
+  execution_mode: exchange
+  client_type: futures
+  leverage_ratio: 3
+  margin_mode: CROSSED
+
+position_manager:
+  mode: hybrid
+
+strategies:
+
+  trend_strategy:
+    symbols:
+      - BTCUSDT
+      - ETHUSDT
+      - SOLUSDT
+      - XRPUSDT
+      - BNBUSDT
+    max_positions: 3
+
+  llm_strategy:
+    symbols:
+      - BTCUSDT
+      - SOLUSDT
+    price_tracker:
+      lookback_period: 100
+      tick_accumulation_sec: 1800
+    max_positions: 3
+
+  pairs_strategy:
+    pair_source:
+      type: discovered
+      auto_select: true
+    price_tracker:
+      tick_accumulation_sec: 60
+      lookback_period: 1000
+    zscore_entry: 2.0
+    zscore_exit: 0.5
+    min_correlation: 0.5
+    backoff_entry_sec: 300
+    symmetric_exit: false
+    max_positions_per_pair: 4
+    min_spread_pct: 0.003
+
+discovery_engine:
+  min_correlation: 0.5
+  max_adf_pvalue: 0.05
+  min_half_life_hours: 2.0
+  max_half_life_hours: 30.0
+  expiry_factor: 0.3
+  max_pairs: 30
+  timeframe: "1h"
+  batch_size: 1000
+  semaphore_limit: 5
+  check_interval_sec: 900
+  universe: top100
+  universe_top_k: 100
+  lookback_days: 60
+
+trade_manager:
+  max_positions: 12
+  position_budget_usd: 600.0

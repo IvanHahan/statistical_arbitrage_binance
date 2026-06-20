@@ -13,6 +13,7 @@ from pydantic_settings import BaseSettings as PydanticBaseSettings
 from src.execution import ExecutionConfig
 from src.infra.db import DatabaseConfig
 from src.infra.exchange.binance_client import BinanceClientConfig
+from src.infra.exchange.ibkr_client_config import IbkrClientConfig
 from src.infra.redis_client import RedisConfig
 from src.market_collector import MarketCollectorConfig
 from src.position_manager import PositionManagerConfig
@@ -63,12 +64,25 @@ class Settings(PydanticBaseSettings):
         default="development",
         description="Environment (development/staging/production)",
     )
+    # Which exchange this process handles. Binds from the top-level
+    # ``EXCHANGE`` env var (Pydantic-settings' default case-insensitive
+    # lookup of the field name). Validated by the app factory in T-033d
+    # (raises on unknown values); T-033c only adds the binding.
+    exchange: str = Field(
+        default="binance",
+        description=(
+            "Which exchange this process handles. "
+            "``binance`` (default) or ``ibkr``. "
+            "Binds from the top-level ``EXCHANGE`` env var."
+        ),
+    )
     global_config: GlobalConfig = GlobalConfig()
     logging: LoggingConfig = LoggingConfig()
     database: DatabaseConfig = DatabaseConfig()
     redis: RedisConfig = RedisConfig()
     market_collector: MarketCollectorConfig = MarketCollectorConfig()
-    binance: BinanceClientConfig = BinanceClientConfig()
+    binance: BinanceClientConfig = Field(default_factory=BinanceClientConfig)
+    ibkr: IbkrClientConfig = Field(default_factory=IbkrClientConfig)
     strategies: dict = {
         "pairs_strategy": PairsStrategyConfig(),
         "multivariant_strategy": MultivariantStrategyConfig(),
