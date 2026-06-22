@@ -35,6 +35,7 @@ from .handlers import (
     handle_open,
     handle_pause_all,
     handle_pause_all_button,
+    handle_pause_level,
     handle_pause_strategy,
     handle_ping,
     handle_positions_button,
@@ -106,6 +107,7 @@ class TelegramBot(TelegramNotificationListener):
         self.bot.on_message(filters.command("pause_all_strategies"))(handle_pause_all)
         self.bot.on_message(filters.command("start_strategy"))(handle_start_strategy)
         self.bot.on_message(filters.command("pause_strategy"))(handle_pause_strategy)
+        self.bot.on_message(filters.command("pause_level"))(handle_pause_level)
         self.bot.on_message(filters.command("start_all_strategies"))(handle_start_all)
         self.bot.on_message(filters.command("start"))(self._handle_start)
         self.bot.on_message(filters.command("stop"))(self._handle_stop)

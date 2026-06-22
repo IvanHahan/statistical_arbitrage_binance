@@ -1,8 +1,8 @@
 # System Design Document
 
 **Project:** Statistical Arbitrage Trading Bot (Binance)
-**Version:** 2.9
-**Last Updated:** 2026-06-20
+**Version:** 2.10
+**Last Updated:** 2026-06-22
 
 ---
 
@@ -28,6 +28,7 @@ update this log.
 | [ADR-011](adrs/adr-011-one-image-per-mode.md) | One image per mode (original two-image model — superseded § D1 only by ADR-012; § D2-D8 binding): two static-mode images `app-testnet` + `app-live`; no `Runner.switch_mode` / `Mode` enum / `RunnerBusy` / `_mode_lock`; per-mode `BinanceClientConfig` / `DatabaseConfig` / `RedisConfig` collapse to single direct fields; per-mode `TelegramConfig` (later redesigned to 4 single-set fields in `c6549e5`); Telegram UI drops the mode indicator + switch button + `/mode` command; static-guard test `tests/unit/test_runner_no_switch_mode.py` enforces the no-runtime-switch invariant. Supersedes ADR-005 § D4 (locked + idempotent `switch_mode`) and ADR-006 § D3 + § D4 (`Runner.switch_mode` host/port flip + testnet default); ADR-006 § D1 (two-stack topology) is preserved unchanged. **§ D1 superseded by ADR-012** (one image, two env files; the two-image model was over-claimed for an image that differs only by `MODE`) | Superseded by [ADR-012](adrs/adr-012-one-image-two-env-files.md) |
 | [ADR-012](adrs/adr-012-one-image-two-env-files.md) | One image, two env files (binding for the deploy-visible change): single `trading-engine:<sha>` image used by both `app-testnet` and `app-live` services; per-service `env_file:` (`.env.testnet` / `.env.live`) carries `MODE=testnet|live` + the service's creds; `Dockerfile` is unchanged (no per-mode Dockerfile); `make build` produces the single image (no `build-testnet` / `build-live`); `migration` service split into `migration-testnet` + `migration-live` (one per mode); `docker-compose.prod.yml` blue/green → testnet/live, drop nginx LB, drop per-mode double env vars. Supersedes ADR-011 § D1 only; ADR-011 § D2-D8 + ADR-006 § D1 (two-stack topology) are preserved unchanged. **The env file is the identity, not the image** | Accepted |
 | [ADR-013](adrs/adr-013-manual-pair-invalidation.md) | Manual pair invalidation (Telegram) + 48h default expiry. New `📋 Pairs` submenu under Status with a per-active-pair `🚫 Invalidate` button (two-tap confirm); bot is a pure publisher (`pairs:invalidate` Redis-stream event) — it never calls `crud.invalidate_pair` or `crud.delete_pair`; `PairsStrategy` consumes the event and calls `crud.invalidate_pair` (soft delete: `UPDATE … SET expires_at = now() WHERE …` — reuses the existing `expires_at` field; no new column). `DiscoveryConfig.default_expiry_hours: float = 48.0` replaces the `lookback_days * expiry_factor` formula; `PairsStrategy` consumes the invalidate event via a `PairInvalidateListener` mixin (ADR-009 D1/D2 preserved: job never reaches into strategy and never writes to `discovered_pairs`). | Accepted |
+| [ADR-014](adrs/adr-014-pause-levels.md) | Multi-level pause for `PairsStrategy`. New `PauseLevel` enum (`NONE` / `ENTRIES` / `ENTRIES_AND_EXITS`) orthogonal to `is_listening`; consumer keeps running in all levels (so `PriceTracker` deques keep accumulating — the "I won't lose the accumulated prices" property). `Runner.set_pause_level(name, level)` is the single dispatcher (the bot is forbidden from reaching into `strategy.pause_level`); risk manager stays armed in all states (SL/TP/timeout still fire — protects capital); pair discovery job keeps running in partial-pause states (operator resumes into a fresh pair set). Telegram UI: per-pair submenu with 3 explicit pause options (`⏸️ Pause new entries` / `⏸️ Pause entries+exits` / `⏹ Shut`) + per-strategy 3-way button (`⏸ Pause…` / `▶️ Resume` / `🔧 Change pause`); the existing `Runner.pause_strategy` is the "⏹ Shut" full-stop path and is unchanged. | Accepted |
 
 ---
 
@@ -1801,6 +1802,117 @@ position_reconciler:
   avoid false positives from in-flight closes.
 - Per-strategy discrepancy breakdown in the Telegram message.
 
+### 13.6 Strategy pause levels (T-038; binding, see ADR-014)
+
+`PairsStrategy` has two orthogonal lifecycle controls:
+
+| Control    | Values                                                  | Effect                                                                                |
+|------------|---------------------------------------------------------|---------------------------------------------------------------------------------------|
+| `is_listening` | `True` / `False` (existing)                         | Consumer on/off. `False` = "completely shut" — no ticks, no accumulation, no signals. |
+| `pause_level`  | `PauseLevel.NONE` / `ENTRIES` / `ENTRIES_AND_EXITS` | Gates the decision paths in `process_pair`. Consumer keeps running in all values.    |
+
+The pause level is the new state. It is set via
+`strategy.set_pause_level(level)` and dispatched by the runner via
+`Runner.set_pause_level(name, level)`. The pre-existing
+`Runner.pause_strategy(name)` is the "⏹ Shut" full-stop path and is
+unchanged.
+
+**Decision paths in `process_pair`** (`src/strategies/pair_strategy.py:573`):
+
+| `pause_level`         | Spread analysis | Position DB call | `_manage_entries` | `_manage_exits` |
+|-----------------------|-----------------|------------------|-------------------|-----------------|
+| `NONE`                | ✅              | ✅               | ✅                | ✅              |
+| `ENTRIES`             | ✅              | ✅               | ❌ (skipped)      | ✅              |
+| `ENTRIES_AND_EXITS`   | ❌ (short-circuit at the top) | ❌     | ❌                | ❌              |
+
+`on_tick` always calls `tracker.add_tick(tick)` in every pause level
+(including `ENTRIES_AND_EXITS`); this is the "I won't lose the
+accumulated prices" property. The periodic `_cleanup_and_sync()`
+also keeps running. The market collector keeps the WS subscription
+alive in every pause level because the strategy's `is_listening`
+stays `True` — only the decision paths are gated.
+
+**Risk manager + pair discovery** are independent of `pause_level`:
+
+- `RiskManager` runs on its own consumer subscription and publishes
+  `FORCE_CLOSE` signals for SL / TP / timeout in all states. This
+  protects capital: an open position that hits the SL while the
+  strategy is in `ENTRIES_AND_EXITS` is still closed by the risk
+  manager. The "emergency freeze everything" mode is a separate ADR
+  if needed.
+- `PairDiscoveryJob` keeps running in `ENTRIES` and
+  `ENTRIES_AND_EXITS` so the operator resumes into a fresh pair
+  set. The "⏹ Shut" path (via `Runner.pause_strategy`) does pause
+  the job (preserved existing behavior).
+
+**Dispatcher contract** (`src/runner.py::Runner.set_pause_level`):
+
+- Single entry point for the partial-pause levels + the
+  `PauseLevel.NONE` (resume) transition.
+- Does NOT call `strategy.stop_listening()` (the consumer stays
+  running).
+- Does NOT touch the `Scheduler` or the pair-discovery job.
+- Strategies that do not implement `set_pause_level` (e.g.
+  `trend_strategy`, `multivariant_strategy`) are silently skipped
+  with a warning; the full-stop path `pause_strategy(name)` is
+  their only option.
+
+**Telegram UI** (`src/telegram_bot/keyboards.py`):
+
+- Per-strategy button in the strategies keyboard is 3-way, driven
+  by `(is_listening, pause_level)`:
+  - `is_listening=False` → `▶️ Start <name>` (existing)
+  - `is_listening=True, pause_level=NONE` → `⏸ Pause… <name>`
+    (opens the submenu)
+  - `is_listening=True, pause_level=ENTRIES` or
+    `ENTRIES_AND_EXITS` → `▶️ Resume` + `🔧 Change pause` row
+- Per-strategy submenu (`get_strategy_pause_submenu`) renders 3
+  explicit pause options + a back row + a current-state header.
+  No "Full" / "Resume" row in the submenu (per operator review:
+  "there's no need in full. full is basically shutting"); the
+  per-strategy "Resume" button is the natural "back to Full"
+  surface.
+- The "⏹ Shut" row uses the two-tap confirm pattern (matches
+  `_handle_invalidate_confirm_callback` and
+  `_handle_close_position_callback`); the confirm tap fires
+  `Runner.pause_strategy(name)` which is the existing full-stop
+  path.
+- A new `/pause_level <strategy> <level>` slash command exposes
+  the levels for power users / scripts (`entries` / `all` / `none`
+  / `shut`).
+
+### 13.6.1 Test strategy
+
+- `tests/unit/test_pair_strategy.py::TestPauseLevel` — 14 tests
+  covering: default level is `NONE`; `set_pause_level` transitions
+  the state + derived flags; convenience helpers
+  (`pause_entries` / `pause_entries_and_exits` / `resume`);
+  `process_pair` short-circuits in `ENTRIES_AND_EXITS`; `process_pair`
+  runs exits but skips entries in `ENTRIES`; `process_pair` runs
+  both in `NONE` (regression); `on_tick` keeps adding to the price
+  trackers in every pause level; `start_listening` resets to
+  `NONE`; `stop_listening` does not touch `pause_level`;
+  `get_metrics` exposes the new fields.
+- `tests/unit/test_runner_set_pause_level.py` — 6 tests covering:
+  dispatcher calls `strategy.set_pause_level` once; does NOT call
+  `stop_listening`; does NOT pause the pair-discovery job; skips
+  strategies that do not implement `set_pause_level`; skips
+  unknown strategy names; resume via `PauseLevel.NONE`.
+- `tests/unit/test_telegram_pause_callbacks.py` — 22 tests
+  covering: `_parse_strategy_from_callback`,
+  `_parse_pause_level_callback`, `_strategy_states`,
+  `handle_pause_level` slash command.
+- `tests/unit/test_telegram_bot_keyboards.py` — 9 new tests
+  covering: 3-way per-strategy button, submenu renders 3 explicit
+  pause options + back + current-state header, submenu's "Shut"
+  row uses `pause_shutdown:` callback, `get_shutdown_confirm_keyboard`
+  renders Confirm/Cancel, no `import src.strategies` in the
+  keyboards module (pure-function contract preserved).
+- `tests/unit/test_telegram_status.py` — 4 new tests covering the
+  status display line (`Pause level: …` + `(entries blocked,
+  exits blocked)` flags); the line is omitted when the strategy
+  is fully shut (`is_listening=False`).
+
 ---
 
 ## 14. Risks & Future Work
@@ -1831,6 +1943,7 @@ position_reconciler:
 | 2026-06-12 | 2.6     | Added § 0 Decision Log entries for ADR-005 (Binance config unification) and ADR-006 (two-stack testnet/live infra); § 11 (project tree) updated with per-mode infra sub-section (§ 11.1) documenting the four-service docker-compose split, the per-mode env-var pair, and the runner's host/port flip + connect-verify rollback. `infra/t-020-two-stack-testnet-live` branch (T-020a–f). | Dev |
 | 2026-06-13 | 2.7     | Added § 0 Decision Log entry for ADR-008 (unified scheduler abstraction). § 11 (project tree) updated: new `src/scheduler/` package (BaseJob + Scheduler); `pair_discovery/scheduler.py` and `position_reconciler/scheduler.py` removed; `market_collector/jobs.py` added. § 13.5.3 rewritten to document the unified `BaseJob` + `Scheduler` abstraction and the deletion of the two wrapper schedulers. `refactor/t-025-unified-scheduler` branch (T-025a–e; planning slice only at this point). | Dev |
 | 2026-06-13 | 2.8     | Added § 0 Decision Log entry for ADR-009 (`PairDiscoveryJob` decoupled from `PairsStrategy`). § 11 (project tree) updated: `pair_discovery/job.py` line notes "DB-gated, no strategy reference (T-026; ADR-009)". § 13.5.3 amended: `PairDiscoveryJob` is now a singleton with no strategy reference; the runner does NOT call `set_strategy` / `clear_strategy`; universe config lives on `DiscoveryConfig` (`check_interval_sec` / `universe` / `universe_top_k` / `lookback_days` / `expiry_factor`), not on `PairSourceConfig`. `refactor/t-026-decouple-pair-discovery` branch (T-026; planning slice only at this point). | Dev |
+| 2026-06-22 | 2.10    | Added § 0 Decision Log entry for ADR-014 (multi-level pause). § 13.6 (new subsection) documents the `PauseLevel` enum, the gating in `process_pair`, the `Runner.set_pause_level` dispatcher contract, the risk-manager + pair-discovery invariants, the Telegram submenu + 3-way per-strategy button, and the test strategy. `feature/t-038-pause-levels` branch (T-038). | Dev |
 
 > **Known follow-up:** § 6.5 and § 6.6 still contain large blocks of multivariate / trend
 > strategy pseudocode that has drifted in details from the live `multivariant_strategy.py`
