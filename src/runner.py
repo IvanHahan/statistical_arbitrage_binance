@@ -9,7 +9,7 @@ on ``Runner`` — to change modes, restart the other image.
 import asyncio
 import json
 from concurrent.futures import ProcessPoolExecutor
-from typing import Any, Dict, List, Optional, Set
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set
 
 from src.data_operations.discovered_pairs import DiscoveredPairCRUD
 from src.execution import create_execution_engine
@@ -47,6 +47,9 @@ from src.streams.publisher import RedisPublisher
 from src.trade_manager import init_trade_manager
 from src.utils.config import Settings
 from src.utils.logging import logger
+
+if TYPE_CHECKING:
+    from src.strategies.pair_strategy import PauseLevel
 
 
 def _parse_symbols_payload(raw: dict) -> Set[str]:
@@ -522,6 +525,41 @@ class Runner:
         if name == "pairs_strategy" and self.pair_discovery_job is not None:
             self.pair_discovery_job.enabled = False
             self.scheduler.pause_job("pair_discovery")
+
+    async def set_pause_level(self, name: str, level: "PauseLevel") -> None:
+        """Set the pause level on a strategy (ADR-014 D3).
+
+        This is the single dispatcher for the new partial-pause states
+        (``PauseLevel.ENTRIES``, ``PauseLevel.ENTRIES_AND_EXITS``) and
+        the resume-to-full transition (``PauseLevel.NONE``). The
+        existing :meth:`pause_strategy` is the "completely shut"
+        path; it is not affected by this method.
+
+        Per ADR-014 D3, the dispatcher does **not** touch the
+        consumer or the pair-discovery scheduler: the consumer keeps
+        running in all ``PauseLevel`` values (so the price trackers
+        keep accumulating), and the pair-discovery job keeps running
+        so the operator resumes into a fresh pair set. The risk
+        manager is independent and stays armed in all states.
+
+        Strategies that do not implement ``set_pause_level`` (i.e.
+        not ``PairsStrategy``) are silently skipped with a warning.
+        Re-introducing direct ``strategy.pause_level = ...`` reach-in
+        requires a new ADR that supersedes ADR-014.
+        """
+        strategy = self.strategies.get(name)
+        if strategy is None:
+            logger.error(f"Strategy '{name}' not found.")
+            return
+        if not hasattr(strategy, "set_pause_level"):
+            logger.warning(
+                f"Strategy '{name}' does not support pause levels; skipping. "
+                f"Use pause_strategy() to fully shut it instead."
+            )
+            return
+        # mypy can't narrow ``strategy`` to a PairsStrategy via
+        # ``hasattr``; the runtime guard above is the contract.
+        getattr(strategy, "set_pause_level")(level)
 
     async def pause_all_strategies(self) -> None:
         for s in self.strategies.values():

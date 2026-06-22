@@ -138,6 +138,12 @@ execution_pairs_failed = Counter(
     labelnames=["symbol1", "symbol2", "reason"],
 )
 
+dry_run_simulated_orders = Counter(
+    "dry_run_simulated_orders",
+    "Dry-run simulated orders (would-have-been-placed); non-zero only when EXECUTION__DRY_RUN=true (ADR-015)",
+    labelnames=["side", "symbol"],
+)
+
 # =============================================================================
 # SECTION 3: Signal Consumer Metrics
 # =============================================================================

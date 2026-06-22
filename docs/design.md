@@ -1,8 +1,8 @@
 # System Design Document
 
 **Project:** Statistical Arbitrage Trading Bot (Binance)
-**Version:** 2.9
-**Last Updated:** 2026-06-20
+**Version:** 2.11
+**Last Updated:** 2026-06-22
 
 ---
 
@@ -28,6 +28,8 @@ update this log.
 | [ADR-011](adrs/adr-011-one-image-per-mode.md) | One image per mode (original two-image model — superseded § D1 only by ADR-012; § D2-D8 binding): two static-mode images `app-testnet` + `app-live`; no `Runner.switch_mode` / `Mode` enum / `RunnerBusy` / `_mode_lock`; per-mode `BinanceClientConfig` / `DatabaseConfig` / `RedisConfig` collapse to single direct fields; per-mode `TelegramConfig` (later redesigned to 4 single-set fields in `c6549e5`); Telegram UI drops the mode indicator + switch button + `/mode` command; static-guard test `tests/unit/test_runner_no_switch_mode.py` enforces the no-runtime-switch invariant. Supersedes ADR-005 § D4 (locked + idempotent `switch_mode`) and ADR-006 § D3 + § D4 (`Runner.switch_mode` host/port flip + testnet default); ADR-006 § D1 (two-stack topology) is preserved unchanged. **§ D1 superseded by ADR-012** (one image, two env files; the two-image model was over-claimed for an image that differs only by `MODE`) | Superseded by [ADR-012](adrs/adr-012-one-image-two-env-files.md) |
 | [ADR-012](adrs/adr-012-one-image-two-env-files.md) | One image, two env files (binding for the deploy-visible change): single `trading-engine:<sha>` image used by both `app-testnet` and `app-live` services; per-service `env_file:` (`.env.testnet` / `.env.live`) carries `MODE=testnet|live` + the service's creds; `Dockerfile` is unchanged (no per-mode Dockerfile); `make build` produces the single image (no `build-testnet` / `build-live`); `migration` service split into `migration-testnet` + `migration-live` (one per mode); `docker-compose.prod.yml` blue/green → testnet/live, drop nginx LB, drop per-mode double env vars. Supersedes ADR-011 § D1 only; ADR-011 § D2-D8 + ADR-006 § D1 (two-stack topology) are preserved unchanged. **The env file is the identity, not the image** | Accepted |
 | [ADR-013](adrs/adr-013-manual-pair-invalidation.md) | Manual pair invalidation (Telegram) + 48h default expiry. New `📋 Pairs` submenu under Status with a per-active-pair `🚫 Invalidate` button (two-tap confirm); bot is a pure publisher (`pairs:invalidate` Redis-stream event) — it never calls `crud.invalidate_pair` or `crud.delete_pair`; `PairsStrategy` consumes the event and calls `crud.invalidate_pair` (soft delete: `UPDATE … SET expires_at = now() WHERE …` — reuses the existing `expires_at` field; no new column). `DiscoveryConfig.default_expiry_hours: float = 48.0` replaces the `lookback_days * expiry_factor` formula; `PairsStrategy` consumes the invalidate event via a `PairInvalidateListener` mixin (ADR-009 D1/D2 preserved: job never reaches into strategy and never writes to `discovered_pairs`). | Accepted |
+| [ADR-014](adrs/adr-014-pause-levels.md) | Multi-level pause for `PairsStrategy`. New `PauseLevel` enum (`NONE` / `ENTRIES` / `ENTRIES_AND_EXITS`) orthogonal to `is_listening`; consumer keeps running in all levels (so `PriceTracker` deques keep accumulating — the "I won't lose the accumulated prices" property). `Runner.set_pause_level(name, level)` is the single dispatcher (the bot is forbidden from reaching into `strategy.pause_level`); risk manager stays armed in all states (SL/TP/timeout still fire — protects capital); pair discovery job keeps running in partial-pause states (operator resumes into a fresh pair set). Telegram UI: per-pair submenu with 3 explicit pause options (`⏸️ Pause new entries` / `⏸️ Pause entries+exits` / `⏹ Shut`) + per-strategy 3-way button (`⏸ Pause…` / `▶️ Resume` / `🔧 Change pause`); the existing `Runner.pause_strategy` is the "⏹ Shut" full-stop path and is unchanged. | Accepted |
+| [ADR-015](adrs/adr-015-dry-run.md) | Dry-run mode (env-var-bound, live data, no orders, no persistence). New `dry_run: bool = False` field on `ExecutionConfig` (orthogonal to `execution_mode`; binds from `EXECUTION__DRY_RUN` env var or `execution: {dry_run: true}` in the YAML — startup-only, no runtime mutation). Composes with `execution_mode`: `exchange + dry_run=true` is the new "live data, no orders" mode; `exchange + dry_run=false` is the current real-live default; `paper + dry_run=true` is a self-contained simulation with `[DRY-RUN]` log markers; `paper + dry_run=false` is the current `paper` default. Execution engine is the order-placement boundary (`_execute_leg` / `_rollback` short-circuit on `dry_run=true`; fabricate `Order` with `order_id="DRYRUN-<uuid>"` + `avg_price` from `leg.price` or a `bookTicker` pull; loud startup banner). Position manager is the persistence boundary (`create_position` / `close_position` / `_store_pnl_in_redis` / `_cleanup_redis_pnl` short-circuit on `dry_run=true`; build the `Position` in memory; publish `positions:opened` / `positions:closed` events normally). `PositionReconcilerJob` skips alert publishing on `dry_run=true`. Risk manager stays armed in all states (SL/TP/timeout logs still fire — the operator sees the "would-have-fired" log lines). **No `Runner.set_dry_run` dispatcher; no `set_dry_run` setter on any component; no Telegram UI; no flip-ON guard** — the no-runtime-mutation invariant is structural and is pinned by `tests/unit/test_runner_no_runtime_dry_run.py`. The operator changes dry-run by editing the env file and restarting the container (mirrors the `MODE` startup-only pattern from ADR-011 § D2 / ADR-012). New `dry_run_simulated_orders{side,symbol}` Prometheus counter (exposed via `/metrics`; non-zero only in dry-run). No DB migration; no new column; no new Redis stream; no new module under `src/`; no per-strategy dry-run (global only). | Accepted |
 
 ---
 
@@ -1801,6 +1803,216 @@ position_reconciler:
   avoid false positives from in-flight closes.
 - Per-strategy discrepancy breakdown in the Telegram message.
 
+### 13.6 Strategy pause levels (T-038; binding, see ADR-014)
+
+`PairsStrategy` has two orthogonal lifecycle controls:
+
+| Control    | Values                                                  | Effect                                                                                |
+|------------|---------------------------------------------------------|---------------------------------------------------------------------------------------|
+| `is_listening` | `True` / `False` (existing)                         | Consumer on/off. `False` = "completely shut" — no ticks, no accumulation, no signals. |
+| `pause_level`  | `PauseLevel.NONE` / `ENTRIES` / `ENTRIES_AND_EXITS` | Gates the decision paths in `process_pair`. Consumer keeps running in all values.    |
+
+The pause level is the new state. It is set via
+`strategy.set_pause_level(level)` and dispatched by the runner via
+`Runner.set_pause_level(name, level)`. The pre-existing
+`Runner.pause_strategy(name)` is the "⏹ Shut" full-stop path and is
+unchanged.
+
+**Decision paths in `process_pair`** (`src/strategies/pair_strategy.py:573`):
+
+| `pause_level`         | Spread analysis | Position DB call | `_manage_entries` | `_manage_exits` |
+|-----------------------|-----------------|------------------|-------------------|-----------------|
+| `NONE`                | ✅              | ✅               | ✅                | ✅              |
+| `ENTRIES`             | ✅              | ✅               | ❌ (skipped)      | ✅              |
+| `ENTRIES_AND_EXITS`   | ❌ (short-circuit at the top) | ❌     | ❌                | ❌              |
+
+`on_tick` always calls `tracker.add_tick(tick)` in every pause level
+(including `ENTRIES_AND_EXITS`); this is the "I won't lose the
+accumulated prices" property. The periodic `_cleanup_and_sync()`
+also keeps running. The market collector keeps the WS subscription
+alive in every pause level because the strategy's `is_listening`
+stays `True` — only the decision paths are gated.
+
+**Risk manager + pair discovery** are independent of `pause_level`:
+
+- `RiskManager` runs on its own consumer subscription and publishes
+  `FORCE_CLOSE` signals for SL / TP / timeout in all states. This
+  protects capital: an open position that hits the SL while the
+  strategy is in `ENTRIES_AND_EXITS` is still closed by the risk
+  manager. The "emergency freeze everything" mode is a separate ADR
+  if needed.
+- `PairDiscoveryJob` keeps running in `ENTRIES` and
+  `ENTRIES_AND_EXITS` so the operator resumes into a fresh pair
+  set. The "⏹ Shut" path (via `Runner.pause_strategy`) does pause
+  the job (preserved existing behavior).
+
+**Dispatcher contract** (`src/runner.py::Runner.set_pause_level`):
+
+- Single entry point for the partial-pause levels + the
+  `PauseLevel.NONE` (resume) transition.
+- Does NOT call `strategy.stop_listening()` (the consumer stays
+  running).
+- Does NOT touch the `Scheduler` or the pair-discovery job.
+- Strategies that do not implement `set_pause_level` (e.g.
+  `trend_strategy`, `multivariant_strategy`) are silently skipped
+  with a warning; the full-stop path `pause_strategy(name)` is
+  their only option.
+
+**Telegram UI** (`src/telegram_bot/keyboards.py`):
+
+- Per-strategy button in the strategies keyboard is 3-way, driven
+  by `(is_listening, pause_level)`:
+  - `is_listening=False` → `▶️ Start <name>` (existing)
+  - `is_listening=True, pause_level=NONE` → `⏸ Pause… <name>`
+    (opens the submenu)
+  - `is_listening=True, pause_level=ENTRIES` or
+    `ENTRIES_AND_EXITS` → `▶️ Resume` + `🔧 Change pause` row
+- Per-strategy submenu (`get_strategy_pause_submenu`) renders 3
+  explicit pause options + a back row + a current-state header.
+  No "Full" / "Resume" row in the submenu (per operator review:
+  "there's no need in full. full is basically shutting"); the
+  per-strategy "Resume" button is the natural "back to Full"
+  surface.
+- The "⏹ Shut" row uses the two-tap confirm pattern (matches
+  `_handle_invalidate_confirm_callback` and
+  `_handle_close_position_callback`); the confirm tap fires
+  `Runner.pause_strategy(name)` which is the existing full-stop
+  path.
+- A new `/pause_level <strategy> <level>` slash command exposes
+  the levels for power users / scripts (`entries` / `all` / `none`
+  / `shut`).
+
+### 13.6.1 Test strategy
+
+- `tests/unit/test_pair_strategy.py::TestPauseLevel` — 14 tests
+  covering: default level is `NONE`; `set_pause_level` transitions
+  the state + derived flags; convenience helpers
+  (`pause_entries` / `pause_entries_and_exits` / `resume`);
+  `process_pair` short-circuits in `ENTRIES_AND_EXITS`; `process_pair`
+  runs exits but skips entries in `ENTRIES`; `process_pair` runs
+  both in `NONE` (regression); `on_tick` keeps adding to the price
+  trackers in every pause level; `start_listening` resets to
+  `NONE`; `stop_listening` does not touch `pause_level`;
+  `get_metrics` exposes the new fields.
+- `tests/unit/test_runner_set_pause_level.py` — 6 tests covering:
+  dispatcher calls `strategy.set_pause_level` once; does NOT call
+  `stop_listening`; does NOT pause the pair-discovery job; skips
+  strategies that do not implement `set_pause_level`; skips
+  unknown strategy names; resume via `PauseLevel.NONE`.
+- `tests/unit/test_telegram_pause_callbacks.py` — 22 tests
+  covering: `_parse_strategy_from_callback`,
+  `_parse_pause_level_callback`, `_strategy_states`,
+  `handle_pause_level` slash command.
+- `tests/unit/test_telegram_bot_keyboards.py` — 9 new tests
+  covering: 3-way per-strategy button, submenu renders 3 explicit
+  pause options + back + current-state header, submenu's "Shut"
+  row uses `pause_shutdown:` callback, `get_shutdown_confirm_keyboard`
+  renders Confirm/Cancel, no `import src.strategies` in the
+  keyboards module (pure-function contract preserved).
+- `tests/unit/test_telegram_status.py` — 4 new tests covering the
+  status display line (`Pause level: …` + `(entries blocked,
+  exits blocked)` flags); the line is omitted when the strategy
+  is fully shut (`is_listening=False`).
+
+
+### 13.7 Dry-run mode (T-039; binding, see ADR-015)
+
+A global `dry_run: bool = False` flag on `ExecutionConfig` (binds from `EXECUTION__DRY_RUN` env var or `execution: {dry_run: true}` in the YAML) lets the operator run the app against **Binance Live** for market data, account info, and position information, but **never place real orders, never change leverage / margin, and never persist position state**. The new "live data, no orders" mode composes with the existing `execution_mode` enum (see ADR-015 D1 for the 4 valid combinations). The field is **startup-only** — there is no runtime mutation path, no `Runner.set_dry_run` dispatcher, no Telegram UI, no flip-ON guard. The operator changes the mode by editing the env file and restarting the container (mirrors the `MODE` startup-only pattern from ADR-011 § D2 / ADR-012). The static-guard test `tests/unit/test_runner_no_runtime_dry_run.py` pins the no-runtime-mutation invariant (mirrors `tests/unit/test_runner_no_switch_mode.py` from ADR-011/ADR-012).
+
+#### 13.7.1 The `dry_run: bool` flag on `ExecutionConfig` (ADR-015 D1)
+
+`src/execution/base.py` gains the new field:
+
+```python
+class ExecutionConfig(BaseModel):
+    execution_mode: Literal["paper", "exchange"] = "exchange"
+    dry_run: bool = False  # binds from EXECUTION__DRY_RUN
+    # ... existing fields ...
+```
+
+Default `False` preserves the current real-live default (no breaking change). The flag is orthogonal to `execution_mode`; the four valid combinations are `paper + dry_run=false` (current paper), `paper + dry_run=true` (self-contained simulation with `[DRY-RUN]` markers), `exchange + dry_run=false` (current real-live), `exchange + dry_run=true` (the new "live data, no orders" mode).
+
+The field binds from `EXECUTION__DRY_RUN` (via the existing `env_nested_delimiter = "__"` on `Settings`) or from `execution: {dry_run: true}` in the YAML. The field is **immutable at runtime**: no `set_dry_run` setter on any component, no `Runner.set_dry_run` dispatcher, no Telegram UI, no flip-ON guard. The runner threads the value to `init_position_manager(..., dry_run=...)` and to the `PositionReconcilerJob.__init__(..., dry_run=...)` at construction time. To change dry-run, the operator edits the env file and restarts the container.
+
+#### 13.7.2 Execution engine short-circuits (ADR-015 D2)
+
+`src/execution/exchange.py::ExchangeExecutionEngine._execute_leg` (line 113) checks `self.config.dry_run` at the top; if True, it skips `_ensure_leverage_and_margin` + `self.client.place_order` + `_poll_order_status` and fabricates a `FILLED` `Order` with `order_id="DRYRUN-{uuid}"` + `avg_price` from `leg.price` (or a `bookTicker` pull via `self.client.fetch_order_book(symbol=leg.symbol, limit=1)` for fill realism; the call is best-effort, with `leg.price` as fallback if it fails). `_rollback` short-circuits on `dry_run=True` (no real orders to reverse). `PaperExecutionEngine` is **unaffected** by the flag (the pre-flight grep `rg "dry_run" src/execution/paper.py` returns 0 matches; pinned by `tests/unit/test_exchange_dry_run.py::test_paper_engine_unaffected`).
+
+A loud startup banner is logged once at engine `__init__` time so the operator sees the dry-run state immediately in the container logs:
+
+```python
+logger.warning(
+    "DRY-RUN MODE IS ACTIVE (EXECUTION__DRY_RUN=true). "
+    "Orders will be simulated, not placed. "
+    "Positions will be in memory only. "
+    "To disable, set EXECUTION__DRY_RUN=false and restart."
+)
+```
+
+Loud `logger.info(f"[DRY-RUN] Would have placed {side} {qty} {symbol} @ {price}")` on every stubbed fill, plus a `dry_run_simulated_orders{side=leg.side, symbol=leg.symbol}` Prometheus counter increment (gated on `dry_run=True` only; live mode never increments). The counter is exposed via the existing `/metrics` endpoint (no endpoint change).
+
+**No `set_dry_run` setter on the engine.** The value is read once from `self.config.dry_run` at construction time and is never mutated.
+
+#### 13.7.3 Position manager shadow mode (ADR-015 D3)
+
+`src/position_manager/hybrid.py::HybridPositionManager.__init__` gains `dry_run: bool = False` (stored as `self.dry_run`); the runner threads the value from `config.execution.dry_run` through `init_position_manager(..., dry_run=...)` at construction time. When `dry_run=True`:
+
+- `create_position` (line 162) builds the `Position` in memory but skips `self.position_crud.create(...)` (no DB write) and `self._store_pnl_in_redis(...)` (no Redis write); the `positions:opened` event still publishes (the `PairCloseListener` chain reacts as if a real position opened).
+- `close_position` (line 251) skips `self.position_crud.update_pnl(...)` + `self.position_crud.close_position(...)` + `self._cleanup_redis_pnl(...)`; the `positions:closed` event still publishes.
+- `_store_pnl_in_redis` + `_cleanup_redis_pnl` short-circuit at the top with `if self.dry_run: return`.
+- `update_active_positions_by_symbol` is unchanged (read-only w.r.t. DB / Redis).
+
+`InMemoryPositionManager` gets the same `dry_run: bool = False` constructor arg for API parity (the runner threads the same value to both managers via `init_position_manager`). `init_position_manager` threads the new kwarg through.
+
+**No `set_dry_run` setter on the manager.** The value is read once at construction time and is never mutated.
+
+#### 13.7.4 `PositionReconcilerJob` skip-alerts-when-dry-run guard (ADR-015 D4)
+
+`src/position_reconciler/job.py` shares the same persistence-boundary concern: in dry-run, the exchange-vs-local-DB diff is always empty (the local DB has no real positions, and the dry-run stub never opens real positions on the exchange), so the alerts would be false-positive noise. The reconciler's `__init__` gains `dry_run: bool = False` (stored as `self.dry_run`); the runner threads the value from `config.execution.dry_run` at construction time. The reconciler short-circuits alert publishing when `dry_run=True`; the `account_info` + `futures_position_information` calls are still made (for metrics visibility). The reconciler's periodic cadence is unchanged.
+
+**No `set_dry_run` setter on the reconciler.** The value is read once at construction time and is never mutated.
+
+The risk manager stays armed in all states: it reads shadow positions from `self._positions_cache`, computes PnL against the live bookTicker, and publishes `FORCE_CLOSE` signals on SL/TP/timeout breaches. The operator sees the "would-have-fired" log lines with real PnL numbers (not signal-time prices). The (stub) execution engine + (stub) position manager handle the close in memory; the lifecycle events still publish so downstream consumers see the full would-have-been flow.
+
+#### 13.7.5 No runtime mutation; no Telegram UI (ADR-015 D5)
+
+The `dry_run` field is **structurally immutable at runtime**:
+
+- **No `set_dry_run` method on any component** — the engine, the position manager, the in-memory position manager, and the position reconciler all read the value at construction time and never expose a setter.
+- **No `Runner.set_dry_run` dispatcher** — the runner is not a mutation site; the operator cannot trigger an in-process flip.
+- **No flip-ON guard** — the guard is moot: with no dispatcher, the operator who wants to enter dry-run mid-trade must close all open positions and restart the container (or run dry-run in a separate `app-testnet` container with `EXECUTION__DRY_RUN=true` and no real positions).
+- **No Telegram UI** — no `🧪 Dry-Run` row in the main keyboard, no `🧪 DRY` header badge, no submenu, no two-tap confirm flow, no `/dry_run on|off|status` slash command, no `handle_dry_run` slash handler, no `_handle_dry_run_toggle_callback` / `_handle_dry_run_confirm_callback` / `_handle_dry_run_cancel_callback` handlers, no `get_dry_run_keyboard` / `get_dry_run_confirm_keyboard` builders, no `BTN_DRY_RUN` constant. The keyboard module is unchanged.
+- **No `Runner.get_metrics` change for dry-run** — the method (if it exists) does not gain a `dry_run` field.
+- **No status display line for dry-run** — the `handle_status_*_button` functions in `src/telegram_bot/handlers.py` are unchanged.
+
+The operator's visibility surface is: (a) the loud startup banner logged at engine `__init__` (visible in `docker logs` immediately on container start); (b) the per-fill `[DRY-RUN]` log line (grep-able); (c) the `dry_run_simulated_orders` Prometheus counter (visible in Grafana via `/metrics`; non-zero only in dry-run); (d) the env file itself (the source of truth for the deploy-time configuration). The container restart is a small cost; the structurally-immutable design is worth more than the runtime convenience.
+
+The static-guard test `tests/unit/test_runner_no_runtime_dry_run.py` (new) pins the no-runtime-mutation invariant: the test greps `src/` for `engine.config.dry_run = ` / `manager.dry_run = ` / `runner.config.execution.dry_run = ` patterns and for any `set_dry_run(` method definitions or calls, and asserts zero matches outside the config definition. The test mirrors `tests/unit/test_runner_no_switch_mode.py` from ADR-011 / ADR-012.
+
+#### 13.7.6 Test strategy
+
+~22 new unit tests spread across 4 new test files (down from the ~55-test Telegram-toggle design):
+
+- `tests/unit/test_exchange_dry_run.py` (~10): `ExecutionConfig.dry_run` defaults + env binding from `EXECUTION__DRY_RUN` + YAML binding; `_execute_leg` short-circuits when `dry_run=True` (no `place_order` / `set_leverage` / `set_margin_type` / `_poll_order_status` calls; fabricated `Order` shape with `DRYRUN-<uuid>` prefix + `avg_price` from `leg.price` / `bookTicker`); `_rollback` short-circuits when `dry_run=True`; the Prometheus counter increments on each stubbed fill and is silent on real fills; the `[DRY-RUN]` log line is emitted on each stubbed fill; the startup banner is logged at engine `__init__` when `dry_run=True`; the paper engine is unaffected (pre-flight grep `rg "dry_run" src/execution/paper.py` returns 0).
+- `tests/unit/test_hybrid_position_manager_dry_run.py` (~8): `dry_run` constructor default; `create_position` skips the DB write + the Redis write when `dry_run=True` (but still returns the in-memory `Position` and publishes `positions:opened`); `close_position` skips the DB writes + the Redis cleanup when `dry_run=True` (but still returns the closed in-memory `Position` and publishes `positions:closed`); `_store_pnl_in_redis` + `_cleanup_redis_pnl` are skipped; `update_active_positions_by_symbol` is unchanged in both modes (regression).
+- `tests/unit/test_position_reconciler_job_dry_run.py` (~3): no alert published when `dry_run=True`; alert published when `dry_run=False` (regression); `account_info` still called in both modes (for metrics visibility).
+- `tests/unit/test_runner_no_runtime_dry_run.py` (~1 static-guard): mirrors `test_runner_no_switch_mode.py`; asserts no `engine.config.dry_run = ` / `manager.dry_run = ` / `runner.config.execution.dry_run = ` patterns in `src/`; asserts no `set_dry_run(` method definitions or calls in `src/`; the static-guard test runs as part of `make test-unit` and fails if a future contributor re-introduces a runtime-mutation path.
+
+Pre-flight greps (T-039f final pre-flight):
+
+- `rg "engine\.config\.dry_run\s*=" src/` → 0 matches (no runtime mutation outside the engine).
+- `rg "manager\.dry_run\s*=" src/` → 0 matches (no runtime mutation outside the manager).
+- `rg "runner\.config\.execution\.dry_run\s*=" src/` → 0 matches (no runtime mutation outside the config).
+- `rg "set_dry_run\(" src/` → 0 matches (no `set_dry_run` method exists; the field is read-only at runtime).
+- `rg "EXECUTION__DRY_RUN" src/ tests/` → matches only in `config.py` (the env binding) + the new test files + the `.env.testnet.template` / `.env.live.template` (the operator-facing surface).
+- `rg "dry_run" src/execution/paper.py` → 0 matches (the paper engine is unaffected; the flag is a no-op for paper).
+- `rg "BTN_DRY_RUN" src/` → 0 matches (no Telegram UI; the keyboard module is unchanged).
+- `rg "handle_dry_run" src/` → 0 matches (no Telegram slash command).
+
+The static-guard test `tests/unit/test_runner_no_runtime_dry_run.py` passes.
+
+No new integration tests: the existing `test_execution_engine_integration.py` + `test_trade_manager_integration.py` + `test_position_manager_integration.py` cover the real paths; the dry-run path is a pure short-circuit, no integration test needed.
+
 ---
 
 ## 14. Risks & Future Work
@@ -1820,6 +2032,9 @@ position_reconciler:
 
 ---
 
+
+---
+
 ## Changelog
 
 | Date       | Version | Changes                                                                                       | Author |
@@ -1831,6 +2046,8 @@ position_reconciler:
 | 2026-06-12 | 2.6     | Added § 0 Decision Log entries for ADR-005 (Binance config unification) and ADR-006 (two-stack testnet/live infra); § 11 (project tree) updated with per-mode infra sub-section (§ 11.1) documenting the four-service docker-compose split, the per-mode env-var pair, and the runner's host/port flip + connect-verify rollback. `infra/t-020-two-stack-testnet-live` branch (T-020a–f). | Dev |
 | 2026-06-13 | 2.7     | Added § 0 Decision Log entry for ADR-008 (unified scheduler abstraction). § 11 (project tree) updated: new `src/scheduler/` package (BaseJob + Scheduler); `pair_discovery/scheduler.py` and `position_reconciler/scheduler.py` removed; `market_collector/jobs.py` added. § 13.5.3 rewritten to document the unified `BaseJob` + `Scheduler` abstraction and the deletion of the two wrapper schedulers. `refactor/t-025-unified-scheduler` branch (T-025a–e; planning slice only at this point). | Dev |
 | 2026-06-13 | 2.8     | Added § 0 Decision Log entry for ADR-009 (`PairDiscoveryJob` decoupled from `PairsStrategy`). § 11 (project tree) updated: `pair_discovery/job.py` line notes "DB-gated, no strategy reference (T-026; ADR-009)". § 13.5.3 amended: `PairDiscoveryJob` is now a singleton with no strategy reference; the runner does NOT call `set_strategy` / `clear_strategy`; universe config lives on `DiscoveryConfig` (`check_interval_sec` / `universe` / `universe_top_k` / `lookback_days` / `expiry_factor`), not on `PairSourceConfig`. `refactor/t-026-decouple-pair-discovery` branch (T-026; planning slice only at this point). | Dev |
+| 2026-06-22 | 2.11    | Added § 0 Decision Log entry for ADR-015 (dry-run mode). § 13.7 (new subsection) documents the `dry_run: bool` flag on `ExecutionConfig`, the execution-engine + position-manager short-circuits, the `Runner.set_dry_run` dispatcher contract, the `PositionReconcilerJob` skip-alerts-when-dry-run guard, the Telegram UI, and the test strategy. `feature/t-039-dry-run` branch (T-039; cut from `development` at `6638f92`). | Dev |
+| 2026-06-22 | 2.10    | Added § 0 Decision Log entry for ADR-014 (multi-level pause). § 13.6 (new subsection) documents the `PauseLevel` enum, the gating in `process_pair`, the `Runner.set_pause_level` dispatcher contract, the risk-manager + pair-discovery invariants, the Telegram submenu + 3-way per-strategy button, and the test strategy. `feature/t-038-pause-levels` branch (T-038). | Dev |
 
 > **Known follow-up:** § 6.5 and § 6.6 still contain large blocks of multivariate / trend
 > strategy pseudocode that has drifted in details from the live `multivariant_strategy.py`

@@ -9,6 +9,7 @@ Tests cover:
 - Position matching per pair
 - Signal generation
 - Pair lifecycle (bootstrap, discovery, invalidation, cleanup, untradeable)
+- Pause levels (T-038 / ADR-014): NONE / ENTRIES / ENTRIES_AND_EXITS
 - Edge cases (insufficient data, invalid prices)
 """
 
@@ -28,6 +29,7 @@ from src.strategies.pair_manager import _default_expiry
 from src.strategies.pair_strategy import (
     PairsStrategy,
     PairsStrategyConfig,
+    PauseLevel,
     SpreadAnalysis,
 )
 from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig
@@ -1210,6 +1212,366 @@ async def test_get_metrics_pair_history_progress(single_pair_strategy):
     assert btc.get("needed", -1) == single_pair_strategy.config.price_tracker.lookback_period
     assert eth.get("accumulated", -1) == 0
     assert eth.get("needed", -1) == single_pair_strategy.config.price_tracker.lookback_period
+
+
+# ============================================================================
+# T-038 / ADR-014: Pause levels
+# ============================================================================
+
+
+class TestPauseLevel:
+    """T-038 / ADR-014: pause-level state on PairsStrategy.
+
+    Covers:
+    - default level is NONE
+    - set_pause_level transitions the state + derived flags
+    - convenience helpers (pause_entries / pause_entries_and_exits / resume)
+    - process_pair short-circuits in ENTRIES_AND_EXITS
+    - process_pair runs exits but skips entries in ENTRIES
+    - process_pair runs both in NONE (regression)
+    - on_tick keeps adding to the price trackers in every pause level
+    - start_listening resets to NONE
+    - get_metrics exposes pause_level / pause_label / entries_paused / exits_paused
+    """
+
+    def test_default_pause_level_is_none(self, single_pair_strategy):
+        """A freshly-constructed PairsStrategy has pause_level=NONE
+        and the derived booleans are False."""
+        s = single_pair_strategy
+        assert s.pause_level == PauseLevel.NONE
+        assert s._entries_paused is False
+        assert s._exits_paused is False
+
+    def test_set_pause_level_entries_flips_entries_only(self, single_pair_strategy):
+        """``set_pause_level(ENTRIES)`` flips ``_entries_paused`` only;
+        ``_exits_paused`` stays False so exits still run."""
+        s = single_pair_strategy
+        s.set_pause_level(PauseLevel.ENTRIES)
+        assert s.pause_level == PauseLevel.ENTRIES
+        assert s._entries_paused is True
+        assert s._exits_paused is False
+
+    def test_set_pause_level_entries_and_exits_flips_both(
+        self, single_pair_strategy
+    ):
+        """``set_pause_level(ENTRIES_AND_EXITS)`` flips both
+        ``_entries_paused`` and ``_exits_paused``."""
+        s = single_pair_strategy
+        s.set_pause_level(PauseLevel.ENTRIES_AND_EXITS)
+        assert s.pause_level == PauseLevel.ENTRIES_AND_EXITS
+        assert s._entries_paused is True
+        assert s._exits_paused is True
+
+    def test_resume_returns_to_none(self, single_pair_strategy):
+        """``resume()`` returns to NONE and clears both flags."""
+        s = single_pair_strategy
+        s.set_pause_level(PauseLevel.ENTRIES_AND_EXITS)
+        assert s._exits_paused is True
+        s.resume()
+        assert s.pause_level == PauseLevel.NONE
+        assert s._entries_paused is False
+        assert s._exits_paused is False
+
+    def test_pause_entries_helper_sets_entries_level(self, single_pair_strategy):
+        """``pause_entries()`` is a convenience wrapper for
+        ``set_pause_level(ENTRIES)``."""
+        s = single_pair_strategy
+        s.pause_entries()
+        assert s.pause_level == PauseLevel.ENTRIES
+        assert s._entries_paused is True
+        assert s._exits_paused is False
+
+    def test_pause_entries_and_exits_helper_sets_both_level(
+        self, single_pair_strategy
+    ):
+        """``pause_entries_and_exits()`` is a convenience wrapper for
+        ``set_pause_level(ENTRIES_AND_EXITS)``."""
+        s = single_pair_strategy
+        s.pause_entries_and_exits()
+        assert s.pause_level == PauseLevel.ENTRIES_AND_EXITS
+        assert s._entries_paused is True
+        assert s._exits_paused is True
+
+    def test_set_pause_level_rejects_non_enum(self, single_pair_strategy):
+        """A non-``PauseLevel`` value raises ``TypeError`` (defensive:
+        the runner dispatcher is the single caller and should always
+        pass an enum, but a stale caller or a test should not silently
+        flip the state to a garbage value)."""
+        s = single_pair_strategy
+        with pytest.raises(TypeError):
+            s.set_pause_level("entries")  # type: ignore[arg-type]
+
+    @pytest.mark.asyncio
+    async def test_process_pair_short_circuits_in_entries_and_exits(
+        self, single_pair_strategy
+    ):
+        """In ``ENTRIES_AND_EXITS`` the spread analysis + DB call +
+        both decision paths are skipped (``process_pair`` returns
+        at the top). The price manager's ``get_active_positions``
+        is the easiest observable: it must NOT be called in this
+        state.
+
+        This is the "accumulated prices preserved" guarantee in
+        code form: ``on_tick`` still feeds the price trackers, but
+        no work is done that would touch the DB or emit a signal.
+        """
+        s = single_pair_strategy
+        # Populate enough candles for ``_has_sufficient_data`` to
+        # be True (otherwise the short-circuit in ``on_tick`` would
+        # bypass ``process_pair`` for an unrelated reason).
+        for sym in ("BTCUSDT", "ETHUSDT"):
+            for _ in range(s.config.price_tracker.lookback_period + 1):
+                s.price_trackers[sym].add_candlestick(
+                    Candlestick(
+                        open=100.0,
+                        high=101.0,
+                        low=99.0,
+                        close=100.0,
+                        volume=1.0,
+                        open_time=0.0,
+                        close_time=1.0,
+                        slow_ema=0.0,
+                        fast_ema=0.0,
+                    )
+                )
+        # Build a current candle so the inner ``process_pair`` body
+        # would not bail on ``candle1 is None`` if we weren't
+        # short-circuiting.
+        for sym in ("BTCUSDT", "ETHUSDT"):
+            s.price_trackers[sym].current_candle = Candlestick(
+                open=100.0,
+                high=101.0,
+                low=99.0,
+                close=100.0,
+                volume=1.0,
+                open_time=0.0,
+                close_time=1.0,
+                slow_ema=0.0,
+                fast_ema=0.0,
+            )
+
+        pm = s.position_manager
+        pm.get_active_positions = AsyncMock(return_value=[])
+
+        s.set_pause_level(PauseLevel.ENTRIES_AND_EXITS)
+        await s.process_pair(("BTCUSDT", "ETHUSDT"))
+
+        # Short-circuit: no DB call, no signal, no candle work.
+        pm.get_active_positions.assert_not_called()
+        s.publisher.publish.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_process_pair_in_entries_skips_open_position(
+        self, single_pair_strategy
+    ):
+        """In ``ENTRIES`` the strategy still queries positions
+        (exits are not paused) but does NOT call ``_manage_entries``
+        (entries are paused). The mock publisher must NOT receive
+        an ``OPEN`` signal."""
+        s = single_pair_strategy
+        # Populate price trackers with correlated-but-noisy prices
+        # so the spread analysis has a real std (otherwise the
+        # analysis returns None and the body bails before the DB
+        # call). The hedge ratio is ~16.67 (BTC ~16.67x ETH) with
+        # a per-candle noise term to break the exact linear
+        # relationship and produce a real spread std.
+        for i in range(s.config.price_tracker.lookback_period + 1):
+            btc_close = 50000.0 + 100.0 * i + (i % 3) * 50.0
+            eth_close = 3000.0 + 6.0 * i + (i % 5) * 5.0
+            s.price_trackers["BTCUSDT"].add_candlestick(
+                Candlestick(
+                    open=btc_close,
+                    high=btc_close + 50.0,
+                    low=btc_close - 50.0,
+                    close=btc_close,
+                    volume=1.0,
+                    open_time=float(i),
+                    close_time=float(i) + 1.0,
+                    slow_ema=0.0,
+                    fast_ema=0.0,
+                )
+            )
+            s.price_trackers["ETHUSDT"].add_candlestick(
+                Candlestick(
+                    open=eth_close,
+                    high=eth_close + 5.0,
+                    low=eth_close - 5.0,
+                    close=eth_close,
+                    volume=1.0,
+                    open_time=float(i),
+                    close_time=float(i) + 1.0,
+                    slow_ema=0.0,
+                    fast_ema=0.0,
+                )
+            )
+        for sym in ("BTCUSDT", "ETHUSDT"):
+            s.price_trackers[sym].current_candle = Candlestick(
+                open=100.0,
+                high=101.0,
+                low=99.0,
+                close=100.0,
+                volume=1.0,
+                open_time=0.0,
+                close_time=1.0,
+                slow_ema=0.0,
+                fast_ema=0.0,
+            )
+
+        s.position_manager.get_active_positions = AsyncMock(return_value=[])
+
+        s.set_pause_level(PauseLevel.ENTRIES)
+        await s.process_pair(("BTCUSDT", "ETHUSDT"))
+
+        # The DB call for positions IS made (exits are not paused).
+        s.position_manager.get_active_positions.assert_awaited()
+        # No signals at all: no positions to close (empty list) and
+        # entries are blocked.
+        s.publisher.publish.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_process_pair_in_none_calls_both_paths(
+        self, single_pair_strategy
+    ):
+        """Regression: in ``NONE`` the strategy still queries
+        positions AND runs the entry decision path (no short-circuit)."""
+        s = single_pair_strategy
+        for i in range(s.config.price_tracker.lookback_period + 1):
+            btc_close = 50000.0 + 100.0 * i + (i % 3) * 50.0
+            eth_close = 3000.0 + 6.0 * i + (i % 5) * 5.0
+            s.price_trackers["BTCUSDT"].add_candlestick(
+                Candlestick(
+                    open=btc_close,
+                    high=btc_close + 50.0,
+                    low=btc_close - 50.0,
+                    close=btc_close,
+                    volume=1.0,
+                    open_time=float(i),
+                    close_time=float(i) + 1.0,
+                    slow_ema=0.0,
+                    fast_ema=0.0,
+                )
+            )
+            s.price_trackers["ETHUSDT"].add_candlestick(
+                Candlestick(
+                    open=eth_close,
+                    high=eth_close + 5.0,
+                    low=eth_close - 5.0,
+                    close=eth_close,
+                    volume=1.0,
+                    open_time=float(i),
+                    close_time=float(i) + 1.0,
+                    slow_ema=0.0,
+                    fast_ema=0.0,
+                )
+            )
+        for sym in ("BTCUSDT", "ETHUSDT"):
+            s.price_trackers[sym].current_candle = Candlestick(
+                open=100.0,
+                high=101.0,
+                low=99.0,
+                close=100.0,
+                volume=1.0,
+                open_time=0.0,
+                close_time=1.0,
+                slow_ema=0.0,
+                fast_ema=0.0,
+            )
+
+        s.position_manager.get_active_positions = AsyncMock(return_value=[])
+
+        # Pause level is NONE by default; assert the regression
+        # explicitly so a future refactor cannot accidentally
+        # short-circuit the default path.
+        assert s.pause_level == PauseLevel.NONE
+        await s.process_pair(("BTCUSDT", "ETHUSDT"))
+
+        s.position_manager.get_active_positions.assert_awaited()
+
+    @pytest.mark.asyncio
+    async def test_on_tick_keeps_accumulating_in_every_pause_level(
+        self, single_pair_strategy
+    ):
+        """``on_tick`` always feeds the price trackers, regardless
+        of pause level. This is the "I won't lose the accumulated
+        prices" guarantee: candles keep growing on every tick in
+        all three states.
+        """
+        s = single_pair_strategy
+        tick = TickData(
+            symbol="BTCUSDT",
+            price=50000.0,
+            volume=10.0,
+            bid=49999.0,
+            ask=50001.0,
+            bid_volume=5.0,
+            ask_volume=5.0,
+        )
+
+        for level in (
+            PauseLevel.NONE,
+            PauseLevel.ENTRIES,
+            PauseLevel.ENTRIES_AND_EXITS,
+        ):
+            candles_before = len(s.price_trackers["BTCUSDT"].candles)
+            s.set_pause_level(level)
+            await s.on_tick(tick)
+            candles_after = len(s.price_trackers["BTCUSDT"].candles)
+            # The deque grew (or stayed at maxlen); crucially, it
+            # did not get cleared by the pause.
+            assert candles_after >= candles_before
+
+    def test_start_listening_resets_pause_level_to_none(
+        self, single_pair_strategy
+    ):
+        """``start_listening`` resets ``pause_level`` to NONE
+        ("start" means "full operation")."""
+        s = single_pair_strategy
+        s.set_pause_level(PauseLevel.ENTRIES_AND_EXITS)
+        assert s._exits_paused is True
+        s.start_listening()
+        assert s.pause_level == PauseLevel.NONE
+        assert s._entries_paused is False
+        assert s._exits_paused is False
+
+    def test_stop_listening_does_not_touch_pause_level(
+        self, single_pair_strategy
+    ):
+        """``stop_listening`` does NOT touch ``pause_level`` (the
+        pause level is not observable when the consumer is off;
+        resetting it on every stop would hide the operator's last
+        explicit choice from the next start)."""
+        s = single_pair_strategy
+        s.set_pause_level(PauseLevel.ENTRIES_AND_EXITS)
+        s.stop_listening()
+        assert s.pause_level == PauseLevel.ENTRIES_AND_EXITS
+
+    def test_get_metrics_includes_pause_level_and_derived_flags(
+        self, single_pair_strategy
+    ):
+        """``get_metrics`` exposes the new ``pause_level``,
+        ``pause_label``, ``entries_paused``, ``exits_paused`` fields
+        so the Telegram status display and the metrics endpoint can
+        surface them."""
+        s = single_pair_strategy
+        m = s.get_metrics()
+        assert m["pause_level"] == "none"
+        assert m["pause_label"] == "Full"
+        assert m["entries_paused"] is False
+        assert m["exits_paused"] is False
+
+        s.set_pause_level(PauseLevel.ENTRIES)
+        m = s.get_metrics()
+        assert m["pause_level"] == "entries"
+        assert m["pause_label"] == "Entries paused"
+        assert m["entries_paused"] is True
+        assert m["exits_paused"] is False
+
+        s.set_pause_level(PauseLevel.ENTRIES_AND_EXITS)
+        m = s.get_metrics()
+        assert m["pause_level"] == "entries_and_exits"
+        assert m["pause_label"] == "Entries+exits paused"
+        assert m["entries_paused"] is True
+        assert m["exits_paused"] is True
 
 
 if __name__ == "__main__":
