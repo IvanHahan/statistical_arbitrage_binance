@@ -10,7 +10,7 @@ surface). The correct read path is the ``BasePositionManager`` — see
 from unittest.mock import AsyncMock, MagicMock, patch
 
 
-def _build_runner_with_mocks(position_manager=None, portfolio_manager=None):
+def _build_runner_with_mocks(position_manager=None, portfolio_manager=None, dry_run=False):
     """Build a Runner-shaped object with all heavy deps stubbed.
 
     The reconciler wiring is what we are testing, so we let the real
@@ -40,6 +40,7 @@ def _build_runner_with_mocks(position_manager=None, portfolio_manager=None):
     runner.config.position_manager = MagicMock()
     runner.config.risk_manager = MagicMock()
     runner.config.execution = MagicMock()
+    runner.config.execution.dry_run = dry_run
     runner.config.trade_manager = MagicMock()
     runner.config.binance = MagicMock()
     runner.config.database = MagicMock()
@@ -200,3 +201,86 @@ def test_runner_schedule_starts_unified_scheduler():
         asyncio.run(runner._schedule())
 
     runner.scheduler._aps.start.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# T-039d: ``PositionReconcilerJob`` is not registered in dry-run.
+#
+# The operator's in-session pivot superseded ADR-015 § D4: instead of
+# constructing the job with a ``dry_run`` flag and gating alert
+# publishing, the runner simply does not construct the job at all when
+# ``self.config.execution.dry_run`` is True. This saves the per-tick
+# ``account_info`` Binance API weight (the diff is always empty during
+# dry-run, so the job has no operational value).
+# ---------------------------------------------------------------------------
+
+
+def test_runner_does_not_register_reconciler_in_dry_run():
+    """``_setup`` must not construct or register the reconciler in dry-run.
+
+    With ``runner.config.execution.dry_run = True`` the
+    ``PositionReconcilerJob`` factory must not be called, the
+    ``runner.scheduler.jobs`` list must not contain a reconciler, and
+    the runner must not hold a ``pair_discovery_job``-style direct
+    reference to it (it does not hold one in any branch — the
+    Scheduler owns the reference).
+    """
+    runner, pm, pf, captured, captured_job, factories = _build_runner_with_mocks(
+        dry_run=True
+    )
+    pm_factory, pf_factory, job_factory = factories
+    with (
+        pm_factory,
+        pf_factory,
+        job_factory,
+        patch("src.runner.RedisStreamConsumer", MagicMock()),
+        patch("src.runner.RedisPublisher", MagicMock()),
+        patch("src.runner.get_strategy_class", MagicMock()),
+        patch("src.runner.MarketDataCollector", MagicMock()),
+        patch("src.runner.RiskManager", MagicMock()),
+        patch("src.runner.create_execution_engine", MagicMock()),
+        patch("src.runner.init_trade_manager", MagicMock()),
+        patch("src.runner.DiscoveredPairCRUD", MagicMock()),
+        patch.object(runner, "_register_all_callbacks", lambda: None),
+    ):
+        import asyncio
+
+        asyncio.run(runner._setup())
+
+    assert captured_job == [], (
+        "PositionReconcilerJob factory was called in dry-run; "
+        "the runner must not construct the job when "
+        "self.config.execution.dry_run is True (T-039d)."
+    )
+    assert all(
+        getattr(j, "job_id", None) != "position_reconciler"
+        for j in runner.scheduler.jobs
+    ), "scheduler.jobs still contains a position_reconciler entry in dry-run"
+
+
+def test_runner_registers_reconciler_when_dry_run_false():
+    """Regression: ``dry_run=False`` registers the reconciler as before."""
+    runner, pm, pf, captured, captured_job, factories = _build_runner_with_mocks(
+        dry_run=False
+    )
+    pm_factory, pf_factory, job_factory = factories
+    with (
+        pm_factory,
+        pf_factory,
+        job_factory,
+        patch("src.runner.RedisStreamConsumer", MagicMock()),
+        patch("src.runner.RedisPublisher", MagicMock()),
+        patch("src.runner.get_strategy_class", MagicMock()),
+        patch("src.runner.MarketDataCollector", MagicMock()),
+        patch("src.runner.RiskManager", MagicMock()),
+        patch("src.runner.create_execution_engine", MagicMock()),
+        patch("src.runner.init_trade_manager", MagicMock()),
+        patch("src.runner.DiscoveredPairCRUD", MagicMock()),
+        patch.object(runner, "_register_all_callbacks", lambda: None),
+    ):
+        import asyncio
+
+        asyncio.run(runner._setup())
+
+    assert len(captured_job) == 1
+    assert captured_job[0] in runner.scheduler.jobs
