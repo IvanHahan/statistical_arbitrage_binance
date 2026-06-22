@@ -1,11 +1,14 @@
 """Exchange execution engine that places orders via exchange API."""
 
 import asyncio
+import random
 import time
+import uuid
 from typing import TYPE_CHECKING, List, Optional
 
 from src.domain import Order, TradeLeg
 from src.execution.base import BaseExecutionEngine, ConfigurationError, ExecutionConfig
+from src.monitoring.metrics import dry_run_simulated_orders
 from src.utils.logging import logger
 
 if TYPE_CHECKING:
@@ -39,6 +42,13 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
             f"ExchangeExecutionEngine initialized with {config.client_type} client "
             f"(timeout={config.order_timeout_seconds}s, retries={config.max_retries})"
         )
+        if self.config.dry_run:
+            logger.warning(
+                "DRY-RUN MODE IS ACTIVE (EXECUTION__DRY_RUN=true). "
+                "Orders will be simulated, not placed. "
+                "Positions will be in memory only. "
+                "To disable, set EXECUTION__DRY_RUN=false and restart."
+            )
 
     def _validate_config(self) -> None:
         """Validate configuration matches expected constraints.
@@ -121,6 +131,9 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
         Returns:
             Filled Order object
         """
+        if self.config.dry_run:
+            return await self._execute_leg_dry_run(leg, idx)
+
         start_time = time.time()
         order_time_ms = int(start_time * 1000)
 
@@ -177,16 +190,80 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
         filled_order.latency_ms = int((time.time() - start_time) * 1000)
         return filled_order
 
+    async def _execute_leg_dry_run(self, leg: TradeLeg, idx: int) -> Order:
+        """Stubbed order for dry-run mode (ADR-015 D2).
+
+        Fabricates a ``FILLED`` ``Order`` with a ``DRYRUN-<uuid>`` prefix so
+        the downstream ``TradeManager`` + position manager see a realistic
+        fill. No real order is placed; no leverage / margin type is changed;
+        no order status is polled. The fill price defaults to ``leg.price``;
+        if ``self.client.fetch_order_book(leg.symbol, limit=1)`` succeeds the
+        best bid (SELL) or best ask (BUY) is used for fill realism — the
+        request is best-effort and falls back to ``leg.price`` on failure.
+
+        Args:
+            leg: TradeLeg to simulate
+            idx: Index of the leg in the signal (unused; reserved for future
+                per-leg log enrichment)
+
+        Returns:
+            Filled Order object with ``order_id`` prefixed ``DRYRUN-``.
+        """
+        avg_price = leg.price if leg.price is not None else 0.0
+        try:
+            book = await self.client.fetch_order_book(symbol=leg.symbol, limit=1)
+            if leg.side == "BUY" and book.asks and len(book.asks[0]) > 0:
+                avg_price = float(book.asks[0][0])
+            elif leg.side == "SELL" and book.bids and len(book.bids[0]) > 0:
+                avg_price = float(book.bids[0][0])
+        except Exception as e:
+            logger.debug(
+                f"[DRY-RUN] bookTicker pull failed for {leg.symbol} "
+                f"({type(e).__name__}: {e}); falling back to leg.price={leg.price}"
+            )
+
+        order = Order(
+            symbol=leg.symbol,
+            side=leg.side,
+            quote_qty=leg.quote_qty,
+            qty=leg.quantity,
+            order_type="market",
+            market="futures" if self.config.client_type == "futures" else "spot",
+            client_order_id=leg.id,
+            order_id=f"DRYRUN-{uuid.uuid4().hex[:12]}",
+            status="FILLED",
+            filled_qty=leg.quantity or 0.0,
+            avg_price=avg_price,
+            commission=(leg.quantity or 0.0) * avg_price * 0.0004,
+            latency_ms=random.randint(1, 50),
+        )
+
+        logger.info(
+            f"[DRY-RUN] Would have placed {leg.side} {order.qty} {leg.symbol} "
+            f"@ {avg_price}"
+        )
+        dry_run_simulated_orders.labels(side=leg.side, symbol=leg.symbol).inc()
+
+        return order
+
     async def _rollback(self, filled_orders: List[Order], execution_id: str) -> None:
         """Reverse all filled orders to maintain atomicity.
 
         Places offsetting orders for each filled leg (BUY -> SELL, SELL -> BUY)
-        to close positions.
+        to close positions. In dry-run mode, no real orders were ever
+        placed, so rollback is a no-op (a warning log is emitted per ADR-015 D2).
 
         Args:
             filled_orders: List of Order objects that were successfully filled
             execution_id: Execution ID for logging context
         """
+        if self.config.dry_run:
+            logger.warning(
+                f"Execution {execution_id}: [DRY-RUN] Rollback is a no-op "
+                f"(no real orders were placed)."
+            )
+            return
+
         for idx, order in enumerate(filled_orders):
             try:
                 # Reverse order: BUY becomes SELL, SELL becomes BUY
