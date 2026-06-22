@@ -66,6 +66,24 @@ def _strategy_states(runner) -> dict[str, StrategyState]:
     return result
 
 
+def _dry_run_badge(runner) -> str:
+    """Return a short prefix string for the main menu when the
+    ``ExecutionConfig.dry_run`` flag is on (ADR-015 D1 / D5).
+
+    The flag is structurally immutable at runtime — there is no
+    setter on any component, no Telegram UI, no flip-ON guard. The
+    bot only reads the value via ``Runner.config.execution.dry_run``
+    and surfaces it in operator-facing text. When the runner is
+    not initialised or the flag is off, the prefix is empty so the
+    main menu copy is unchanged.
+    """
+    try:
+        is_dry_run = bool(runner.config.execution.dry_run)
+    except AttributeError:
+        return ""
+    return "🧪 DRY-RUN\n" if is_dry_run else ""
+
+
 def _read_pause_level(runner, strategy_name: str) -> str:
     """Read the current ``pause_level`` value for a strategy, with a
     safe default of ``PAUSE_LEVEL_NONE`` if the strategy is missing
@@ -422,7 +440,10 @@ async def handle_help(client: Client, message: Message) -> None:
 
 async def handle_menu(client: Client, message: Message) -> None:
     """Show persistent keyboard for main actions."""
-    await message.reply_text("Main menu:", reply_markup=get_main_keyboard())
+    await message.reply_text(
+        f"{_dry_run_badge(get_runner())}Main menu:",
+        reply_markup=get_main_keyboard(),
+    )
 
 
 async def handle_list_strategies(client: Client, message: Message) -> None:
@@ -873,7 +894,7 @@ async def handle_status_pairs_button(client: Client, message: Message) -> None:
 async def handle_back_button(client: Client, message: Message) -> None:
     """Handle Back button to return to main keyboard."""
     await message.reply_text(
-        "Main Menu",
+        f"{_dry_run_badge(get_runner())}Main Menu",
         reply_markup=get_main_keyboard(),
     )
 
