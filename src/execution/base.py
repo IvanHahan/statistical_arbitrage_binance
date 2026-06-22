@@ -20,6 +20,12 @@ class ExecutionConfig(BaseModel):
 
     Attributes:
         execution_mode: Execution engine type ('paper' for simulation, 'exchange' for real trading)
+        dry_run: Dry-run mode flag. When True, the execution engine stubs order
+            placement and the position manager stubs persistence. Composes with
+            execution_mode. Binds from EXECUTION__DRY_RUN env var or
+            ``execution: {dry_run: true}`` in the YAML. Startup-only; the operator
+            changes the mode by editing the env file and restarting the container.
+            See ADR-015 D1 + D5.
         client_type: Type of exchange client ('futures' or 'spot')
         order_timeout_seconds: Maximum time to wait for order execution
         max_retries: Maximum number of retry attempts for transient failures
@@ -29,6 +35,7 @@ class ExecutionConfig(BaseModel):
     """
 
     execution_mode: Literal["paper", "exchange"] = "exchange"
+    dry_run: bool = False
     client_type: Literal["futures", "spot"] = "futures"
     order_timeout_seconds: int = 30
     max_retries: int = 3
