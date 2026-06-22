@@ -301,13 +301,23 @@ class Runner:
         #    that would double the Binance API weight per tick).
         #    Publishes operator alerts to the telegram:notify stream
         #    (ADR-007). Local var; the Scheduler owns the reference.
-        position_reconciler_job = PositionReconcilerJob(
-            position_manager=self.position_manager,
-            exchange_client=self.exchange_client,
-            config=self.config.position_reconciler,
-            publisher=self.publisher,
-        )
-        self.scheduler.add_job(position_reconciler_job)
+        #    Skipped entirely in dry-run: the diff is always empty
+        #    (the local DB has no real positions, the dry-run stub
+        #    never opens real positions on the exchange), so the
+        #    alerts would be false-positive noise and the per-tick
+        #    ``account_info`` call would burn Binance API weight for
+        #    no operational benefit. Supersedes the "skip-alerts-only"
+        #    approach from ADR-015 § D4 (the operator pivoted in
+        #    T-039d: prefer zero API weight + zero job bookkeeping
+        #    over metrics visibility during dry-run).
+        if not self.config.execution.dry_run:
+            position_reconciler_job = PositionReconcilerJob(
+                position_manager=self.position_manager,
+                exchange_client=self.exchange_client,
+                config=self.config.position_reconciler,
+                publisher=self.publisher,
+            )
+            self.scheduler.add_job(position_reconciler_job)
 
         # 4. Ticker heartbeat (T-029) — re-publishes the collector's
         #    cached ticks on a fixed cadence so quiet symbols (whose
