@@ -14,6 +14,7 @@ import time
 import warnings
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from enum import Enum
 from typing import Any, Dict, List, Literal, Optional, Set
 from uuid import uuid4
 
@@ -119,6 +120,28 @@ class PairsStrategyConfig(BaseModel):
     )
 
 
+class PauseLevel(str, Enum):
+    """How aggressively the strategy is allowed to act on ticks.
+
+    Orthogonal to ``is_listening``: the consumer keeps running in all
+    values. ``is_listening=False`` is the existing "completely shut"
+    path handled by ``stop_listening()``.
+
+    See ADR-014 for the binding decisions.
+    """
+
+    NONE = "none"  # default; full operation (entries + exits + accumulation)
+    ENTRIES = "entries"  # block new positions; exits + accumulation
+    ENTRIES_AND_EXITS = "entries_and_exits"  # passive; accumulation only
+
+
+_PAUSE_LABELS: Dict[PauseLevel, str] = {
+    PauseLevel.NONE: "Full",
+    PauseLevel.ENTRIES: "Entries paused",
+    PauseLevel.ENTRIES_AND_EXITS: "Entries+exits paused",
+}
+
+
 # ============================================================================
 # Main Strategy Class
 # ============================================================================
@@ -185,6 +208,14 @@ class PairsStrategy(
         # Price trackers start empty; populated by _sync_symbol_callbacks()
         self.price_trackers: Dict[str, PriceTracker] = {}
 
+        # Pause level (ADR-014 D1): orthogonal to is_listening; gates the
+        # decision paths in process_pair. The consumer keeps running in
+        # all non-NONE values so the price trackers keep accumulating.
+        self.pause_level: PauseLevel = PauseLevel.NONE
+        # Derived booleans for the hot-path gating in process_pair.
+        self._entries_paused: bool = False
+        self._exits_paused: bool = False
+
         # Per-symbol last tick tracking for status queries
         self._last_tick_per_symbol: Dict[str, datetime] = {}
 
@@ -246,7 +277,22 @@ class PairsStrategy(
         """Start listening for tick data from consumer.
 
         Loads pairs from persistent storage before starting.
+
+        Per ADR-014 D1: ``start_listening`` resets the pause level to
+        ``PauseLevel.NONE`` ("start" means "full operation"; the
+        operator picks a level after start if they want a partial
+        pause). The reset happens *before* the consumer-presence
+        check so the invariant holds even in tests / contexts where
+        the consumer is not yet wired up.
         """
+        # ADR-014 D1: "start" means "full operation" (NONE). The
+        # operator picks a partial-pause level via set_pause_level()
+        # after start if they want one. Done before the consumer
+        # check so the reset is unconditional.
+        self.pause_level = PauseLevel.NONE
+        self._entries_paused = False
+        self._exits_paused = False
+
         if not self.consumer:
             logger.error("Consumer not configured; cannot start listening.")
             return
@@ -270,11 +316,57 @@ class PairsStrategy(
         self.consumer.start()
 
     def stop_listening(self) -> None:
-        """Stop listening for tick data."""
+        """Stop listening for tick data.
+
+        Per ADR-014 D1: ``stop_listening`` does NOT touch
+        ``self.pause_level`` (it is not observable when the consumer is
+        off; resetting it on every stop would hide the operator's
+        last explicit choice from the next ``start``).
+        """
         self.is_listening = False
         if self.consumer:
             self.consumer.stop()
             logger.info("PairsStrategy stopped listening for tick data")
+
+    # ------------------------------------------------------------------
+    # Pause-level API (ADR-014 D1)
+    # ------------------------------------------------------------------
+
+    def set_pause_level(self, level: PauseLevel) -> None:
+        """Set the pause level (ADR-014 D1).
+
+        Updates the derived ``_entries_paused`` / ``_exits_paused``
+        booleans used by the hot-path gating in :meth:`process_pair`.
+        The consumer is unaffected: it keeps running in all
+        ``PauseLevel`` values, so the price trackers keep
+        accumulating. See ADR-014 D2 for the "consumer stays running"
+        rationale.
+        """
+        if not isinstance(level, PauseLevel):
+            raise TypeError(
+                f"pause_level must be a PauseLevel enum member, got {type(level).__name__}"
+            )
+        previous = self.pause_level
+        self.pause_level = level
+        self._entries_paused = level in (PauseLevel.ENTRIES, PauseLevel.ENTRIES_AND_EXITS)
+        self._exits_paused = level == PauseLevel.ENTRIES_AND_EXITS
+        if previous != level:
+            logger.info(
+                f"PairsStrategy pause_level: {_PAUSE_LABELS[previous]} → "
+                f"{_PAUSE_LABELS[level]}"
+            )
+
+    def pause_entries(self) -> None:
+        """Convenience wrapper: ``set_pause_level(PauseLevel.ENTRIES)``."""
+        self.set_pause_level(PauseLevel.ENTRIES)
+
+    def pause_entries_and_exits(self) -> None:
+        """Convenience wrapper: ``set_pause_level(PauseLevel.ENTRIES_AND_EXITS)``."""
+        self.set_pause_level(PauseLevel.ENTRIES_AND_EXITS)
+
+    def resume(self) -> None:
+        """Convenience wrapper: ``set_pause_level(PauseLevel.NONE)`` (back to full)."""
+        self.set_pause_level(PauseLevel.NONE)
 
     # ------------------------------------------------------------------
     # Pair lifecycle helpers (delegated to PairManager)
@@ -479,7 +571,28 @@ class PairsStrategy(
                 await self.process_pair(pair)
 
     async def process_pair(self, pair: tuple[str, str]) -> None:
-        """Process a single trading pair: analyze spread and manage positions."""
+        """Process a single trading pair: analyze spread and manage positions.
+
+        Gated by :attr:`pause_level` (ADR-014 D2):
+
+        - ``PauseLevel.ENTRIES_AND_EXITS`` → short-circuit at the top;
+          the spread analysis, position-manager DB query, and both
+          decision paths are skipped. ``on_tick`` keeps adding to the
+          price trackers so the next resume is warm.
+        - ``PauseLevel.ENTRIES`` → run exits (close existing
+          positions), skip entries.
+        - ``PauseLevel.NONE`` → run both (default).
+
+        The risk manager is unaffected: it runs on its own consumer
+        subscription and can still publish ``FORCE_CLOSE`` signals
+        for SL / TP / timeout in all pause levels.
+        """
+        # ADR-014 D2: passive mode short-circuit. Skip the expensive
+        # spread analysis + position-manager DB call + both decision
+        # paths. on_tick still feeds the price trackers.
+        if self.pause_level == PauseLevel.ENTRIES_AND_EXITS:
+            return
+
         try:
             # Step 1: Get OHLC-average prices for spread analysis
             prices1, prices2 = self._get_avg_prices(pair)
@@ -507,16 +620,25 @@ class PairsStrategy(
             ]
 
             # Step 4: Manage exits (close existing positions if needed)
-            closed_count = await self._manage_exits(
-                current_price1, current_price2, pair_positions, pair
-            )
+            # ADR-014 D2: skip if exits_paused. The risk manager is
+            # unaffected and can still FORCE_CLOSE on SL/TP/timeout.
+            closed_count = 0
+            if not self._exits_paused:
+                closed_count = await self._manage_exits(
+                    current_price1, current_price2, pair_positions, pair
+                )
 
             # Step 5: Manage entries (open new positions if criteria met)
-            n_active = len(pair_positions) - closed_count
-            if self.pair_manager.seconds_since_entry(pair) >= self.config.backoff_entry_sec:
-                await self._manage_entries(
-                    analysis, current_price1, current_price2, n_active, pair
-                )
+            # ADR-014 D2: skip if entries_paused.
+            if not self._entries_paused:
+                n_active = len(pair_positions) - closed_count
+                if (
+                    self.pair_manager.seconds_since_entry(pair)
+                    >= self.config.backoff_entry_sec
+                ):
+                    await self._manage_entries(
+                        analysis, current_price1, current_price2, n_active, pair
+                    )
 
         except Exception as e:
             logger.error(
@@ -990,6 +1112,10 @@ class PairsStrategy(
             {
                 "strategy": self.strategy_name,
                 "is_listening": self.is_listening,
+                "pause_level": self.pause_level.value,
+                "pause_label": _PAUSE_LABELS[self.pause_level],
+                "entries_paused": self._entries_paused,
+                "exits_paused": self._exits_paused,
                 "buffer_sizes": {
                     symbol: tracker.get_buffer_size()
                     for symbol, tracker in self.price_trackers.items()

@@ -1,6 +1,6 @@
 """Keyboard builders for Telegram bot."""
 
-from typing import Dict
+from typing import Dict, NamedTuple
 
 from pyrogram.types import (
     InlineKeyboardButton,
@@ -34,6 +34,54 @@ BTN_STATUS_SCHEDULER = "⏱ Scheduler"
 BTN_STATUS_PAIRS = "📋 Pairs"
 
 
+# Pause-level display strings (kept in sync with src.strategies.pair_strategy
+# PauseLevel values; this module does not import the strategy module to keep
+# the keyboard module decoupled from the strategy — see ADR-014 D4).
+PAUSE_LEVEL_NONE = "none"
+PAUSE_LEVEL_ENTRIES = "entries"
+PAUSE_LEVEL_ENTRIES_AND_EXITS = "entries_and_exits"
+
+_PAUSE_LEVEL_LABELS: Dict[str, str] = {
+    PAUSE_LEVEL_NONE: "Full",
+    PAUSE_LEVEL_ENTRIES: "Entries paused",
+    PAUSE_LEVEL_ENTRIES_AND_EXITS: "Entries+exits paused",
+}
+
+
+def pause_level_label(level: str) -> str:
+    """Human-readable label for a pause-level string.
+
+    Falls back to the raw value for unknown levels (defensive: future
+    levels added to the strategy enum flow through here without a
+    crash).
+    """
+    return _PAUSE_LEVEL_LABELS.get(level, str(level))
+
+
+class StrategyState(NamedTuple):
+    """Snapshot of a single strategy's lifecycle state for the keyboard.
+
+    Built by :func:`_strategy_states` (handlers.py) once per call
+    and passed to :func:`get_strategies_keyboard`. Keeps the keyboard
+    builder a pure function with no runner / strategy imports
+    (T-022 + ADR-014 D4 invariant).
+
+    Fields:
+        is_listening: ``True`` if the strategy's consumer is running
+            (``start_listening()`` has been called and
+            ``stop_listening()`` has not). When ``False`` the strategy
+            is in the "⏹ Shut" state and the only useful action is
+            "Start".
+        pause_level: one of ``PAUSE_LEVEL_NONE`` / ``PAUSE_LEVEL_ENTRIES``
+            / ``PAUSE_LEVEL_ENTRIES_AND_EXITS``. Only meaningful when
+            ``is_listening`` is ``True``; the "Shut" state has the
+            consumer off and the pause level is not observable.
+    """
+
+    is_listening: bool
+    pause_level: str = PAUSE_LEVEL_NONE
+
+
 def get_main_keyboard() -> ReplyKeyboardMarkup:
     """Build persistent reply keyboard for main actions.
 
@@ -55,20 +103,37 @@ def get_main_keyboard() -> ReplyKeyboardMarkup:
 
 
 def get_strategies_keyboard(
-    strategy_states: Dict[str, bool],
+    strategy_states: "Dict[str, StrategyState]",
 ) -> InlineKeyboardMarkup:
-    """Build inline keyboard with Start/Pause buttons for individual strategies.
+    """Build inline keyboard with Start / Pause / Resume buttons per strategy.
 
     Pure function — takes the strategy state mapping as an argument and
-    does not reach into the runner. The mapping is
-    ``{strategy_name: is_listening}``. An empty mapping yields a single
+    does not reach into the runner. An empty mapping yields a single
     "No strategies available" no-op button.
 
     The caller (``telegram_bot/handlers.py``) reads ``runner.strategies``
-    once and passes the mapping in. This keeps the keyboard builder
-    decoupled from the runner (T-022 cleanup: shrinks the
-    ``telegram_bot → runner`` import edge and makes the function
-    unit-testable without setting up a runner).
+    once and passes the mapping in (T-022 cleanup). The mapping value
+    is a :class:`StrategyState` carrying both ``is_listening`` and the
+    new ``pause_level`` (ADR-014 D4).
+
+    Per-strategy button logic (ADR-014 D4):
+
+    - ``is_listening=False`` → ``▶️ Start <name>`` (existing
+      ``start:<name>`` callback; brings the consumer back up and
+      resets ``pause_level`` to NONE).
+    - ``is_listening=True, pause_level=NONE`` → ``⏸ Pause… <name>``
+      (new ``pause_menu:<name>`` callback; opens the
+      :func:`get_strategy_pause_submenu` submenu).
+    - ``is_listening=True, pause_level=ENTRIES`` or
+      ``ENTRIES_AND_EXITS`` → two buttons in one row: ``▶️ Resume
+      <name>`` (new ``resume:<name>`` callback; sets
+      ``pause_level=NONE``) and ``🔧 Change pause <name>`` (reopens
+      the submenu).
+
+    The bulk row at the bottom keeps its existing semantic
+    ("Start all" / "Pause all" = full start / full stop) and is
+    unchanged by ADR-014. Future work could expand the bulk row
+    to a submenu; out of scope for T-038.
     """
     if not strategy_states:
         return InlineKeyboardMarkup(
@@ -81,16 +146,45 @@ def get_strategies_keyboard(
     any_active = False
     any_paused = False
 
-    for name, is_listening in strategy_states.items():
-        is_active = bool(is_listening)
-        any_active = any_active or is_active
-        any_paused = any_paused or (not is_active)
+    for name, state in strategy_states.items():
+        is_listening = bool(state.is_listening)
+        any_active = any_active or is_listening
+        any_paused = any_paused or (not is_listening)
 
-        button_text = f"Pause {name}" if is_active else f"Start {name}"
-        callback_data = f"pause:{name}" if is_active else f"start:{name}"
-        rows.append([InlineKeyboardButton(button_text, callback_data=callback_data)])
+        if not is_listening:
+            # Fully shut: only useful action is "Start".
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        f"▶️ Start {name}", callback_data=f"start:{name}"
+                    )
+                ]
+            )
+        elif state.pause_level == PAUSE_LEVEL_NONE:
+            # Consumer running, full operation: "Pause…" opens the submenu.
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        f"⏸ Pause… {name}", callback_data=f"pause_menu:{name}"
+                    )
+                ]
+            )
+        else:
+            # Partial pause (ENTRIES or ENTRIES_AND_EXITS): show
+            # "Resume" (back to NONE) and "Change pause" (reopen submenu).
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        f"▶️ Resume {name}", callback_data=f"resume:{name}"
+                    ),
+                    InlineKeyboardButton(
+                        f"🔧 Change pause {name}",
+                        callback_data=f"pause_menu:{name}",
+                    ),
+                ]
+            )
 
-    # Add control row for bulk operations
+    # Bulk row: unchanged from pre-T-038 (full start / full stop).
     control_buttons = []
     if any_paused:
         control_buttons.append(
@@ -103,6 +197,72 @@ def get_strategies_keyboard(
 
     if control_buttons:
         rows.append(control_buttons)
+    return InlineKeyboardMarkup(rows)
+
+
+def get_strategy_pause_submenu(
+    strategy_name: str,
+    current_level: str = PAUSE_LEVEL_NONE,
+) -> InlineKeyboardMarkup:
+    """Build the per-strategy pause submenu (ADR-014 D4).
+
+    Three explicit pause options + a back row. There is no "Full" /
+    "Resume" row in the submenu (operator's review: "there's no need
+    in full. full is basically shutting"); the per-strategy "Resume"
+    button in :func:`get_strategies_keyboard` is the natural "back to
+    Full" surface.
+
+    Layout::
+
+        Current: <label>
+        ─────────────────
+        [ ⏸️ Pause new entries            ]
+        [ ⏸️ Pause entries+exits           ]
+        [ ⏹  Shut (stop consumer)         ]   ← two-tap confirm
+        [ 🔙 Back                         ]
+
+    The header always shows the current state so the operator can see
+    where they are. The "Shut" row uses the two-tap confirm pattern
+    (matches ``_handle_invalidate_confirm_callback`` and
+    ``_handle_close_position_callback``; first tap swaps in a
+    Confirm/Cancel row, second tap fires the action via the existing
+    ``pause:<name>`` callback which is bound to
+    :meth:`Runner.pause_strategy`).
+    """
+    rows = [
+        [
+            InlineKeyboardButton(
+                f"Current: {pause_level_label(current_level)}",
+                callback_data="noop",
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                "⏸️ Pause new entries",
+                callback_data=f"pause_level:{strategy_name}:{PAUSE_LEVEL_ENTRIES}",
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                "⏸️ Pause entries+exits",
+                callback_data=(
+                    f"pause_level:{strategy_name}:{PAUSE_LEVEL_ENTRIES_AND_EXITS}"
+                ),
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                "⏹  Shut (stop consumer)",
+                callback_data=f"pause_shutdown:{strategy_name}",
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                "🔙 Back to strategies",
+                callback_data="strategies_back",
+            )
+        ],
+    ]
     return InlineKeyboardMarkup(rows)
 
 
@@ -225,6 +385,32 @@ def get_invalidate_confirm_keyboard(sym_1: str, sym_2: str) -> InlineKeyboardMar
                 InlineKeyboardButton(
                     "❌ Cancel",
                     callback_data=f"invalidate_cancel:{sym_1}:{sym_2}",
+                ),
+            ]
+        ]
+    )
+
+
+def get_shutdown_confirm_keyboard(strategy_name: str) -> InlineKeyboardMarkup:
+    """Build the two-tap confirm keyboard for the "⏹ Shut" action (ADR-014 D4).
+
+    First tap on "⏹ Shut (stop consumer)" in the
+    :func:`get_strategy_pause_submenu` swaps the row in for this
+    confirm keyboard; second tap (Confirm) fires
+    :meth:`Runner.pause_strategy` which calls
+    :meth:`PairsStrategy.stop_listening` + pauses the pair-discovery
+    job. Cancel restores the original pause submenu.
+    """
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton(
+                    "✅ Confirm shut",
+                    callback_data=f"pause_shutdown_confirm:{strategy_name}",
+                ),
+                InlineKeyboardButton(
+                    "❌ Cancel",
+                    callback_data=f"pause_shutdown_cancel:{strategy_name}",
                 ),
             ]
         ]

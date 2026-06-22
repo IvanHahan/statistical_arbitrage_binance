@@ -14,31 +14,74 @@ from src.trade_manager import get_trade_manager
 from src.utils.visualization import draw_bar_chart, draw_pie_chart
 
 from .keyboards import (
+    PAUSE_LEVEL_ENTRIES,
+    PAUSE_LEVEL_ENTRIES_AND_EXITS,
+    PAUSE_LEVEL_NONE,
+    StrategyState,
     get_invalidate_confirm_keyboard,
     get_main_keyboard,
     get_pairs_keyboard,
     get_positions_keyboard,
+    get_shutdown_confirm_keyboard,
     get_status_keyboard,
     get_strategies_keyboard,
+    get_strategy_pause_submenu,
+    pause_level_label,
 )
 
 
-def _strategy_states(runner) -> dict[str, bool]:
-    """Build the ``{strategy_name: is_listening}`` mapping for the
+def _strategy_states(runner) -> dict[str, StrategyState]:
+    """Build the ``{strategy_name: StrategyState}`` mapping for the
     strategies keyboard.
 
     Reads the live ``runner.strategies`` dict exactly once per call and
-    returns a snapshot of each strategy's ``is_listening`` flag. Empty
-    when ``runner`` is None or has no strategies.
+    returns a snapshot of each strategy's ``is_listening`` flag and
+    ``pause_level`` (the new ADR-014 D1/D4 fields). Empty when
+    ``runner`` is None or has no strategies.
+
+    Strategies that do not implement ``set_pause_level`` (i.e. not
+    ``PairsStrategy``) get ``pause_level="none"`` and a normal
+    ``is_listening`` snapshot — the new 3-way button logic
+    (Pause… / Resume / Change pause) only appears for strategies
+    that opted into the pause-level contract.
 
     Used by all ``get_strategies_keyboard`` call sites in this module
-    to keep the keyboard builder pure (T-022 cleanup).
+    to keep the keyboard builder pure (T-022 cleanup + ADR-014 D4
+    invariant).
     """
     strategies = getattr(runner, "strategies", None) or {}
-    return {
-        name: bool(getattr(strat, "is_listening", False))
-        for name, strat in strategies.items()
-    }
+    result: dict[str, StrategyState] = {}
+    for name, strat in strategies.items():
+        is_listening = bool(getattr(strat, "is_listening", False))
+        pause_level = getattr(strat, "pause_level", PAUSE_LEVEL_NONE)
+        # PauseLevel is a str Enum; .value is the string form.
+        pause_value = (
+            pause_level.value
+            if hasattr(pause_level, "value")
+            else str(pause_level)
+        )
+        result[name] = StrategyState(
+            is_listening=is_listening, pause_level=pause_value
+        )
+    return result
+
+
+def _read_pause_level(runner, strategy_name: str) -> str:
+    """Read the current ``pause_level`` value for a strategy, with a
+    safe default of ``PAUSE_LEVEL_NONE`` if the strategy is missing
+    or does not implement pause levels.
+
+    Kept as a module-local helper so the submenu-rendering call sites
+    do not duplicate the ``getattr + .value + str()`` chain.
+    """
+    strategies = getattr(runner, "strategies", None) or {}
+    strat = strategies.get(strategy_name)
+    if strat is None:
+        return PAUSE_LEVEL_NONE
+    level = getattr(strat, "pause_level", PAUSE_LEVEL_NONE)
+    if hasattr(level, "value"):
+        return str(level.value)
+    return str(level)
 
 
 def format_position_message(position: Position) -> str:
@@ -256,6 +299,88 @@ async def handle_pause_strategy(client: Client, message: Message) -> None:
     await message.reply_text(f"Strategy '{strategy_name}' paused.")
 
 
+async def handle_pause_level(client: Client, message: Message) -> None:
+    """Set the pause level on a strategy (T-038 / ADR-014 D4).
+
+    Usage: ``/pause_level <strategy_name> <level>`` where
+    ``<level>`` is one of:
+
+    - ``entries`` — block new positions; exits + accumulation
+    - ``all`` (alias for ``entries_and_exits``) — block both;
+      accumulation only
+    - ``shut`` — fully stop the strategy (same as
+      ``/pause_strategy <name>``)
+    - ``none`` — back to full operation (alias for ``/start_strategy <name>``)
+
+    The consumer keeps running in ``entries`` and ``all`` modes, so
+    the price trackers keep accumulating. The risk manager stays
+    armed in all levels. See ADR-014 for the binding decisions.
+    """
+    if len(message.command) < 3:
+        await message.reply_text(
+            "Usage: /pause_level <strategy_name> <level>\n"
+            "Levels: entries | all | none | shut"
+        )
+        return
+
+    strategy_name = message.command[1]
+    raw_level = message.command[2].lower()
+
+    runner = get_runner()
+    if runner is None:
+        await message.reply_text("⚠️ Runner is not initialized.")
+        return
+
+    if raw_level == "shut":
+        # The "⏹ Shut" path goes through the existing
+        # pause_strategy dispatcher (full stop + pair-discovery
+        # job pause). The new set_pause_level dispatcher is for
+        # the partial-pause levels only.
+        await message.reply_text(f"Shutting '{strategy_name}'...")
+        await runner.pause_strategy(strategy_name)
+        await message.reply_text(f"⏹ '{strategy_name}' is now fully shut.")
+        return
+
+    if raw_level == "none":
+        from src.strategies.pair_strategy import PauseLevel
+
+        await message.reply_text(f"Resuming '{strategy_name}' to full operation...")
+        await runner.set_pause_level(strategy_name, PauseLevel.NONE)
+        await message.reply_text(f"▶️ '{strategy_name}' resumed to full operation.")
+        return
+
+    if raw_level == "entries":
+        from src.strategies.pair_strategy import PauseLevel
+
+        await message.reply_text(f"Pausing new entries on '{strategy_name}'...")
+        await runner.set_pause_level(strategy_name, PauseLevel.ENTRIES)
+        await message.reply_text(
+            f"⏸ '{strategy_name}': new entries blocked; exits + "
+            f"accumulation still running."
+        )
+        return
+
+    if raw_level in ("all", "entries_and_exits", "entries-and-exits"):
+        from src.strategies.pair_strategy import PauseLevel
+
+        await message.reply_text(
+            f"Pausing entries+exits on '{strategy_name}'..."
+        )
+        await runner.set_pause_level(
+            strategy_name, PauseLevel.ENTRIES_AND_EXITS
+        )
+        await message.reply_text(
+            f"⏸ '{strategy_name}': entries + exits blocked; "
+            f"accumulation still running."
+        )
+        return
+
+    await message.reply_text(
+        f"⚠️ Unknown pause level: {raw_level}\n"
+        f"Valid levels: entries | all | none | shut"
+    )
+
+
 async def handle_start_all(client: Client, message: Message) -> None:
     """Start all trading strategies."""
     await message.reply_text("Starting trading...")
@@ -280,7 +405,10 @@ async def handle_help(client: Client, message: Message) -> None:
         "/close_all - Close all active positions\n"
         "/pause_all_strategies - Pause all trading strategies\n"
         "/start_strategy <strategy_name> - Start a specific trading strategy\n"
-        "/pause_strategy <strategy_name> - Pause a specific trading strategy\n"
+        "/pause_strategy <strategy_name> - Fully shut a specific trading strategy\n"
+        "/pause_level <strategy_name> <level> - Set a partial pause level\n"
+        "  Levels: entries (no new positions) | all (no decisions) | "
+        "none (back to full) | shut (fully stop)\n"
         "/start_all_strategies - Start all trading strategies\n"
         "/start - Start the trading bot\n"
         "/stop - Stop the trading bot\n"
@@ -503,8 +631,23 @@ async def handle_status_strategy_button(client: Client, message: Message) -> Non
             total_pairs = metrics.get("total_pairs", 0)
             pairs = metrics.get("pairs", [])
             active_pairs = metrics.get("active_pairs", [])
+            # T-038 / ADR-014 D4: surface the pause level in the
+            # status display so the operator sees the current
+            # state without opening the strategies submenu.
+            pause_label = metrics.get("pause_label", "Full")
+            entries_paused = metrics.get("entries_paused", False)
+            exits_paused = metrics.get("exits_paused", False)
 
             lines.append(f"  Listening: {'yes' if is_listening else 'no'}")
+            if is_listening:
+                lines.append(f"  Pause level: {pause_label}")
+                if entries_paused or exits_paused:
+                    flags = []
+                    if entries_paused:
+                        flags.append("entries blocked")
+                    if exits_paused:
+                        flags.append("exits blocked")
+                    lines.append(f"  ({', '.join(flags)})")
             lines.append(f"  Pairs: {total_pairs}")
 
             if pairs:
@@ -892,7 +1035,36 @@ async def handle_callback(client: Client, callback_query: CallbackQuery) -> None
     # Route to appropriate handler
     if data.startswith("start:"):
         await _handle_start_strategy_callback(callback_query, data, runner)
+    elif data.startswith("pause_menu:"):
+        # T-038 / ADR-014 D4: open the per-strategy pause submenu.
+        await _handle_pause_menu_callback(callback_query, data, runner)
+    elif data.startswith("pause_level:"):
+        # T-038 / ADR-014 D4: apply a partial-pause level
+        # (entries / entries+exits).
+        await _handle_pause_level_callback(callback_query, data, runner)
+    elif data.startswith("resume:"):
+        # T-038 / ADR-014 D4: back to PauseLevel.NONE (full operation).
+        await _handle_resume_callback(callback_query, data, runner)
+    elif data.startswith("pause_shutdown_confirm:"):
+        # T-038 / ADR-014 D4: second tap on the "⏹ Shut" action.
+        await _handle_pause_shutdown_confirm_callback(callback_query, data, runner)
+    elif data.startswith("pause_shutdown_cancel:"):
+        # T-038 / ADR-014 D4: cancel the "⏹ Shut" confirm; restore
+        # the submenu.
+        await _handle_pause_shutdown_cancel_callback(callback_query, data, runner)
+    elif data.startswith("pause_shutdown:"):
+        # T-038 / ADR-014 D4: first tap on "⏹ Shut"; swap in the
+        # confirm/cancel keyboard.
+        await _handle_pause_shutdown_callback(callback_query, data, runner)
+    elif data == "strategies_back":
+        # T-038 / ADR-014 D4: submenu back button; re-render the
+        # strategies keyboard from the live state.
+        await _handle_strategies_back_callback(callback_query, runner)
     elif data.startswith("pause:"):
+        # Pre-T-038 path: the bulk "Pause all" callback or any
+        # legacy ``pause:<name>`` caller (preserves muscle-memory
+        # for the "/pause_strategy" slash command and any external
+        # script that still issues the old callback).
         await _handle_pause_strategy_callback(callback_query, data, runner)
     elif data == "start_all":
         await _handle_start_all_callback(callback_query, runner)
@@ -1133,6 +1305,265 @@ async def _handle_pause_all_callback(callback_query: CallbackQuery, runner) -> N
             f"⚠️ Failed to pause all strategies: {e}",
             reply_markup=get_strategies_keyboard(_strategy_states(runner)),
         )
+
+
+# ============================================================================
+# T-038 / ADR-014 D4: pause submenu + level + resume + shut callbacks
+# ============================================================================
+
+
+def _parse_strategy_from_callback(data: str, prefix: str) -> Optional[str]:
+    """Parse the strategy name out of a ``<prefix>:<strategy>``
+    callback string. Returns ``None`` on format mismatch.
+
+    The strategy name may contain alphanumerics + ``_`` (matches
+    ``PairsStrategy`` / ``MultivariantStrategy`` naming).
+    """
+    if not data.startswith(prefix + ":"):
+        return None
+    rest = data[len(prefix) + 1:]
+    if not rest:
+        return None
+    return rest
+
+
+def _parse_pause_level_callback(
+    data: str,
+) -> Optional[tuple[str, str]]:
+    """Parse ``pause_level:<strategy>:<level>`` callback data into a
+    ``(strategy_name, level)`` tuple. Returns ``None`` on format
+    mismatch.
+    """
+    parts = data.split(":")
+    if len(parts) != 3:
+        return None
+    prefix, name, level = parts
+    if prefix != "pause_level" or not name or not level:
+        return None
+    return (name, level)
+
+
+async def _edit_message_with_strategies_keyboard(
+    callback_query: CallbackQuery, runner, text: str
+) -> None:
+    """Edit the callback message to ``text`` + the live strategies
+    keyboard. Centralizes the "edit + show strategies" pattern for
+    the T-038 callbacks.
+    """
+    try:
+        await callback_query.edit_message_text(
+            text,
+            reply_markup=get_strategies_keyboard(_strategy_states(runner)),
+        )
+    except Exception as e:
+        # Telegram rejects repeated edits with the same markup. This
+        # is benign (the operator just retapped).
+        logger.debug(f"edit_message_text noop: {e}")
+
+
+async def _handle_pause_menu_callback(
+    callback_query: CallbackQuery, data: str, runner
+) -> None:
+    """Open the per-strategy pause submenu (ADR-014 D4).
+
+    Callback format: ``pause_menu:<strategy>``. Replaces the
+    message text with a short instruction and the submenu keyboard
+    built from the live ``pause_level`` snapshot.
+    """
+    strategy_name = _parse_strategy_from_callback(data, "pause_menu")
+    if strategy_name is None:
+        await callback_query.answer("Invalid strategy.")
+        return
+
+    await callback_query.answer()
+    current_level = _read_pause_level(runner, strategy_name)
+    text = (
+        f"⏸ Pause options for `{strategy_name}`\n\n"
+        f"The consumer keeps running in all options below — your "
+        f"accumulated prices are preserved. The risk manager still "
+        f"force-closes on SL / TP / timeout in every option."
+    )
+    try:
+        await callback_query.edit_message_text(
+            text,
+            reply_markup=get_strategy_pause_submenu(strategy_name, current_level),
+        )
+    except Exception as e:
+        logger.debug(f"edit_message_text noop on pause menu: {e}")
+
+
+async def _handle_pause_level_callback(
+    callback_query: CallbackQuery, data: str, runner
+) -> None:
+    """Apply a partial-pause level (entries / entries+exits).
+
+    Callback format: ``pause_level:<strategy>:<level>``. Goes
+    through :meth:`Runner.set_pause_level` (the single dispatcher
+    per ADR-014 D3); the handler never reaches into
+    ``strategy.pause_level`` directly.
+    """
+    parsed = _parse_pause_level_callback(data)
+    if parsed is None:
+        await callback_query.answer("Invalid pause-level data.")
+        return
+    strategy_name, level = parsed
+
+    # Validate the level (defensive: a stale callback with an
+    # unknown level should not crash the bot).
+    if level not in (
+        PAUSE_LEVEL_ENTRIES,
+        PAUSE_LEVEL_ENTRIES_AND_EXITS,
+    ):
+        await callback_query.answer(f"Unknown pause level: {level}")
+        return
+
+    # Lazy import the enum class to avoid a top-level cycle between
+    # this module and the strategy module.
+    from src.strategies.pair_strategy import PauseLevel
+
+    level_enum = PauseLevel(level)
+    await callback_query.answer(f"Pausing {strategy_name} → {pause_level_label(level)}")
+    try:
+        await runner.set_pause_level(strategy_name, level_enum)
+        await _edit_message_with_strategies_keyboard(
+            callback_query,
+            runner,
+            f"⏸ `{strategy_name}` → {pause_level_label(level)}\n"
+            f"Consumer keeps running; accumulated prices preserved. "
+            f"Risk manager stays armed.",
+        )
+    except Exception as e:
+        logger.error(f"Failed to set pause level on '{strategy_name}': {e}")
+        await _edit_message_with_strategies_keyboard(
+            callback_query,
+            runner,
+            f"⚠️ Failed to pause `{strategy_name}`: {e}",
+        )
+
+
+async def _handle_resume_callback(
+    callback_query: CallbackQuery, data: str, runner
+) -> None:
+    """Back to ``PauseLevel.NONE`` (full operation).
+
+    Callback format: ``resume:<strategy>``. Same dispatcher as the
+    pause-level callbacks; the level is fixed to ``NONE``.
+    """
+    strategy_name = _parse_strategy_from_callback(data, "resume")
+    if strategy_name is None:
+        await callback_query.answer("Invalid strategy.")
+        return
+
+    from src.strategies.pair_strategy import PauseLevel
+
+    await callback_query.answer(f"Resuming {strategy_name}...")
+    try:
+        await runner.set_pause_level(strategy_name, PauseLevel.NONE)
+        await _edit_message_with_strategies_keyboard(
+            callback_query,
+            runner,
+            f"▶️ `{strategy_name}` resumed to full operation.",
+        )
+    except Exception as e:
+        logger.error(f"Failed to resume '{strategy_name}': {e}")
+        await _edit_message_with_strategies_keyboard(
+            callback_query,
+            runner,
+            f"⚠️ Failed to resume `{strategy_name}`: {e}",
+        )
+
+
+async def _handle_pause_shutdown_callback(
+    callback_query: CallbackQuery, data: str, runner
+) -> None:
+    """First tap on "⏹ Shut"; swap the submenu row in for the
+    Confirm/Cancel keyboard (two-tap pattern, ADR-014 D4).
+
+    Callback format: ``pause_shutdown:<strategy>``.
+    """
+    strategy_name = _parse_strategy_from_callback(data, "pause_shutdown")
+    if strategy_name is None:
+        await callback_query.answer("Invalid strategy.")
+        return
+
+    await callback_query.answer()
+    try:
+        await callback_query.edit_message_reply_markup(
+            get_shutdown_confirm_keyboard(strategy_name)
+        )
+    except Exception as e:
+        logger.debug(f"edit_message_reply_markup noop on shut: {e}")
+
+
+async def _handle_pause_shutdown_confirm_callback(
+    callback_query: CallbackQuery, data: str, runner
+) -> None:
+    """Second tap on "⏹ Shut" — fully stop the strategy.
+
+    Goes through :meth:`Runner.pause_strategy` (the existing
+    full-stop path). Mirrors ``_handle_invalidate_confirm_callback``
+    in shape (two-tap, then edit the message with the live
+    strategies keyboard).
+    """
+    strategy_name = _parse_strategy_from_callback(
+        data, "pause_shutdown_confirm"
+    )
+    if strategy_name is None:
+        await callback_query.answer("Invalid strategy.")
+        return
+
+    await callback_query.answer(f"Shutting {strategy_name}...")
+    try:
+        await runner.pause_strategy(strategy_name)
+        await _edit_message_with_strategies_keyboard(
+            callback_query,
+            runner,
+            f"⏹ `{strategy_name}` is now fully shut. "
+            f"Use Start to bring it back to full operation.",
+        )
+    except Exception as e:
+        logger.error(f"Failed to shut '{strategy_name}': {e}")
+        await _edit_message_with_strategies_keyboard(
+            callback_query,
+            runner,
+            f"⚠️ Failed to shut `{strategy_name}`: {e}",
+        )
+
+
+async def _handle_pause_shutdown_cancel_callback(
+    callback_query: CallbackQuery, data: str, runner
+) -> None:
+    """Cancel tap on the "⏹ Shut" confirm; restore the submenu.
+
+    Callback format: ``pause_shutdown_cancel:<strategy>``.
+    """
+    strategy_name = _parse_strategy_from_callback(
+        data, "pause_shutdown_cancel"
+    )
+    if strategy_name is None:
+        await callback_query.answer("Invalid strategy.")
+        return
+
+    await callback_query.answer(f"Cancelled shut of {strategy_name}")
+    current_level = _read_pause_level(runner, strategy_name)
+    try:
+        await callback_query.edit_message_reply_markup(
+            get_strategy_pause_submenu(strategy_name, current_level)
+        )
+    except Exception as e:
+        logger.debug(f"edit_message_reply_markup noop on shut cancel: {e}")
+
+
+async def _handle_strategies_back_callback(
+    callback_query: CallbackQuery, runner
+) -> None:
+    """Submenu back button: re-render the strategies keyboard."""
+    await callback_query.answer("Back to strategies")
+    await _edit_message_with_strategies_keyboard(
+        callback_query,
+        runner,
+        "📋 Available strategies:",
+    )
 
 
 # ============================================================================
