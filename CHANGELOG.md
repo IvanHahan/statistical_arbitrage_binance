@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-06-22
+
+### Features
+
+- Dry-run mode (T-039b / ADR-015) - env-var-bound, no runtime mutation (`f5fff73`)
+- Multi-level pause for PairsStrategy (T-038 / ADR-014) (`c2d2156`)
+
+### Documentation
+
+- Add dry run doc (`60a0af0`)
+
+### Chores
+
+- Shrink trackerhandoff (`11ae7cd`)
+
 ## [1.3.0] - 2026-06-20
 
 ### Features
@@ -59,6 +74,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Step 9 final pre-flight + HANDOFF refresh per methodology §4 (308d2c6)
 - Add ADR-011 one image per mode; record T-034 in TRACKER + HANDOFF + SCOPE + DESIGN + AGENTS (359a0d0)
 
-[Unreleased]: https://github.com/IvanHahan/statistical_arbitrage_binance/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/IvanHahan/statistical_arbitrage_binance/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/IvanHahan/statistical_arbitrage_binance/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/IvanHahan/statistical_arbitrage_binance/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/IvanHahan/statistical_arbitrage_binance/compare/v1.1.3...v1.2.0
