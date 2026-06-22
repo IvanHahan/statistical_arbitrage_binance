@@ -203,7 +203,12 @@ class TelegramBot(TelegramNotificationListener):
         await message.reply_text("Starting bot...")
         await get_runner().start()
         self.consumer.start()
-        await message.reply_text("Bot started.", reply_markup=get_main_keyboard())
+        from .handlers import _dry_run_badge
+
+        await message.reply_text(
+            f"{_dry_run_badge(get_runner())}Bot started.",
+            reply_markup=get_main_keyboard(),
+        )
 
     async def _handle_stop(self, client: Client, message) -> None:
         """Stop the trading bot and all its components."""
