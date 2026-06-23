@@ -66,7 +66,29 @@ def _strategy_states(runner) -> dict[str, StrategyState]:
     return result
 
 
-def _dry_run_badge(runner) -> str:
+def _is_dry_run_active() -> bool:
+    """Read the global ``ExecutionConfig.dry_run`` flag with a safe
+    default of ``False`` when the runner is not initialised
+    (ADR-015 D1 / D5).
+
+    Used by both the chat-text ``_dry_run_badge`` prefix and the
+    reply-keyboard builders (``get_main_keyboard`` /
+    ``get_statistics_keyboard`` / ``get_status_keyboard``) so both
+    surfaces see the same value via one helper. The flag is
+    structurally immutable at runtime — there is no setter, no
+    dispatcher, no Telegram UI; the only way to change it is to
+    edit the env file and restart the container.
+    """
+    runner = get_runner()
+    if runner is None:
+        return False
+    try:
+        return bool(runner.config.execution.dry_run)
+    except AttributeError:
+        return False
+
+
+def _dry_run_badge() -> str:
     """Return a short prefix string for the main menu when the
     ``ExecutionConfig.dry_run`` flag is on (ADR-015 D1 / D5).
 
@@ -77,11 +99,7 @@ def _dry_run_badge(runner) -> str:
     not initialised or the flag is off, the prefix is empty so the
     main menu copy is unchanged.
     """
-    try:
-        is_dry_run = bool(runner.config.execution.dry_run)
-    except AttributeError:
-        return ""
-    return "🧪 DRY-RUN\n" if is_dry_run else ""
+    return "🧪 DRY-RUN\n" if _is_dry_run_active() else ""
 
 
 def _read_pause_level(runner, strategy_name: str) -> str:
@@ -441,8 +459,8 @@ async def handle_help(client: Client, message: Message) -> None:
 async def handle_menu(client: Client, message: Message) -> None:
     """Show persistent keyboard for main actions."""
     await message.reply_text(
-        f"{_dry_run_badge(get_runner())}Main menu:",
-        reply_markup=get_main_keyboard(),
+        f"{_dry_run_badge()}Main menu:",
+        reply_markup=get_main_keyboard(dry_run=_is_dry_run_active()),
     )
 
 
@@ -570,7 +588,7 @@ async def handle_statistics_button(client: Client, message: Message) -> None:
 
     await message.reply_text(
         "📈 Statistics Menu\n\nSelect an option:",
-        reply_markup=get_statistics_keyboard(),
+        reply_markup=get_statistics_keyboard(dry_run=_is_dry_run_active()),
     )
 
 
@@ -578,7 +596,7 @@ async def handle_status_button(client: Client, message: Message) -> None:
     """Handle Status button — show status submenu."""
     await message.reply_text(
         "📡 Status Menu\n\nSelect a component:",
-        reply_markup=get_status_keyboard(),
+        reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
     )
 
 
@@ -588,7 +606,7 @@ async def handle_status_collector_button(client: Client, message: Message) -> No
     if not runner or not getattr(runner, "market_collector", None):
         await message.reply_text(
             "⚠️ Market collector not available.",
-            reply_markup=get_status_keyboard(),
+            reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
         )
         return
 
@@ -623,7 +641,7 @@ async def handle_status_collector_button(client: Client, message: Message) -> No
 
     await message.reply_text(
         "\n".join(lines),
-        reply_markup=get_status_keyboard(),
+        reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
     )
 
 
@@ -633,7 +651,7 @@ async def handle_status_strategy_button(client: Client, message: Message) -> Non
     if not runner or not getattr(runner, "strategies", None):
         await message.reply_text(
             "⚠️ No strategies available.",
-            reply_markup=get_status_keyboard(),
+            reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
         )
         return
 
@@ -741,7 +759,7 @@ async def handle_status_strategy_button(client: Client, message: Message) -> Non
 
     await message.reply_text(
         "\n".join(lines),
-        reply_markup=get_status_keyboard(),
+        reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
     )
 
 
@@ -751,7 +769,7 @@ async def handle_status_risk_button(client: Client, message: Message) -> None:
     if not runner or not getattr(runner, "risk_manager", None):
         await message.reply_text(
             "⚠️ Risk manager not available.",
-            reply_markup=get_status_keyboard(),
+            reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
         )
         return
 
@@ -780,7 +798,7 @@ async def handle_status_risk_button(client: Client, message: Message) -> None:
 
     await message.reply_text(
         "\n".join(lines),
-        reply_markup=get_status_keyboard(),
+        reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
     )
 
 
@@ -790,7 +808,7 @@ async def handle_status_scheduler_button(client: Client, message: Message) -> No
     if not runner or not getattr(runner, "scheduler", None):
         await message.reply_text(
             "⚠️ Scheduler not available.",
-            reply_markup=get_status_keyboard(),
+            reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
         )
         return
 
@@ -837,7 +855,7 @@ async def handle_status_scheduler_button(client: Client, message: Message) -> No
 
     await message.reply_text(
         "\n".join(lines),
-        reply_markup=get_status_keyboard(),
+        reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
     )
 
 
@@ -854,7 +872,7 @@ async def handle_status_pairs_button(client: Client, message: Message) -> None:
     if not runner or not getattr(runner, "strategies", None):
         await message.reply_text(
             "⚠️ No strategies available.",
-            reply_markup=get_status_keyboard(),
+            reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
         )
         return
 
@@ -862,7 +880,7 @@ async def handle_status_pairs_button(client: Client, message: Message) -> None:
     if strategy is None:
         await message.reply_text(
             "⚠️ pairs_strategy is not configured.",
-            reply_markup=get_status_keyboard(),
+            reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
         )
         return
 
@@ -894,8 +912,8 @@ async def handle_status_pairs_button(client: Client, message: Message) -> None:
 async def handle_back_button(client: Client, message: Message) -> None:
     """Handle Back button to return to main keyboard."""
     await message.reply_text(
-        f"{_dry_run_badge(get_runner())}Main Menu",
-        reply_markup=get_main_keyboard(),
+        f"{_dry_run_badge()}Main Menu",
+        reply_markup=get_main_keyboard(dry_run=_is_dry_run_active()),
     )
 
 
@@ -932,7 +950,7 @@ async def handle_main_stats_button(client: Client, message: Message) -> None:
 
     await message.reply_text(
         stats_text,
-        reply_markup=get_statistics_keyboard(),
+        reply_markup=get_statistics_keyboard(dry_run=_is_dry_run_active()),
     )
 
 
@@ -979,7 +997,7 @@ async def handler_per_strategy_stats_button(client: Client, message: Message) ->
 
     await message.reply_text(
         "\n".join(lines),
-        reply_markup=get_statistics_keyboard(),
+        reply_markup=get_statistics_keyboard(dry_run=_is_dry_run_active()),
     )
 
 
@@ -1026,7 +1044,7 @@ async def handler_per_symbol_stats_button(client: Client, message: Message) -> N
 
     await message.reply_text(
         "\n".join(lines),
-        reply_markup=get_statistics_keyboard(),
+        reply_markup=get_statistics_keyboard(dry_run=_is_dry_run_active()),
     )
 
 
