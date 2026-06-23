@@ -20,6 +20,7 @@ from src.utils.logging import logger
 
 from .discovery_handlers import handle_discover_pairs, handle_discover_pairs_button
 from .handlers import (
+    _is_dry_run_active,
     format_position_message,
     get_chat_id,
     handle_back_button,
@@ -206,8 +207,8 @@ class TelegramBot(TelegramNotificationListener):
         from .handlers import _dry_run_badge
 
         await message.reply_text(
-            f"{_dry_run_badge(get_runner())}Bot started.",
-            reply_markup=get_main_keyboard(),
+            f"{_dry_run_badge()}Bot started.",
+            reply_markup=get_main_keyboard(dry_run=_is_dry_run_active()),
         )
 
     async def _handle_stop(self, client: Client, message) -> None:

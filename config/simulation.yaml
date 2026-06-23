@@ -86,8 +86,8 @@ strategies:
     min_spread_pct: 0.003
 
 discovery_engine:
-  min_correlation: 0.5
-  max_adf_pvalue: 0.05
+  min_correlation: 0.4
+  max_adf_pvalue: 0.10
   min_half_life_hours: 2.0
   max_half_life_hours: 30.0
   default_expiry_hours: 48
