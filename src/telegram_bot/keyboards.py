@@ -33,6 +33,14 @@ BTN_STATUS_RISK = "🛡 Risk"
 BTN_STATUS_SCHEDULER = "⏱ Scheduler"
 BTN_STATUS_PAIRS = "📋 Pairs"
 
+# Dry-run badge — pinned as the top row of every reply keyboard when
+# ``ExecutionConfig.dry_run`` is on (ADR-015 D1). Mirrors the existing
+# ``_dry_run_badge`` message-text prefix in ``handlers.py`` so the
+# operator sees the "🧪 DRY-RUN" indicator both above the message
+# (chat scrollback) and at the top of the bottom reply keyboard
+# (visible at all times while the bot is the active keyboard).
+BTN_DRY_RUN_BADGE = "🧪 DRY-RUN"
+
 
 # Pause-level display strings (kept in sync with src.strategies.pair_strategy
 # PauseLevel values; this module does not import the strategy module to keep
@@ -82,15 +90,41 @@ class StrategyState(NamedTuple):
     pause_level: str = PAUSE_LEVEL_NONE
 
 
-def get_main_keyboard() -> ReplyKeyboardMarkup:
+def _dry_run_header_row(dry_run: bool) -> list:
+    """Return the badge row for the top of a reply keyboard, or ``[]``
+    when dry-run is off.
+
+    Used by all reply-keyboard builders (``get_main_keyboard`` /
+    ``get_statistics_keyboard`` / ``get_status_keyboard``) so the
+    "🧪 DRY-RUN" indicator stays visible at the bottom of the chat
+    no matter which reply menu the operator is in. Composes with the
+    existing ``_dry_run_badge`` message-text prefix in ``handlers.py``
+    (one surface for the chat scrollback, one surface for the pinned
+    reply keyboard).
+
+    Return type is intentionally ``list`` (un-typed) so the result
+    spreads cleanly into the reply-keyboard rows via ``[*row, ...]``
+    — pyrogram accepts the union for ``ReplyKeyboardMarkup.keyboard``.
+    """
+    if not dry_run:
+        return []
+    return [[KeyboardButton(BTN_DRY_RUN_BADGE)]]
+
+
+def get_main_keyboard(dry_run: bool = False) -> ReplyKeyboardMarkup:
     """Build persistent reply keyboard for main actions.
 
     Per ADR-011: the image's mode (testnet/live) is selected at build
     time, not at runtime. The mode indicator + runtime switch are gone
     from the keyboard. To change modes, restart the other image.
+
+    Per ADR-015 D1: when ``dry_run=True`` the keyboard gets a
+    "🧪 DRY-RUN" header row at the top so the operator can confirm
+    the mode at a glance while the bot is the active reply keyboard.
     """
     return ReplyKeyboardMarkup(
         [
+            *_dry_run_header_row(dry_run),
             [KeyboardButton(BTN_POSITIONS), KeyboardButton(BTN_STRATEGIES)],
             [KeyboardButton(BTN_DISCOVER_PAIRS), KeyboardButton(BTN_STATISTICS)],
             [KeyboardButton(BTN_STATUS), KeyboardButton(BTN_START_ALL)],
@@ -266,10 +300,16 @@ def get_strategy_pause_submenu(
     return InlineKeyboardMarkup(rows)
 
 
-def get_statistics_keyboard() -> ReplyKeyboardMarkup:
-    """Build reply keyboard for statistics submenu."""
+def get_statistics_keyboard(dry_run: bool = False) -> ReplyKeyboardMarkup:
+    """Build reply keyboard for statistics submenu.
+
+    When ``dry_run=True`` the keyboard gets the "🧪 DRY-RUN" header
+    row (ADR-015 D1) so the badge stays visible in the statistics
+    submenu.
+    """
     return ReplyKeyboardMarkup(
         [
+            *_dry_run_header_row(dry_run),
             # Add your statistics buttons here
             [KeyboardButton(BTN_BACK)],
             [KeyboardButton(BTN_MAIN_STATS)],
@@ -315,10 +355,16 @@ def get_positions_keyboard(positions: list[Position]) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(rows)
 
 
-def get_status_keyboard() -> ReplyKeyboardMarkup:
-    """Build reply keyboard for status submenu."""
+def get_status_keyboard(dry_run: bool = False) -> ReplyKeyboardMarkup:
+    """Build reply keyboard for status submenu.
+
+    When ``dry_run=True`` the keyboard gets the "🧪 DRY-RUN" header
+    row (ADR-015 D1) so the badge stays visible in the status
+    submenu.
+    """
     return ReplyKeyboardMarkup(
         [
+            *_dry_run_header_row(dry_run),
             [KeyboardButton(BTN_BACK)],
             [KeyboardButton(BTN_STATUS_COLLECTOR)],
             [KeyboardButton(BTN_STATUS_STRATEGY), KeyboardButton(BTN_STATUS_RISK)],

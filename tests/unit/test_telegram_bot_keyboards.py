@@ -16,6 +16,7 @@ for the per-strategy pause submenu and the "⏹ Shut" two-tap confirm.
 """
 
 from src.telegram_bot.keyboards import (
+    BTN_DRY_RUN_BADGE,
     BTN_STATUS_PAIRS,
     BTN_STATUS_SCHEDULER,
     PAUSE_LEVEL_ENTRIES,
@@ -23,8 +24,10 @@ from src.telegram_bot.keyboards import (
     PAUSE_LEVEL_NONE,
     StrategyState,
     get_invalidate_confirm_keyboard,
+    get_main_keyboard,
     get_pairs_keyboard,
     get_shutdown_confirm_keyboard,
+    get_statistics_keyboard,
     get_status_keyboard,
     get_strategy_pause_submenu,
     get_strategies_keyboard,
@@ -40,6 +43,16 @@ def _button_texts(markup):
 def _callback_data(markup):
     """Flatten the inline keyboard to a list of callback_data strings."""
     return [btn.callback_data for row in markup.inline_keyboard for btn in row]
+
+
+def _reply_rows(markup):
+    """Return the reply keyboard's rows as a list of button-text lists.
+
+    ReplyKeyboardMarkup exposes ``markup.keyboard`` as a list of
+    rows of KeyboardButton objects; flatten to text lists so tests
+    can assert on labels without depending on pyrogram internals.
+    """
+    return [[btn.text for btn in row] for row in markup.keyboard]
 
 
 # Convenience constructors for the new StrategyState shape.
@@ -362,3 +375,88 @@ def test_keyboards_module_does_not_import_pair_strategy():
     src = open(keyboards.__file__).read()
     assert "from src.strategies" not in src
     assert "import src.strategies" not in src
+
+
+# ---------------------------------------------------------------------------
+# Dry-run badge row (T-039; ADR-015 D1)
+# ---------------------------------------------------------------------------
+#
+# ``get_main_keyboard`` / ``get_statistics_keyboard`` / ``get_status_keyboard``
+# accept a ``dry_run: bool = False`` flag. When ``True`` the keyboard
+# gets a top row with the ``BTN_DRY_RUN_BADGE`` label ("🧪 DRY-RUN")
+# so the operator can see the mode at a glance while the bot is the
+# active reply keyboard (chat-bottom). When ``False`` (default) the
+# keyboard is unchanged — the badge is purely additive.
+
+
+def test_dry_run_badge_constant_is_known_label():
+    """The badge label is the canonical "🧪 DRY-RUN" string used by
+    both the keyboard row and the message-text prefix in
+    ``handlers._dry_run_badge``. Pinning the constant here keeps the
+    two surfaces in sync.
+    """
+    assert BTN_DRY_RUN_BADGE == "🧪 DRY-RUN"
+
+
+def test_main_keyboard_default_omits_dry_run_badge():
+    """The default ``get_main_keyboard()`` (no arg) renders the
+    pre-T-039 layout: no badge row, original 5 rows of action
+    buttons (Positions/Strategies, Discover Pairs/Statistics,
+    Status/Start All, Pause All/Close All, Help).
+    """
+    rows = _reply_rows(get_main_keyboard())
+    assert rows[0] != [BTN_DRY_RUN_BADGE]
+    assert BTN_DRY_RUN_BADGE not in [t for row in rows for t in row]
+    # Sanity: the original 5 rows are still there.
+    assert len(rows) == 5
+
+
+def test_main_keyboard_dry_run_true_prepends_badge_row():
+    """When ``dry_run=True`` the main keyboard gets a single-cell
+    top row with the badge label. The original 5 rows are preserved
+    below it.
+    """
+    rows = _reply_rows(get_main_keyboard(dry_run=True))
+    assert rows[0] == [BTN_DRY_RUN_BADGE]
+    # Original 5 rows + 1 badge row.
+    assert len(rows) == 6
+    # The "📊 Positions" / "📋 Strategies" pair (was the first row
+    # pre-T-039) is now the second row.
+    assert rows[1] == ["📊 Positions", "📋 Strategies"]
+
+
+def test_statistics_keyboard_default_omits_dry_run_badge():
+    """The default ``get_statistics_keyboard()`` (no arg) renders the
+    pre-T-039 layout: no badge row, original 3 rows (Back, Main
+    Stats, Per Strategy/Per Symbol PnL).
+    """
+    rows = _reply_rows(get_statistics_keyboard())
+    assert BTN_DRY_RUN_BADGE not in [t for row in rows for t in row]
+    assert len(rows) == 3
+
+
+def test_statistics_keyboard_dry_run_true_prepends_badge_row():
+    """When ``dry_run=True`` the statistics keyboard gets the badge
+    row at the top; original 3 rows preserved below.
+    """
+    rows = _reply_rows(get_statistics_keyboard(dry_run=True))
+    assert rows[0] == [BTN_DRY_RUN_BADGE]
+    assert len(rows) == 4
+
+
+def test_status_keyboard_default_omits_dry_run_badge():
+    """The default ``get_status_keyboard()`` (no arg) renders the
+    pre-T-039 layout: no badge row, original 4 rows.
+    """
+    rows = _reply_rows(get_status_keyboard())
+    assert BTN_DRY_RUN_BADGE not in [t for row in rows for t in row]
+    assert len(rows) == 4
+
+
+def test_status_keyboard_dry_run_true_prepends_badge_row():
+    """When ``dry_run=True`` the status keyboard gets the badge row
+    at the top; original 4 rows preserved below.
+    """
+    rows = _reply_rows(get_status_keyboard(dry_run=True))
+    assert rows[0] == [BTN_DRY_RUN_BADGE]
+    assert len(rows) == 5
