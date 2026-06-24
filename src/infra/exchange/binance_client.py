@@ -80,6 +80,9 @@ _NON_RETRYABLE_CLIENT_CODES: frozenset[int] = frozenset(
         -2011,  # Cancel rejected
         -2014,  # API-key format invalid
         -2015,  # Rejected API key
+        -4021,  # Invalid depth limit (e.g. limit=1; valid set is
+                # {5, 10, 20, 50, 100, 500, 1000}). Retrying never helps;
+                # each retry would re-fail and poison the circuit breaker.
         -4028,  # Leverage already set (no need to change)
         -4046,  # Margin type already set (no need to change)
     }
@@ -1016,6 +1019,40 @@ class BinanceClient:
         )
         if isinstance(data, dict):
             data = [data]
+        return data  # type: ignore[no-any-return]
+
+    async def fetch_book_ticker(self, symbol: str) -> Dict[str, Any]:
+        """Fetch best bid/ask for a single futures symbol (weight 2).
+
+        Hits ``/fapi/v1/ticker/bookTicker?symbol=XXX`` and returns a
+        single bookTicker dict with snake_case keys:
+
+            ``symbol``, ``bid_price``, ``bid_qty``, ``ask_price``,
+            ``ask_qty``, ``time``.
+
+        This is the per-symbol counterpart to :meth:`fetch_book_tickers`
+        and is the right call for touch-price lookups (e.g. dry-run
+        fill realism): it returns just the best bid/ask — no depth
+        pagination, no invalid-``limit`` validation, weight 2 either
+        way. Avoids the ``/fapi/v1/depth`` endpoint, whose ``limit``
+        must be in ``{5, 10, 20, 50, 100, 500, 1000}`` (``-4021``
+        otherwise); see :data:`_NON_RETRYABLE_CLIENT_CODES`.
+
+        Args:
+            symbol: Trading symbol (e.g. ``"BTCUSDT"``).
+
+        Returns:
+            Single bookTicker dict (snake_case keys). Empty dict on
+            empty payload; the caller is responsible for defensive
+            field access (``ticker.get("bid_price")``).
+        """
+        data = await self._request(
+            "futures_book_ticker",
+            lambda: self._get_client().futures_orderbook_ticker(symbol=symbol),
+            weight=2,
+        )
+        if isinstance(data, list):
+            data = data[0] if data else {}
         return data  # type: ignore[no-any-return]
 
     async def get_ticker_24h(self, symbol: str) -> Ticker24h:
