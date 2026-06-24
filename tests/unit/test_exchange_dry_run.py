@@ -27,7 +27,6 @@ from src.domain import (
     AccountInfo,
     LotSizeFilter,
     Order,
-    OrderBook,
     PriceFilter,
     SymbolInfo,
     TradeLeg,
@@ -38,8 +37,8 @@ from src.utils.config import Settings
 EXECUTION_DRY_RUN_TOTAL = "dry_run_simulated_orders_total"
 
 
-def _empty_book() -> OrderBook:
-    return OrderBook(last_update_id=0, bids=[], asks=[])
+def _empty_book_ticker() -> dict:
+    return {}
 
 
 def _sample_symbol_info() -> SymbolInfo:
@@ -87,7 +86,7 @@ def _mock_client() -> AsyncMock:
     client.get_symbol_info.return_value = _sample_symbol_info()
     client.get_position_info.return_value = None
     client.account_info.return_value = _sample_account_info()
-    client.fetch_order_book.return_value = _empty_book()
+    client.fetch_book_ticker.return_value = _empty_book_ticker()
     return client
 
 
@@ -164,7 +163,7 @@ class TestExchangeExecutionEngineDryRun:
         / ``_poll_order_status`` calls fire, and that the fabricated ``Order`` has
         the expected shape (``DRYRUN-<uuid>`` prefix, ``FILLED`` status, calibrated
         ``filled_qty`` + ``avg_price``). The bookTicker pull fires but returns
-        an empty book (no asks/bids) so ``leg.price`` is used as the fill price.
+        an empty ticker (no bid/ask) so ``leg.price`` is used as the fill price.
         """
         client = _mock_client()
         engine = ExchangeExecutionEngine(client=client, config=_futures_config(dry_run=True))
@@ -177,7 +176,7 @@ class TestExchangeExecutionEngineDryRun:
         client.set_leverage.assert_not_called()
         client.set_margin_type.assert_not_called()
         client.fetch_order.assert_not_called()
-        client.fetch_order_book.assert_awaited_once_with(symbol="BTCUSDT", limit=1)
+        client.fetch_book_ticker.assert_awaited_once_with(symbol="BTCUSDT")
 
         assert result.status == "FILLED"
         assert result.filled_qty == 0.5
@@ -351,13 +350,23 @@ class TestExchangeExecutionEngineDryRun:
         ],
     )
     async def test_dry_run_fill_price_uses_book_ticker(self, side, expected_price):
-        """Fill realism: best ask for BUY, best bid for SELL from the bookTicker pull."""
+        """Fill realism: best ask for BUY, best bid for SELL from the bookTicker pull.
+
+        T-039g: uses ``fetch_book_ticker`` (``/fapi/v1/ticker/bookTicker``)
+        — the per-symbol endpoint that returns best bid/ask with no
+        ``limit`` parameter. The previous implementation called
+        ``fetch_order_book(limit=1)`` against ``/fapi/v1/depth`` which
+        rejected ``limit=1`` with ``-4021`` and poisoned the circuit
+        breaker on every dry-run fill.
+        """
         client = _mock_client()
-        client.fetch_order_book.return_value = OrderBook(
-            last_update_id=1,
-            bids=[["49999.0", "1.0"], ["49998.0", "2.0"]],
-            asks=[["50001.0", "1.0"], ["50002.0", "2.0"]],
-        )
+        client.fetch_book_ticker.return_value = {
+            "symbol": "BTCUSDT",
+            "bid_price": "49999.0",
+            "bid_qty": "1.0",
+            "ask_price": "50001.0",
+            "ask_qty": "1.0",
+        }
         engine = ExchangeExecutionEngine(client=client, config=_futures_config(dry_run=True))
         leg = TradeLeg(
             symbol="BTCUSDT",
@@ -368,14 +377,15 @@ class TestExchangeExecutionEngineDryRun:
 
         result = await engine._execute_leg_dry_run(leg, idx=0)
 
-        client.fetch_order_book.assert_awaited_once_with(symbol="BTCUSDT", limit=1)
+        client.fetch_book_ticker.assert_awaited_once_with(symbol="BTCUSDT")
+        client.fetch_order_book.assert_not_called()
         assert result.avg_price == pytest.approx(expected_price)
 
     @pytest.mark.asyncio
     async def test_dry_run_falls_back_to_leg_price_on_book_failure(self):
         """If the bookTicker pull raises, fill price falls back to ``leg.price``."""
         client = _mock_client()
-        client.fetch_order_book.side_effect = RuntimeError("rate limit")
+        client.fetch_book_ticker.side_effect = RuntimeError("rate limit")
         engine = ExchangeExecutionEngine(client=client, config=_futures_config(dry_run=True))
         leg = _buy_leg(quantity=0.5, price=50000.0)
 

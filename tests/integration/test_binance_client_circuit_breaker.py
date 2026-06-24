@@ -57,6 +57,11 @@ class TestNonRetryableCodesFailFast:
         "error_code,error_msg",
         [
             (
+                -4021,
+                "futures_order_book: APIError(code=-4021): "
+                "1 is not valid depth limit.",
+            ),
+            (
                 -4028,
                 "futures_change_leverage: APIError(code=-4028): "
                 "No need to change leverage.",
@@ -71,12 +76,22 @@ class TestNonRetryableCodesFailFast:
     async def test_no_need_to_change_errors_fail_fast(
         self, client, error_code, error_msg
     ):
-        """-4028 and -4046 are idempotent-state errors: retrying is pointless.
+        """-4021, -4028 and -4046 are client-side parameter errors: retrying is pointless.
 
-        Regression: these were missing from ``_NON_RETRYABLE_CLIENT_CODES``,
+        Regression: -4028 and -4046 were missing from ``_NON_RETRYABLE_CLIENT_CODES``,
         so ``_request`` retried them 3× and recorded 3 circuit-breaker
         failures per call.  A two-leg pair trade therefore tripped the
         breaker after the first signal, blocking all subsequent orders.
+
+        T-039g: -4021 (invalid depth limit) is the same class of error.
+        It was hit on every dry-run fill because the engine called
+        ``fetch_order_book(limit=1)`` against ``/fapi/v1/depth`` (valid
+        limit set is ``{5, 10, 20, 50, 100, 500, 1000}``).  Three retries
+        per leg × two legs per signal poisoned the circuit breaker in
+        under a second; the next ``/stats`` click on Telegram then hit
+        the open breaker and surfaced a raw exception to the operator.
+        The dry-run path now uses ``fetch_book_ticker`` (no limit), and
+        -4021 short-circuits here regardless of which path triggers it.
         """
         from binance.exceptions import BinanceAPIException
         from unittest.mock import MagicMock

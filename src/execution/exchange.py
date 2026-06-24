@@ -197,9 +197,16 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
         the downstream ``TradeManager`` + position manager see a realistic
         fill. No real order is placed; no leverage / margin type is changed;
         no order status is polled. The fill price defaults to ``leg.price``;
-        if ``self.client.fetch_order_book(leg.symbol, limit=1)`` succeeds the
-        best bid (SELL) or best ask (BUY) is used for fill realism — the
-        request is best-effort and falls back to ``leg.price`` on failure.
+        if ``self.client.fetch_book_ticker(leg.symbol)`` succeeds the best
+        ask (BUY) or best bid (SELL) is used for fill realism — the request
+        is best-effort and falls back to ``leg.price`` on failure.
+
+        Uses ``fetch_book_ticker`` (``/fapi/v1/ticker/bookTicker``) rather
+        than ``fetch_order_book`` (``/fapi/v1/depth``) because the depth
+        endpoint requires ``limit ∈ {5, 10, 20, 50, 100, 500, 1000}`` —
+        ``limit=1`` is rejected with ``-4021``, which would otherwise
+        retry 3× and poison the circuit breaker. See
+        :data:`_NON_RETRYABLE_CLIENT_CODES` and TRACKER T-039g.
 
         Args:
             leg: TradeLeg to simulate
@@ -211,11 +218,15 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
         """
         avg_price = leg.price if leg.price is not None else 0.0
         try:
-            book = await self.client.fetch_order_book(symbol=leg.symbol, limit=1)
-            if leg.side == "BUY" and book.asks and len(book.asks[0]) > 0:
-                avg_price = float(book.asks[0][0])
-            elif leg.side == "SELL" and book.bids and len(book.bids[0]) > 0:
-                avg_price = float(book.bids[0][0])
+            ticker = await self.client.fetch_book_ticker(symbol=leg.symbol)
+            if leg.side == "BUY":
+                ask_price = ticker.get("ask_price") if ticker else None
+                if ask_price is not None and float(ask_price) > 0:
+                    avg_price = float(ask_price)
+            elif leg.side == "SELL":
+                bid_price = ticker.get("bid_price") if ticker else None
+                if bid_price is not None and float(bid_price) > 0:
+                    avg_price = float(bid_price)
         except Exception as e:
             logger.debug(
                 f"[DRY-RUN] bookTicker pull failed for {leg.symbol} "
