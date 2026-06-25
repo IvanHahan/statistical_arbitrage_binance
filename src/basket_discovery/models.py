@@ -107,7 +107,7 @@ class BasketDiscoveryConfig(BaseModel):
     min_half_life_hours: float = 2.0
     max_half_life_hours: float = 30.0
     default_expiry_hours: float = Field(
-        default=48.0,
+        default=100.0,
         gt=0,
         description=(
             "Absolute expiry window in hours (ADR-013 D2 mirrored for baskets)."
