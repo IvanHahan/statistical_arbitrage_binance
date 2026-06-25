@@ -508,7 +508,7 @@ class BasketStrategy(
                 "z_score_at_entry": z,
                 "spread_mean": basket.spread_mean,
                 "spread_std": basket.spread_std,
-                "basket_capital_usd": self.basket_capital_usd,
+                "position_budget_usd": self.basket_capital_usd,
                 "n_legs": len(legs),
             },
         )

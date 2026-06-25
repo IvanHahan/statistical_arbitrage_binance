@@ -257,7 +257,7 @@ class TestInvalidatePair:
     ):
         """The UPDATE must filter on `strategy_type = $2` so a
         `pairs_strategy` invalidation does not affect a
-        `multivariant_strategy` row with the same symbols."""
+        `basket_strategy` row with the same symbols."""
         mock_connection.execute = AsyncMock(return_value="UPDATE 1")
 
         await discovered_pair_crud.invalidate_pair(

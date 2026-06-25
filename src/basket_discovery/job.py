@@ -17,11 +17,11 @@ from src.basket_discovery.engine import (
     BasketDiscoveryConfig,
     BasketDiscoveryEngine,
     analyze_baskets_sync,
-    get_top_symbols_by_volume,
 )
 from src.data_operations.discovered_baskets import DiscoveredBasketCRUD
 from src.infra.db import DatabasePool
 from src.infra.exchange import BinanceClient
+from src.pair_discovery.engine import get_top_symbols_by_volume
 from src.scheduler.base import BaseJob
 from src.streams.publisher import BasePublisher
 from src.utils.alerts import publish_alert
