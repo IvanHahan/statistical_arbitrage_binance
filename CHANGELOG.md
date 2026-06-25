@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-06-25
+
+### Features
+
+- BasketStrategy live strategy — Johansen cointegration (T-040c) (`7a91a3a`)
+- BasketDiscoveryEngine + job + CRUD + migration (T-040b) (`3f85b1f`)
+- Wire TradeManager ratio-weighted sizing + runner wiring + delete old PCA code (T-040d) (`1187c3d`)
+
+### Documentation
+
+- ADR-016 — Basket Strategy (Johansen cointegration) replaces PCA-on-returns (`ead4f34`)
+- Rewrite design.md § 6.5 + scope.md for Basket Strategy (ADR-016) (`4837bf4`)
+- T-040 code-complete — mark sub-tasks done, refresh HANDOFF (T-040f) (`685fa3e`)
+
+### Tests
+
+- Basket hot-path end-to-end + discovery engine + sizing contract (T-040e) (`872252a`)
+
+### Chores
+
+- Increase expiry date to 100 (`b3e69e5`)
+- Increase expiry hours for pairs (`d11e384`)
+
 ## [1.5.1] - 2026-06-22
 
 ### Features
@@ -86,7 +109,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Step 9 final pre-flight + HANDOFF refresh per methodology §4 (308d2c6)
 - Add ADR-011 one image per mode; record T-034 in TRACKER + HANDOFF + SCOPE + DESIGN + AGENTS (359a0d0)
 
-[Unreleased]: https://github.com/IvanHahan/statistical_arbitrage_binance/compare/v1.5.1...HEAD
+[Unreleased]: https://github.com/IvanHahan/statistical_arbitrage_binance/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/IvanHahan/statistical_arbitrage_binance/compare/v1.5.2...v1.6.0
 [1.5.1]: https://github.com/IvanHahan/statistical_arbitrage_binance/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/IvanHahan/statistical_arbitrage_binance/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/IvanHahan/statistical_arbitrage_binance/compare/v1.3.0...v1.4.0
