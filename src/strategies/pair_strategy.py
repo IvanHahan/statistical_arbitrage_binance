@@ -14,7 +14,6 @@ import time
 import warnings
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from enum import Enum
 from typing import Any, Dict, List, Literal, Optional, Set
 from uuid import uuid4
 
@@ -120,26 +119,13 @@ class PairsStrategyConfig(BaseModel):
     )
 
 
-class PauseLevel(str, Enum):
-    """How aggressively the strategy is allowed to act on ticks.
-
-    Orthogonal to ``is_listening``: the consumer keeps running in all
-    values. ``is_listening=False`` is the existing "completely shut"
-    path handled by ``stop_listening()``.
-
-    See ADR-014 for the binding decisions.
-    """
-
-    NONE = "none"  # default; full operation (entries + exits + accumulation)
-    ENTRIES = "entries"  # block new positions; exits + accumulation
-    ENTRIES_AND_EXITS = "entries_and_exits"  # passive; accumulation only
-
-
-_PAUSE_LABELS: Dict[PauseLevel, str] = {
-    PauseLevel.NONE: "Full",
-    PauseLevel.ENTRIES: "Entries paused",
-    PauseLevel.ENTRIES_AND_EXITS: "Entries+exits paused",
-}
+# PauseLevel + _PAUSE_LABELS live on BaseStrategy (shared by all
+# strategies). Re-exported here for backward compatibility with
+# existing imports (`from src.strategies.pair_strategy import PauseLevel`).
+from src.strategies.base_strategy import (  # noqa: E402
+    PauseLevel,
+    _PAUSE_LABELS,
+)
 
 
 # ============================================================================
@@ -208,13 +194,7 @@ class PairsStrategy(
         # Price trackers start empty; populated by _sync_symbol_callbacks()
         self.price_trackers: Dict[str, PriceTracker] = {}
 
-        # Pause level (ADR-014 D1): orthogonal to is_listening; gates the
-        # decision paths in process_pair. The consumer keeps running in
-        # all non-NONE values so the price trackers keep accumulating.
-        self.pause_level: PauseLevel = PauseLevel.NONE
-        # Derived booleans for the hot-path gating in process_pair.
-        self._entries_paused: bool = False
-        self._exits_paused: bool = False
+        # Pause level state is inherited from BaseStrategy (ADR-014 D1).
 
         # Per-symbol last tick tracking for status queries
         self._last_tick_per_symbol: Dict[str, datetime] = {}
@@ -281,17 +261,10 @@ class PairsStrategy(
         Per ADR-014 D1: ``start_listening`` resets the pause level to
         ``PauseLevel.NONE`` ("start" means "full operation"; the
         operator picks a level after start if they want a partial
-        pause). The reset happens *before* the consumer-presence
-        check so the invariant holds even in tests / contexts where
-        the consumer is not yet wired up.
+        pause). The reset is inherited from ``BaseStrategy.start_listening``.
         """
-        # ADR-014 D1: "start" means "full operation" (NONE). The
-        # operator picks a partial-pause level via set_pause_level()
-        # after start if they want one. Done before the consumer
-        # check so the reset is unconditional.
-        self.pause_level = PauseLevel.NONE
-        self._entries_paused = False
-        self._exits_paused = False
+        # BaseStrategy resets pause_level to NONE.
+        super().start_listening()
 
         if not self.consumer:
             logger.error("Consumer not configured; cannot start listening.")
@@ -327,46 +300,6 @@ class PairsStrategy(
         if self.consumer:
             self.consumer.stop()
             logger.info("PairsStrategy stopped listening for tick data")
-
-    # ------------------------------------------------------------------
-    # Pause-level API (ADR-014 D1)
-    # ------------------------------------------------------------------
-
-    def set_pause_level(self, level: PauseLevel) -> None:
-        """Set the pause level (ADR-014 D1).
-
-        Updates the derived ``_entries_paused`` / ``_exits_paused``
-        booleans used by the hot-path gating in :meth:`process_pair`.
-        The consumer is unaffected: it keeps running in all
-        ``PauseLevel`` values, so the price trackers keep
-        accumulating. See ADR-014 D2 for the "consumer stays running"
-        rationale.
-        """
-        if not isinstance(level, PauseLevel):
-            raise TypeError(
-                f"pause_level must be a PauseLevel enum member, got {type(level).__name__}"
-            )
-        previous = self.pause_level
-        self.pause_level = level
-        self._entries_paused = level in (PauseLevel.ENTRIES, PauseLevel.ENTRIES_AND_EXITS)
-        self._exits_paused = level == PauseLevel.ENTRIES_AND_EXITS
-        if previous != level:
-            logger.info(
-                f"PairsStrategy pause_level: {_PAUSE_LABELS[previous]} → "
-                f"{_PAUSE_LABELS[level]}"
-            )
-
-    def pause_entries(self) -> None:
-        """Convenience wrapper: ``set_pause_level(PauseLevel.ENTRIES)``."""
-        self.set_pause_level(PauseLevel.ENTRIES)
-
-    def pause_entries_and_exits(self) -> None:
-        """Convenience wrapper: ``set_pause_level(PauseLevel.ENTRIES_AND_EXITS)``."""
-        self.set_pause_level(PauseLevel.ENTRIES_AND_EXITS)
-
-    def resume(self) -> None:
-        """Convenience wrapper: ``set_pause_level(PauseLevel.NONE)`` (back to full)."""
-        self.set_pause_level(PauseLevel.NONE)
 
     # ------------------------------------------------------------------
     # Pair lifecycle helpers (delegated to PairManager)
@@ -1009,8 +942,19 @@ class PairsStrategy(
         leg1_side = "BUY" if signal_type == "LONG_PAIR" else "SELL"
         leg2_side = "SELL" if signal_type == "LONG_PAIR" else "BUY"
 
-        leg1 = TradeLeg(symbol=pair[0], side=leg1_side, price=price1)  # type: ignore[arg-type]
-        leg2 = TradeLeg(symbol=pair[1], side=leg2_side, ratio=ratio, price=price2)  # type: ignore[arg-type]
+        # Uniform sizing contract: ratio = budget fraction (sums to 1).
+        # Convert the OLS hedge ratio β (a quantity ratio: q2 = β·q1)
+        # into budget fractions so the resulting quantities preserve the
+        # hedge.  With budget B:
+        #   q1 = (r1·B) / p1,  q2 = (r2·B) / p2
+        # We want q2/q1 = β  →  r2·p1 / (r1·p2) = β
+        # Choose r1 = p1/(p1 + β·p2), r2 = β·p2/(p1 + β·p2)  (Σ = 1).
+        denom = price1 + ratio * price2
+        ratio_1 = price1 / denom
+        ratio_2 = ratio * price2 / denom
+
+        leg1 = TradeLeg(symbol=pair[0], side=leg1_side, ratio=ratio_1, price=price1)  # type: ignore[arg-type]
+        leg2 = TradeLeg(symbol=pair[1], side=leg2_side, ratio=ratio_2, price=price2)  # type: ignore[arg-type]
 
         signal = Signal(
             id=str(uuid4()),

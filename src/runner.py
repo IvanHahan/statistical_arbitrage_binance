@@ -49,7 +49,7 @@ from src.utils.config import Settings
 from src.utils.logging import logger
 
 if TYPE_CHECKING:
-    from src.strategies.pair_strategy import PauseLevel
+    from src.strategies.base_strategy import PauseLevel
 
 
 def _parse_symbols_payload(raw: dict) -> Set[str]:
@@ -590,24 +590,23 @@ class Runner:
         so the operator resumes into a fresh pair set. The risk
         manager is independent and stays armed in all states.
 
-        Strategies that do not implement ``set_pause_level`` (i.e.
-        not ``PairsStrategy``) are silently skipped with a warning.
-        Re-introducing direct ``strategy.pause_level = ...`` reach-in
-        requires a new ADR that supersedes ADR-014.
+        ``set_pause_level`` is defined on ``BaseStrategy``, so all
+        strategies accept the call. Hot-path gating (checking
+        ``_entries_paused`` / ``_exits_paused``) is opt-in per
+        strategy: strategies that don't check the flags simply won't
+        act on the level. Re-introducing direct
+        ``strategy.pause_level = ...`` reach-in requires a new ADR
+        that supersedes ADR-014.
         """
         strategy = self.strategies.get(name)
         if strategy is None:
             logger.error(f"Strategy '{name}' not found.")
             return
-        if not hasattr(strategy, "set_pause_level"):
-            logger.warning(
-                f"Strategy '{name}' does not support pause levels; skipping. "
-                f"Use pause_strategy() to fully shut it instead."
-            )
-            return
-        # mypy can't narrow ``strategy`` to a PairsStrategy via
-        # ``hasattr``; the runtime guard above is the contract.
-        getattr(strategy, "set_pause_level")(level)
+        # set_pause_level is defined on BaseStrategy, so all
+        # strategies support it. The hot-path gating is opt-in:
+        # strategies that don't check _entries_paused / _exits_paused
+        # simply won't act on the level (state changes silently).
+        strategy.set_pause_level(level)
 
     async def pause_all_strategies(self) -> None:
         for s in self.strategies.values():
@@ -617,6 +616,11 @@ class Runner:
         if self.pair_discovery_job is not None:
             self.pair_discovery_job.enabled = False
             self.scheduler.pause_job("pair_discovery")
+
+        # ADR-016 D6: pause basket discovery when all strategies stop.
+        if self.basket_discovery_job is not None:
+            self.basket_discovery_job.enabled = False
+            self.scheduler.pause_job("basket_discovery")
 
     # ------------------------------------------------------------------
     # Full system control

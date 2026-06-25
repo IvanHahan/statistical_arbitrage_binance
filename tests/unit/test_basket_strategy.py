@@ -26,6 +26,7 @@ import pytest_asyncio
 from src.basket_discovery.models import DiscoveredBasket
 from src.domain import Candlestick, Position, TickData
 from src.position_manager import BasePositionManager
+from src.strategies.base_strategy import PauseLevel
 from src.strategies.basket_strategy import BasketStrategy, BasketStrategyConfig
 from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig
 from src.streams.publisher import BasePublisher
@@ -421,11 +422,13 @@ async def test_open_position_legs_use_cointegrating_vector(strategy, basket):
     # All 3 legs present (w = [1.0, -0.5, -0.5], all non-negligible)
     assert len(signal_dict["legs"]) == 3
 
-    # Ratios match |w_i|
+    # Ratios are budget fractions: |w_i| / Σ|w_j| (sums to 1)
     w = basket.cointegrating_vector
+    total_abs_w = sum(abs(x) for x in w)
     legs_by_symbol = {leg["symbol"]: leg for leg in signal_dict["legs"]}
     for i, asset in enumerate(basket.assets):
-        assert abs(legs_by_symbol[asset]["ratio"] - abs(w[i])) < 1e-6
+        expected = abs(w[i]) / total_abs_w
+        assert abs(legs_by_symbol[asset]["ratio"] - expected) < 1e-6
 
 
 # ============================================================================
@@ -526,3 +529,176 @@ async def test_insufficient_data_skips_processing(strategy, basket):
     await strategy.on_tick(tick)
     # get_active_positions NOT called (processing skipped)
     strategy.position_manager.get_active_positions.assert_not_called()
+
+
+# ============================================================================
+# Tests: Pause Levels (ADR-014 D1/D2)
+# ============================================================================
+
+
+class TestPauseLevel:
+    """Pause-level behaviour for BasketStrategy (inherited from
+    BaseStrategy, ADR-014 D1).
+
+    - set_pause_level transitions the state + derived flags
+    - convenience helpers (pause_entries / pause_entries_and_exits / resume)
+    - process_basket short-circuits in ENTRIES_AND_EXITS
+    - process_basket skips entries in ENTRIES (exits still run)
+    - start_listening resets to NONE
+    """
+
+    def test_default_pause_level_is_none(self, config):
+        """A freshly-constructed BasketStrategy has pause_level=NONE
+        and both derived flags False."""
+        pm = AsyncMock(spec=BasePositionManager)
+        s = BasketStrategy(config=config, position_manager=pm)
+        assert s.pause_level == PauseLevel.NONE
+        assert s._entries_paused is False
+        assert s._exits_paused is False
+
+    def test_set_pause_level_entries_flips_entries_only(self, strategy):
+        """``set_pause_level(ENTRIES)`` flips ``_entries_paused`` only."""
+        s = strategy
+        s.set_pause_level(PauseLevel.ENTRIES)
+        assert s.pause_level == PauseLevel.ENTRIES
+        assert s._entries_paused is True
+        assert s._exits_paused is False
+
+    def test_set_pause_level_entries_and_exits_flips_both(self, strategy):
+        """``set_pause_level(ENTRIES_AND_EXITS)`` flips both flags."""
+        s = strategy
+        s.set_pause_level(PauseLevel.ENTRIES_AND_EXITS)
+        assert s.pause_level == PauseLevel.ENTRIES_AND_EXITS
+        assert s._entries_paused is True
+        assert s._exits_paused is True
+
+    def test_resume_resets_to_none(self, strategy):
+        """After pausing, ``resume()`` resets to NONE."""
+        s = strategy
+        s.set_pause_level(PauseLevel.ENTRIES_AND_EXITS)
+        s.resume()
+        assert s.pause_level == PauseLevel.NONE
+        assert s._entries_paused is False
+        assert s._exits_paused is False
+
+    def test_pause_entries_helper_sets_entries_level(self, strategy):
+        """``pause_entries()`` is a convenience wrapper for
+        ``set_pause_level(ENTRIES)``."""
+        s = strategy
+        s.pause_entries()
+        assert s.pause_level == PauseLevel.ENTRIES
+
+    def test_pause_entries_and_exits_helper_sets_both_level(self, strategy):
+        """``pause_entries_and_exits()`` is a convenience wrapper for
+        ``set_pause_level(ENTRIES_AND_EXITS)``."""
+        s = strategy
+        s.pause_entries_and_exits()
+        assert s.pause_level == PauseLevel.ENTRIES_AND_EXITS
+
+    def test_set_pause_level_rejects_non_enum(self, strategy):
+        """A non-``PauseLevel`` value raises ``TypeError``."""
+        s = strategy
+        with pytest.raises(TypeError):
+            s.set_pause_level("entries")  # type: ignore[arg-type]
+
+    @pytest.mark.asyncio
+    async def test_process_basket_short_circuits_in_entries_and_exits(
+        self, strategy, basket
+    ):
+        """In ``ENTRIES_AND_EXITS`` the spread analysis + DB call +
+        both decision paths are skipped (``process_basket`` returns
+        at the top). The position manager's ``get_active_positions``
+        must NOT be called.
+        """
+        s = strategy
+        # Fill trackers so _has_sufficient_data would return True
+        prices_map = {"BTCUSDT": 40000.0, "ETHUSDT": 2500.0, "BNBUSDT": 300.0}
+        for asset, price in prices_map.items():
+            _fill_price_tracker(s.price_trackers[asset], price)
+
+        s.position_manager.get_active_positions = AsyncMock(return_value=[])
+
+        s.set_pause_level(PauseLevel.ENTRIES_AND_EXITS)
+        await s.process_basket(basket)
+
+        # Short-circuit: no DB call, no signal.
+        s.position_manager.get_active_positions.assert_not_called()
+        s.publisher.publish.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_process_basket_in_entries_skips_open_position(
+        self, strategy, basket
+    ):
+        """In ``ENTRIES`` the strategy still queries positions (exits
+        are not paused) but does NOT open a new position even when z
+        exceeds the entry threshold. The mock publisher must NOT
+        receive an ``OPEN`` signal."""
+        s = strategy
+        # Fill trackers with prices that produce an extreme z-score
+        # (spread_mean=0, spread_std=0.01, so z = spread / 0.01)
+        prices_map = {"BTCUSDT": 42000.0, "ETHUSDT": 2500.0, "BNBUSDT": 300.0}
+        for asset, price in prices_map.items():
+            _fill_price_tracker(s.price_trackers[asset], price)
+
+        s.position_manager.get_active_positions = AsyncMock(return_value=[])
+
+        s.set_pause_level(PauseLevel.ENTRIES)
+        await s.process_basket(basket)
+
+        # DB call happened (exits path runs), but no OPEN signal.
+        s.position_manager.get_active_positions.assert_called_once()
+        s.publisher.publish.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_process_basket_in_entries_still_closes_positions(
+        self, strategy, basket
+    ):
+        """In ``ENTRIES`` the exit path still runs: if z has reverted,
+        an existing position is closed. Verify a CLOSE signal is
+        published."""
+        s = strategy
+        # Fill trackers with prices at the mean → z ≈ 0 < zscore_exit
+        prices_map = {"BTCUSDT": 40000.0, "ETHUSDT": 2500.0, "BNBUSDT": 300.0}
+        for asset, price in prices_map.items():
+            _fill_price_tracker(s.price_trackers[asset], price, n=15)
+
+        # Set spread_mean to match current prices → z ≈ 0
+        w = np.array(basket.cointegrating_vector)
+        log_prices = np.log([40000.0, 2500.0, 300.0])
+        s._baskets[basket.assets].spread_mean = float(w @ log_prices)
+        s._baskets[basket.assets].spread_std = 0.01
+
+        # Mock an existing open position for this basket
+        mock_pos = MagicMock(spec=Position)
+        mock_pos.id = "test-pos"
+        mock_pos.legs = [
+            MagicMock(symbol="BTCUSDT", side="LONG"),
+            MagicMock(symbol="ETHUSDT", side="SHORT"),
+            MagicMock(symbol="BNBUSDT", side="SHORT"),
+        ]
+        mock_pos.metadata = {"basket_assets": list(basket.assets)}
+        s.position_manager.get_active_positions = AsyncMock(
+            return_value=[mock_pos]
+        )
+
+        with patch("src.strategies.basket_strategy.trading_signal_count"):
+            s.set_pause_level(PauseLevel.ENTRIES)
+            await s.process_basket(basket)
+
+        # A CLOSE signal should be published (z reverted → exit)
+        s.publisher.publish.assert_called_once()
+        published_data = s.publisher.publish.call_args[0][1]["data"]
+        signal_dict = json.loads(published_data)
+        assert signal_dict["signal_type"] == "CLOSE"
+
+    def test_start_listening_resets_pause_level(self, strategy):
+        """``start_listening`` resets pause_level to NONE."""
+        s = strategy
+        s.set_pause_level(PauseLevel.ENTRIES_AND_EXITS)
+        # start_listening needs a consumer mock; set one
+        s.consumer = MagicMock()
+        s.consumer.start = MagicMock()
+        s.start_listening()
+        assert s.pause_level == PauseLevel.NONE
+        assert s._entries_paused is False
+        assert s._exits_paused is False

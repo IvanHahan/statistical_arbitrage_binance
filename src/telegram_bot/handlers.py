@@ -56,13 +56,9 @@ def _strategy_states(runner) -> dict[str, StrategyState]:
         pause_level = getattr(strat, "pause_level", PAUSE_LEVEL_NONE)
         # PauseLevel is a str Enum; .value is the string form.
         pause_value = (
-            pause_level.value
-            if hasattr(pause_level, "value")
-            else str(pause_level)
+            pause_level.value if hasattr(pause_level, "value") else str(pause_level)
         )
-        result[name] = StrategyState(
-            is_listening=is_listening, pause_level=pause_value
-        )
+        result[name] = StrategyState(is_listening=is_listening, pause_level=pause_value)
     return result
 
 
@@ -378,7 +374,7 @@ async def handle_pause_level(client: Client, message: Message) -> None:
         return
 
     if raw_level == "none":
-        from src.strategies.pair_strategy import PauseLevel
+        from src.strategies.base_strategy import PauseLevel
 
         await message.reply_text(f"Resuming '{strategy_name}' to full operation...")
         await runner.set_pause_level(strategy_name, PauseLevel.NONE)
@@ -386,7 +382,7 @@ async def handle_pause_level(client: Client, message: Message) -> None:
         return
 
     if raw_level == "entries":
-        from src.strategies.pair_strategy import PauseLevel
+        from src.strategies.base_strategy import PauseLevel
 
         await message.reply_text(f"Pausing new entries on '{strategy_name}'...")
         await runner.set_pause_level(strategy_name, PauseLevel.ENTRIES)
@@ -397,14 +393,10 @@ async def handle_pause_level(client: Client, message: Message) -> None:
         return
 
     if raw_level in ("all", "entries_and_exits", "entries-and-exits"):
-        from src.strategies.pair_strategy import PauseLevel
+        from src.strategies.base_strategy import PauseLevel
 
-        await message.reply_text(
-            f"Pausing entries+exits on '{strategy_name}'..."
-        )
-        await runner.set_pause_level(
-            strategy_name, PauseLevel.ENTRIES_AND_EXITS
-        )
+        await message.reply_text(f"Pausing entries+exits on '{strategy_name}'...")
+        await runner.set_pause_level(strategy_name, PauseLevel.ENTRIES_AND_EXITS)
         await message.reply_text(
             f"⏸ '{strategy_name}': entries + exits blocked; "
             f"accumulation still running."
@@ -1360,7 +1352,7 @@ def _parse_strategy_from_callback(data: str, prefix: str) -> Optional[str]:
     """
     if not data.startswith(prefix + ":"):
         return None
-    rest = data[len(prefix) + 1:]
+    rest = data[len(prefix) + 1 :]
     if not rest:
         return None
     return rest
@@ -1544,9 +1536,7 @@ async def _handle_pause_shutdown_confirm_callback(
     in shape (two-tap, then edit the message with the live
     strategies keyboard).
     """
-    strategy_name = _parse_strategy_from_callback(
-        data, "pause_shutdown_confirm"
-    )
+    strategy_name = _parse_strategy_from_callback(data, "pause_shutdown_confirm")
     if strategy_name is None:
         await callback_query.answer("Invalid strategy.")
         return
@@ -1576,9 +1566,7 @@ async def _handle_pause_shutdown_cancel_callback(
 
     Callback format: ``pause_shutdown_cancel:<strategy>``.
     """
-    strategy_name = _parse_strategy_from_callback(
-        data, "pause_shutdown_cancel"
-    )
+    strategy_name = _parse_strategy_from_callback(data, "pause_shutdown_cancel")
     if strategy_name is None:
         await callback_query.answer("Invalid strategy.")
         return
