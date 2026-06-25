@@ -164,6 +164,7 @@ def test_config_defaults():
     assert cfg.zscore_exit == 0.5
     assert cfg.basket_capital_usd == 1000.0
     assert cfg.commission_rate == 0.0005
+    assert cfg.min_spread_pct == 0.003
 
 
 def test_strategy_name():
@@ -259,6 +260,8 @@ async def test_process_basket_computes_spread(strategy, basket):
 @pytest.mark.asyncio
 async def test_entry_opens_position_on_high_zscore(strategy, basket):
     """Entry when |z| > zscore_entry + profitability."""
+    strategy.min_spread_pct = 0.0  # Disable min spread % check for this test
+
     # Set spread_std small so a small price deviation → large z
     strategy._baskets[basket.assets].spread_std = 0.001
     strategy._baskets[basket.assets].spread_mean = 0.0
@@ -405,6 +408,8 @@ async def test_exit_uses_entry_basket_z_not_global(strategy, basket):
 @pytest.mark.asyncio
 async def test_open_position_legs_use_cointegrating_vector(strategy, basket):
     """Legs are sized by |w_i| (cointegrating vector weights)."""
+    strategy.min_spread_pct = 0.0  # Disable min spread % check for this test
+
     strategy._baskets[basket.assets].spread_std = 0.001
     strategy._baskets[basket.assets].spread_mean = 0.0
 

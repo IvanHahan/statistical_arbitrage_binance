@@ -54,6 +54,7 @@ class BasketStrategyConfig(BaseModel):
     max_positions: int = 1
     commission_rate: float = 0.0005
     min_profit_margin_pct: float = 0.003
+    min_spread_pct: float = 0.003  # Min expected profit % of position value (0.3%)
     ema_period: int = 1
     tick_accumulation_period: float = 0.5
     log_interval: float = 5.0
@@ -93,6 +94,7 @@ class BasketStrategy(
         self.max_positions = config.max_positions
         self.commission_rate = config.commission_rate
         self.min_profit_margin_pct = config.min_profit_margin_pct
+        self.min_spread_pct = config.min_spread_pct
 
         self.position_manager = position_manager
         self.publisher = publisher
@@ -467,7 +469,26 @@ class BasketStrategy(
         if n_active >= self.max_positions:
             return
 
-        # Profitability check
+        # Min spread profit % check (position-value-based)
+        z_change = abs(z) - self.zscore_exit
+        expected_spread_profit = z_change * basket.spread_std
+        w = np.array(basket.cointegrating_vector)
+        position_value = float(np.sum(np.abs(w) * prices))
+        expected_profit_pct = (
+            expected_spread_profit / position_value if position_value > 0 else 0.0
+        )
+
+        if expected_profit_pct < self.min_spread_pct:
+            self._log_throttled(
+                "entry_eval",
+                f"Entry eval: z={z:.4f}, "
+                f"exp_profit={expected_profit_pct * 100:.4f}% "
+                f"< min_spread={self.min_spread_pct * 100:.4f}%, "
+                f"spread too small — skipping",
+            )
+            return
+
+        # Profitability check (commission + margin)
         if not self._is_profitable(z, basket):
             return
 
