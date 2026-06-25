@@ -142,6 +142,8 @@ class StreamKey:
     PAIRS_UPDATED = "pairs:updated"
     PAIRS_INVALIDATE = "pairs:invalidate"
     PAIRS_DELETED = "pairs:deleted"
+    BASKETS_UPDATED = "baskets:updated"
+    BASKETS_INVALIDATE = "baskets:invalidate"
     DISCOVERY_COMPLETED = "discovery:completed"
     EXECUTED_TRADES = "executed_trades"
     TRADE_ON_DEMAND = "trade_on_demand"
