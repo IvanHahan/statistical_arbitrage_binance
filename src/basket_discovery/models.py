@@ -89,19 +89,18 @@ class BasketDiscoveryConfig(BaseModel):
         description="Number of assets per basket (k=3 per ADR-016 D2; k=4 deferred).",
     )
     min_correlation: float = Field(
-        default=0.6,
+        default=0.5,
         description=(
-            "Minimum pairwise log-return correlation for the triple "
-            "pre-screen.  Tighter than pairs' 0.5 because 3-asset "
-            "cointegration needs stronger common-trend structure."
+            "Minimum **average** pairwise log-return correlation for the "
+            "basket pre-screen.  Steers greedy search toward tighter "
+            "clusters; also eliminates poorly-correlated baskets early."
         ),
     )
     max_trace_pvalue: float = Field(
-        default=0.05,
+        default=0.01,
         description=(
             "Johansen trace test p-value threshold for the strongest "
-            "cointegrating relation.  Default stricter-or-equal to "
-            "pairs' max_adf_pvalue."
+            "cointegrating relation."
         ),
     )
     min_half_life_hours: float = 2.0
@@ -135,26 +134,16 @@ class BasketDiscoveryConfig(BaseModel):
     lookback_days: int = Field(default=30, gt=0)
 
     # ------------------------------------------------------------------
-    # Universe clustering (tames combinatorial explosion for large k)
+    # Greedy construction (tames combinatorial explosion for large k)
     # ------------------------------------------------------------------
 
-    cluster_universe: bool = Field(
-        default=True,
+    greedy_seed_pairs: int = Field(
+        default=100,
+        ge=1,
         description=(
-            "Hierarchically cluster the universe by log-return correlation "
-            "before enumerating combinations.  Picks one representative per "
-            "cluster, dropping redundant highly-correlated symbols.  "
-            "Required for large k (e.g. k=10 on top100 is infeasible: "
-            "C(100,10) ≈ 1.7e13; clustering to 20 representatives reduces "
-            "to C(20,10) = 184K)."
-        ),
-    )
-    max_clusters: int = Field(
-        default=20,
-        ge=2,
-        description=(
-            "Maximum number of cluster representatives after hierarchical "
-            "clustering.  The dendrogram is cut to produce at most this "
-            "many groups.  Ignored when ``cluster_universe=False``."
+            "Number of top-correlated seed pairs to expand greedily.  "
+            "Each seed produces at most one basket.  Higher = more "
+            "thorough search, slower.  O(seed_pairs × k × n) Johansen "
+            "tests instead of O(C(n,k))."
         ),
     )
