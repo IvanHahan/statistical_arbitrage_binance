@@ -85,6 +85,19 @@ strategies:
     max_positions_per_pair: 4
     min_spread_pct: 0.003
 
+  basket_strategy:
+    zscore_entry: 2.0
+    zscore_exit: 0.5
+    basket_capital_usd: 1000.0
+    max_positions: 1
+    commission_rate: 0.0005
+    min_profit_margin_pct: 0.003
+    ema_period: 1
+    tick_accumulation_period: 0.5
+    price_tracker:
+      tick_accumulation_sec: 60
+      lookback_period: 1000
+
 discovery_engine:
   min_correlation: 0.4
   max_adf_pvalue: 0.10
@@ -99,6 +112,22 @@ discovery_engine:
   universe: top100
   universe_top_k: 100
   lookback_days: 60
+
+basket_discovery:
+  basket_size: 3
+  min_correlation: 0.6
+  max_trace_pvalue: 0.05
+  min_half_life_hours: 2.0
+  max_half_life_hours: 30.0
+  default_expiry_hours: 48
+  max_baskets: 10
+  timeframe: "1h"
+  batch_size: 1000
+  semaphore_limit: 5
+  check_interval_sec: 900
+  universe: top100
+  universe_top_k: 100
+  lookback_days: 30
 
 trade_manager:
   max_positions: 12

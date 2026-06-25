@@ -21,7 +21,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from src.strategies.pair_strategy import PauseLevel
+from src.strategies.base_strategy import PauseLevel
 from src.telegram_bot.handlers import (
     _parse_pause_level_callback,
     _parse_strategy_from_callback,
@@ -51,9 +51,7 @@ class TestParseStrategyFromCallback:
             _parse_strategy_from_callback("pause_menu:pairs_strategy", "pause_menu")
             == "pairs_strategy"
         )
-        assert (
-            _parse_strategy_from_callback("resume:trend", "resume") == "trend"
-        )
+        assert _parse_strategy_from_callback("resume:trend", "resume") == "trend"
 
     def test_missing_prefix_returns_none(self):
         assert _parse_strategy_from_callback("start:pairs", "resume") is None
@@ -71,12 +69,14 @@ class TestParsePauseLevelCallback:
     """
 
     def test_valid(self):
-        assert _parse_pause_level_callback(
-            "pause_level:pairs:entries"
-        ) == ("pairs", "entries")
-        assert _parse_pause_level_callback(
-            "pause_level:trend:entries_and_exits"
-        ) == ("trend", "entries_and_exits")
+        assert _parse_pause_level_callback("pause_level:pairs:entries") == (
+            "pairs",
+            "entries",
+        )
+        assert _parse_pause_level_callback("pause_level:trend:entries_and_exits") == (
+            "trend",
+            "entries_and_exits",
+        )
 
     def test_wrong_prefix_returns_none(self):
         assert _parse_pause_level_callback("start:pairs:entries") is None
@@ -85,9 +85,7 @@ class TestParsePauseLevelCallback:
         assert _parse_pause_level_callback("pause_level:pairs") is None
 
     def test_too_many_parts_returns_none(self):
-        assert (
-            _parse_pause_level_callback("pause_level:pairs:entries:extra") is None
-        )
+        assert _parse_pause_level_callback("pause_level:pairs:entries:extra") is None
 
     def test_empty_name_or_level_returns_none(self):
         assert _parse_pause_level_callback("pause_level::entries") is None
@@ -178,9 +176,7 @@ class TestHandlePauseLevelCommand:
         message = MagicMock()
         message.command = ["pause_level", "pairs_strategy", "entries"]
         message.reply_text = AsyncMock()
-        with patch(
-            "src.telegram_bot.handlers.get_runner", return_value=None
-        ):
+        with patch("src.telegram_bot.handlers.get_runner", return_value=None):
             await handle_pause_level(None, message)
         message.reply_text.assert_awaited()
         assert "not initialized" in message.reply_text.call_args.args[0]

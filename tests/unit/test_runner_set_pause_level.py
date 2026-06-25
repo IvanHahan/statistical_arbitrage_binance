@@ -12,9 +12,9 @@ These tests cover the contract:
   keeps running in all pause levels per ADR-014 D2)
 - The dispatcher does NOT touch the scheduler or the pair-discovery
   job (the operator wants fresh pairs ready on resume per ADR-014 D3)
-- Strategies that do not implement ``set_pause_level`` (e.g.
-  ``trend_strategy`` / ``basket_strategy``) are silently skipped
-  with a warning, not crashed
+- All strategies inherit ``set_pause_level`` from ``BaseStrategy``;
+  the dispatcher calls it on every strategy (state changes silently
+  for strategies that don't check the flags in their hot path)
 - A missing strategy is logged + skipped, not crashed
 """
 
@@ -22,7 +22,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from src.strategies.pair_strategy import PauseLevel
+from src.strategies.base_strategy import PauseLevel
 
 
 def _build_runner_with_mocks():
@@ -102,19 +102,19 @@ async def test_set_pause_level_does_not_pause_pair_discovery_job():
 
 
 @pytest.mark.asyncio
-async def test_set_pause_level_on_strategy_without_pause_level_is_noop():
-    """A strategy that does not implement ``set_pause_level`` (e.g.
-    ``trend_strategy``, ``basket_strategy``) is silently
-    skipped with a warning, not crashed. The operator still has
-    the full-stop path (``Runner.pause_strategy(name)``) for those
-    strategies."""
+async def test_set_pause_level_calls_all_strategies():
+    """All strategies inherit ``set_pause_level`` from ``BaseStrategy``,
+    so the dispatcher calls it on every strategy — even those that
+    don't check ``_entries_paused`` / ``_exits_paused`` in their hot
+    path (e.g. ``trend_strategy``). The state changes silently; the
+    strategy just won't act on it."""
     runner = _build_runner_with_mocks()
-    strategy = MagicMock(spec=["is_listening"])  # no set_pause_level
-    strategy.is_listening = True
+    strategy = MagicMock()
     runner.strategies["trend_strategy"] = strategy
 
-    # No exception raised.
     await runner.set_pause_level("trend_strategy", PauseLevel.ENTRIES)
+
+    strategy.set_pause_level.assert_called_once_with(PauseLevel.ENTRIES)
 
 
 @pytest.mark.asyncio

@@ -30,7 +30,7 @@ from src.data_operations.discovered_baskets import DiscoveredBasketCRUD
 from src.domain import Position, Signal, TickData, TradeLeg
 from src.monitoring.metrics import trading_signal_count
 from src.position_manager import BasePositionManager
-from src.strategies.base_strategy import BaseStrategy
+from src.strategies.base_strategy import BaseStrategy, PauseLevel
 from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig
 from src.streams.consumer import BaseConsumer
 from src.streams.listeners import (
@@ -54,6 +54,7 @@ class BasketStrategyConfig(BaseModel):
     max_positions: int = 1
     commission_rate: float = 0.0005
     min_profit_margin_pct: float = 0.003
+    min_spread_pct: float = 0.003  # Min expected profit % of position value (0.3%)
     ema_period: int = 1
     tick_accumulation_period: float = 0.5
     log_interval: float = 5.0
@@ -93,12 +94,15 @@ class BasketStrategy(
         self.max_positions = config.max_positions
         self.commission_rate = config.commission_rate
         self.min_profit_margin_pct = config.min_profit_margin_pct
+        self.min_spread_pct = config.min_spread_pct
 
         self.position_manager = position_manager
         self.publisher = publisher
         self.consumer = consumer
         self._db_pool = db_pool
         self.is_listening = False
+
+        # Pause level state is inherited from BaseStrategy (ADR-014 D1).
 
         # Active baskets: assets tuple → DiscoveredBasket
         self._baskets: Dict[Tuple[str, ...], DiscoveredBasket] = {}
@@ -142,7 +146,15 @@ class BasketStrategy(
     # ========================================================================
 
     def start_listening(self) -> None:
-        """Start listening for tick data from consumer."""
+        """Start listening for tick data from consumer.
+
+        Per ADR-014 D1: ``start_listening`` resets the pause level to
+        ``PauseLevel.NONE`` ("start" means "full operation"). The
+        reset is inherited from ``BaseStrategy.start_listening``.
+        """
+        # BaseStrategy resets pause_level to NONE.
+        super().start_listening()
+
         if not self.consumer:
             logger.error("Consumer not configured; cannot start listening.")
             return
@@ -352,7 +364,28 @@ class BasketStrategy(
         return None
 
     async def process_basket(self, basket: DiscoveredBasket) -> None:
-        """Process a single basket: compute spread, manage positions."""
+        """Process a single basket: compute spread, manage positions.
+
+        Gated by :attr:`pause_level` (ADR-014 D2):
+
+        - ``PauseLevel.ENTRIES_AND_EXITS`` → short-circuit at the top;
+          the spread analysis, position-manager DB query, and both
+          decision paths are skipped. ``on_tick`` keeps adding to the
+          price trackers so the next resume is warm.
+        - ``PauseLevel.ENTRIES`` → run exits (close existing
+          positions), skip entries.
+        - ``PauseLevel.NONE`` → run both (default).
+
+        The risk manager is unaffected: it runs on its own consumer
+        subscription and can still publish ``FORCE_CLOSE`` signals
+        for SL / TP / timeout in all pause levels.
+        """
+        # ADR-014 D2: passive mode short-circuit. Skip the expensive
+        # spread analysis + position-manager DB call + both decision
+        # paths. on_tick still feeds the price trackers.
+        if self.pause_level == PauseLevel.ENTRIES_AND_EXITS:
+            return
+
         try:
             # Step 1: Get current prices for all assets
             prices = self._get_current_prices(basket.assets)
@@ -368,20 +401,25 @@ class BasketStrategy(
             z = (spread - basket.spread_mean) / basket.spread_std
 
             # Step 4: Manage exits (close existing positions if z reverted)
+            # ADR-014 D2: skip if exits_paused. The risk manager is
+            # unaffected and can still FORCE_CLOSE on SL/TP/timeout.
             active_positions = await self.position_manager.get_active_positions(
                 strategy_type=self.strategy_name
             )
-            await self._manage_exits(z, basket, active_positions)
+            if not self._exits_paused:
+                await self._manage_exits(z, basket, active_positions)
 
             # Step 5: Manage entries (open new positions if z is extreme)
-            n_active = len(
-                [
-                    p
-                    for p in active_positions
-                    if p.metadata.get("basket_assets") == list(basket.assets)
-                ]
-            )
-            await self._manage_entries(z, basket, prices, n_active)
+            # ADR-014 D2: skip if entries_paused.
+            if not self._entries_paused:
+                n_active = len(
+                    [
+                        p
+                        for p in active_positions
+                        if p.metadata.get("basket_assets") == list(basket.assets)
+                    ]
+                )
+                await self._manage_entries(z, basket, prices, n_active)
 
         except Exception as e:
             logger.error(
@@ -431,7 +469,26 @@ class BasketStrategy(
         if n_active >= self.max_positions:
             return
 
-        # Profitability check
+        # Min spread profit % check (position-value-based)
+        z_change = abs(z) - self.zscore_exit
+        expected_spread_profit = z_change * basket.spread_std
+        w = np.array(basket.cointegrating_vector)
+        position_value = float(np.sum(np.abs(w) * prices))
+        expected_profit_pct = (
+            expected_spread_profit / position_value if position_value > 0 else 0.0
+        )
+
+        if expected_profit_pct < self.min_spread_pct:
+            self._log_throttled(
+                "entry_eval",
+                f"Entry eval: z={z:.4f}, "
+                f"exp_profit={expected_profit_pct * 100:.4f}% "
+                f"< min_spread={self.min_spread_pct * 100:.4f}%, "
+                f"spread too small — skipping",
+            )
+            return
+
+        # Profitability check (commission + margin)
         if not self._is_profitable(z, basket):
             return
 

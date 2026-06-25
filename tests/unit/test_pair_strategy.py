@@ -25,11 +25,11 @@ import pytest_asyncio
 from src.domain import Candlestick, Position, PositionLeg, TickData
 from src.pair_discovery.models import DiscoveredPair
 from src.position_manager import BasePositionManager
+from src.strategies.base_strategy import PauseLevel
 from src.strategies.pair_manager import _default_expiry
 from src.strategies.pair_strategy import (
     PairsStrategy,
     PairsStrategyConfig,
-    PauseLevel,
     SpreadAnalysis,
 )
 from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig
@@ -1209,9 +1209,15 @@ async def test_get_metrics_pair_history_progress(single_pair_strategy):
     btc = progress[("BTCUSDT", "ETHUSDT")].get("BTCUSDT", {})
     eth = progress[("BTCUSDT", "ETHUSDT")].get("ETHUSDT", {})
     assert btc.get("accumulated", -1) == 0
-    assert btc.get("needed", -1) == single_pair_strategy.config.price_tracker.lookback_period
+    assert (
+        btc.get("needed", -1)
+        == single_pair_strategy.config.price_tracker.lookback_period
+    )
     assert eth.get("accumulated", -1) == 0
-    assert eth.get("needed", -1) == single_pair_strategy.config.price_tracker.lookback_period
+    assert (
+        eth.get("needed", -1)
+        == single_pair_strategy.config.price_tracker.lookback_period
+    )
 
 
 # ============================================================================
@@ -1251,9 +1257,7 @@ class TestPauseLevel:
         assert s._entries_paused is True
         assert s._exits_paused is False
 
-    def test_set_pause_level_entries_and_exits_flips_both(
-        self, single_pair_strategy
-    ):
+    def test_set_pause_level_entries_and_exits_flips_both(self, single_pair_strategy):
         """``set_pause_level(ENTRIES_AND_EXITS)`` flips both
         ``_entries_paused`` and ``_exits_paused``."""
         s = single_pair_strategy
@@ -1281,9 +1285,7 @@ class TestPauseLevel:
         assert s._entries_paused is True
         assert s._exits_paused is False
 
-    def test_pause_entries_and_exits_helper_sets_both_level(
-        self, single_pair_strategy
-    ):
+    def test_pause_entries_and_exits_helper_sets_both_level(self, single_pair_strategy):
         """``pause_entries_and_exits()`` is a convenience wrapper for
         ``set_pause_level(ENTRIES_AND_EXITS)``."""
         s = single_pair_strategy
@@ -1429,9 +1431,7 @@ class TestPauseLevel:
         s.publisher.publish.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_process_pair_in_none_calls_both_paths(
-        self, single_pair_strategy
-    ):
+    async def test_process_pair_in_none_calls_both_paths(self, single_pair_strategy):
         """Regression: in ``NONE`` the strategy still queries
         positions AND runs the entry decision path (no short-circuit)."""
         s = single_pair_strategy
@@ -1520,9 +1520,7 @@ class TestPauseLevel:
             # did not get cleared by the pause.
             assert candles_after >= candles_before
 
-    def test_start_listening_resets_pause_level_to_none(
-        self, single_pair_strategy
-    ):
+    def test_start_listening_resets_pause_level_to_none(self, single_pair_strategy):
         """``start_listening`` resets ``pause_level`` to NONE
         ("start" means "full operation")."""
         s = single_pair_strategy
@@ -1533,9 +1531,7 @@ class TestPauseLevel:
         assert s._entries_paused is False
         assert s._exits_paused is False
 
-    def test_stop_listening_does_not_touch_pause_level(
-        self, single_pair_strategy
-    ):
+    def test_stop_listening_does_not_touch_pause_level(self, single_pair_strategy):
         """``stop_listening`` does NOT touch ``pause_level`` (the
         pause level is not observable when the consumer is off;
         resetting it on every stop would hide the operator's last

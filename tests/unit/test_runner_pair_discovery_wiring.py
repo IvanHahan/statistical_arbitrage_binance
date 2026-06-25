@@ -63,6 +63,9 @@ def _build_runner_with_mocks():
     runner.scheduler._aps = MagicMock()
     runner.process_pool = MagicMock()
 
+    runner.pair_discovery_job = None
+    runner.basket_discovery_job = None
+
     return runner
 
 
@@ -207,10 +210,13 @@ async def test_pause_strategy_pauses_discovery_job():
 
 @pytest.mark.asyncio
 async def test_pause_all_strategies_pauses_discovery_job():
-    """``pause_all_strategies`` disables and pauses pair discovery."""
+    """``pause_all_strategies`` disables and pauses both pair and
+    basket discovery jobs."""
     runner = _build_runner_with_mocks()
     runner.pair_discovery_job = MagicMock(spec=PairDiscoveryJob)
     runner.pair_discovery_job.enabled = True
+    runner.basket_discovery_job = MagicMock()
+    runner.basket_discovery_job.enabled = True
 
     fake_strategy = MagicMock()
     fake_strategy.is_listening = True
@@ -222,7 +228,9 @@ async def test_pause_all_strategies_pauses_discovery_job():
 
     fake_strategy.stop_listening.assert_called_once()
     assert runner.pair_discovery_job.enabled is False
-    mock_pause.assert_called_once_with("pair_discovery")
+    assert runner.basket_discovery_job.enabled is False
+    mock_pause.assert_any_call("pair_discovery")
+    mock_pause.assert_any_call("basket_discovery")
 
 
 @pytest.mark.asyncio
