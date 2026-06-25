@@ -270,9 +270,7 @@ class BasketStrategy(
             assets = tuple(assets_list)
             if self._db_pool is not None and self._crud is not None:
                 try:
-                    await self._crud.invalidate_basket(
-                        self.strategy_name, assets
-                    )
+                    await self._crud.invalidate_basket(self.strategy_name, assets)
                 except Exception as e:
                     logger.error(f"Failed to invalidate basket {assets}: {e}")
             # Remove from in-memory (existing positions exit normally)
@@ -309,9 +307,7 @@ class BasketStrategy(
         for assets in to_invalidate:
             if self._db_pool is not None and self._crud is not None:
                 try:
-                    await self._crud.invalidate_basket(
-                        self.strategy_name, assets
-                    )
+                    await self._crud.invalidate_basket(self.strategy_name, assets)
                 except Exception as e:
                     logger.error(f"Failed to invalidate basket {assets}: {e}")
             self._baskets.pop(assets, None)
@@ -382,8 +378,7 @@ class BasketStrategy(
                 [
                     p
                     for p in active_positions
-                    if p.metadata.get("basket_assets")
-                    == list(basket.assets)
+                    if p.metadata.get("basket_assets") == list(basket.assets)
                 ]
             )
             await self._manage_entries(z, basket, prices, n_active)
@@ -448,9 +443,7 @@ class BasketStrategy(
         expected_profit_pct = z_change * basket.spread_std
 
         w = np.array(basket.cointegrating_vector)
-        total_commission_pct = 2 * self.commission_rate * float(
-            np.sum(np.abs(w))
-        )
+        total_commission_pct = 2 * self.commission_rate * float(np.sum(np.abs(w)))
         min_required = total_commission_pct + self.min_profit_margin_pct
 
         profitable = expected_profit_pct > min_required
@@ -475,6 +468,11 @@ class BasketStrategy(
         # Direction: positive z → spread too high → short the spread
         direction = -1 if z > 0 else 1
 
+        # Uniform sizing contract: ratio = budget fraction (sums to 1).
+        # The cointegrating vector w gives relative log-price exposure;
+        # budget fractions ∝ |w_i| / Σ|w_j|.
+        total_abs_w = float(np.sum(np.abs(w)))
+
         legs: List[TradeLeg] = []
         for i, asset in enumerate(basket.assets):
             weight = abs(w[i])
@@ -486,7 +484,7 @@ class BasketStrategy(
                 TradeLeg(
                     symbol=asset,
                     side=side,  # type: ignore[arg-type]
-                    ratio=weight,
+                    ratio=weight / total_abs_w,
                     price=float(prices[i]),
                 )
             )
@@ -519,9 +517,7 @@ class BasketStrategy(
                 {"data": signal.model_dump_json()},
             )
 
-        trading_signal_count.labels(
-            symbol=self.strategy_name, signal_type="OPEN"
-        ).inc()
+        trading_signal_count.labels(symbol=self.strategy_name, signal_type="OPEN").inc()
 
         logger.info(
             f"Opened basket position {signal.id}: {len(legs)} legs, "
