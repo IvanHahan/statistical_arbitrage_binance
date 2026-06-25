@@ -239,6 +239,74 @@ def _filter_and_rank_baskets(
     return results
 
 
+def _cluster_universe_for_baskets(
+    prices: Dict[str, np.ndarray],
+    symbols: List[str],
+    max_clusters: int,
+) -> List[str]:
+    """Reduce universe by hierarchical clustering on log-return correlations.
+
+    Picks one representative per cluster — the symbol whose average
+    pairwise log-return correlation with other cluster members is highest
+    (the most "central" member).  This drops redundant highly-correlated
+    symbols before the expensive combinatorial enumeration.
+
+    Args:
+        prices: ``{symbol: price_array}`` for each candidate.
+        symbols: Full universe of symbols (all must be in ``prices``).
+        max_clusters: Cut the dendrogram to produce at most this many groups.
+
+    Returns:
+        A subset of ``symbols`` with at most ``max_clusters`` entries.
+        If clustering is not beneficial (already small, insufficient data)
+        the original list is returned unchanged.
+    """
+    if len(symbols) <= max_clusters:
+        return symbols
+
+    from scipy.cluster.hierarchy import fcluster, linkage
+    from scipy.spatial.distance import squareform
+
+    # Align all price arrays to the same length.
+    min_len = min(len(prices[s]) for s in symbols)
+    if min_len < 30:
+        return symbols
+
+    matrix = np.column_stack([prices[s][:min_len] for s in symbols])
+
+    # Log returns for pairwise correlation.
+    log_prices = np.log(np.maximum(matrix, 1e-10))
+    log_returns = np.diff(log_prices, axis=0)
+    if len(log_returns) < 10:
+        return symbols
+
+    # Pairwise correlation → distance.
+    corr = np.corrcoef(log_returns.T)
+    dist = np.clip(1.0 - corr, 0.0, 2.0)
+    np.fill_diagonal(dist, 0.0)
+
+    condensed = squareform(dist, checks=False)
+    Z = linkage(condensed, method="average")
+    cluster_labels = fcluster(Z, t=max_clusters, criterion="maxclust")
+
+    representatives: List[str] = []
+    for c in np.unique(cluster_labels):
+        indices = [i for i, lbl in enumerate(cluster_labels) if lbl == c]
+        members = [symbols[i] for i in indices]
+        if len(members) == 1:
+            representatives.append(members[0])
+        else:
+            sub_corr = corr[np.ix_(indices, indices)]
+            avg_corr = sub_corr.mean(axis=1)
+            representatives.append(members[int(np.argmax(avg_corr))])
+
+    logger.info(
+        f"Clustered {len(symbols)} symbols → {len(representatives)} "
+        f"representatives (max_clusters={max_clusters})"
+    )
+    return representatives
+
+
 def analyze_baskets_sync(
     prices_dict: Dict[str, List[float]],
     available_symbols: List[str],
@@ -247,15 +315,34 @@ def analyze_baskets_sync(
 ) -> List[Dict[str, Any]]:
     """Top-level entry point for ProcessPoolExecutor.
 
-    Reconstructs numpy arrays from plain Python structures, runs all
-    basket (triple) analysis, and returns a list of DiscoveredBasket
-    dicts (picklable).
+    Reconstructs numpy arrays from plain Python structures, optionally
+    clusters the universe (``config.cluster_universe``), then enumerates
+    all basket combinations and runs Johansen analysis on each.
+    Returns a list of DiscoveredBasket dicts (picklable).
     """
     prices = {sym: np.array(prices_dict[sym]) for sym in available_symbols}
     basket_size = config.basket_size
 
+    # Optional: cluster universe before combinatorial enumeration.
+    search_symbols = available_symbols
+    if config.cluster_universe:
+        clustered = _cluster_universe_for_baskets(
+            prices, available_symbols, config.max_clusters
+        )
+        if len(clustered) >= basket_size:
+            search_symbols = clustered
+            logger.info(
+                f"Clustered universe: {len(available_symbols)} → "
+                f"{len(search_symbols)} symbols for basket_size={basket_size}"
+            )
+        else:
+            logger.warning(
+                f"Clustering produced {len(clustered)} symbols (< k={basket_size}); "
+                f"falling back to full universe of {len(available_symbols)}"
+            )
+
     basket_stats: List[Dict[str, Any]] = []
-    for combo in combinations(available_symbols, basket_size):
+    for combo in combinations(search_symbols, basket_size):
         assets = tuple(combo)
         # All assets must have the same length (aligned by _fetch_historical_data)
         lengths = [len(prices[s]) for s in assets]
@@ -323,13 +410,39 @@ class BasketDiscoveryEngine:
         if dropped:
             logger.warning(f"Dropped {dropped} symbols with no price data")
 
+        # Optional: cluster universe before combinatorial enumeration.
+        search_symbols = available_symbols
+        if self.config.cluster_universe:
+            prices_dict_cluster = {
+                sym: prices_df[sym].dropna().to_numpy()
+                for sym in available_symbols
+            }
+            clustered = _cluster_universe_for_baskets(
+                prices_dict_cluster,
+                available_symbols,
+                self.config.max_clusters,
+            )
+            if len(clustered) >= self.config.basket_size:
+                search_symbols = clustered
+                logger.info(
+                    f"Clustered universe: {len(available_symbols)} → "
+                    f"{len(search_symbols)} symbols for "
+                    f"k={self.config.basket_size}"
+                )
+            else:
+                logger.warning(
+                    f"Clustering produced {len(clustered)} symbols "
+                    f"(< k={self.config.basket_size}); "
+                    f"falling back to full universe of {len(available_symbols)}"
+                )
+
         from math import comb
 
-        combo_count = comb(len(available_symbols), self.config.basket_size)
+        combo_count = comb(len(search_symbols), self.config.basket_size)
         logger.info(f"Analyzing {combo_count} basket combinations...")
 
         basket_stats: List[Dict[str, Any]] = []
-        for combo in combinations(available_symbols, self.config.basket_size):
+        for combo in combinations(search_symbols, self.config.basket_size):
             assets = tuple(combo)
             prices_matrix = prices_df[list(assets)].dropna().to_numpy()
             stats = _compute_basket_stats(prices_matrix, assets, self.config)

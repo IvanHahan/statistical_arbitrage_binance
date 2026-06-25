@@ -133,3 +133,28 @@ class BasketDiscoveryConfig(BaseModel):
     )
     universe_top_k: int = Field(default=100, ge=2)
     lookback_days: int = Field(default=30, gt=0)
+
+    # ------------------------------------------------------------------
+    # Universe clustering (tames combinatorial explosion for large k)
+    # ------------------------------------------------------------------
+
+    cluster_universe: bool = Field(
+        default=True,
+        description=(
+            "Hierarchically cluster the universe by log-return correlation "
+            "before enumerating combinations.  Picks one representative per "
+            "cluster, dropping redundant highly-correlated symbols.  "
+            "Required for large k (e.g. k=10 on top100 is infeasible: "
+            "C(100,10) ≈ 1.7e13; clustering to 20 representatives reduces "
+            "to C(20,10) = 184K)."
+        ),
+    )
+    max_clusters: int = Field(
+        default=20,
+        ge=2,
+        description=(
+            "Maximum number of cluster representatives after hierarchical "
+            "clustering.  The dendrogram is cut to produce at most this "
+            "many groups.  Ignored when ``cluster_universe=False``."
+        ),
+    )

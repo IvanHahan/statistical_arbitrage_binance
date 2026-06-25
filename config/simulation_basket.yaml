@@ -48,7 +48,13 @@ position_manager:
   commission_rate: 0.0002
 
 strategies:
-  basket_strategy:
+  # ADR-017: one BasketStrategy instance per basket size (k = 3/5/7/10).
+  # Each name follows the `basket_strategy_<size>` convention and must have a
+  # matching entry under `basket_discoveries:` below (the size lives on the
+  # discovery config, not the strategy config). The shared runtime knobs are
+  # anchored; override per-instance as needed (e.g. a smaller basket_capital_usd
+  # for larger k to limit per-trade cost).
+  basket_strategy_3: &basket_base
     zscore_entry: 2.0
     zscore_exit: 0.5
     basket_capital_usd: 1000.0
@@ -57,22 +63,50 @@ strategies:
     min_profit_margin_pct: 0.003
     ema_period: 1
     tick_accumulation_period: 0.5
+  basket_strategy_5:
+    <<: *basket_base
+  basket_strategy_7:
+    <<: *basket_base
+  basket_strategy_10:
+    <<: *basket_base
 
-basket_discovery:
-  basket_size: 3
-  min_correlation: 0.6
-  max_trace_pvalue: 0.05
-  min_half_life_hours: 2.0
-  max_half_life_hours: 30.0
-  default_expiry_hours: 48
-  max_baskets: 10
-  timeframe: "1h"
-  batch_size: 1000
-  semaphore_limit: 5
-  check_interval_sec: 900
-  universe: top100
-  universe_top_k: 100
-  lookback_days: 30
+basket_discoveries:
+  # ADR-017 D4: per-name discovery config. Each size carries its own
+  # `basket_size` + `universe` — larger k needs a smaller universe because
+  # `combinations(universe, basket_size)` explodes (C(100,10) ~ 1.7e13 is
+  # infeasible; C(20,10) ~ 184K is fine). The shared knobs are anchored.
+  basket_strategy_3: &discovery_base
+    basket_size: 3
+    min_correlation: 0.6
+    max_trace_pvalue: 0.05
+    min_half_life_hours: 2.0
+    max_half_life_hours: 30.0
+    default_expiry_hours: 48
+    max_baskets: 10
+    timeframe: "1h"
+    batch_size: 1000
+    semaphore_limit: 5
+    check_interval_sec: 900
+    universe: top100        # C(100,3) = 161,700 — feasible
+    universe_top_k: 100
+    lookback_days: 30
+    cluster_universe: true  # Hierarchical clustering pre-filter (reduces
+    max_clusters: 20        # combinatorial space; especially important for k≥7)
+  basket_strategy_5:
+    <<: *discovery_base
+    basket_size: 5
+    universe: top40         # C(40,5) = 658,008 — feasible
+    universe_top_k: 40
+  basket_strategy_7:
+    <<: *discovery_base
+    basket_size: 7
+    universe: top25         # C(25,7) = 480,700 — feasible
+    universe_top_k: 25
+  basket_strategy_10:
+    <<: *discovery_base
+    basket_size: 10
+    universe: top20         # C(20,10) = 184,756 — feasible
+    universe_top_k: 20
 
 discovery_engine:
   min_correlation: 0.5

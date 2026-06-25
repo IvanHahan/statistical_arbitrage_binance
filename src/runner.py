@@ -30,14 +30,18 @@ from src.risk_manager import RiskManager
 from src.scheduler.scheduler import Scheduler
 from src.strategies import get_strategy_class
 from src.strategies.base_strategy import BaseStrategy
+from src.strategies.basket_strategy import BasketStrategy
 from src.streams.consumer import RedisStreamConsumer
 from src.streams.listeners import (
+    BasketDiscoveryListener,
+    BasketInvalidateListener,
     PairDiscoveryListener,
     PairInvalidateListener,
     PositionCloseListener,
     StreamKey,
     SymbolUntradeableListener,
     parse_discovered_pairs_event,
+    parse_json_data,
     parse_pairs_invalidate,
     parse_position,
     parse_signal,
@@ -163,8 +167,11 @@ class Runner:
         # reconciler) are owned by the Scheduler; access them via
         # ``self.scheduler.jobs`` if needed.
         self.pair_discovery_job: Optional[PairDiscoveryJob] = None
-        # ADR-016 D6: basket discovery job (sibling to pair discovery).
-        self.basket_discovery_job: Optional[BasketDiscoveryJob] = None
+        # ADR-017 D3: one basket discovery job per basket strategy (one
+        # per basket size). Supersedes ADR-016 § D6's singleton statement.
+        # The job's ``job_id`` is ``basket_discovery:{strategy_name}``
+        # (unique per instance; the ``Scheduler`` dedupes by job_id).
+        self.basket_discovery_jobs: Dict[str, BasketDiscoveryJob] = {}
 
     # ------------------------------------------------------------------
     # Public lifecycle
@@ -200,6 +207,16 @@ class Runner:
             )
             for name, str_cfg in self.config.strategies.items()
         }
+
+        # ADR-017 D2: the ``strategies`` dict key is the single source
+        # of the strategy name. The class-level ``strategy_name`` attr is
+        # a default; the instance attr set here wins, so the dict key and
+        # the strategy's self-reported name can never drift. This is what
+        # makes multi-instance basket strategies isolate end to end
+        # (signals ``signals:{strategy}``, positions ``strategy_type``,
+        # discovered baskets ``strategy_type``, Telegram keyboard).
+        for _name, _strategy in self.strategies.items():
+            _strategy.strategy_name = _name
 
         # Market data collection
         self.market_collector = MarketDataCollector(
@@ -298,28 +315,42 @@ class Runner:
         )
         self.scheduler.add_job(self.pair_discovery_job)
 
-        # 2b. Basket discovery job (ADR-016 D6; sibling to pair
-        #     discovery). Same shape: starts disabled, runner enables
-        #     when basket_strategy starts.
-        self.basket_discovery_job = BasketDiscoveryJob(
-            strategy_name="basket_strategy",
-            exchange_client=self.exchange_client,
-            publisher=self.publisher,
-            db_pool=self.db,
-            process_pool=self.process_pool,
-            fallback_symbols=[
-                "BTCUSDT",
-                "ETHUSDT",
-                "BNBUSDT",
-                "SOLUSDT",
-                "XRPUSDT",
-                "ADAUSDT",
-                "DOGEUSDT",
-                "DOTUSDT",
-            ],
-            discovery_config=self.config.basket_discovery,
-        )
-        self.scheduler.add_job(self.basket_discovery_job)
+        # 2b. Basket discovery jobs (ADR-017 D3; one per basket
+        #     strategy — one per basket size). Supersedes ADR-016 § D6's
+        #     singleton: the runner now holds a dict of jobs keyed by
+        #     strategy name. Each job is scoped to its strategy's
+        #     ``strategy_name`` (unique ``job_id =
+        #     basket_discovery:{strategy_name}``), gates on its own
+        #     ``discovered_baskets.strategy_type`` rows, and carries its
+        #     own ``BasketDiscoveryConfig`` (from
+        #     ``config.basket_discoveries[name]``) — crucially its own
+        #     ``basket_size`` + ``universe`` (larger k needs a smaller
+        #     universe). All jobs start disabled; the runner enables
+        #     each when its basket strategy starts.
+        for name, strategy in self.strategies.items():
+            if not isinstance(strategy, BasketStrategy):
+                continue
+            discovery_config = self._basket_discovery_config(name)
+            job = BasketDiscoveryJob(
+                strategy_name=name,
+                exchange_client=self.exchange_client,
+                publisher=self.publisher,
+                db_pool=self.db,
+                process_pool=self.process_pool,
+                fallback_symbols=[
+                    "BTCUSDT",
+                    "ETHUSDT",
+                    "BNBUSDT",
+                    "SOLUSDT",
+                    "XRPUSDT",
+                    "ADAUSDT",
+                    "DOGEUSDT",
+                    "DOTUSDT",
+                ],
+                discovery_config=discovery_config,
+            )
+            self.basket_discovery_jobs[name] = job
+            self.scheduler.add_job(job)
 
         # 3. Position reconciler (detect + alert only; see ADR-004).
         #    Reads via the BasePositionManager (NOT PortfolioManager —
@@ -412,6 +443,32 @@ class Runner:
                     parser=parse_pairs_invalidate,
                 )
 
+            # Basket discovery updates (BasketStrategy only; ADR-016 D6 /
+            # ADR-017 D6). The ``BasketDiscoveryJob`` publishes
+            # ``baskets:updated``; each ``BasketStrategy`` consumes it and
+            # filters by ``strategy_name`` (one job per basket instance per
+            # ADR-017 D3, all instances share the stream + early-return on
+            # name mismatch). This wiring was missing in T-040 (a latent
+            # bug: discovery updates never reached the strategy); it is
+            # filled here as the prerequisite for multi-instance baskets.
+            if isinstance(strategy, BasketDiscoveryListener):
+                sc.register_callback(
+                    StreamKey.BASKETS_UPDATED,
+                    strategy.on_discovered_baskets,
+                    parser=parse_json_data,
+                )
+
+            # Basket invalidate events (BasketStrategy only; ADR-016 D6 /
+            # ADR-017 D6 — mirrors the pair invalidate contract). The
+            # Telegram bot is a pure publisher (``baskets:invalidate``);
+            # the strategy owns the DB write + in-memory cleanup.
+            if isinstance(strategy, BasketInvalidateListener):
+                sc.register_callback(
+                    StreamKey.BASKETS_INVALIDATE,
+                    strategy.on_baskets_invalidated,
+                    parser=parse_json_data,
+                )
+
             # Position close events (PairsStrategy only)
             if isinstance(strategy, PositionCloseListener):
                 sc.register_callback(
@@ -501,6 +558,53 @@ class Runner:
             await asyncio.sleep(0.1)
         return ticks
 
+    # ------------------------------------------------------------------
+    # Basket discovery job helpers (ADR-017 D3/D4)
+    # ------------------------------------------------------------------
+
+    def _basket_discovery_config(self, name: str) -> "Any":
+        """Resolve the ``BasketDiscoveryConfig`` for basket strategy *name*.
+
+        ADR-017 D4: discovery config is per-name
+        (``Settings.basket_discoveries``) so each basket size carries its
+        own ``basket_size`` + ``universe`` + thresholds. A missing entry
+        falls back to a default config with a loud warning — the default
+        ``basket_size=3`` will likely be wrong for a k=5/7/10 instance,
+        so the warning makes the misconfiguration visible.
+        """
+        from src.basket_discovery.models import BasketDiscoveryConfig
+
+        configs = getattr(self.config, "basket_discoveries", None) or {}
+        cfg = configs.get(name)
+        if cfg is not None:
+            return cfg
+        logger.warning(
+            f"No basket_discoveries entry for '{name}'; "
+            f"falling back to a default BasketDiscoveryConfig "
+            f"(basket_size=3) — this is likely wrong for a multi-size "
+            f"instance; add an entry under basket_discoveries: in the "
+            f"config. See ADR-017 D4."
+        )
+        return BasketDiscoveryConfig()
+
+    def _enable_basket_discovery(self, name: str) -> None:
+        """Enable + resume + fire-now the basket discovery job for *name*."""
+        job = self.basket_discovery_jobs.get(name)
+        if job is None:
+            logger.warning(f"No basket discovery job for '{name}'; cannot enable")
+            return
+        job.enabled = True
+        self.scheduler.resume_job(f"basket_discovery:{name}")
+        self.scheduler.run_job_now(f"basket_discovery:{name}")
+
+    def _disable_basket_discovery(self, name: str) -> None:
+        """Disable + pause the basket discovery job for *name*."""
+        job = self.basket_discovery_jobs.get(name)
+        if job is None:
+            return
+        job.enabled = False
+        self.scheduler.pause_job(f"basket_discovery:{name}")
+
     async def start_strategy(self, name: str) -> None:
         strategy = self.strategies.get(name)
         if not strategy:
@@ -524,12 +628,11 @@ class Runner:
             self.scheduler.resume_job("pair_discovery")
             self.scheduler.run_job_now("pair_discovery")
 
-        # ADR-016 D6: enable the basket-discovery job when the basket
-        # strategy starts (same pattern as pair discovery).
-        if name == "basket_strategy" and self.basket_discovery_job is not None:
-            self.basket_discovery_job.enabled = True
-            self.scheduler.resume_job("basket_discovery")
-            self.scheduler.run_job_now("basket_discovery")
+        # ADR-017 D3: enable this basket strategy's discovery job when
+        # it starts (one job per basket instance; same pattern as pair
+        # discovery). No name literal — identified by isinstance.
+        if isinstance(strategy, BasketStrategy):
+            self._enable_basket_discovery(name)
 
         logger.info(f"Strategy '{name}' started.")
 
@@ -550,11 +653,10 @@ class Runner:
                 self.scheduler.resume_job("pair_discovery")
                 self.scheduler.run_job_now("pair_discovery")
 
-            # ADR-016 D6: enable basket discovery when basket strategy starts.
-            if name == "basket_strategy" and self.basket_discovery_job is not None:
-                self.basket_discovery_job.enabled = True
-                self.scheduler.resume_job("basket_discovery")
-                self.scheduler.run_job_now("basket_discovery")
+            # ADR-017 D3: enable each basket strategy's own discovery
+            # job when it starts (one job per basket instance).
+            if isinstance(strategy, BasketStrategy):
+                self._enable_basket_discovery(name)
             logger.info(f"Strategy '{name}' started.")
 
     async def pause_strategy(self, name: str) -> None:
@@ -569,10 +671,10 @@ class Runner:
             self.pair_discovery_job.enabled = False
             self.scheduler.pause_job("pair_discovery")
 
-        # ADR-016 D6: pause basket discovery when basket strategy stops.
-        if name == "basket_strategy" and self.basket_discovery_job is not None:
-            self.basket_discovery_job.enabled = False
-            self.scheduler.pause_job("basket_discovery")
+        # ADR-017 D3: pause this basket strategy's discovery job when it
+        # stops (one job per basket instance). No name literal.
+        if strategy is not None and isinstance(strategy, BasketStrategy):
+            self._disable_basket_discovery(name)
 
     async def set_pause_level(self, name: str, level: "PauseLevel") -> None:
         """Set the pause level on a strategy (ADR-014 D3).
@@ -617,10 +719,10 @@ class Runner:
             self.pair_discovery_job.enabled = False
             self.scheduler.pause_job("pair_discovery")
 
-        # ADR-016 D6: pause basket discovery when all strategies stop.
-        if self.basket_discovery_job is not None:
-            self.basket_discovery_job.enabled = False
-            self.scheduler.pause_job("basket_discovery")
+        # ADR-017 D3: pause every basket discovery job (one per basket
+        # instance) when all strategies stop.
+        for _bname in list(self.basket_discovery_jobs.keys()):
+            self._disable_basket_discovery(_bname)
 
     # ------------------------------------------------------------------
     # Full system control

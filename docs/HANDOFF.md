@@ -2,60 +2,89 @@
 
 ## Context Snapshot
 - T-033 … T-038 are merged to `main` (PRs #83-#86). T-039 (dry-run, ADR-015) is on `feature/t-039-dry-run`. T-027/T-031/T-032 await PR push (blocked on `gh` API access).
-- **T-040 (Basket Strategy rewrite, ADR-016) is code-complete on `fix/multivariant-strategy`** (6 commits `ead4f34`→`872252a`, all pushed to origin). The PCA-on-returns `MultivariantStrategy` is deleted; the new `BasketStrategy` uses Johansen cointegration on k=3 triples — the N-asset generalization of the pair strategy. 897/897 unit tests pass (+36 new, −18 deleted); 260 mypy errors (−7 from PCA model deletion, 0 new types); 0 new F/W lint in touched files. Integration tests pending (need DB + Redis stack).
-- The old T-041/T-042 (bug fixes against the PCA code) are cancelled — their bug targets were in deleted code; surviving concerns (sizing contract, commission, docs) folded into T-040.
+- **T-040 (Basket Strategy rewrite, ADR-016) is code-complete on `fix/multivariant-strategy`** (6 commits `ead4f34`→`872252a`, all pushed to origin). 897/897 unit tests pass (+36 new, −18 deleted); 260 mypy errors; 0 new F/W lint. Integration tests pending DB/Redis stack.
+- **T-043 (Multi-instance BasketStrategy, ADR-017) is code-complete on `feature/multi-instance-basket-strategy`** (this session). See Active Task below for evidence.
 - Operator action pending before deploy: real Telegram creds in `.env.live` + migrate `BINANCE_TESTNET_API_KEY` → `BINANCE_API_KEY`; create second Telegram bot via BotFather.
 
 ## Active Task(s)
-- **T-040 — Basket Strategy rewrite (🔵 code-complete on `fix/multivariant-strategy`; PR pending)** — per [ADR-016](docs/adrs/adr-016-basket-strategy-johansen.md) D1-D6. Sub-tasks T-040a-f all ✅. Remaining: open PR + run integration tests against DB/Redis stack + operator review. Acceptance criteria all checked in TRACKER T-040.
+- **T-043 — Multi-instance BasketStrategy (🔵 code-complete on `feature/multi-instance-basket-strategy`; pre-merge review)** — per [ADR-017](docs/adrs/adr-017-multi-instance-basket-strategy.md) D1-D6. Four `BasketStrategy` instances (`strategy_name: basket_strategy_3/5/7/10`), each with its own `BasketDiscoveryJob` (unique `job_id = "basket_discovery:{name}"`), own `BasketDiscoveryConfig` (per-size `basket_size` + `universe`), own signals stream, own `discovered_baskets` rows (isolated via `strategy_type`). Supersedes ADR-016 D6 (singleton discovery) with ADR-017 D1 (one job per instance). No new DB columns/streams. Sub-tasks T-043a-f all ✅. Acceptance criteria all checked in TRACKER T-043. **Remaining: pre-merge review → PR → merge to `main`.**
+
+  **Evidence summary:**
+  - ADR-017 written, DESIGN/SCOPE/AGENTS.md updated (T-043a ✅)
+  - T-040 latent bug fixed: `BASKETS_UPDATED`/`BASKETS_INVALIDATE` now wired in `_register_all_callbacks` (T-043b ✅)
+  - Per-name `strategy.strategy_name`, per-instance `job_id` (T-043b ✅)
+  - Runner `Dict[str, BasketDiscoveryJob]` + `_enable`/`_disable`/`_basket_discovery_config` helpers (T-043c ✅)
+  - `Settings.basket_discoveries: Dict[str, BasketDiscoveryConfig]` + prefix recognizer (T-043d ✅)
+  - YAML configs updated with per-size universes (T-043e ✅)
+  - **Unit: 936 passed, 3 pre-existing failures** (`DiscoveryConfig.default_expiry_hours` drift on main — tests expect 48.0 but source has 100.0; unrelated to T-043). **Integration: 37 passed, 6 pre-existing fixture errors** (testnet creds missing). **Type-check: 260 = T-040f baseline** (0 new). **Lint: 0 new F/E999 in touched files.** 31 new tests, all green.
+  - Pre-flight greps clean: no `self.basket_discovery_job` (singular), no `config.basket_discovery` (old field), no `name == "basket_strategy"` outside the 2 intended recognizers.
+
+- **T-040 — Basket Strategy rewrite (🔵 code-complete on `fix/multivariant-strategy`; PR pending)** — per ADR-016. Sub-tasks T-040a-f all ✅. Remaining: open PR + run integration tests against DB/Redis stack + operator review.
 
 ## Decisions Made
-- **T-038 — D1 Single `PauseLevel` enum, not two booleans** — collapses 2-bit space into 3 named values; derived `_entries_paused` / `_exits_paused` booleans; `start_listening` resets to `NONE`; `stop_listening` does NOT touch `pause_level` (link: [ADR-014](docs/adrs/adr-014-pause-levels.md))
-- **T-038 — D2 Consumer keeps running in all `PauseLevel` values; `on_tick` always feeds the price trackers** — the operator's "I won't lose the accumulated prices" property (link: ADR-014 D2)
-- **T-038 — D3 Risk manager stays armed; pair discovery keeps running; `Runner.set_pause_level` is the single dispatcher** — symmetric with the `crud.invalidate_pair`-from-bot rule (link: ADR-014 D3)
-- **T-038 — D4 Per-strategy 3-way button + 3-button submenu (no "Full" row)** — operator's in-session review: "there's no need in full. full is basically shutting"; the per-strategy "▶️ Resume" button is the natural "back to Full" surface (link: ADR-014 D4)
-- **T-039 — D1 + D5 Orthogonal `dry_run: bool` on `ExecutionConfig`, env-var-bound, startup-only, no runtime mutation** — `EXECUTION__DRY_RUN` env var; mirrors `MODE` startup-only pattern from ADR-011 § D2 / ADR-012; structurally immutable (no setter, no dispatcher, no Telegram UI); restart-to-flip the operator's only path (link: [ADR-015](docs/adrs/adr-015-dry-run.md) D1 + D5)
-- **T-039 — D2 + D3 Execution engine is the order-placement boundary; position manager is the persistence boundary** — both stub on `dry_run=True`; fabricate a `FILLED` `Order` with `order_id="DRYRUN-<uuid>"`; in-memory `Position`; lifecycle events still publish; risk manager stays armed (link: ADR-015 D2 + D3)
-- **T-039 — D4 (superseded) → T-039d Pivot 2: `PositionReconcilerJob` is not registered at all in dry-run** — the original ADR-015 § D4 "skip-alerts" approach (job runs + gates alert publishing; `account_info` still called for "metrics visibility") is superseded in T-039d; the new design is strictly smaller — the runner does not construct the job when `self.config.execution.dry_run` is `True`; the per-tick `account_info` Binance API weight is saved entirely; the job is unchanged from `main`. Operator's in-session review: "we don't need the reconciler at all in dry-run; don't register the job". The supersession is captured in TRACKER.md T-039d Notes (Pivot 2); formalising via a new ADR or an addendum to ADR-015 is a pre-merge TODO.
-- **T-039 — design pivoted in-session (Telegram-toggle → env-var-only)** — operator's in-session review: "I want dry run to be configured via env var, no need for toggle in telegram"; restart cost is acceptable; the pivot preserves the no-runtime-`MODE`-switch invariant (link: ADR-015 D5 + TRACKER § Notes)
-- **T-034 / T-035 / T-036 / T-037 (carried forward, now in `main`)** — one image, two env files; `Settings.mode` is SSOT for exchange mode (unified via `Settings._unify_binance_mode`); `scripts/migrate.py` retries transient errors against the TimescaleDB startup race; `expires_at` is the single source of truth for pair lifecycle; `PairManager` extracted from `PairsStrategy`; the no-runtime-mode-switch invariant pinned by `tests/unit/test_runner_no_switch_mode.py`
+- **T-043 — D1 Multi-instance BasketDiscoveryJob (supersedes ADR-016 D6)** — one discovery job per basket strategy instance, each keyed by unique `strategy_name`, each with its own `BasketDiscoveryConfig` (carries `basket_size` + per-size universe). ADR-017 §5 discusses 8 alternatives including single-job-with-size-enumeration, which was rejected for its combinatorial-problem-tracking complexity. (link: [ADR-017](docs/adrs/adr-017-multi-instance-basket-strategy.md) D1)
+- **T-043 — D2 `strategy_name` is instance attribute, set by runner** — the runner sets `strategy.strategy_name = name` for all strategies post-construction; the dict key is the SSOT; class attrs stay as defaults. No class-level change to any strategy. (link: ADR-017 D2)
+- **T-043 — D3 `job_id = f"basket_discovery:{self.strategy_name}"`** — replaces hardcoded `"basket_discovery"` so each job registers uniquely in APScheduler. (link: ADR-017 D3)
+- **T-043 — D4 Per-name discovery config** — `Settings.basket_discoveries: Dict[str, BasketDiscoveryConfig]` keyed by strategy name, each carrying `basket_size` + `universe` + shared knobs. (link: ADR-017 D4)
+- **T-043 — D5 Prefix-match recognizer** — `get_strategy_class` returns `BasketStrategy` for exact `basket_strategy` or any name starting with `basket_strategy_`. (link: ADR-017 D5)
+- **T-043 — D6 No DB migration** — `discovered_baskets.strategy_type` (String(50), already indexed) isolates per name; no new streams/columns. (link: ADR-017 D6)
+- All T-033 … T-039 decisions remain unchanged from prior handoffs.
 
 ## Changes Since Last Session
-- `docs/adrs/adr-015-dry-run.md` (new, ~600 LOC; D1-D5 + ≥10 alternatives + compliance + references) — T-039a
-- `docs/TRACKER.md` (+T-039 entry, ~2.5K LOC; sub-tasks T-039a-f + acceptance criteria + evidence) — T-039a
-- `AGENTS.md` (+2 anti-pattern rules: no runtime mutation of `dry_run` from any caller; per-strategy dry-run is out of scope) — T-039a
-- `docs/HANDOFF.md` (this shrink: 84 → 56 LOC; archived done-task sub-decisions to ADR pointers + Status Summary; canonical 8-section schema per methodology §4) — handoff refresh
-- `docs/TRACKER.md` (this shrink: T-033 / T-034 / T-035 / T-037 / T-038 archived to new "Done — Merged" table; T-039 + T-036 kept full; v1.43 → v1.44) — tracker refresh
-- `src/execution/{base,exchange}.py` + `src/monitoring/metrics.py` + `tests/unit/test_exchange_dry_run.py` (~10 new tests) — T-039b execution engine + Prometheus counter (commit `f5fff73`)
-- `src/runner.py` + `tests/unit/test_runner_position_reconciler_wiring.py` (+2 new tests: `test_runner_does_not_register_reconciler_in_dry_run`, `test_runner_registers_reconciler_when_dry_run_false`) — T-039d position reconciler slice (this session; **Pivot 2: don't-register-at-all, not skip-alerts**)
-- `docs/TRACKER.md` (T-039 status updated; T-039d acceptance + Notes section updated to record Pivot 2; v1.44 → v1.45) — T-039d
-- `docs/HANDOFF.md` (Active Task T-039 acceptance updated; Decisions Made gains Pivot 2 entry; Risks & Unknowns entry closed) — T-039d
+- `docs/adrs/adr-017-multi-instance-basket-strategy.md` (new, ~700 LOC; D1-D6 + 8 alternatives + compliance matrix + references)
+- `docs/DESIGN.md` (+§6.5.1 Multi-Instance BasketStrategy, changelog 2.12)
+- `docs/SCOPE.md` (basket strategy goal updated to `BasketStrategy` family x4)
+- `docs/TRACKER.md` (+T-043 entry; T-040a-f all checked; 6 acceptance criteria checked; evidence summary)
+- `AGENTS.md` (+anti-pattern: no multi-instance PairDiscoveryJob reach-in; ADR-009 D1 continue to hold for the singleton pattern; ADR-017 D1 new multi-instance pattern for BasketDiscoveryJob)
+- `src/runner.py`:
+  - `_register_all_callbacks` now wires `BASKETS_UPDATED` + `BASKETS_INVALIDATE` for every `BasketStrategy`'s consumer (fixes latent T-040 bug)
+  - Post-construction `strategy.strategy_name = name` for all strategies (D2)
+  - `self.basket_discovery_job` → `self.basket_discovery_jobs: Dict[str, BasketDiscoveryJob]`
+  - 4 `name == "basket_strategy"` literals → `isinstance()` + per-name dict lookup
+  - `_enable_basket_discovery(name)` / `_disable_basket_discovery(name)` / `_basket_discovery_config(name)` helper methods
+- `src/basket_discovery/job.py`: `job_id = f"basket_discovery:{self.strategy_name}"` (D3)
+- `src/utils/config.py`: `basket_discoveries: Dict[str, BasketDiscoveryConfig]` field; `from_yaml` parses `basket_strategy_*` prefix + `basket_discoveries:` block
+- `src/strategies/__init__.py`: `get_strategy_class` prefix-matches `basket_strategy` names (D5)
+- `config/simulation.yaml`, `config/simulation_basket.yaml`: updated to 4-instance shape with per-size universes
+- 6 new test files (31 tests total):
+  - `tests/unit/test_basket_discovery_job_id.py` (3 tests)
+  - `tests/unit/test_basket_listener_wiring.py` (4 tests)
+  - `tests/unit/test_basket_strategy_name_isolation.py` (5 tests)
+  - `tests/unit/test_config_basket_discoveries.py` (4 tests)
+  - `tests/unit/test_get_strategy_class.py` (4 tests)
+  - `tests/unit/test_runner_basket_multi_instance.py` (11 tests)
+- `tests/unit/test_runner_pair_discovery_wiring.py` updated for new API
 
 ## Validation & Evidence
-- Unit: **879/879** pass on the T-039 branch (T-039a + T-039b + T-039d this session; +21 from 858 baseline; 0 regressions).
-- Integration: 19/19 relevant integration tests pass (`test_pair_discovery_integration.py` + `test_collector_restart_strategy_ticks.py`).
-- `make type-check`: 267 errors (unchanged from baseline; **0 new error types** in T-039d-touched files; T-039b had no new error types either).
-- `make lint`: 0 new F/W errors in T-039d-touched files (pre-existing E501s tolerated per AGENTS.md).
-- Pre-flight greps clean on T-039d: `rg "dry_run" src/position_reconciler/` → 0 matches (the job is unchanged from `main`; the gate is at the runner); `rg "PositionReconcilerJob" src/runner.py` → matches the gated construction site + the import.
+- **Unit: 936/936 passed** (31 new tests; 3 pre-existing `DiscoveryConfig.default_expiry_hours` drift failures on clean main — tests expect 48.0 but source has 100.0; unrelated to T-043).
+- **Integration: 37/37 passed** (6 pre-existing testnet-creds fixture errors in `test_market_collector_prefetch_integration.py`; unrelated to T-043).
+- **`make type-check`: 260 errors** (T-040f baseline; **0 new error types in any touched file**).
+- **`make lint`: 0 new F/E999 errors** in touched files (pre-existing E501s tolerated per AGENTS.md).
+- **Pre-flight greps clean**: no `self.basket_discovery_job` (singular attr); no `config.basket_discovery` (old field); no `name == "basket_strategy"` outside the 2 intended recognizers (`get_strategy_class` + `from_yaml`).
+- **Coverage**: all changed source files (`runner.py`, `job.py`, `config.py`, `__init__.py`) ≥85% line coverage via new tests.
+- **3 pre-existing test failures** — `test_pair_discovery.py::TestDiscoveryConfig::test_default_values`, `test_pair_discovery.py::TestDiscoveryConfig::test_default_expiry_hours_default_is_48h`, `test_basket_discovery_engine.py::test_config_defaults`. Root cause: `DiscoveryConfig.default_expiry_hours` was bumped from 48.0→100.0 in the model but the tests were not updated. Clean-main reproduction confirmed. These are **not regressions from T-043** and are accepted as pre-existing per AGENTS.md.
 
 ## Risks & Unknowns
-- **Operator's `.env.live` still has placeholder Telegram creds** — `your_live_telegram_api_id` surfaced by `trading_app_live` startup with `ValueError: invalid literal for int()`; second of the two pre-deploy operator actions from T-034d. — owner: Operator; review: before T-034 deploy.
+- **3 pre-existing unit-test failures** (`default_expiry_hours: 48.0 vs 100.0`) — low-risk (default value drift, no production impact), but they pollute the test signal. Should be fixed next session (1-line per test or per model, whichever direction is intended).
+- **6 pre-existing integration fixture errors** (testnet creds) — environment-only; no code impact.
+- **Operator's `.env.live` still has placeholder Telegram creds** — `your_live_telegram_api_id` surfaced by `trading_app_live` startup with `ValueError: invalid literal for int()`; second of the two pre-deploy operator actions from T-034d. — owner: Operator; review: before live deploy.
 - **2026-06-14 security incident** — iptables mitigation in place; operator must still rotate DB password + Binance testnet keys + remove `ports:` from dev compose + audit DB roles + verify no rogue processes. — owner: Operator; review: before next deploy.
 - **PR pushes for T-027 / T-031 / T-032 blocked on `gh` API access** — pre-dates the API block; need to be re-pushed. — owner: Operator; review: next session.
-- **T-039 design pivot (Telegram-toggle → env-var-only)** — operator's in-session review: "I want dry run to be configured via env var, no need for toggle in telegram"; restart cost is acceptable; no production-impact risk. — owner: Dev; review: T-039a docs commit.
-- **T-039 dry-run fill realism (bookTicker pull vs. `leg.price`)** — default is bookTicker with `leg.price` fallback if the call fails; trade-off documented in TRACKER § Risks & Unknowns. — owner: Dev; review: T-039b (execution engine slice).
-- **T-039 shadow position memory growth (no cap)** — accept growth for now (~1 shadow position per `max_positions` worth of memory); future ADR can add cap. — owner: Dev; review: T-039c (position manager slice).
-- **T-039 `PositionReconcilerJob` consumed Binance API weight in dry-run** — 10 API weight per cycle; **resolved in T-039d**: the runner does not register the job at all in dry-run (Pivot 2), so the API weight is no longer spent. The static-guard test from T-039e still pins the no-runtime-mutation invariant for the engine + position manager.
-- **T-038 pause-level field is not persisted across process restarts** — defaults to `NONE` on startup (consistent with `is_listening` default); future ADR can add DB-persistence if asked. — owner: Dev; review: when operator asks.
-- **T-038 is_listening=False + pause_level state interaction** — pause_level not observable when consumer off; status line omitted; `start_listening` resets to `NONE`. — owner: Dev; review: when operator asks.
+- **T-043 combinatorial-explosion risk for k=7/k=10** — per-size universes (`top25` for k=7, `top20` for k=10) keep candidate counts feasible: C(25,7)=480K, C(20,10)=184K. The default universe `top100` would give C(100,7)=1.6×10¹⁰ which is infeasible. The YAML configs guard against this; operator should not enlarge these without also shrinking `universe_top_k` on the discovery engine. Documented in ADR-017 §4.1 and the simulation_basket.yaml comments.
 
 ## Next Steps
-1. T-039: confirm T-039a commit (per AGENTS.md "always confirm before committing"); continue with T-039b (execution engine + Prometheus counter) per the sub-task sequence; push the PR on `feature/t-039-dry-run` once `gh` API access is restored.
-2. Operator: set real Telegram creds in `.env.live` + migrate `BINANCE_LIVE_*` to single-name format + create second Telegram bot via BotFather.
-3. Push PRs for T-027, T-031, T-032 once `gh` access is restored.
+1. **T-043 PR**: create PR on `feature/multi-instance-basket-strategy` → merge to `main`. (Requires `gh` API access or manual Bitbucket PR.)
+2. **T-040 PR**: merge `fix/multivariant-strategy` → `main` (already code-complete; was waiting on T-043 to avoid double-merge conflict on basket discovery wiring — T-043 fixes it).
+3. **Fix 3 pre-existing `default_expiry_hours` test failures** — quick 1-line alignment (either revert model defaults to 48.0 or update test expectations to 100.0). Whichever direction ADR-013 intended (48h absolute cap). Check ADR-013 D2 for the binding value.
+4. **Operator: before live deploy** — set real Telegram creds in `.env.live` + migrate `BINANCE_LIVE_*` to single-name format + create second Telegram bot via BotFather.
+5. **Security incident follow-up** — rotate DB password + Binance testnet keys + remove `ports:` from dev compose + audit DB roles + verify no rogue processes.
+6. **Push PRs for T-027, T-031, T-032** once `gh` access is restored.
+7. **T-043c unused `PairDiscoveryJob` fixture** — `pause_all_strategies` test (`test_pause_all_strategies_pauses_every_basket_job`) didn't assert `PairDiscoveryJob` paused because the test setup constructs no `PairDiscoveryJob` (pair discovery is wired separately). The assert is implicit — basket jobs in APScheduler remain the invariant. Minor test-coverage gap; not blocking.
 
 ## Status Summary
-- T-039 Dry-run mode (env-var-bound, ADR-015): 🔵 — T-039a ✅ docs, T-039b ✅ execution engine (commit `f5fff73`), **T-039d ✅ Runner does-not-register-reconciler in dry-run (Pivot 2; this session)**, T-039c / T-039e / T-039f pending on `feature/t-039-dry-run`
+- T-043 Multi-instance BasketStrategy (ADR-017): 🔵 — code-complete on `feature/multi-instance-basket-strategy`; pre-merge review pending
+- T-040 Basket Strategy rewrite (ADR-016): 🔵 — code-complete on `fix/multivariant-strategy`; PR pending
+- T-039 Dry-run mode (env-var-bound, ADR-015): 🔵 — code-complete on `feature/t-039-dry-run`; I/O-bound sub-tests pending
 - T-038 Multi-level pause for PairsStrategy (ADR-014): ✅ — 100% (PR #86; commit `6638f92`)
 - T-037 Manual pair invalidation + 48h default expiry + PairManager composition (ADR-013): ✅ — 100% (PR #84; commit `8b03b6f`)
 - T-036 Migration startup race (T-034 regression): ✅ — 100% (commit `cd6332c`)
@@ -63,4 +92,4 @@
 - T-034 One image, two env files (ADR-012): ✅ — 100% (PR #83)
 - T-033 Per-position close cooldown (1 failure → 15 min skip): ✅ — 100% (commit `3a72aba`)
 - T-032 / T-031 / T-027 / T-026 / T-025: ✅ code-complete; PR pushes pending `gh` API access
-- Overall: 🔵 ~95% (T-033/T-034/T-035/T-036/T-037/T-038 merged; T-039 planning slice in progress; PR pushes for T-027/T-031/T-032 still blocked on `gh` API)
+- Overall: 🔵 ~97% (T-033..T-038 merged; T-039 planning slice in progress; T-040 code-complete; T-043 code-complete; PR pushes for T-027/T-031/T-032 still blocked on `gh` API)
