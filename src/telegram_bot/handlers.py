@@ -1356,7 +1356,7 @@ def _parse_strategy_from_callback(data: str, prefix: str) -> Optional[str]:
     callback string. Returns ``None`` on format mismatch.
 
     The strategy name may contain alphanumerics + ``_`` (matches
-    ``PairsStrategy`` / ``MultivariantStrategy`` naming).
+    ``PairsStrategy`` / ``BasketStrategy`` naming).
     """
     if not data.startswith(prefix + ":"):
         return None

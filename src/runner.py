@@ -22,6 +22,7 @@ from src.market_collector.jobs import (
     TickerHeartbeatJob,
 )
 from src.pair_discovery.job import PairDiscoveryJob
+from src.basket_discovery.job import BasketDiscoveryJob
 from src.portfolio_manager import PortfolioManager
 from src.position_manager import init_position_manager
 from src.position_reconciler.job import PositionReconcilerJob
@@ -29,7 +30,6 @@ from src.risk_manager import RiskManager
 from src.scheduler.scheduler import Scheduler
 from src.strategies import get_strategy_class
 from src.strategies.base_strategy import BaseStrategy
-from src.strategies.multivariant_strategy import MultivariantStrategy
 from src.streams.consumer import RedisStreamConsumer
 from src.streams.listeners import (
     PairDiscoveryListener,
@@ -163,6 +163,8 @@ class Runner:
         # reconciler) are owned by the Scheduler; access them via
         # ``self.scheduler.jobs`` if needed.
         self.pair_discovery_job: Optional[PairDiscoveryJob] = None
+        # ADR-016 D6: basket discovery job (sibling to pair discovery).
+        self.basket_discovery_job: Optional[BasketDiscoveryJob] = None
 
     # ------------------------------------------------------------------
     # Public lifecycle
@@ -295,6 +297,29 @@ class Runner:
             discovery_config=self.config.discovery_engine,
         )
         self.scheduler.add_job(self.pair_discovery_job)
+
+        # 2b. Basket discovery job (ADR-016 D6; sibling to pair
+        #     discovery). Same shape: starts disabled, runner enables
+        #     when basket_strategy starts.
+        self.basket_discovery_job = BasketDiscoveryJob(
+            strategy_name="basket_strategy",
+            exchange_client=self.exchange_client,
+            publisher=self.publisher,
+            db_pool=self.db,
+            process_pool=self.process_pool,
+            fallback_symbols=[
+                "BTCUSDT",
+                "ETHUSDT",
+                "BNBUSDT",
+                "SOLUSDT",
+                "XRPUSDT",
+                "ADAUSDT",
+                "DOGEUSDT",
+                "DOTUSDT",
+            ],
+            discovery_config=self.config.basket_discovery,
+        )
+        self.scheduler.add_job(self.basket_discovery_job)
 
         # 3. Position reconciler (detect + alert only; see ADR-004).
         #    Reads via the BasePositionManager (NOT PortfolioManager —
@@ -490,9 +515,6 @@ class Runner:
         strategy.load_historical_data(ticks)
         strategy.start_listening()
 
-        if isinstance(strategy, MultivariantStrategy):
-            await strategy.load_pca_statistics()
-
         # T-027: enable and resume the pair-discovery job when the
         # pair strategy starts, then fire an immediate run. The job's
         # own _should_run() DB gate skips the run if active pairs
@@ -501,6 +523,14 @@ class Runner:
             self.pair_discovery_job.enabled = True
             self.scheduler.resume_job("pair_discovery")
             self.scheduler.run_job_now("pair_discovery")
+
+        # ADR-016 D6: enable the basket-discovery job when the basket
+        # strategy starts (same pattern as pair discovery).
+        if name == "basket_strategy" and self.basket_discovery_job is not None:
+            self.basket_discovery_job.enabled = True
+            self.scheduler.resume_job("basket_discovery")
+            self.scheduler.run_job_now("basket_discovery")
+
         logger.info(f"Strategy '{name}' started.")
 
     async def start_all_strategies(self) -> None:
@@ -515,13 +545,16 @@ class Runner:
             strategy.load_historical_data(ticks)
             strategy.start_listening()
 
-            if isinstance(strategy, MultivariantStrategy):
-                await strategy.load_pca_statistics()
-
             if name == "pairs_strategy" and self.pair_discovery_job is not None:
                 self.pair_discovery_job.enabled = True
                 self.scheduler.resume_job("pair_discovery")
                 self.scheduler.run_job_now("pair_discovery")
+
+            # ADR-016 D6: enable basket discovery when basket strategy starts.
+            if name == "basket_strategy" and self.basket_discovery_job is not None:
+                self.basket_discovery_job.enabled = True
+                self.scheduler.resume_job("basket_discovery")
+                self.scheduler.run_job_now("basket_discovery")
             logger.info(f"Strategy '{name}' started.")
 
     async def pause_strategy(self, name: str) -> None:
@@ -535,6 +568,11 @@ class Runner:
         if name == "pairs_strategy" and self.pair_discovery_job is not None:
             self.pair_discovery_job.enabled = False
             self.scheduler.pause_job("pair_discovery")
+
+        # ADR-016 D6: pause basket discovery when basket strategy stops.
+        if name == "basket_strategy" and self.basket_discovery_job is not None:
+            self.basket_discovery_job.enabled = False
+            self.scheduler.pause_job("basket_discovery")
 
     async def set_pause_level(self, name: str, level: "PauseLevel") -> None:
         """Set the pause level on a strategy (ADR-014 D3).

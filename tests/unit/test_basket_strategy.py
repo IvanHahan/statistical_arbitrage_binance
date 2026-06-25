@@ -1,0 +1,528 @@
+"""Unit tests for BasketStrategy (ADR-016).
+
+Tests cover:
+- Configuration validation
+- Hot-path end-to-end (on_tick → process_basket with real PriceTracker)
+  — the binding acceptance criterion that prevents the old
+  "tests pass, prod crashes" class (the AttributeError bug)
+- Z-score computation (price-level spread, not returns)
+- Entry criteria (z-score threshold, profitability, capacity)
+- Exit criteria (mean reversion — one spread, one z)
+- Hedge-ratio leg sizing (cointegrating vector weights)
+- Commission formula (2 × rate × Σ|w_i|)
+- Signal generation (OPEN/CLOSE)
+- on_tick does NOT swallow exceptions silently
+- Basket lifecycle (discovery, invalidation, position-closed cleanup)
+"""
+
+import json
+from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import numpy as np
+import pytest
+import pytest_asyncio
+
+from src.basket_discovery.models import DiscoveredBasket
+from src.domain import Candlestick, Position, TickData
+from src.position_manager import BasePositionManager
+from src.strategies.basket_strategy import BasketStrategy, BasketStrategyConfig
+from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig
+from src.streams.publisher import BasePublisher
+
+
+# ============================================================================
+# Helpers
+# ============================================================================
+
+
+def create_discovered_basket(
+    assets: tuple[str, ...] = ("BTCUSDT", "ETHUSDT", "BNBUSDT"),
+    cointegrating_vector: tuple[float, ...] = (1.0, -0.5, -0.5),
+    spread_mean: float = 0.0,
+    spread_std: float = 0.01,
+    half_life_hours: float = 5.0,
+    expires_at: datetime | None = None,
+) -> DiscoveredBasket:
+    """Create a DiscoveredBasket for testing."""
+    now = datetime.now(timezone.utc)
+    return DiscoveredBasket(
+        assets=assets,
+        cointegrating_vector=cointegrating_vector,
+        spread_mean=spread_mean,
+        spread_std=spread_std,
+        half_life_hours=half_life_hours,
+        trace_pvalue=0.03,
+        correlation=0.85,
+        discovered_at=now,
+        expires_at=expires_at or now + timedelta(hours=48),
+        lookback_days=30,
+    )
+
+
+def _fill_price_tracker(tracker: PriceTracker, base_price: float, n: int = 200):
+    """Fill a price tracker with enough candles to satisfy lookback.
+
+    Also sends a final tick so ``current_candle`` is populated (the
+    strategy reads ``tracker.current_price`` which comes from the
+    in-progress candle, not the completed ones).
+    """
+    for i in range(n):
+        tracker.add_candlestick(
+            Candlestick(
+                open=float(base_price + i * 0.01),
+                high=float(base_price + i * 0.01 + 0.5),
+                low=float(base_price + i * 0.01 - 0.5),
+                close=float(base_price + i * 0.01),
+                volume=100.0,
+                slow_ema=float(base_price + i * 0.01),
+                fast_ema=float(base_price + i * 0.01),
+                open_time=float(i),
+                close_time=float(i),
+            )
+        )
+    # Send a tick so current_candle is non-None
+    tracker.add_tick(_make_tick("TEST", base_price))
+
+
+def _make_tick(symbol: str, price: float) -> TickData:
+    """Create a TickData with all required fields."""
+    return TickData(
+        symbol=symbol,
+        price=price,
+        volume=1.0,
+        bid=price - 0.1,
+        ask=price + 0.1,
+        bid_volume=1.0,
+        ask_volume=1.0,
+    )
+
+
+# ============================================================================
+# Fixtures
+# ============================================================================
+
+
+@pytest.fixture
+def config() -> BasketStrategyConfig:
+    return BasketStrategyConfig(
+        zscore_entry=2.0,
+        zscore_exit=0.5,
+        basket_capital_usd=1000.0,
+        max_positions=1,
+        commission_rate=0.0005,
+        min_profit_margin_pct=0.003,
+        ema_period=1,
+        tick_accumulation_period=0.5,
+        log_interval=5.0,
+        price_tracker=PriceTrackerConfig(
+            lookback_period=10,
+            tick_accumulation_sec=0.5,
+            slow_ema_period=1,
+            fast_ema_period=1,
+        ),
+    )
+
+
+@pytest.fixture
+def basket() -> DiscoveredBasket:
+    return create_discovered_basket()
+
+
+@pytest_asyncio.fixture
+async def strategy(config, basket) -> BasketStrategy:
+    """Create a strategy with one basket loaded and price trackers filled."""
+    pm = AsyncMock(spec=BasePositionManager)
+    pm.get_active_positions.return_value = []
+
+    publisher = AsyncMock(spec=BasePublisher)
+
+    strat = BasketStrategy(
+        config=config,
+        position_manager=pm,
+        publisher=publisher,
+    )
+
+    # Manually inject the basket + price trackers
+    strat._baskets[basket.assets] = basket
+    for asset in basket.assets:
+        strat._register_symbol(asset)
+
+    return strat
+
+
+# ============================================================================
+# Tests: Configuration
+# ============================================================================
+
+
+def test_config_defaults():
+    """Test BasketStrategyConfig defaults."""
+    cfg = BasketStrategyConfig()
+    assert cfg.zscore_entry == 2.0
+    assert cfg.zscore_exit == 0.5
+    assert cfg.basket_capital_usd == 1000.0
+    assert cfg.commission_rate == 0.0005
+
+
+def test_strategy_name():
+    """Test strategy_name is basket_strategy."""
+    pm = AsyncMock(spec=BasePositionManager)
+    strat = BasketStrategy(config=BasketStrategyConfig(), position_manager=pm)
+    assert strat.strategy_name == "basket_strategy"
+
+
+# ============================================================================
+# Tests: Hot-Path End-to-End (binding acceptance criterion)
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_on_tick_to_process_end_to_end(strategy, basket):
+    """THE binding test: on_tick → process_basket with a real PriceTracker.
+
+    This is the test that would have caught the old AttributeError bugs
+    (get_current_price / get_prices did not exist on PriceTracker).
+    The strategy must run the full hot path without crashing.
+    """
+    # Fill price trackers with enough data
+    prices_map = {"BTCUSDT": 40000.0, "ETHUSDT": 2500.0, "BNBUSDT": 300.0}
+    for asset, price in prices_map.items():
+        tracker = strategy.price_trackers[asset]
+        _fill_price_tracker(tracker, price, n=15)
+
+    # Create a tick that triggers processing
+    tick = _make_tick("BTCUSDT", 40000.0)
+
+    # This must NOT raise — the old code raised AttributeError here
+    await strategy.on_tick(tick)
+
+    # Verify process_basket ran (get_active_positions was called)
+    strategy.position_manager.get_active_positions.assert_called()
+
+
+@pytest.mark.asyncio
+async def test_on_tick_unknown_symbol_no_crash(strategy):
+    """Tick for a symbol not in any basket is a no-op, not a crash."""
+    tick = _make_tick("UNKNOWNUSDT", 1.0)
+    # Should not raise (the symbol is not in price_trackers)
+    await strategy.on_tick(tick)
+
+
+@pytest.mark.asyncio
+async def test_on_tick_raises_on_error_not_swallowed(strategy, basket):
+    """on_tick must NOT swallow exceptions silently (AGENTS.md anti-pattern).
+
+    The old MultivariantStrategy swallowed AttributeErrors with a bare
+    logger.error — this test ensures the new strategy re-raises.
+    """
+    # Fill trackers so _has_sufficient_data returns True
+    for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("BNBUSDT", 300.0)]:
+        _fill_price_tracker(strategy.price_trackers[asset], price, n=15)
+
+    # Make position_manager raise to simulate a hot-path error
+    strategy.position_manager.get_active_positions = AsyncMock(
+        side_effect=RuntimeError("DB connection lost")
+    )
+
+    tick = _make_tick("BTCUSDT", 40000.0)
+
+    # The error must propagate, not be swallowed
+    with pytest.raises(RuntimeError, match="DB connection lost"):
+        await strategy.on_tick(tick)
+
+
+# ============================================================================
+# Tests: Z-Score Computation (price-level spread)
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_process_basket_computes_spread(strategy, basket):
+    """process_basket computes spread = w · log(prices) and z-scores it."""
+    for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("BNBUSDT", 300.0)]:
+        _fill_price_tracker(strategy.price_trackers[asset], price, n=15)
+
+    # Should run without error and compute the spread
+    await strategy.process_basket(basket)
+
+    # get_active_positions called (the exit path ran)
+    strategy.position_manager.get_active_positions.assert_called()
+
+
+# ============================================================================
+# Tests: Entry Logic
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_entry_opens_position_on_high_zscore(strategy, basket):
+    """Entry when |z| > zscore_entry + profitability."""
+    # Set spread_std small so a small price deviation → large z
+    strategy._baskets[basket.assets].spread_std = 0.001
+    strategy._baskets[basket.assets].spread_mean = 0.0
+
+    for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("BNBUSDT", 300.0)]:
+        _fill_price_tracker(strategy.price_trackers[asset], price, n=15)
+
+    # Push BTC price up to create a spread deviation
+    strategy.price_trackers["BTCUSDT"].current_candle.close = 42000.0
+
+    with patch("src.strategies.basket_strategy.trading_signal_count"):
+        await strategy.process_basket(basket)
+
+    # A signal should have been published (OPEN)
+    assert strategy.publisher.publish.called
+    call_args = strategy.publisher.publish.call_args[0]
+    assert "signals:basket_strategy" in call_args[0]
+    signal_json = call_args[1]["data"]
+    signal_dict = json.loads(signal_json)
+    assert signal_dict["signal_type"] == "OPEN"
+    assert len(signal_dict["legs"]) == 3
+
+
+@pytest.mark.asyncio
+async def test_entry_skipped_when_capacity_full(strategy, basket):
+    """Entry skipped when n_active >= max_positions."""
+    strategy.max_positions = 0  # No capacity
+
+    for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("BNBUSDT", 300.0)]:
+        _fill_price_tracker(strategy.price_trackers[asset], price, n=15)
+
+    await strategy.process_basket(basket)
+
+    # No signal published (capacity full)
+    strategy.publisher.publish.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_entry_skipped_when_zscore_below_threshold(strategy, basket):
+    """Entry skipped when |z| <= zscore_entry."""
+    # Set spread_mean to match current prices → z ≈ 0
+    w = np.array(basket.cointegrating_vector)
+    log_prices = np.log([40000.0, 2500.0, 300.0])
+    strategy._baskets[basket.assets].spread_mean = float(w @ log_prices)
+    strategy._baskets[basket.assets].spread_std = 0.01
+
+    for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("BNBUSDT", 300.0)]:
+        _fill_price_tracker(strategy.price_trackers[asset], price, n=15)
+
+    await strategy.process_basket(basket)
+
+    # No signal published (z-score below threshold)
+    strategy.publisher.publish.assert_not_called()
+
+
+# ============================================================================
+# Tests: Exit Logic
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_exit_closes_position_on_mean_reversion(strategy, basket):
+    """Exit when |z| < zscore_exit (mean reversion)."""
+    # Create a mock open position for this basket
+    position = MagicMock(spec=Position)
+    position.id = "test_pos_1"
+    position.legs = [
+        MagicMock(symbol="BTCUSDT", side="LONG"),
+        MagicMock(symbol="ETHUSDT", side="SHORT"),
+        MagicMock(symbol="BNBUSDT", side="SHORT"),
+    ]
+    position.metadata = {"basket_assets": list(basket.assets)}
+
+    strategy.position_manager.get_active_positions.return_value = [position]
+
+    # Set spread_mean to match current prices → z ≈ 0 < zscore_exit
+    w = np.array(basket.cointegrating_vector)
+    log_prices = np.log([40000.0, 2500.0, 300.0])
+    strategy._baskets[basket.assets].spread_mean = float(w @ log_prices)
+    strategy._baskets[basket.assets].spread_std = 0.01
+
+    for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("BNBUSDT", 300.0)]:
+        _fill_price_tracker(strategy.price_trackers[asset], price, n=15)
+
+    with patch("src.strategies.basket_strategy.trading_signal_count"):
+        await strategy.process_basket(basket)
+
+    # A CLOSE signal should have been published
+    assert strategy.publisher.publish.called
+    call_args = strategy.publisher.publish.call_args[0]
+    signal_json = call_args[1]["data"]
+    signal_dict = json.loads(signal_json)
+    assert signal_dict["signal_type"] == "CLOSE"
+
+
+@pytest.mark.asyncio
+async def test_exit_uses_entry_basket_z_not_global(strategy, basket):
+    """Exit checks the entry basket's z, not a global max (ADR-016 D3).
+
+    A position opened on basket A should exit when basket A's z
+    reverts, not be held open by basket B diverging.
+    """
+    basket_a = basket
+    basket_b = create_discovered_basket(
+        assets=("SOLUSDT", "ADAUSDT", "DOGEUSDT"),
+        cointegrating_vector=(1.0, -0.5, -0.5),
+    )
+    strategy._baskets[basket_b.assets] = basket_b
+    for asset in basket_b.assets:
+        strategy._register_symbol(asset)
+
+    # Position open on basket_a only
+    position = MagicMock(spec=Position)
+    position.id = "pos_a"
+    position.legs = [MagicMock(symbol="BTCUSDT", side="LONG")]
+    position.metadata = {"basket_assets": list(basket_a.assets)}
+
+    strategy.position_manager.get_active_positions.return_value = [position]
+
+    # Basket A: z reverted (mean matches prices) → should exit
+    w_a = np.array(basket_a.cointegrating_vector)
+    log_prices_a = np.log([40000.0, 2500.0, 300.0])
+    strategy._baskets[basket_a.assets].spread_mean = float(w_a @ log_prices_a)
+    strategy._baskets[basket_a.assets].spread_std = 0.01
+
+    for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("BNBUSDT", 300.0)]:
+        _fill_price_tracker(strategy.price_trackers[asset], price, n=15)
+
+    with patch("src.strategies.basket_strategy.trading_signal_count"):
+        await strategy.process_basket(basket_a)
+
+    # CLOSE signal for basket_a's position
+    assert strategy.publisher.publish.called
+    signal_json = strategy.publisher.publish.call_args[0][1]["data"]
+    signal_dict = json.loads(signal_json)
+    assert signal_dict["signal_type"] == "CLOSE"
+
+
+# ============================================================================
+# Tests: Hedge-Ratio Leg Sizing
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_open_position_legs_use_cointegrating_vector(strategy, basket):
+    """Legs are sized by |w_i| (cointegrating vector weights)."""
+    strategy._baskets[basket.assets].spread_std = 0.001
+    strategy._baskets[basket.assets].spread_mean = 0.0
+
+    for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("BNBUSDT", 300.0)]:
+        _fill_price_tracker(strategy.price_trackers[asset], price, n=15)
+
+    strategy.price_trackers["BTCUSDT"].current_candle.close = 42000.0
+
+    with patch("src.strategies.basket_strategy.trading_signal_count"):
+        await strategy.process_basket(basket)
+
+    signal_json = strategy.publisher.publish.call_args[0][1]["data"]
+    signal_dict = json.loads(signal_json)
+
+    # All 3 legs present (w = [1.0, -0.5, -0.5], all non-negligible)
+    assert len(signal_dict["legs"]) == 3
+
+    # Ratios match |w_i|
+    w = basket.cointegrating_vector
+    legs_by_symbol = {leg["symbol"]: leg for leg in signal_dict["legs"]}
+    for i, asset in enumerate(basket.assets):
+        assert abs(legs_by_symbol[asset]["ratio"] - abs(w[i])) < 1e-6
+
+
+# ============================================================================
+# Tests: Commission Formula
+# ============================================================================
+
+
+def test_commission_formula(strategy, basket):
+    """Commission = 2 × rate × Σ|w_i| (correct from the start)."""
+    w = np.array(basket.cointegrating_vector)
+    expected_commission = 2 * strategy.commission_rate * float(np.sum(np.abs(w)))
+
+    # The profitability check uses this formula
+    z = 3.0
+    z_change = abs(z) - strategy.zscore_exit
+    expected_profit = z_change * basket.spread_std
+    min_required = expected_commission + strategy.min_profit_margin_pct
+
+    # With a large z, it should be profitable
+    result = strategy._is_profitable(z, basket)
+    if expected_profit > min_required:
+        assert result is True
+    else:
+        assert result is False
+
+
+# ============================================================================
+# Tests: Metrics
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_get_metrics(strategy, basket):
+    """Test metrics retrieval."""
+    metrics = strategy.get_metrics()
+    assert metrics["strategy"] == "basket_strategy"
+    assert metrics["active_baskets"] == 1
+    assert len(metrics["basket_assets"]) == 1
+    assert metrics["basket_assets"][0] == list(basket.assets)
+
+
+# ============================================================================
+# Tests: Basket Lifecycle
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_on_discovered_baskets_updates_state(strategy):
+    """on_discovered_baskets persists + updates in-memory state."""
+    new_basket = create_discovered_basket(
+        assets=("SOLUSDT", "ADAUSDT", "DOGEUSDT"),
+    )
+    event = {
+        "strategy_name": "basket_strategy",
+        "baskets": [new_basket.to_dict()],
+    }
+
+    # No DB pool → skip persistence, just update memory
+    await strategy.on_discovered_baskets(event)
+
+    assert new_basket.assets in strategy._baskets
+    assert len(strategy.baskets) == 1
+
+
+@pytest.mark.asyncio
+async def test_on_discovered_baskets_ignores_other_strategy(strategy):
+    """Events for other strategies are ignored."""
+    event = {
+        "strategy_name": "other_strategy",
+        "baskets": [],
+    }
+    await strategy.on_discovered_baskets(event)
+    # State unchanged
+    assert len(strategy.baskets) == 1
+
+
+@pytest.mark.asyncio
+async def test_on_baskets_invalidated_removes_basket(strategy, basket):
+    """on_baskets_invalidated removes the basket from in-memory state."""
+    event = {
+        "strategy_name": "basket_strategy",
+        "invalidated_baskets": [list(basket.assets)],
+    }
+    await strategy.on_baskets_invalidated(event)
+    assert basket.assets not in strategy._baskets
+
+
+# ============================================================================
+# Tests: Sufficient Data
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_insufficient_data_skips_processing(strategy, basket):
+    """Processing skipped when price trackers lack data."""
+    # Don't fill trackers → has_sufficient_data returns False
+    tick = _make_tick("BTCUSDT", 40000.0)
+    await strategy.on_tick(tick)
+    # get_active_positions NOT called (processing skipped)
+    strategy.position_manager.get_active_positions.assert_not_called()

@@ -8,7 +8,7 @@ This script provides a configurable simulation framework that supports:
 Usage:
     python scripts/run_simulation.py --config config/simulation.yaml
     python scripts/run_simulation.py --config config/simulation_pairs.yaml
-    python scripts/run_simulation.py --config config/simulation_multivariant.yaml
+    python scripts/run_simulation.py --config config/simulation_basket.yaml
     python scripts/run_simulation.py --config config/simulation.yaml --log-level DEBUG
 """
 
@@ -36,7 +36,6 @@ from src.position_manager import BasePositionManager, create_position_manager
 from src.risk_manager import RiskManager
 from src.strategies import get_strategy_class
 from src.strategies.base_strategy import BaseStrategy
-from src.strategies.multivariant_strategy import MultivariantStrategy
 from src.streams.consumer import RedisStreamConsumer
 from src.streams.publisher import RedisPublisher
 from src.utils.config import Settings
@@ -148,10 +147,8 @@ class SimulationRunner:
             self.strategies.append(strategy)
             logger.info(f"Strategy initialized: {strategy_name}")
 
-            # Load PCA statistics for multivariate strategy
-            if isinstance(strategy, MultivariantStrategy):
-                await strategy.load_pca_statistics()
-                logger.info("PCA statistics loaded for multivariate strategy")
+            # Basket strategy loads baskets from DB in start_listening;
+            # no separate statistics loading step (ADR-016).
 
         # Initialize execution engine using factory function
         self.execution_engine = create_execution_engine(
@@ -242,7 +239,7 @@ def parse_args():
 Examples:
   python scripts/run_simulation.py --config config/simulation.yaml
   python scripts/run_simulation.py --config config/simulation_pairs.yaml
-  python scripts/run_simulation.py --config config/simulation_multivariant.yaml
+  python scripts/run_simulation.py --config config/simulation_basket.yaml
   python scripts/run_simulation.py --config config/simulation.yaml --log-level DEBUG
         """,
     )

@@ -20,7 +20,8 @@ from src.position_manager import PositionManagerConfig
 from src.position_reconciler.config import PositionReconcilerConfig
 from src.risk_manager import RiskManagerConfig
 from src.strategies.llm_strategy import LLMStrategyConfig
-from src.strategies.multivariant_strategy import MultivariantStrategyConfig
+from src.basket_discovery.models import BasketDiscoveryConfig
+from src.strategies.basket_strategy import BasketStrategyConfig
 from src.strategies.pair_strategy import PairsStrategyConfig
 from src.strategies.trend_strategy import TrendStrategyConfig
 from src.pair_discovery.models import DiscoveryConfig
@@ -93,7 +94,7 @@ class Settings(PydanticBaseSettings):
     binance: BinanceClientConfig = BinanceClientConfig()
     strategies: dict = {
         "pairs_strategy": PairsStrategyConfig(),
-        "multivariant_strategy": MultivariantStrategyConfig(),
+        "basket_strategy": BasketStrategyConfig(),
         "trend_strategy": TrendStrategyConfig(),
         "llm_strategy": LLMStrategyConfig(),
     }
@@ -102,6 +103,7 @@ class Settings(PydanticBaseSettings):
     trade_manager: TradeManagerConfig = TradeManagerConfig()
     risk_manager: RiskManagerConfig = RiskManagerConfig()
     discovery_engine: DiscoveryConfig = DiscoveryConfig()
+    basket_discovery: BasketDiscoveryConfig = BasketDiscoveryConfig()
     position_reconciler: PositionReconcilerConfig = Field(
         default_factory=PositionReconcilerConfig
     )
@@ -197,8 +199,8 @@ class Settings(PydanticBaseSettings):
             for name, config in data["strategies"].items():
                 if name == "pairs_strategy":
                     strategies[name] = PairsStrategyConfig(**config)
-                elif name == "multivariant_strategy":
-                    strategies[name] = MultivariantStrategyConfig(**config)
+                elif name == "basket_strategy":
+                    strategies[name] = BasketStrategyConfig(**config)
                 elif name == "trend_strategy":
                     strategies[name] = TrendStrategyConfig(**config)
                 elif name == "llm_strategy":

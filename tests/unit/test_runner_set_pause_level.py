@@ -13,7 +13,7 @@ These tests cover the contract:
 - The dispatcher does NOT touch the scheduler or the pair-discovery
   job (the operator wants fresh pairs ready on resume per ADR-014 D3)
 - Strategies that do not implement ``set_pause_level`` (e.g.
-  ``trend_strategy`` / ``multivariant_strategy``) are silently skipped
+  ``trend_strategy`` / ``basket_strategy``) are silently skipped
   with a warning, not crashed
 - A missing strategy is logged + skipped, not crashed
 """
@@ -104,7 +104,7 @@ async def test_set_pause_level_does_not_pause_pair_discovery_job():
 @pytest.mark.asyncio
 async def test_set_pause_level_on_strategy_without_pause_level_is_noop():
     """A strategy that does not implement ``set_pause_level`` (e.g.
-    ``trend_strategy``, ``multivariant_strategy``) is silently
+    ``trend_strategy``, ``basket_strategy``) is silently
     skipped with a warning, not crashed. The operator still has
     the full-stop path (``Runner.pause_strategy(name)``) for those
     strategies."""
