@@ -90,8 +90,6 @@ basket_discoveries:
     universe: top100        # C(100,3) = 161,700 — feasible
     universe_top_k: 100
     lookback_days: 30
-    cluster_universe: true  # Hierarchical clustering pre-filter (reduces
-    max_clusters: 20        # combinatorial space; especially important for k≥7)
   basket_strategy_5:
     <<: *discovery_base
     basket_size: 5

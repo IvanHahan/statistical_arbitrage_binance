@@ -1,21 +1,9 @@
-"""Unit tests for BasketDiscoveryEngine (ADR-016).
-
-Tests cover:
-- Johansen cointegration on a known-cointegrated synthetic trio → detected
-- Non-cointegrated trio → rejected
-- Correlation pre-screen
-- Half-life computation
-- Composite ranking
-- Config defaults (k=3, min_correlation=0.6)
-- Universe clustering (`_cluster_universe_for_baskets`)
-- Clustering integration in `analyze_baskets_sync`
-"""
+"""Unit tests for BasketDiscoveryEngine (ADR-016)."""
 
 import numpy as np
 import pytest
 
 from src.basket_discovery.engine import (
-    _cluster_universe_for_baskets,
     _compute_basket_stats,
     _filter_and_rank_baskets,
     _pairwise_correlations,
@@ -74,12 +62,12 @@ def _make_non_cointegrated_trio(seed: int = 999, n: int = 500):
 
 
 def test_config_defaults():
-    """Test BasketDiscoveryConfig defaults (ADR-016 D2)."""
+    """Test BasketDiscoveryConfig defaults."""
     cfg = BasketDiscoveryConfig()
-    assert cfg.basket_size == 3  # k=3
-    assert cfg.min_correlation == 0.6  # tighter than pairs' 0.5
-    assert cfg.max_trace_pvalue == 0.05
-    assert cfg.default_expiry_hours == 48.0  # ADR-013 D2 mirrored
+    assert cfg.basket_size == 3
+    assert cfg.min_correlation == 0.5
+    assert cfg.max_trace_pvalue == 0.01
+    assert cfg.default_expiry_hours == 100.0
 
 
 # ============================================================================
@@ -100,19 +88,19 @@ def test_pairwise_correlations():
 
 
 def test_correlation_screen_passes():
-    """Screen passes when all correlations exceed threshold."""
+    """Screen passes when **mean** correlation exceeds threshold."""
     corrs = {("A", "B"): 0.8, ("A", "C"): 0.7, ("B", "C"): 0.6}
-    passes, min_corr = _passes_correlation_screen(corrs, 0.5)
+    passes, mean_corr = _passes_correlation_screen(corrs, 0.5)
     assert passes is True
-    assert min_corr == 0.6
+    assert mean_corr == pytest.approx(0.7)  # mean(0.8, 0.7, 0.6)
 
 
 def test_correlation_screen_fails():
-    """Screen fails when any correlation is below threshold."""
-    corrs = {("A", "B"): 0.8, ("A", "C"): 0.4, ("B", "C"): 0.7}
-    passes, min_corr = _passes_correlation_screen(corrs, 0.5)
+    """Screen fails when **mean** correlation is below threshold."""
+    corrs = {("A", "B"): 0.6, ("A", "C"): 0.3, ("B", "C"): 0.4}
+    passes, mean_corr = _passes_correlation_screen(corrs, 0.5)
     assert passes is False
-    assert min_corr == 0.4
+    assert mean_corr == pytest.approx(0.4333, abs=1e-3)
 
 
 # ============================================================================
@@ -123,7 +111,7 @@ def test_correlation_screen_fails():
 def test_cointegrated_trio_detected():
     """Johansen detects cointegration in a synthetic cointegrated trio."""
     prices = _make_cointegrated_trio()
-    config = BasketDiscoveryConfig(min_correlation=0.3)
+    config = BasketDiscoveryConfig(min_correlation=0.3, max_trace_pvalue=0.05)
     stats = _compute_basket_stats(
         prices, ("AUSDT", "BUSDT", "CUSDT"), config
     )
@@ -303,257 +291,16 @@ def test_discovered_basket_score():
     assert basket.score == pytest.approx(expected, rel=1e-6)
 
 
-# ============================================================================
-# Tests: Universe Clustering
-# ============================================================================
 
 
-def _make_clustering_prices(
-    n_clusters: int, n_per_cluster: int, n_samples: int = 200
-) -> tuple[dict[str, np.ndarray], list[str]]:
-    """Synthetic prices with ``n_clusters`` distinct groups.
 
-    Symbols within the same cluster share a common trend (correlation ≈ 1);
-    symbols across clusters have independent trends (correlation ≈ 0).
-    Returns ``(prices_dict, symbols_list)``.
-    """
-    np.random.seed(42)
-    symbols: list[str] = []
-    prices: dict[str, np.ndarray] = {}
-
-    for c in range(n_clusters):
-        trend = np.cumsum(np.random.randn(n_samples) * 0.02) + np.log(100)
-        for m in range(n_per_cluster):
-            sym = f"CL{c}_M{m:02d}"
-            symbols.append(sym)
-            noise = _ar1_noise(n_samples, rho=0.9, sigma=0.001)
-            prices[sym] = np.exp(trend + noise)
-
-    return prices, symbols
-
-
-class TestClusterUniverse:
-    """Tests for ``_cluster_universe_for_baskets``."""
-
-    def test_already_small_unchanged(self):
-        """Universe ≤ max_clusters → returned unchanged."""
-        symbols = [f"S{i}" for i in range(5)]
-        prices = {s: np.random.randn(100) for s in symbols}
-        result = _cluster_universe_for_baskets(
-            prices, symbols, max_clusters=10
-        )
-        assert result == symbols
-
-    def test_reduces_to_max_clusters(self):
-        """Large universe is reduced to ≤ max_clusters representatives."""
-        prices, symbols = _make_clustering_prices(
-            n_clusters=8, n_per_cluster=5, n_samples=200
-        )  # 40 symbols
-        result = _cluster_universe_for_baskets(
-            prices, symbols, max_clusters=10
-        )
-        assert len(result) <= 10
-        assert len(result) >= 8
-
-    def test_one_per_cluster_small_maxclusters(self):
-        """With max_clusters=2 and 4 true clusters→4, we get max 2 reps."""
-        prices, symbols = _make_clustering_prices(
-            n_clusters=4, n_per_cluster=3, n_samples=200
-        )  # 12 symbols
-        result = _cluster_universe_for_baskets(
-            prices, symbols, max_clusters=2
-        )
-        assert len(result) <= 2
-
-    def test_representative_from_each_cluster(self):
-        """Each true cluster contributes at most one representative."""
-        prices, symbols = _make_clustering_prices(
-            n_clusters=5, n_per_cluster=3, n_samples=200
-        )  # 15 symbols
-        result = _cluster_universe_for_baskets(
-            prices, symbols, max_clusters=5
-        )
-        assert len(result) <= 5
-        assert len(result) >= 3
-
-    def test_representatives_are_real_symbols(self):
-        """Every representative is a member of the original universe."""
-        prices, symbols = _make_clustering_prices(
-            n_clusters=6, n_per_cluster=4, n_samples=200
-        )  # 24 symbols
-        result = _cluster_universe_for_baskets(
-            prices, symbols, max_clusters=6
-        )
-        for sym in result:
-            assert sym in symbols
-
-    def test_too_few_samples_unchanged(self):
-        """Fewer than 30 price samples → clustering skipped."""
-        symbols = [f"S{i}" for i in range(50)]
-        prices = {s: np.random.randn(20) for s in symbols}
-        result = _cluster_universe_for_baskets(
-            prices, symbols, max_clusters=10
-        )
-        assert result == symbols
-
-    def test_too_few_log_returns_unchanged(self):
-        """< 10 log-return observations → clustering skipped."""
-        symbols = [f"S{i}" for i in range(50)]
-        # 11 samples → diff → 10 log returns → too few (< 10 check)
-        prices = {s: np.random.randn(11) for s in symbols}
-        result = _cluster_universe_for_baskets(
-            prices, symbols, max_clusters=10
-        )
-        assert result == symbols
-
-    def test_exactly_max_clusters_unchanged(self):
-        """Universe exactly equals max_clusters → unchanged."""
-        symbols = [f"S{i}" for i in range(10)]
-        prices = {s: np.random.randn(100) for s in symbols}
-        result = _cluster_universe_for_baskets(
-            prices, symbols, max_clusters=10
-        )
-        assert result == symbols
-
-    def test_single_symbol_per_cluster_singleton(self):
-        """Cluster of size 1 picks that single symbol."""
-        np.random.seed(42)
-        symbols = [f"S{i}" for i in range(5)]
-        prices = {
-            s: np.exp(
-                np.cumsum(np.random.randn(200) * 0.02) + np.log(100)
-            )
-            for s in symbols
-        }
-        result = _cluster_universe_for_baskets(
-            prices, symbols, max_clusters=5
-        )
-        assert len(result) == len(symbols)
-        for sym in result:
-            assert sym in symbols
-
-    def test_no_duplicate_representatives(self):
-        """Representative list has no duplicate symbols."""
-        prices, symbols = _make_clustering_prices(
-            n_clusters=7, n_per_cluster=4, n_samples=200
-        )  # 28 symbols
-        result = _cluster_universe_for_baskets(
-            prices, symbols, max_clusters=7
-        )
-        assert len(result) == len(set(result))
-
-
-class TestClusterIntegration:
-    """Tests clustering integration in ``analyze_baskets_sync``."""
-
-    def test_clustering_reduces_combo_count(self):
-        """``cluster_universe=True`` reduces the number of combos analyzed.
-
-        With 20 synthetic correlated symbols, basket_size=3 and
-        max_clusters=5, we should see fewer results than without
-        clustering (because fewer triples get tested).
-        """
-        np.random.seed(42)
-        # Create 20 symbols with 4 distinct clusters (5 per cluster).
-        symbols = [f"S{i:02d}" for i in range(20)]
-        prices: dict[str, list[float]] = {}
-        trends = []
-        for c in range(4):
-            trend = np.cumsum(np.random.randn(300) * 0.02) + np.log(100)
-            trends.append(trend)
-            for m in range(5):
-                idx = c * 5 + m
-                noise = _ar1_noise(300, rho=0.9, sigma=0.001)
-                prices[symbols[idx]] = list(np.exp(trend + noise))
-
-        config_cluster = BasketDiscoveryConfig(
-            basket_size=3,
-            cluster_universe=True,
-            max_clusters=5,
-            min_correlation=0.3,
-            max_trace_pvalue=0.1,
-            min_half_life_hours=1.0,
-            max_half_life_hours=500.0,
-            max_baskets=50,
-        )
-        results_cluster = analyze_baskets_sync(
-            prices, symbols, lookback_days=30, config=config_cluster
-        )
-
-        config_no_cluster = BasketDiscoveryConfig(
-            basket_size=3,
-            cluster_universe=False,
-            min_correlation=0.3,
-            max_trace_pvalue=0.1,
-            min_half_life_hours=1.0,
-            max_half_life_hours=500.0,
-            max_baskets=50,
-        )
-        results_no_cluster = analyze_baskets_sync(
-            prices, symbols, lookback_days=30, config=config_no_cluster
-        )
-
-        # Clustering should produce fewer or equal baskets (fewer combos)
-        assert len(results_cluster) <= len(results_no_cluster)
-
-    def test_clustering_off_uses_full_universe(self):
-        """``cluster_universe=False`` skips clustering entirely."""
-        np.random.seed(99)
-        symbols = [f"S{i:02d}" for i in range(20)]
-        prices: dict[str, list[float]] = {}
-        for i, sym in enumerate(symbols):
-            trend = np.cumsum(np.random.randn(300) * 0.01) + np.log(100)
-            prices[sym] = list(np.exp(trend))
-
-        config = BasketDiscoveryConfig(
-            basket_size=3,
-            cluster_universe=False,
-            min_correlation=0.0,
-            max_trace_pvalue=0.1,
-            min_half_life_hours=1.0,
-            max_half_life_hours=500.0,
-            max_baskets=50,
-        )
-        results = analyze_baskets_sync(
-            prices, symbols, lookback_days=30, config=config
-        )
-        assert isinstance(results, list)
-
-    def test_fallback_when_clustering_too_small(self):
-        """Clustering producing < basket_size symbols → fallback to full."""
-        np.random.seed(42)
-        symbols = [f"S{i}" for i in range(4)]
-        prices: dict[str, list[float]] = {}
-        for i, s in enumerate(symbols):
-            trend = np.cumsum(np.random.randn(200) * 0.03) + np.log(100)
-            prices[s] = list(np.exp(trend))
-
-        config = BasketDiscoveryConfig(
-            basket_size=3,
-            cluster_universe=True,
-            max_clusters=2,  # will produce ≤2 reps < basket_size=3 → fallback
-            min_correlation=0.0,
-            max_trace_pvalue=0.1,
-            min_half_life_hours=1.0,
-            max_half_life_hours=500.0,
-            max_baskets=50,
-        )
-        # Should not crash; should fall back to 4 symbols.
-        results = analyze_baskets_sync(
-            prices, symbols, lookback_days=30, config=config
-        )
-        assert isinstance(results, list)
-
-
-def test_config_clustering_defaults():
-    """Cluster config fields have sensible defaults."""
+def test_config_greedy_defaults():
+    """Greedy is always enabled."""
     cfg = BasketDiscoveryConfig()
-    assert cfg.cluster_universe is True
-    assert cfg.max_clusters == 20
+    assert cfg.greedy_seed_pairs == 100
 
 
-def test_config_clustering_disabled():
-    """Setting cluster_universe=False is respected."""
-    cfg = BasketDiscoveryConfig(cluster_universe=False, max_clusters=5)
-    assert cfg.cluster_universe is False
-    assert cfg.max_clusters == 5  # still settable, just ignored
+def test_config_min_correlation_default():
+    """Default min_correlation is 0.5."""
+    cfg = BasketDiscoveryConfig()
+    assert cfg.min_correlation == 0.5

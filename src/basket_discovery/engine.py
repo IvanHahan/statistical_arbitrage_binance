@@ -17,8 +17,7 @@ ADF.  The pipeline is::
 
 import asyncio
 from datetime import datetime, timedelta, timezone
-from itertools import combinations
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import numpy as np
 import pandas as pd
@@ -64,21 +63,27 @@ def _passes_correlation_screen(
     corrs: Dict[Tuple[str, str], float],
     min_correlation: float,
 ) -> Tuple[bool, float]:
-    """Check all pairwise correlations exceed ``min_correlation``.
+    """Check the **average** pairwise correlation exceeds ``min_correlation``.
 
-    Returns (passes, min_corr).
+    For pairs (k=2) ``mean == min`` so behaviour is identical to the pair
+    engine.  For baskets (k≥3) the mean across all C(k,2) pairs captures
+    overall co-movement better than the minimum — requiring *every* pair
+    to exceed the threshold is unreasonably tight for larger baskets.
+
+    Returns (passes, mean_corr).
     """
     values = list(corrs.values())
     if not values:
         return False, 0.0
-    min_corr = min(values)
-    return min_corr >= min_correlation, min_corr
+    mean_corr = float(np.mean(values))
+    return mean_corr >= min_correlation, mean_corr
 
 
 def _compute_basket_stats(
     prices_matrix: np.ndarray,
     assets: Tuple[str, ...],
     config: BasketDiscoveryConfig,
+    counters: Optional[Dict[str, int]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Compute Johansen cointegration statistics for a basket of assets.
 
@@ -106,9 +111,13 @@ def _compute_basket_stats(
 
     # --- Step 1: correlation pre-screen ---
     corrs = _pairwise_correlations(log_returns, assets)
-    passes, min_corr = _passes_correlation_screen(corrs, config.min_correlation)
+    passes, mean_corr = _passes_correlation_screen(corrs, config.min_correlation)
     if not passes:
+        if counters is not None:
+            counters["correlation_failed"] += 1
         return None
+    if counters is not None:
+        counters["correlation_passed"] += 1
 
     # --- Step 2: Johansen test ---
     # det_order=-1: no deterministic trend; k_ar_diff=1: one lag difference
@@ -146,7 +155,11 @@ def _compute_basket_stats(
     # values or a bootstrap; the composite ranking uses this as a
     # relative score, so the proxy is sufficient for ranking.
     if trace_stat_0 <= crit_95:
+        if counters is not None:
+            counters["johansen_failed"] += 1
         return None  # no cointegrating relation at 95%
+    if counters is not None:
+        counters["johansen_passed"] += 1
 
     trace_pvalue = 0.05  # conservative (passed 95% critical value)
 
@@ -182,7 +195,7 @@ def _compute_basket_stats(
         "spread_std": spread_std,
         "half_life_hours": half_life,
         "trace_pvalue": trace_pvalue,
-        "correlation": min_corr,
+        "correlation": mean_corr,
     }
 
 
@@ -201,11 +214,14 @@ def _filter_and_rank_baskets(
     expires_at = discovered_at + timedelta(hours=default_expiry_hours)
 
     results: List[Dict[str, Any]] = []
+    half_life_failed = 0
     for stats in basket_stats:
         hl = stats["half_life_hours"]
         if hl == float("inf"):
+            half_life_failed += 1
             continue
         if not (min_hl <= hl <= max_hl):
+            half_life_failed += 1
             continue
         dp = {
             "assets": stats["assets"],
@@ -221,6 +237,13 @@ def _filter_and_rank_baskets(
             "auto_selected": False,
         }
         results.append(dp)
+
+    hl_pass = len(basket_stats) - half_life_failed
+    if half_life_failed:
+        logger.info(
+            f"Half-life filter: {hl_pass}/{len(basket_stats)} passed "
+            f"(failed: {half_life_failed})"
+        )
 
     def _score(dp: Dict[str, Any]) -> float:
         hl = dp["half_life_hours"]
@@ -239,72 +262,103 @@ def _filter_and_rank_baskets(
     return results
 
 
-def _cluster_universe_for_baskets(
-    prices: Dict[str, np.ndarray],
-    symbols: List[str],
-    max_clusters: int,
-) -> List[str]:
-    """Reduce universe by hierarchical clustering on log-return correlations.
+def _basket_composite_score(stats: Dict[str, Any]) -> float:
+    """Composite ranking score (mirrors DiscoveredBasket.score)."""
+    hl = stats["half_life_hours"]
+    if hl <= 0:
+        return 0.0
+    return stats["correlation"] * (1 - stats["trace_pvalue"]) / hl
 
-    Picks one representative per cluster — the symbol whose average
-    pairwise log-return correlation with other cluster members is highest
-    (the most "central" member).  This drops redundant highly-correlated
-    symbols before the expensive combinatorial enumeration.
 
-    Args:
-        prices: ``{symbol: price_array}`` for each candidate.
-        symbols: Full universe of symbols (all must be in ``prices``).
-        max_clusters: Cut the dendrogram to produce at most this many groups.
+def _greedy_basket_search(
+    prices_df: pd.DataFrame,
+    config: BasketDiscoveryConfig,
+) -> List[Dict[str, Any]]:
+    """Greedy construction: start with best seed pairs, iteratively add symbols.
 
-    Returns:
-        A subset of ``symbols`` with at most ``max_clusters`` entries.
-        If clustering is not beneficial (already small, insufficient data)
-        the original list is returned unchanged.
+    For each of the top ``greedy_seed_pairs`` correlated pairs, expands to
+    ``basket_size`` by adding the candidate that maximises the composite
+    score at each step.  This explores the full universe without
+    combinatorial explosion: O(seed_pairs × basket_size × n) Johansen
+    tests instead of O(C(n, basket_size)).
+
+    Returns a list of unranked result dicts (no half-life / ranking applied).
     """
-    if len(symbols) <= max_clusters:
-        return symbols
+    symbols = list(prices_df.columns)
+    basket_size = config.basket_size
+    seed_count = config.greedy_seed_pairs
 
-    from scipy.cluster.hierarchy import fcluster, linkage
-    from scipy.spatial.distance import squareform
+    # 1. Pairwise log-return correlation matrix (one-pass, cheap O(n²)).
+    log_returns = np.diff(
+        np.log(np.maximum(prices_df.to_numpy(), 1e-10)), axis=0
+    )
+    corr_matrix = np.corrcoef(log_returns.T)
 
-    # Align all price arrays to the same length.
-    min_len = min(len(prices[s]) for s in symbols)
-    if min_len < 30:
-        return symbols
+    all_pairs: List[Tuple[float, str, str]] = []
+    for i in range(len(symbols)):
+        corr_row = corr_matrix[i]
+        si = symbols[i]
+        for j in range(i + 1, len(symbols)):
+            c = float(corr_row[j])
+            if not np.isnan(c):
+                all_pairs.append((c, si, symbols[j]))
+    all_pairs.sort(key=lambda x: x[0], reverse=True)
 
-    matrix = np.column_stack([prices[s][:min_len] for s in symbols])
+    seed_pairs = [(s1, s2) for _, s1, s2 in all_pairs[:seed_count]]
+    if not seed_pairs:
+        return []
 
-    # Log returns for pairwise correlation.
-    log_prices = np.log(np.maximum(matrix, 1e-10))
-    log_returns = np.diff(log_prices, axis=0)
-    if len(log_returns) < 10:
-        return symbols
+    results: List[Dict[str, Any]] = []
+    seen: Set[Tuple[str, ...]] = set()
+    counters: Dict[str, int] = {
+        "correlation_passed": 0,
+        "correlation_failed": 0,
+        "johansen_passed": 0,
+        "johansen_failed": 0,
+    }
 
-    # Pairwise correlation → distance.
-    corr = np.corrcoef(log_returns.T)
-    dist = np.clip(1.0 - corr, 0.0, 2.0)
-    np.fill_diagonal(dist, 0.0)
+    for s1, s2 in seed_pairs:
+        basket = [s1, s2]
+        remaining = [s for s in symbols if s not in basket]
 
-    condensed = squareform(dist, checks=False)
-    Z = linkage(condensed, method="average")
-    cluster_labels = fcluster(Z, t=max_clusters, criterion="maxclust")
+        while len(basket) < basket_size and remaining:
+            best_score = -1.0
+            best_sym: Optional[str] = None
+            best_trial = None
+            best_stats: Optional[Dict[str, Any]] = None
 
-    representatives: List[str] = []
-    for c in np.unique(cluster_labels):
-        indices = [i for i, lbl in enumerate(cluster_labels) if lbl == c]
-        members = [symbols[i] for i in indices]
-        if len(members) == 1:
-            representatives.append(members[0])
-        else:
-            sub_corr = corr[np.ix_(indices, indices)]
-            avg_corr = sub_corr.mean(axis=1)
-            representatives.append(members[int(np.argmax(avg_corr))])
+            for cand in remaining:
+                trial = tuple(basket + [cand])
+                mat = prices_df[list(trial)].dropna().to_numpy()
+                stats = _compute_basket_stats(mat, trial, config, counters)
+                if stats is None:
+                    continue
+                score = _basket_composite_score(stats)
+                if score > best_score:
+                    best_score = score
+                    best_sym = cand
+                    best_trial = trial
+                    best_stats = stats
+
+            if best_sym is None:
+                break
+            basket.append(best_sym)
+            remaining.remove(best_sym)
+
+        if len(basket) == basket_size:
+            key = tuple(sorted(basket))
+            if key not in seen:
+                seen.add(key)
+                mat = prices_df[basket].dropna().to_numpy()
+                stats = _compute_basket_stats(mat, tuple(basket), config)
+                if stats is not None:
+                    results.append(stats)
 
     logger.info(
-        f"Clustered {len(symbols)} symbols → {len(representatives)} "
-        f"representatives (max_clusters={max_clusters})"
+        f"Greedy search: {len(seed_pairs)} seeds → {len(results)} unique "
+        f"baskets (k={basket_size}, universe={len(symbols)} symbols)"
     )
-    return representatives
+    return results
 
 
 def analyze_baskets_sync(
@@ -313,47 +367,15 @@ def analyze_baskets_sync(
     lookback_days: int,
     config: BasketDiscoveryConfig,
 ) -> List[Dict[str, Any]]:
-    """Top-level entry point for ProcessPoolExecutor.
+    """Top-level entry point for ProcessPoolExecutor (greedy-only).
 
-    Reconstructs numpy arrays from plain Python structures, optionally
-    clusters the universe (``config.cluster_universe``), then enumerates
-    all basket combinations and runs Johansen analysis on each.
-    Returns a list of DiscoveredBasket dicts (picklable).
+    Reconstructs numpy arrays from plain Python structures, runs greedy
+    basket search on the full universe.  Returns a list of DiscoveredBasket
+    dicts (picklable).
     """
     prices = {sym: np.array(prices_dict[sym]) for sym in available_symbols}
-    basket_size = config.basket_size
-
-    # Optional: cluster universe before combinatorial enumeration.
-    search_symbols = available_symbols
-    if config.cluster_universe:
-        clustered = _cluster_universe_for_baskets(
-            prices, available_symbols, config.max_clusters
-        )
-        if len(clustered) >= basket_size:
-            search_symbols = clustered
-            logger.info(
-                f"Clustered universe: {len(available_symbols)} → "
-                f"{len(search_symbols)} symbols for basket_size={basket_size}"
-            )
-        else:
-            logger.warning(
-                f"Clustering produced {len(clustered)} symbols (< k={basket_size}); "
-                f"falling back to full universe of {len(available_symbols)}"
-            )
-
-    basket_stats: List[Dict[str, Any]] = []
-    for combo in combinations(search_symbols, basket_size):
-        assets = tuple(combo)
-        # All assets must have the same length (aligned by _fetch_historical_data)
-        lengths = [len(prices[s]) for s in assets]
-        if min(lengths) < 30:
-            continue
-        min_len = min(lengths)
-        prices_matrix = np.column_stack([prices[s][:min_len] for s in assets])
-        stats = _compute_basket_stats(prices_matrix, assets, config)
-        if stats is not None:
-            basket_stats.append(stats)
-
+    prices_df = pd.DataFrame(prices)
+    basket_stats = _greedy_basket_search(prices_df, config)
     return _filter_and_rank_baskets(basket_stats, lookback_days, config)
 
 
@@ -410,47 +432,12 @@ class BasketDiscoveryEngine:
         if dropped:
             logger.warning(f"Dropped {dropped} symbols with no price data")
 
-        # Optional: cluster universe before combinatorial enumeration.
-        search_symbols = available_symbols
-        if self.config.cluster_universe:
-            prices_dict_cluster = {
-                sym: prices_df[sym].dropna().to_numpy()
-                for sym in available_symbols
-            }
-            clustered = _cluster_universe_for_baskets(
-                prices_dict_cluster,
-                available_symbols,
-                self.config.max_clusters,
-            )
-            if len(clustered) >= self.config.basket_size:
-                search_symbols = clustered
-                logger.info(
-                    f"Clustered universe: {len(available_symbols)} → "
-                    f"{len(search_symbols)} symbols for "
-                    f"k={self.config.basket_size}"
-                )
-            else:
-                logger.warning(
-                    f"Clustering produced {len(clustered)} symbols "
-                    f"(< k={self.config.basket_size}); "
-                    f"falling back to full universe of {len(available_symbols)}"
-                )
-
-        from math import comb
-
-        combo_count = comb(len(search_symbols), self.config.basket_size)
-        logger.info(f"Analyzing {combo_count} basket combinations...")
-
-        basket_stats: List[Dict[str, Any]] = []
-        for combo in combinations(search_symbols, self.config.basket_size):
-            assets = tuple(combo)
-            prices_matrix = prices_df[list(assets)].dropna().to_numpy()
-            stats = _compute_basket_stats(prices_matrix, assets, self.config)
-            if stats is not None:
-                basket_stats.append(stats)
-
-        logger.info(f"Computed stats for {len(basket_stats)} valid baskets")
-
+        logger.info(
+            f"Greedy search: {len(available_symbols)} symbols, "
+            f"k={self.config.basket_size}, "
+            f"seeds={self.config.greedy_seed_pairs}"
+        )
+        basket_stats = _greedy_basket_search(prices_df, self.config)
         raw_results = _filter_and_rank_baskets(
             basket_stats, lookback_days, self.config
         )
