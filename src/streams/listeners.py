@@ -254,6 +254,39 @@ class PairInvalidateListener(ABC):
         pass
 
 
+class BasketDiscoveryListener(ABC):
+    """Mixin for components that react to basket discovery updates
+    (ADR-016 D6).
+
+    Mirrors :class:`PairDiscoveryListener` for cointegration baskets.
+    The ``BasketDiscoveryJob`` publishes ``baskets:updated``; the
+    ``BasketStrategy`` consumes it and persists to ``discovered_baskets``.
+    """
+
+    async def on_discovered_baskets(self, event: dict) -> None:
+        """Called when the basket discovery job publishes new baskets."""
+        pass
+
+
+class BasketInvalidateListener(ABC):
+    """Mixin for components that react to operator-driven basket
+    invalidations (ADR-016 D6; mirrors ADR-013 D3 for baskets).
+
+    The Telegram bot publishes ``baskets:invalidate`` as a pure
+    publisher; the strategy owns the ``discovered_baskets`` table writes.
+    """
+
+    @property
+    @abstractmethod
+    def strategy_name(self) -> str:
+        """Strategy name used to build the stream key."""
+        ...
+
+    async def on_baskets_invalidated(self, event: dict) -> None:
+        """Called with the parsed ``baskets:invalidate`` payload."""
+        pass
+
+
 class ExecutedTradesListener(ABC):
     """Mixin for components that react to executed trade events."""
 
