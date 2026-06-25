@@ -94,7 +94,6 @@ class Settings(PydanticBaseSettings):
     binance: BinanceClientConfig = BinanceClientConfig()
     strategies: dict = {
         "pairs_strategy": PairsStrategyConfig(),
-        "basket_strategy": BasketStrategyConfig(),
         "trend_strategy": TrendStrategyConfig(),
         "llm_strategy": LLMStrategyConfig(),
     }
@@ -103,7 +102,13 @@ class Settings(PydanticBaseSettings):
     trade_manager: TradeManagerConfig = TradeManagerConfig()
     risk_manager: RiskManagerConfig = RiskManagerConfig()
     discovery_engine: DiscoveryConfig = DiscoveryConfig()
-    basket_discovery: BasketDiscoveryConfig = BasketDiscoveryConfig()
+    # ADR-017 D4: per-name basket discovery config (one entry per
+    # ``BasketStrategy`` instance — one per basket size). Replaces the
+    # single ``basket_discovery`` field; each entry carries its own
+    # ``basket_size`` + ``universe`` + thresholds (larger k needs a
+    # smaller universe because ``combinations(universe, basket_size)``
+    # explodes). Supersedes ADR-016 § D6's single-config assumption.
+    basket_discoveries: dict = {}
     position_reconciler: PositionReconcilerConfig = Field(
         default_factory=PositionReconcilerConfig
     )
@@ -199,7 +204,9 @@ class Settings(PydanticBaseSettings):
             for name, config in data["strategies"].items():
                 if name == "pairs_strategy":
                     strategies[name] = PairsStrategyConfig(**config)
-                elif name == "basket_strategy":
+                elif name == "basket_strategy" or name.startswith("basket_strategy"):
+                    # ADR-017 D1: recognize basket strategies by prefix
+                    # (``basket_strategy`` exact + ``basket_strategy_<size>``).
                     strategies[name] = BasketStrategyConfig(**config)
                 elif name == "trend_strategy":
                     strategies[name] = TrendStrategyConfig(**config)
@@ -208,6 +215,14 @@ class Settings(PydanticBaseSettings):
                 else:
                     strategies[name] = config  # Keep as dict for unknown strategies
             data["strategies"] = strategies
+
+        # ADR-017 D4: per-name basket discovery configs.
+        if "basket_discoveries" in data:
+            raw = data["basket_discoveries"] or {}
+            data["basket_discoveries"] = {
+                name: (cfg if isinstance(cfg, BasketDiscoveryConfig) else BasketDiscoveryConfig(**cfg))
+                for name, cfg in raw.items()
+            }
 
         obj = cls(**data)
         obj.propagate_global_config()

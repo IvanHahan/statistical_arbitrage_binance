@@ -39,7 +39,13 @@ class BasketDiscoveryJob(BaseJob):
 
     @property
     def job_id(self) -> str:
-        return "basket_discovery"
+        # ADR-017 D3: unique per strategy name so multiple basket
+        # strategies (one per basket size) each get their own
+        # APScheduler job. The ``Scheduler`` dedupes by ``job_id``
+        # (ADR-008), so a single hardcoded id would collapse all
+        # basket instances into one. Supersedes ADR-016 § D6's
+        # singleton statement.
+        return f"basket_discovery:{self.strategy_name}"
 
     def __init__(
         self,

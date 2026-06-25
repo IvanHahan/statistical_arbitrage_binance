@@ -48,8 +48,9 @@ Extend the Statistical Arbitrage Trading Bot with basket cointegration strategie
 
 **Strategy Development:**
 - Basket cointegration strategy implementation (Johansen cointegration on k=3 triples with correlation pre-screen; live spread = `w · log(prices)` z-scored against discovery-time mean/std — replaces the PCA-on-returns model per ADR-016; discovery mirrors the pair discovery architecture with a `BasketDiscoveryJob` + `discovered_baskets` table)
+- Multi-instance basket strategies — multiple `BasketStrategy` instances in one process, one per basket size (k = 3, 5, 7, 10), each with its own discovery loop / discovered baskets / positions / Telegram controls. Isolation is name-keyed end to end (`strategy_name` per instance); per-name `basket_discoveries` config lets each size carry its own universe. No new DB migration / stream keys. See ADR-017.
 - Trend-following strategy implementation (EMA crossovers, RSI, ADX indicators)
-- Configurable asset basket support (3-5 assets per basket, extensible to more)
+- Configurable asset basket support (3-10 assets per basket; multiple sizes run concurrently as separate `basket_strategy_<size>` instances per ADR-017)
 - Single-asset trend strategy with momentum indicators
 - Entry/exit logic based on statistical thresholds, correlation regime, and technical indicators
 - Portfolio-level P&L tracking across multi-leg and single-leg positions

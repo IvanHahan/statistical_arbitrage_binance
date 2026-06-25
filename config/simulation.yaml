@@ -113,21 +113,25 @@ discovery_engine:
   universe_top_k: 100
   lookback_days: 60
 
-basket_discovery:
-  basket_size: 3
-  min_correlation: 0.6
-  max_trace_pvalue: 0.05
-  min_half_life_hours: 2.0
-  max_half_life_hours: 30.0
-  default_expiry_hours: 48
-  max_baskets: 10
-  timeframe: "1h"
-  batch_size: 1000
-  semaphore_limit: 5
-  check_interval_sec: 900
-  universe: top100
-  universe_top_k: 100
-  lookback_days: 30
+basket_discoveries:
+  # ADR-017 D4: per-name discovery config keyed by strategy name.
+  # This is the single-instance basket (``basket_strategy`` exact name);
+  # ``config/simulation_basket.yaml`` shows the 4-instance (k=3/5/7/10) shape.
+  basket_strategy:
+    basket_size: 3
+    min_correlation: 0.6
+    max_trace_pvalue: 0.05
+    min_half_life_hours: 2.0
+    max_half_life_hours: 30.0
+    default_expiry_hours: 48
+    max_baskets: 10
+    timeframe: "1h"
+    batch_size: 1000
+    semaphore_limit: 5
+    check_interval_sec: 900
+    universe: top100
+    universe_top_k: 100
+    lookback_days: 30
 
 trade_manager:
   max_positions: 12

@@ -30,7 +30,8 @@ update this log.
 | [ADR-013](adrs/adr-013-manual-pair-invalidation.md) | Manual pair invalidation (Telegram) + 48h default expiry. New `📋 Pairs` submenu under Status with a per-active-pair `🚫 Invalidate` button (two-tap confirm); bot is a pure publisher (`pairs:invalidate` Redis-stream event) — it never calls `crud.invalidate_pair` or `crud.delete_pair`; `PairsStrategy` consumes the event and calls `crud.invalidate_pair` (soft delete: `UPDATE … SET expires_at = now() WHERE …` — reuses the existing `expires_at` field; no new column). `DiscoveryConfig.default_expiry_hours: float = 48.0` replaces the `lookback_days * expiry_factor` formula; `PairsStrategy` consumes the invalidate event via a `PairInvalidateListener` mixin (ADR-009 D1/D2 preserved: job never reaches into strategy and never writes to `discovered_pairs`). | Accepted |
 | [ADR-014](adrs/adr-014-pause-levels.md) | Multi-level pause for `PairsStrategy`. New `PauseLevel` enum (`NONE` / `ENTRIES` / `ENTRIES_AND_EXITS`) orthogonal to `is_listening`; consumer keeps running in all levels (so `PriceTracker` deques keep accumulating — the "I won't lose the accumulated prices" property). `Runner.set_pause_level(name, level)` is the single dispatcher (the bot is forbidden from reaching into `strategy.pause_level`); risk manager stays armed in all states (SL/TP/timeout still fire — protects capital); pair discovery job keeps running in partial-pause states (operator resumes into a fresh pair set). Telegram UI: per-pair submenu with 3 explicit pause options (`⏸️ Pause new entries` / `⏸️ Pause entries+exits` / `⏹ Shut`) + per-strategy 3-way button (`⏸ Pause…` / `▶️ Resume` / `🔧 Change pause`); the existing `Runner.pause_strategy` is the "⏹ Shut" full-stop path and is unchanged. | Accepted |
 | [ADR-015](adrs/adr-015-dry-run.md) | Dry-run mode (env-var-bound, live data, no orders, no persistence). New `dry_run: bool = False` field on `ExecutionConfig` (orthogonal to `execution_mode`; binds from `EXECUTION__DRY_RUN` env var or `execution: {dry_run: true}` in the YAML — startup-only, no runtime mutation). Composes with `execution_mode`: `exchange + dry_run=true` is the new "live data, no orders" mode; `exchange + dry_run=false` is the current real-live default; `paper + dry_run=true` is a self-contained simulation with `[DRY-RUN]` log markers; `paper + dry_run=false` is the current `paper` default. Execution engine is the order-placement boundary (`_execute_leg` / `_rollback` short-circuit on `dry_run=true`; fabricate `Order` with `order_id="DRYRUN-<uuid>"` + `avg_price` from `leg.price` or a `bookTicker` pull; loud startup banner). Position manager is the persistence boundary (`create_position` / `close_position` / `_store_pnl_in_redis` / `_cleanup_redis_pnl` short-circuit on `dry_run=true`; build the `Position` in memory; publish `positions:opened` / `positions:closed` events normally). `PositionReconcilerJob` skips alert publishing on `dry_run=true`. Risk manager stays armed in all states (SL/TP/timeout logs still fire — the operator sees the "would-have-fired" log lines). **No `Runner.set_dry_run` dispatcher; no `set_dry_run` setter on any component; no Telegram UI; no flip-ON guard** — the no-runtime-mutation invariant is structural and is pinned by `tests/unit/test_runner_no_runtime_dry_run.py`. The operator changes dry-run by editing the env file and restarting the container (mirrors the `MODE` startup-only pattern from ADR-011 § D2 / ADR-012). New `dry_run_simulated_orders{side,symbol}` Prometheus counter (exposed via `/metrics`; non-zero only in dry-run). No DB migration; no new column; no new Redis stream; no new module under `src/`; no per-strategy dry-run (global only). | Accepted |
-| [ADR-016](adrs/adr-016-basket-strategy-johansen.md) | Basket Strategy — Johansen cointegration (replaces PCA-on-returns). Rewrite `MultivariantStrategy` → `BasketStrategy` from scratch as the N-asset generalization of the pair strategy. D1: Johansen cointegration (Path A) over PCA-on-returns (Path B) — mean-reversion guaranteed by construction; return-horizon bug eliminated structurally (cointegration uses price levels, not returns); one mental model across both strategies. D2: k=3 triples with correlation pre-screen (k=4 deferred). D3: live spread = `w · log(prices)` price-level, z-scored against discovery-time mean/std; one spread per basket (strongest cointegrating relation); no per-PC max. D4: sizing contract — `TradeManager` honors `ratio` as relative leg weight (`|ratio_i|/Σ|ratio_j| × notional`, not `notional/len(legs)`); applies to all strategies emitting `ratio` including `PairsStrategy` (fixes a latent pair-strategy dollar-neutrality bug). D5: rename `MultivariantStrategy` → `BasketStrategy` + file/config/test/script renames; old PCA code + `PCABasketStatistics` domain models deleted (re-introducing PCA-on-returns needs a new ADR). D6: `BasketDiscoveryJob` mirrors `PairDiscoveryJob` (ADR-008 `BaseJob`; ADR-009 D1/D2 mirrored for baskets); new `discovered_baskets` table + CRUD + Alembic migration; new `baskets:updated`/`baskets:invalidate` streams; Johansen pipeline (correlation pre-screen → Johansen trace test → extract `w` → half-life on `w·log(prices)` → composite rank). | Accepted |
+| [ADR-016](adrs/adr-016-basket-strategy-johansen.md) | Basket Strategy — Johansen cointegration (replaces PCA-on-returns). Rewrite `MultivariantStrategy` → `BasketStrategy` from scratch as the N-asset generalization of the pair strategy. D1: Johansen cointegration (Path A) over PCA-on-returns (Path B) — mean-reversion guaranteed by construction; return-horizon bug eliminated structurally (cointegration uses price levels, not returns); one mental model across both strategies. D2: k=3 triples with correlation pre-screen (k=4 deferred). D3: live spread = `w · log(prices)` price-level, z-scored against discovery-time mean/std; one spread per basket (strongest cointegrating relation); no per-PC max. D4: sizing contract — `TradeManager` honors `ratio` as relative leg weight (`|ratio_i|/Σ|ratio_j| × notional`, not `notional/len(legs)`); applies to all strategies emitting `ratio` including `PairsStrategy` (fixes a latent pair-strategy dollar-neutrality bug). D5: rename `MultivariantStrategy` → `BasketStrategy` + file/config/test/script renames; old PCA code + `PCABasketStatistics` domain models deleted (re-introducing PCA-on-returns needs a new ADR). D6: `BasketDiscoveryJob` mirrors `PairDiscoveryJob` (ADR-008 `BaseJob`; ADR-009 D1/D2 mirrored for baskets); new `discovered_baskets` table + CRUD + Alembic migration; new `baskets:updated`/`baskets:invalidate` streams; Johansen pipeline (correlation pre-screen → Johansen trace test → extract `w` → half-life on `w·log(prices)` → composite rank). **§ D6 singleton statement superseded by ADR-017.** | Accepted |
+| [ADR-017](adrs/adr-017-multi-instance-basket-strategy.md) | Multi-instance `BasketStrategy` — one instance per basket size (k = 3, 5, 7, 10) in one process. D1: names follow `basket_strategy_<size>` convention, recognized by prefix (`name == "basket_strategy" or name.startswith("basket_strategy")`); unique, ≤50 chars. D2: `strategy_name` is set as an instance attribute by the runner (dict key is SSOT); class attr stays as default — the pipeline already isolates by `strategy_name` (signals `signals:{strategy}`, positions `strategy_type`, discovered baskets `strategy_type`, Telegram keyboard iteration) so multi-instance isolation is automatic once the name is per-instance. D3: one `BasketDiscoveryJob` per basket strategy (multi-instance); `job_id = f"basket_discovery:{strategy_name}"`; runner holds `Dict[str, BasketDiscoveryJob]` — **supersedes ADR-016 § D6's singleton statement** (D1-D5 + the `BaseJob`/DB-gate/strategy-writer contract preserved). D4: per-name discovery config `basket_discoveries: Dict[str, BasketDiscoveryConfig]` keyed by strategy name (each size carries its own `basket_size` + `universe` + thresholds — required because the `combinations(universe, basket_size)` explosion forces a smaller universe for larger k). D5: no DB migration / no new stream keys / no new column — isolation is name-keyed end to end. D6: Telegram needs no core code changes (generic `runner.strategies` iteration); prerequisite fix fills the ADR-016 wiring gap by registering `BASKETS_UPDATED`/`BASKETS_INVALIDATE` listeners in `Runner._register_all_callbacks`. | Accepted |
 
 ---
 
@@ -806,6 +807,97 @@ class BasketDiscoveryConfig(BaseModel):
 3. **Unit — sizing contract:** `TradeManager` sizes legs by `ratio` for both 3-leg basket and 2-leg pair signals; pair-strategy regression (pair becomes correctly dollar-neutral).
 4. **Unit — discovery job:** gates on DB, publishes `baskets:updated`, singleton shape (mirrors `test_pair_discovery_job.py`).
 5. **Integration:** `make test-integration` (touched `src/trade_manager.py` + new `src/basket_discovery/` per AGENTS.md).
+
+---
+
+## 6.5.1 Multi-Instance Basket Strategies (per basket size)
+
+> **Binding model:** [ADR-017](adrs/adr-017-multi-instance-basket-strategy.md).
+>
+> Supersedes ADR-016 § D6's "`BasketDiscoveryJob` is a singleton" statement only.
+> ADR-016 § D1-D5 (model, spread, sizing, rename) and the rest of § D6 (`BaseJob`
+> shape, `discovered_baskets` table, `baskets:*` streams, Johansen pipeline) are
+> preserved unchanged. To re-introduce a single basket strategy as the only
+> model, write a new ADR that supersedes ADR-017.
+
+The operator runs **multiple `BasketStrategy` instances in one process**, one
+per basket size (k = 3, 5, 7, 10). Each is independently controllable from
+Telegram (start / pause / resume / pause-level / status / per-strategy PnL),
+with its own discovery loop, its own discovered baskets, and its own
+positions.
+
+### Why this is cheap (the pipeline is already name-keyed)
+
+Almost every isolation seam routes by `strategy_name`, so multi-instance
+isolation is automatic once the name is per-instance:
+
+- **Signals** — `signals:{strategy}` per name; `TradeManager.register_strategies`
+  subscribes per name.
+- **Positions** — `positions.strategy_type` (migration 001) isolates per name;
+  `get_active_positions(strategy_type=name)` returns only that instance's
+  positions.
+- **Discovered baskets** — `discovered_baskets.strategy_type` (migration 007,
+  `String(50)`, indexed) isolates per name; CRUD filters by `strategy_type`.
+- **Discovery streams** — `baskets:updated` / `baskets:invalidate` are shared;
+  every event carries `strategy_name` and every instance early-returns on
+  mismatch. No new stream keys.
+- **Telegram** — the Strategies keyboard, the per-strategy callbacks, the pause
+  submenu, the status, and the per-strategy PnL chart iterate
+  `runner.strategies`. **Zero Telegram code changes** for the instances to each
+  appear and be independently controllable.
+
+### What changes
+
+| Concern | Single-instance (ADR-016) | Multi-instance (ADR-017) |
+|---|---|---|
+| `strategy_name` | class attr `"basket_strategy"` | instance attr set by runner from dict key (`basket_strategy_3/5/7/10`); class attr is the default |
+| `BasketDiscoveryJob` | one (singleton) | one per basket strategy; `job_id = f"basket_discovery:{strategy_name}"` |
+| Runner job ref | `self.basket_discovery_job` | `self.basket_discovery_jobs: Dict[str, BasketDiscoveryJob]` |
+| Runner lifecycle hooks | `name == "basket_strategy"` literals | `isinstance(strategy, BasketStrategy)` + per-name job lookup |
+| Discovery config | `Settings.basket_discovery: BasketDiscoveryConfig` | `Settings.basket_discoveries: Dict[str, BasketDiscoveryConfig]` keyed by name (each size owns its `basket_size` + `universe` + thresholds) |
+| DB / streams | `discovered_baskets.strategy_type`, `baskets:*` | unchanged — name-keyed isolation already covers it |
+| Telegram | generic over `runner.strategies` | unchanged |
+
+### Config shape (operator-facing YAML)
+
+```yaml
+strategies:
+  basket_strategy_3:
+    zscore_entry: 2.0
+    zscore_exit: 0.5
+    basket_capital_usd: 1000.0
+    max_positions: 1
+    ...
+  basket_strategy_5: { ... }
+  basket_strategy_7: { ... }
+  basket_strategy_10: { ... }
+
+basket_discoveries:
+  basket_strategy_3:   { basket_size: 3,  universe: top100 }   # C(100,3)=161K
+  basket_strategy_5:   { basket_size: 5,  universe: top40  }   # C(40,5)=658K
+  basket_strategy_7:   { basket_size: 7,  universe: top25  }   # C(25,7)=480K
+  basket_strategy_10:  { basket_size: 10, universe: top20  }  # C(20,10)=184K
+  # shared knobs (min_correlation, lookback_days, max_baskets, ...) per entry
+```
+
+### Combinatorial reality (the reason discovery config is per-name)
+
+`BasketDiscoveryEngine` enumerates `combinations(universe, basket_size)` with
+no engine-level cap. Larger k forces a smaller universe, so the discovery
+config must be per-name (ADR-017 D4). Recommended universes keep the candidate
+count feasible; a careless `basket_size: 10` with `universe: top100` will hang
+the job (C(100,10) ≈ 1.7×10¹³). A proper large-k search (staged greedy /
+shortlist / max-combinations cap) is a follow-up task (proposed T-044), not
+bundled with ADR-017.
+
+### Prerequisite fix (fills the ADR-016 wiring gap)
+
+`Runner._register_all_callbacks` gains the basket-listener wiring that was
+missing in T-040: it now registers `StreamKey.BASKETS_UPDATED →
+on_discovered_baskets` for every `BasketDiscoveryListener` and
+`StreamKey.BASKETS_INVALIDATE → on_baskets_invalidated` for every
+`BasketInvalidateListener` (mirroring the pair-listener block). Required for
+*any* basket strategy — single or multi — to receive live discovery updates.
 
 ---
 
@@ -1855,7 +1947,8 @@ No new integration tests: the existing `test_execution_engine_integration.py` + 
 | 2026-06-13 | 2.7     | Added § 0 Decision Log entry for ADR-008 (unified scheduler abstraction). § 11 (project tree) updated: new `src/scheduler/` package (BaseJob + Scheduler); `pair_discovery/scheduler.py` and `position_reconciler/scheduler.py` removed; `market_collector/jobs.py` added. § 13.5.3 rewritten to document the unified `BaseJob` + `Scheduler` abstraction and the deletion of the two wrapper schedulers. `refactor/t-025-unified-scheduler` branch (T-025a–e; planning slice only at this point). | Dev |
 | 2026-06-13 | 2.8     | Added § 0 Decision Log entry for ADR-009 (`PairDiscoveryJob` decoupled from `PairsStrategy`). § 11 (project tree) updated: `pair_discovery/job.py` line notes "DB-gated, no strategy reference (T-026; ADR-009)". § 13.5.3 amended: `PairDiscoveryJob` is now a singleton with no strategy reference; the runner does NOT call `set_strategy` / `clear_strategy`; universe config lives on `DiscoveryConfig` (`check_interval_sec` / `universe` / `universe_top_k` / `lookback_days` / `expiry_factor`), not on `PairSourceConfig`. `refactor/t-026-decouple-pair-discovery` branch (T-026; planning slice only at this point). | Dev |
 | 2026-06-22 | 2.11    | Added § 0 Decision Log entry for ADR-015 (dry-run mode). § 13.7 (new subsection) documents the `dry_run: bool` flag on `ExecutionConfig`, the execution-engine + position-manager short-circuits, the `Runner.set_dry_run` dispatcher contract, the `PositionReconcilerJob` skip-alerts-when-dry-run guard, the Telegram UI, and the test strategy. `feature/t-039-dry-run` branch (T-039; cut from `development` at `6638f92`). | Dev |
-| 2026-06-22 | 2.10    | Added § 0 Decision Log entry for ADR-014 (multi-level pause). § 13.6 (new subsection) documents the `PauseLevel` enum, the gating in `process_pair`, the `Runner.set_pause_level` dispatcher contract, the risk-manager + pair-discovery invariants, the Telegram submenu + 3-way per-strategy button, and the test strategy. `feature/t-038-pause-levels` branch (T-038). | Dev |
+| 2026-06-22 | 2.10    | Added § 0 Decision Log entry for ADR-014 (multi-level pause). § 13.6 (new subsection) documents the `PauseLevel` enum, the gating in `process_pair`, the `Runner.set_pause_level` dispatcher contract, the risk-manager + pair-discovery invariants, the Telegram submenu + 3-way per-strategy button, and the test strategy. `feature/t-038-pause-levels` branch (T-038). |
+| 2026-06-25 | 2.12    | Added § 0 Decision Log entry for ADR-017 (multi-instance basket strategy). § 6.5.1 (new subsection) documents running multiple `BasketStrategy` instances (one per basket size k = 3/5/7/10) in one process: why the pipeline's name-keyed isolation makes it cheap, the per-name `strategy_name` + per-name `BasketDiscoveryJob` (`job_id = basket_discovery:{name}`) + per-name `basket_discoveries` config, the operator-facing YAML, the combinatorial-explosion constraint that forces a per-name universe, and the prerequisite fix that wires the `BASKETS_UPDATED`/`BASKETS_INVALIDATE` listeners (a latent T-040 gap). Supersedes ADR-016 § D6's singleton statement only. `feature/multi-instance-basket-strategy` branch (T-043). | Dev |
 
 > **Known follow-up:** § 6.5 and § 6.6 still contain large blocks of multivariate / trend
 > strategy pseudocode that has drifted in details from the live `multivariant_strategy.py`
