@@ -1,7 +1,7 @@
 """Static regression tests for the simulation YAMLs (T-035).
 
 The simulation YAMLs (``config/simulation.yaml`` +
-``config/simulation_multivariant.yaml``) carry STRATEGY + EXECUTION +
+``config/simulation_basket.yaml``) carry STRATEGY + EXECUTION +
 RISK knobs only. The exchange mode (testnet / live) and the
 connection targets (DB / Redis / Telegram / Binance) come from the
 per-image env file (``.env.testnet`` / ``.env.live``); the simulation
@@ -29,7 +29,7 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SIMULATION_YAMLS = [
     REPO_ROOT / "config" / "simulation.yaml",
-    REPO_ROOT / "config" / "simulation_multivariant.yaml",
+    REPO_ROOT / "config" / "simulation_basket.yaml",
 ]
 
 

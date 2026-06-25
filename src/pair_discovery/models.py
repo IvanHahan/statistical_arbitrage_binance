@@ -84,7 +84,7 @@ class DiscoveryConfig(BaseModel):
     min_half_life_hours: float = 2.0
     max_half_life_hours: float = 30.0
     default_expiry_hours: float = Field(
-        default=48.0,
+        default=100.0,
         gt=0,
         description=(
             "Absolute expiry window in hours for each discovered pair. "
@@ -139,8 +139,6 @@ class DiscoveryConfig(BaseModel):
     )
     lookback_days: int = Field(
         default=30,
-        description=(
-            "Historical lookback window in days for the OHLCV fetch."
-        ),
+        description=("Historical lookback window in days for the OHLCV fetch."),
         gt=0,
     )

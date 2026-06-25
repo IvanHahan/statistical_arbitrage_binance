@@ -30,6 +30,7 @@ update this log.
 | [ADR-013](adrs/adr-013-manual-pair-invalidation.md) | Manual pair invalidation (Telegram) + 48h default expiry. New `📋 Pairs` submenu under Status with a per-active-pair `🚫 Invalidate` button (two-tap confirm); bot is a pure publisher (`pairs:invalidate` Redis-stream event) — it never calls `crud.invalidate_pair` or `crud.delete_pair`; `PairsStrategy` consumes the event and calls `crud.invalidate_pair` (soft delete: `UPDATE … SET expires_at = now() WHERE …` — reuses the existing `expires_at` field; no new column). `DiscoveryConfig.default_expiry_hours: float = 48.0` replaces the `lookback_days * expiry_factor` formula; `PairsStrategy` consumes the invalidate event via a `PairInvalidateListener` mixin (ADR-009 D1/D2 preserved: job never reaches into strategy and never writes to `discovered_pairs`). | Accepted |
 | [ADR-014](adrs/adr-014-pause-levels.md) | Multi-level pause for `PairsStrategy`. New `PauseLevel` enum (`NONE` / `ENTRIES` / `ENTRIES_AND_EXITS`) orthogonal to `is_listening`; consumer keeps running in all levels (so `PriceTracker` deques keep accumulating — the "I won't lose the accumulated prices" property). `Runner.set_pause_level(name, level)` is the single dispatcher (the bot is forbidden from reaching into `strategy.pause_level`); risk manager stays armed in all states (SL/TP/timeout still fire — protects capital); pair discovery job keeps running in partial-pause states (operator resumes into a fresh pair set). Telegram UI: per-pair submenu with 3 explicit pause options (`⏸️ Pause new entries` / `⏸️ Pause entries+exits` / `⏹ Shut`) + per-strategy 3-way button (`⏸ Pause…` / `▶️ Resume` / `🔧 Change pause`); the existing `Runner.pause_strategy` is the "⏹ Shut" full-stop path and is unchanged. | Accepted |
 | [ADR-015](adrs/adr-015-dry-run.md) | Dry-run mode (env-var-bound, live data, no orders, no persistence). New `dry_run: bool = False` field on `ExecutionConfig` (orthogonal to `execution_mode`; binds from `EXECUTION__DRY_RUN` env var or `execution: {dry_run: true}` in the YAML — startup-only, no runtime mutation). Composes with `execution_mode`: `exchange + dry_run=true` is the new "live data, no orders" mode; `exchange + dry_run=false` is the current real-live default; `paper + dry_run=true` is a self-contained simulation with `[DRY-RUN]` log markers; `paper + dry_run=false` is the current `paper` default. Execution engine is the order-placement boundary (`_execute_leg` / `_rollback` short-circuit on `dry_run=true`; fabricate `Order` with `order_id="DRYRUN-<uuid>"` + `avg_price` from `leg.price` or a `bookTicker` pull; loud startup banner). Position manager is the persistence boundary (`create_position` / `close_position` / `_store_pnl_in_redis` / `_cleanup_redis_pnl` short-circuit on `dry_run=true`; build the `Position` in memory; publish `positions:opened` / `positions:closed` events normally). `PositionReconcilerJob` skips alert publishing on `dry_run=true`. Risk manager stays armed in all states (SL/TP/timeout logs still fire — the operator sees the "would-have-fired" log lines). **No `Runner.set_dry_run` dispatcher; no `set_dry_run` setter on any component; no Telegram UI; no flip-ON guard** — the no-runtime-mutation invariant is structural and is pinned by `tests/unit/test_runner_no_runtime_dry_run.py`. The operator changes dry-run by editing the env file and restarting the container (mirrors the `MODE` startup-only pattern from ADR-011 § D2 / ADR-012). New `dry_run_simulated_orders{side,symbol}` Prometheus counter (exposed via `/metrics`; non-zero only in dry-run). No DB migration; no new column; no new Redis stream; no new module under `src/`; no per-strategy dry-run (global only). | Accepted |
+| [ADR-016](adrs/adr-016-basket-strategy-johansen.md) | Basket Strategy — Johansen cointegration (replaces PCA-on-returns). Rewrite `MultivariantStrategy` → `BasketStrategy` from scratch as the N-asset generalization of the pair strategy. D1: Johansen cointegration (Path A) over PCA-on-returns (Path B) — mean-reversion guaranteed by construction; return-horizon bug eliminated structurally (cointegration uses price levels, not returns); one mental model across both strategies. D2: k=3 triples with correlation pre-screen (k=4 deferred). D3: live spread = `w · log(prices)` price-level, z-scored against discovery-time mean/std; one spread per basket (strongest cointegrating relation); no per-PC max. D4: sizing contract — `TradeManager` honors `ratio` as relative leg weight (`|ratio_i|/Σ|ratio_j| × notional`, not `notional/len(legs)`); applies to all strategies emitting `ratio` including `PairsStrategy` (fixes a latent pair-strategy dollar-neutrality bug). D5: rename `MultivariantStrategy` → `BasketStrategy` + file/config/test/script renames; old PCA code + `PCABasketStatistics` domain models deleted (re-introducing PCA-on-returns needs a new ADR). D6: `BasketDiscoveryJob` mirrors `PairDiscoveryJob` (ADR-008 `BaseJob`; ADR-009 D1/D2 mirrored for baskets); new `discovered_baskets` table + CRUD + Alembic migration; new `baskets:updated`/`baskets:invalidate` streams; Johansen pipeline (correlation pre-screen → Johansen trace test → extract `w` → half-life on `w·log(prices)` → composite rank). | Accepted |
 
 ---
 
@@ -551,453 +552,260 @@ Core data models defined in `src/domain.py` using Pydantic for validation and se
 
 ---
 
-## 6.5 Multivariate Strategy Configuration & Technical Design
+## 6.5 Basket Strategy Configuration & Technical Design
 
-### Two-Script Architecture
+> **Binding model:** [ADR-016](adrs/adr-016-basket-strategy-johansen.md).
+> The basket strategy is the **N-asset generalization of the pair strategy**:
+> Johansen cointegration on triples (k=3) of correlated assets, one
+> cointegrating vector `w` per basket, live spread = `w · log(prices)` z-scored
+> against discovery-time rolling mean/std. This **replaces** the prior
+> PCA-on-returns `MultivariantStrategy` (deleted; re-introducing it needs a
+> new ADR that supersedes ADR-016).
 
-**1. `scripts/compute_pca_statistics.py` (Offline Computation)**
-- Input: Historical OHLCV data (weeks/months), asset basket, date range
-- Output: PCA statistics JSON/DB table
-- Runs periodically (weekly/monthly) or on-demand
-- Computes: eigenvectors, eigenvalues, z-score mean/std distributions
-- Stores metadata: computation date, data period, assets, variance explained, correlation matrix
+### Architecture (mirrors pair discovery)
 
-**2. `src/strategies/multivariant_strategy.py` (Live Trading)**
-- Input: Pre-computed statistics file/DB, live market data
-- Output: Trading signals
-- Fast projection of prices onto eigenvectors (no PCA computation)
-- Uses pre-computed mean/std for z-score normalization
-- Pure projection + thresholding (no heavy statistical computation)
+The basket strategy has the same two-component shape as the pair strategy —
+a **scheduled discovery job** that finds cointegrating baskets, and a
+**live strategy** that trades the spread. There is **no offline pre-compute
+script** (the old `compute_pca_statistics.py` is deleted; discovery is
+online/scheduled like pair discovery).
 
-### Live Bot Configuration Schema
+| Pair (existing) | Basket (new, ADR-016 D6) |
+|---|---|
+| `src/pair_discovery/engine.py` (`PairDiscoveryEngine`) | `src/basket_discovery/engine.py` (`BasketDiscoveryEngine`) |
+| `src/pair_discovery/job.py` (`PairDiscoveryJob`) | `src/basket_discovery/job.py` (`BasketDiscoveryJob`) |
+| `src/pair_discovery/models.py` (`DiscoveredPair`, `DiscoveryConfig`) | `src/basket_discovery/models.py` (`DiscoveredBasket`, `BasketDiscoveryConfig`) |
+| `src/data_operations/discovered_pairs.py` (CRUD) | `src/data_operations/discovered_baskets.py` (CRUD) |
+| `discovered_pairs` DB table | `discovered_baskets` DB table (new Alembic migration) |
+| `pairs:updated` / `pairs:invalidate` streams | `baskets:updated` / `baskets:invalidate` streams |
+| `PairDiscoveryJob` registered in `Runner._setup` | `BasketDiscoveryJob` registered in `Runner._setup` (sibling) |
+| `PairsStrategy` (sole writer to `discovered_pairs`) | `BasketStrategy` (sole writer to `discovered_baskets`) |
+
+`BasketDiscoveryJob` is a `BaseJob` subclass (ADR-008 D2/D3 — singleton with
+late-bound strategy) that gates on the DB
+(`discovered_basket_crud.get_active_baskets(strategy_name)`, mirroring
+ADR-009 D1) and publishes `baskets:updated`. `BasketStrategy` consumes the
+event and persists via `crud.save_baskets` (ADR-009 D2 mirrored: the job is
+read-only; the strategy is the sole writer).
+
+### Discovery Algorithm Pipeline (k=3 triples, ADR-016 D2)
+
+```
+1. Universe selection     — top-K symbols by 24h quote volume (same as pairs)
+2. Correlation pre-screen — keep triples where ALL 3 pairwise log-return
+                            correlations exceed min_correlation (default 0.6,
+                            tighter than pairs' 0.5 because 3-asset
+                            cointegration needs stronger common-trend structure)
+                            → cuts candidates ~10-20×, makes Johansen feasible
+3. Johansen test          — statsmodels.tsa.vector_ar.vecm.coint_johansen on
+                            the (n_samples × 3) log-price matrix of each triple
+                            → keep triples with r ≥ 1 cointegrating relation
+                              at the chosen significance level (trace test;
+                              default stricter than pairs' max_adf_pvalue=0.05)
+4. Extract w              — the eigenvector for the STRONGEST cointegrating
+                            relation (largest eigenvalue that passes the trace
+                            test). One vector per basket (ADR-016 D3 binds
+                            trading only the strongest relation; multi-vector
+                            trading is a future extension needing a new ADR).
+5. Spread + half-life     — spread = w · log_prices; half_life via AR(1) on the
+                            spread (reuses pair engine's _compute_half_life)
+6. Composite ranking      — score = correlation × (1 − trace_pvalue) / half_life
+                            (same shape as the pair composite score)
+7. Persist + publish      — top max_baskets to discovered_baskets + publish
+                            baskets:updated
+```
+
+### `DiscoveredBasket` Model + `discovered_baskets` Table
 
 ```python
-class MultivariantStrategyConfig(BaseModel):
-    """Configuration for multivariate arbitrage strategy (uses pre-computed stats)."""
-    
-    # Reference to pre-computed statistics
-    pca_stats_id: str = "basket_btc_eth_bnb_v1"  # ID of pre-computed PCA stats
-    pca_stats_path: Optional[str] = "config/pca_stats.json"  # Alternative: load from file
-    
-    # Entry/exit thresholds (applied to pre-computed z-scores)
-    zscore_entry: float = 2.0  # Entry when any |PC z-score| > this
-    zscore_exit: float = 0.5  # Exit when |PC z-score| < this
-    
-    # Position management
-    basket_capital_usd: float = 1000.0  # Total capital to allocate
-    max_positions: int = 1  # Max concurrent active baskets
-    max_holding_period: int = 86400  # Seconds, default 24 hours
-    
-    # Risk filters
-    min_correlation: float = 0.6  # Min correlation (from pre-computed stats)
-    max_component_weight: float = 0.5  # No single asset dominates
-    min_variance_explained: float = 0.70  # Min variance from pre-computed stats
-    max_stats_age_days: int = 30  # Alert if stats are older than 30 days
-    
-    # Commission & profitability
-    commission_rate: float = 0.0005  # 0.05% per trade
-    min_profit_margin_pct: float = 0.003  # 0.3% safety margin
-    
-    # Stream configuration
-    stream_prefix: str = "market_data"
+# src/basket_discovery/models.py
+@dataclass
+class DiscoveredBasket:
+    """A cointegrated basket discovered by BasketDiscoveryEngine."""
+    assets: tuple[str, ...]              # e.g. ("BTCUSDT", "ETHUSDT", "BNBUSDT")
+    cointegrating_vector: tuple[float, ...]  # w — one weight per asset
+    spread_mean: float                   # mean of w · log_prices over lookback
+    spread_std: float                    # std of w · log_prices over lookback
+    half_life_hours: float               # AR(1) half-life of the spread
+    trace_pvalue: float                  # Johansen trace test p-value (strongest relation)
+    correlation: float                   # min pairwise log-return correlation in the triple
+    discovered_at: datetime
+    expires_at: datetime                 # discovered_at + default_expiry_hours (ADR-013 D2 mirrored)
+    lookback_days: int
+    auto_selected: bool = False
 ```
 
-### Offline Statistics Computation Script
-
-```python
-# scripts/compute_pca_statistics.py
-class PCAStatisticsComputer:
-    """Computes and stores PCA statistics from historical data."""
-    
-    def __init__(self, assets: List[str], lookback_days: int = 180):
-        self.assets = assets  # e.g., ["BTCUSDT", "ETHUSDT", "BNBUSDT"]
-        self.lookback_days = lookback_days
-    
-    async def fetch_historical_data(self, start_date: datetime, end_date: datetime) -> pd.DataFrame:
-        """Fetch OHLCV data for all assets from Binance."""
-        # Returns: DataFrame with columns [timestamp, BTCUSDT, ETHUSDT, BNBUSDT, ...]
-    
-    def compute_pca_statistics(self, price_data: np.ndarray) -> Dict:
-        """
-        Input: price_data shape (n_samples, n_assets)
-        Output: {
-            "eigenvectors": np.ndarray(n_assets, n_components),
-            "eigenvalues": np.ndarray(n_components,),
-            "variance_explained": float (0-1),
-            "correlation_matrix": np.ndarray(n_assets, n_assets),
-            "z_score_stats": {
-                "pc_1": {"mean": float, "std": float},
-                "pc_2": {"mean": float, "std": float},
-            },
-            "metadata": {
-                "assets": ["BTCUSDT", "ETHUSDT", "BNBUSDT"],
-                "computation_date": "2025-11-21T12:34:56Z",
-                "data_start": "2025-05-21",
-                "data_end": "2025-11-21",
-                "n_samples": 16800,
-                "lookback_days": 180,
-            }
-        }
-        """
-    
-    async def run(self) -> Dict:
-        """Main execution: fetch data, compute PCA, store results."""
-        data = await self.fetch_historical_data(...)
-        stats = self.compute_pca_statistics(data)
-        stats.save_to_json("config/pca_stats.json")  # or DB
-        return stats
-```
-
-### Pre-Computed Statistics Storage Format
-
-**Option 1: JSON File (`config/pca_stats.json`)**
-```json
-{
-  "basket_id": "btc_eth_bnb_v1",
-  "assets": ["BTCUSDT", "ETHUSDT", "BNBUSDT"],
-  "computation_date": "2025-11-21T12:34:56Z",
-  "data_period": {
-    "start": "2025-05-21",
-    "end": "2025-11-21",
-    "days": 184
-  },
-  "pca": {
-    "n_components": 2,
-    "variance_explained": [0.82, 0.15],
-    "cumulative_variance": [0.82, 0.97],
-    "eigenvectors": [
-      [0.60, 0.40, -0.10],
-      [-0.45, 0.50, 0.20]
-    ],
-    "eigenvalues": [125.3, 22.8, 4.1]
-  },
-  "z_score_stats": {
-    "pc_1": {"mean": 0.02, "std": 1.05},
-    "pc_2": {"mean": -0.01, "std": 0.98}
-  },
-  "correlation_matrix": [
-    [1.00, 0.92, 0.45],
-    [0.92, 1.00, 0.52],
-    [0.45, 0.52, 1.00]
-  ],
-  "quality_checks": {
-    "min_correlation": 0.45,
-    "max_correlation": 0.92,
-    "n_assets_correlated": 3,
-    "variance_explained_2d": 0.97
-  }
-}
-```
-
-**Option 2: PostgreSQL Table**
 ```sql
-CREATE TABLE pca_statistics (
+-- Alembic migration: discovered_baskets (mirrors discovered_pairs shape)
+CREATE TABLE discovered_baskets (
     id SERIAL PRIMARY KEY,
-    basket_id VARCHAR(255) UNIQUE,
-    assets TEXT[],  -- Array of asset symbols
-    eigenvectors NUMERIC[][],  -- n_assets x n_components
-    eigenvalues NUMERIC[],  -- n_components
-    variance_explained NUMERIC[],  -- cumulative variance per component
-    z_score_mean NUMERIC[],  -- mean per component
-    z_score_std NUMERIC[],  -- std per component
-    correlation_matrix NUMERIC[][],  -- correlation between assets
-    computation_date TIMESTAMP,
-    data_start_date DATE,
-    data_end_date DATE,
-    lookback_days INTEGER,
-    metadata JSONB,
-    created_at TIMESTAMP DEFAULT NOW(),
-    updated_at TIMESTAMP DEFAULT NOW()
+    strategy_type VARCHAR(100) NOT NULL,      -- 'basket_strategy'
+    assets TEXT[] NOT NULL,                    -- ['BTCUSDT','ETHUSDT','BNBUSDT']
+    cointegrating_vector NUMERIC[] NOT NULL,   -- [0.6, -0.3, -0.1]
+    spread_mean NUMERIC(20, 12) NOT NULL,
+    spread_std NUMERIC(20, 12) NOT NULL,
+    half_life_hours NUMERIC(20, 8) NOT NULL,
+    trace_pvalue NUMERIC(10, 8) NOT NULL,
+    correlation NUMERIC(10, 8) NOT NULL,
+    discovered_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    expires_at TIMESTAMPTZ NOT NULL,
+    lookback_days INTEGER NOT NULL,
+    auto_selected BOOLEAN NOT NULL DEFAULT FALSE
 );
+CREATE INDEX idx_discovered_baskets_expiry ON discovered_baskets (strategy_type, expires_at);
+-- get_active_baskets filters: WHERE strategy_type = $1 AND expires_at > now()
 ```
 
-### Live Strategy Implementation (Lightweight)
+### Live Strategy (price-level spread, ADR-016 D3)
+
+The live strategy is identical in shape to the pair strategy's spread logic,
+with N legs instead of 2. **No returns, no return-horizon coupling** — the
+spread is sampled at whatever cadence the `PriceTracker` delivers, and the
+z-score is on the same scale as the discovery-time z-score because both use
+price levels.
 
 ```python
-class MultivariantStrategy(BaseStrategy):
-    """Strategy using pre-computed PCA statistics."""
-    
-    async def load_statistics(self, stats_path: str) -> None:
-        """Load pre-computed PCA stats from JSON or DB."""
-        self.eigenvectors = ...  # np.ndarray (n_assets, n_components)
-        self.z_score_mean = ...  # dict or array
-        self.z_score_std = ...   # dict or array
-        self.correlation_matrix = ...
-        self.stats_date = ...
-    
-    async def compute_z_scores(self, prices: np.ndarray) -> np.ndarray:
-        """
-        Project prices onto eigenvectors and compute z-scores.
-        
-        Lightweight operation: ~0.1ms for 3-5 assets
-        """
-        # 1. Project current prices onto eigenvectors
-        pcs = prices @ self.eigenvectors  # (n_assets,) @ (n_assets, n_components) = (n_components,)
-        
-        # 2. Compute z-scores using pre-computed mean/std
-        z_scores = (pcs - self.z_score_mean) / self.z_score_std
-        
-        return z_scores
-    
+class BasketStrategy(BaseStrategy):
+    strategy_name = "basket_strategy"
+
+    async def on_tick(self, tick: TickData) -> None:
+        tracker = self.price_trackers[tick.symbol]
+        tracker.add_tick(tick.price)
+        if self._has_sufficient_data():
+            await self.process()
+
     async def process(self) -> Optional[Signal]:
-        """Process market data (fast, no PCA computation)."""
-        prices = self.current_prices  # Latest prices from all assets
-        z_scores = await self.compute_z_scores(prices)
-        
-        # Check entry thresholds
-        if any(abs(z) > self.zscore_entry for z in z_scores):
-            if await self._should_open_position(z_scores):
-                await self.open_position(z_scores)
-        
-        # Check exit for active positions
-        active = await self.position_manager.get_active_positions(self.strategy_name)
-        for position in active:
-            if await self._should_exit_position(position, z_scores):
-                await self.close_position(position)
+        prices = self._get_current_prices()              # np.ndarray (n_assets,)
+        log_prices = np.log(prices)
+        for basket in self._active_baskets:
+            w = np.array(basket.cointegrating_vector)
+            spread = float(w @ log_prices)               # price-level, NOT returns
+            z = (spread - basket.spread_mean) / basket.spread_std
+            # entry: |z| > zscore_entry + profitability + capacity
+            # exit:  |z| < zscore_exit  (one spread, one z — no per-PC max)
+            ...
 ```
 
-### Update Workflow
+**Why this eliminates the old return-horizon bug:** cointegration works on
+price levels. The spread `w · log(prices)` is the same whether sampled on 1h
+candles or per-tick. The old PCA-on-returns code calibrated z-score stats on
+1h returns but diffed 0.5s "candles" live → z-scores ~85× too small. That
+mismatch is inherent to returns-based models; it does not exist here.
 
-**Scheduled Update (e.g., Weekly):**
-```bash
-# 1. Compute new statistics
-python scripts/compute_pca_statistics.py \
-  --assets BTCUSDT,ETHUSDT,BNBUSDT \
-  --lookback-days 180 \
-  --output config/pca_stats_new.json
+### Hedge Ratios & Position Sizing (ADR-016 D4 — binding cross-component contract)
 
-# 2. Validate new statistics
-python scripts/validate_pca_statistics.py \
-  --stats-file config/pca_stats_new.json \
-  --check-quality
-
-# 3. Compare old vs new
-python scripts/compare_pca_statistics.py \
-  --old config/pca_stats.json \
-  --new config/pca_stats_new.json \
-  --report reports/pca_comparison.txt
-
-# 4. Deploy (swap file or update DB)
-mv config/pca_stats_new.json config/pca_stats.json
-
-# 5. Restart bot or trigger hot-reload
-# (depends on deployment strategy)
-```
-
-### Mathematical Formulas (Offline Computation)
-
-**1. Covariance Matrix (Historical Data):**
-```
-Σ = Cov(prices[asset_1], prices[asset_2], ..., prices[asset_n])
-  where prices are close prices over lookback_days
-```
-
-**2. PCA Decomposition:**
-```
-λ₁, λ₂, ... = eigenvalues of Σ (sorted descending)
-v₁, v₂, ... = eigenvectors of Σ
-variance_explained_i = λ_i / sum(λ)
-```
-
-**3. Historical Z-Score Distribution:**
-```
-PC_i(t) = v_i · [price_asset_1(t), ..., price_asset_n(t)]ᵀ  for all historical t
-mean_PC_i = mean(PC_i over all t)
-std_PC_i = std(PC_i over all t)
-# Store: mean_PC_i, std_PC_i for each component i
-```
-
-**4. Live Z-Score Computation (Using Pre-Computed Stats):**
-```
-current_PC_i = v_i · [current_price_1, ..., current_price_n]ᵀ
-z_score_i = (current_PC_i - mean_PC_i) / std_PC_i
-# This is fast: just vector projection + normalization
-```
-
-### Hedge Ratios & Position Sizing
-
-For PCA eigenvector v = [v_1, v_2, ..., v_n]:
-```
-# Long/short allocation based on component sign
-leg_allocation = v × basket_capital / current_prices
-
-# Example: v = [0.6, 0.4, 0.1] for [BTC, ETH, BNB]
-#   If v positive: long BTC (60% weight), long ETH (40%), long BNB (10%)
-#   If v negative: short all (inverse positions)
-#   Total position: 1.1 units of the basket spread
-```
-
-### Expected Profit Calculation
+`TradeManager.execute` honors `ratio` as the **relative leg weight**, not an
+equal-dollar split:
 
 ```
-# Assume z-score reverts from entry (2.0) to exit (0.5)
-z_change = |z_score_entry| - |z_score_exit| = 1.5 std deviations
-
-# Expected profit in percent of basket value
-spread_profit_pct = z_change / basket_price  # Approximate
-commission_total = 2 × n_legs × commission_rate  # open + close
-min_required = commission_total + min_profit_margin_pct
-
-# Entry only if expected profit exceeds costs
-is_profitable = spread_profit_pct > min_required
+leg_notional_i = (|ratio_i| / Σ_j |ratio_j|) × basket_notional
 ```
 
-### Multi-Leg Position Example
+where `basket_notional = basket_capital_usd` (from `BasketStrategyConfig`)
+for the basket strategy and `position_budget_usd` (from
+`TradeManagerConfig`) for the pair strategy. The strategy that emits the
+signal owns the notional field via `signal.metadata["position_budget_usd"]`.
 
-Example position from 3-asset basket (BTC, ETH, BNB):
+**This is a cross-component contract change** — `PairsStrategy` also emits
+`ratio` (`src/strategies/pair_strategy.py:1013`, the OLS hedge ratio). Under
+the new contract, the pair strategy's leg2 notional =
+`ratio / (1 + ratio) × position_budget_usd` instead of the old
+`position_budget_usd / 2`. This **fixes a latent pair-strategy
+dollar-neutrality bug** (the old equal-dollar split was only neutral if both
+assets had the same price — never true for crypto).
+
+Leg side: `BUY` if `direction × w_i > 0`, `SELL` otherwise, where
+`direction = -sign(z)` (positive z → spread too high → short the spread).
+
+### Commission Formula (correct from the start)
+
+```
+total_commission_pct = 2 × commission_rate × Σ_i |w_i|
+```
+
+Open + close round-trip, summed over legs, weighted by the cointegrating
+vector. (The old PCA code used a magic `4 × commission_rate` disconnected
+from `n_assets` — gone with the rewrite.)
+
+### Entry Criteria (all must be true)
+
+1. **Active basket exists** (`expires_at > now()`) with a valid cointegrating vector `w`
+2. **|z| > zscore_entry** (default 2.0) — the spread is statistically extreme
+3. **Profitability:** `expected_profit_pct > total_commission_pct + min_profit_margin_pct` where `expected_profit_pct ≈ (|z| − zscore_exit) × spread_std` (z-change × spread std, in log-price space ≈ simple return for small moves)
+4. **Capacity:** `n_active_positions < max_positions`
+5. **Liquidity:** all basket assets have a valid current price from `PriceTracker`
+
+### Exit Criteria (any trigger)
+
+1. **Mean reversion:** `|z| < zscore_exit` (default 0.5) — **the entry basket's z**, not a per-component max (one spread, one z — fixes the old T-042 item 3 for free)
+2. **Timeout / SL / TP:** enforced by the `RiskManager` (the strategy does not return a "TIMEOUT" reason; same as the pair strategy post-T-038)
+3. **Basket invalidated:** `baskets:invalidate` event → `crud.invalidate_basket` (soft delete `expires_at = now()`) → exit-only until the last position closes (mirrors ADR-013 D3 for baskets)
+
+### Data Flow (ASCII — Live Trading)
+
+```
+BasketDiscoveryJob (scheduled, ProcessPoolExecutor — off hot path)
+    ↓ correlation pre-screen → Johansen → extract w → half-life → rank
+    ↓ publishes baskets:updated
+BasketStrategy.on_discovered_baskets → crud.save_baskets → _active_baskets map
+    ↓
+Market Data (3 assets per basket) → PriceTracker (EMA-smoothed prices)
+    ↓
+on_tick → process():
+    spread = w · log(current_prices)         # price-level, NOT returns
+    z = (spread - spread_mean) / spread_std  # same scale as discovery-time z
+    ↓
+Entry: |z| > zscore_entry + profitability + capacity?
+    → Signal(OPEN, legs sized by |w_i|, side by direction × sign(w_i))
+    → TradeManager sizes legs by ratio (ADR-016 D4)
+    → ExecutionEngine (concurrent multi-leg) → PositionManager
+    ↓
+Exit: |z| < zscore_exit (same basket's z) OR RiskManager SL/TP/timeout
+    → Signal(CLOSE) → ExecutionEngine → PositionManager
+```
+
+### Configuration Schema
+
 ```python
-position = Position(
-    id="uuid",
-    strategy_id="multivariant_basket_1",
-    strategy_type="multivariant_arbitrage",
-    legs=[
-        PositionLeg(symbol="BTCUSDT", side="LONG", entry_price=43250, quantity=0.023),
-        PositionLeg(symbol="ETHUSDT", side="LONG", entry_price=2845, quantity=0.345),
-        PositionLeg(symbol="BNBUSDT", side="SHORT", entry_price=615, quantity=1.62),
-    ],
-    entry_time=datetime.now(timezone.utc),
-    status="OPEN",
-    metadata={
-        "eigenvector": [0.6, 0.4, -0.1],  # Component weights
-        "z_score_at_entry": 2.1,
-        "principal_component": 1,  # Which PC triggered entry
-        "pca_stats_id": "basket_btc_eth_bnb_v1",
-        "stats_date": "2025-11-21",
-    }
-)
-```
+class BasketStrategyConfig(BaseModel):
+    """Live trading config for BasketStrategy (ADR-016)."""
+    zscore_entry: float = 2.0
+    zscore_exit: float = 0.5
+    basket_capital_usd: float = 1000.0     # binding notional (ADR-016 D4)
+    max_positions: int = 1                 # max concurrent active baskets
+    commission_rate: float = 0.0005        # 0.05% per leg per side
+    min_profit_margin_pct: float = 0.003   # safety margin above commission
+    ema_period: int = 1
+    tick_accumulation_period: float = 0.5
+    log_interval: float = 5.0
 
-### Atomic Multi-Leg Execution
-
-**Execution guarantees (5-10 legs):**
-- All legs execute concurrently (not sequentially)
-- **Success path:** all legs filled → create Position in DB
-- **Failure path:** any leg fails
-  - Rollback: cancel unfilled legs, reverse filled legs
-  - No position created
-  - Return ExecutionResult(success=False, error="Leg N failed: ...")
-- **Timeout:** if any leg exceeds order_timeout_seconds, cancel all pending
-
-### Entry Criteria (All must be true)
-
-1. **Pre-computed statistics must exist** and be recent (< max_stats_age_days)
-2. **Any principal component triggers:** |z_score_i| > zscore_entry (2.0)
-3. **Variance threshold met:** Variance explained by components ≥ min_variance_explained (70%)
-4. **Correlation check:** Min asset correlation ≥ min_correlation (0.6)
-5. **No single asset dominates:** Max component weight < max_component_weight (50%)
-6. **Capacity available:** n_active_positions < max_positions (1)
-7. **Profitability check:** expected_profit_pct > commission_total + min_profit_margin_pct
-8. **Liquidity sufficient:** All assets can execute at current prices
-
-### Exit Criteria (Any trigger)
-
-1. **Mean reversion:** |z_score_i| < zscore_exit (0.5)
-2. **Timeout:** holding_period > max_holding_period (86400s)
-3. **Statistics stale:** pca_stats_age > max_stats_age_days (30 days) → conservative exit
-4. **Correlation breakdown:** Current correlation < min_correlation
-5. **Manual signal:** External circuit breaker or operator stop
-
-### Live Strategy Implementation Notes
-
-- **Pre-computed stats:** Loaded once on bot startup, reloaded on file/DB update
-- **No real-time PCA:** All projection/z-score computation uses pre-computed values (fast, ~0.1ms)
-- **Statistical stationarity:** Assumes PC z-scores remain mean-reverting over deployment period
-- **Regime changes:** Monitor correlation breakdown; exit position if stats become invalid
-- **Capital allocation:** Each leg sized by eigenvector component × basket_capital / price
-- **Offline optimization:** Can experiment with different lookback periods without affecting live bot
-
-### Data Flow Diagram (ASCII - Live Trading)
-
-```
-Pre-Computed PCA Stats (loaded at startup)
-    ↓
-Market Data (3-5 assets)
-    ↓
-PriceTracker (EMA-smoothed prices)
-    ↓
-Project onto Eigenvectors (fast: ~0.1ms)
-    ↓
-Compute Z-Scores (using pre-computed mean/std)
-    ↓
-Entry Check: |z_score| > 2.0 + profitability?
-    ↓
-Generate Multi-Leg Signal (3-10 legs)
-    ↓
-Execution Engine (concurrent multi-leg execution)
-    ↓
-Position Manager (persist multi-leg position)
-    ↓
-Monitor: Exit on |z_score| < 0.5 or timeout
-    ↓
-Execution Engine (concurrent multi-leg execution)
-    ↓
-Position Manager (create 5-10 leg position if all succeed)
-    ↓
-Monitor z-score for exit (|z_score| < 0.5?)
-    ↓
-Close Position (execute exit legs, calculate P&L)
-```
-
-### Position Manager Multi-Leg Support
-
-Position Manager must handle:
-- **Storage:** Persist positions with 5-10 legs to PostgreSQL
-- **P&L tracking:** Sum P&L across all legs
-- **State queries:** Retrieve multi-leg positions by strategy/status
-- **Concurrent execution:** Handle atomic multi-leg transactions
-- **Rollback:** Ensure consistent state on partial execution failures
-
-### Position Schema Updates
-
-Current schema (2-leg pairs) needs validation for 5-10 legs:
-
-```sql
--- positions table (unchanged, supports any leg count)
-CREATE TABLE positions (
-    position_id UUID PRIMARY KEY,
-    strategy_id VARCHAR(255),
-    strategy_type VARCHAR(100),  -- 'pair_arbitrage' or 'multivariant_arbitrage'
-    entry_time TIMESTAMP,
-    close_time TIMESTAMP,
-    status VARCHAR(20),  -- OPEN, CLOSED, FAILED
-    total_realized_pnl NUMERIC(20, 8),
-    total_unrealized_pnl NUMERIC(20, 8),
-    metadata JSONB,  -- stores pca_loadings, z_score, etc.
-    ...
-);
-
--- position_legs table (unchanged, supports N legs per position)
-CREATE TABLE position_legs (
-    leg_id UUID PRIMARY KEY,
-    position_id UUID REFERENCES positions(position_id) ON DELETE CASCADE,
-    symbol VARCHAR(100),
-    side VARCHAR(10),  -- LONG or SHORT
-    entry_price NUMERIC(20, 8),
-    quantity NUMERIC(20, 8),
-    exit_price NUMERIC(20, 8),
-    realized_pnl NUMERIC(20, 8),
-    unrealized_pnl NUMERIC(20, 8),
-    ...
-);
-```
-
-### File Structure (New)
-
-```
-src/
-├── strategies/
-│   ├── multivariant_strategy.py      # New multivariate strategy implementation
-│   ├── pca_calculator.py              # New PCA computation utilities
-│   └── ...
-├── ...
+class BasketDiscoveryConfig(BaseModel):
+    """Discovery config for BasketDiscoveryJob (mirrors DiscoveryConfig)."""
+    # Statistical thresholds (engine-side)
+    basket_size: int = 3                   # k=3 triples (ADR-016 D2; k=4 deferred)
+    min_correlation: float = 0.6           # tighter than pairs' 0.5
+    max_trace_pvalue: float = 0.05         # Johansen trace test (stricter default than pairs' adf)
+    min_half_life_hours: float = 2.0
+    max_half_life_hours: float = 30.0
+    default_expiry_hours: float = 48.0     # ADR-013 D2 mirrored
+    max_baskets: int = 30
+    timeframe: str = "1h"
+    batch_size: int = 1000
+    semaphore_limit: int = 5
+    # Job-side knobs
+    check_interval_sec: int = 900
+    universe: list[str] | str = "top100"
+    universe_top_k: int = 100
+    lookback_days: int = 30
 ```
 
 ### Testing Requirements
 
-1. **Unit tests:** PCA calculations, z-score computation, hedge ratio generation
-2. **Integration tests:** Multi-leg execution with 5-10 legs, rollback on failures
-3. **Backtesting:** Validate strategy performance on historical multi-asset data
-4. **Edge cases:** Correlation breakdown, variance below threshold, capital constraints
+1. **Unit — discovery engine:** Johansen on a known-cointegrated synthetic trio → `r ≥ 1` + vector extracted; non-cointegrated trio → rejected; correlation pre-screen; half-life; composite ranking.
+2. **Unit — live strategy (hot-path end-to-end):** `on_tick → process()` with a real `PriceTracker` (the test gap that let the old `AttributeError`s ship — binding acceptance criterion); z-score computation; entry/exit with one spread; hedge-ratio leg sizing; commission formula; `on_tick` does not swallow exceptions silently.
+3. **Unit — sizing contract:** `TradeManager` sizes legs by `ratio` for both 3-leg basket and 2-leg pair signals; pair-strategy regression (pair becomes correctly dollar-neutral).
+4. **Unit — discovery job:** gates on DB, publishes `baskets:updated`, singleton shape (mirrors `test_pair_discovery_job.py`).
+5. **Integration:** `make test-integration` (touched `src/trade_manager.py` + new `src/basket_discovery/` per AGENTS.md).
 
 ---
 

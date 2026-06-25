@@ -1,0 +1,615 @@
+"""Basket cointegration strategy (ADR-016).
+
+The N-asset generalization of the pair strategy: Johansen cointegration
+on triples (k=3), one cointegrating vector ``w`` per basket, live spread
+= ``w · log(current_prices)`` z-scored against discovery-time mean/std.
+
+Key differences from the old PCA-on-returns ``MultivariantStrategy``
+(per ADR-016):
+
+- **Price-level spread** (not returns) → no return-horizon mismatch.
+- **One spread per basket** (not per-PC z-scores) → no n_components
+  crash, no profit/entry/exit component inconsistency.
+- **Correct commission** = ``2 × rate × Σ|w_i|`` (not a magic number).
+- **No ``asyncio.sleep`` on the hot path.**
+- **``on_tick`` does not swallow exceptions silently** (the root cause
+  that hid the old ``AttributeError``s — per AGENTS.md anti-pattern).
+- **``ratio``-weighted leg sizing** (ADR-016 D4) via ``TradeManager``.
+"""
+
+import asyncio
+import time
+from typing import Any, Dict, List, Optional, Set, Tuple
+from uuid import uuid4
+
+import numpy as np
+from pydantic import BaseModel
+
+from src.basket_discovery.models import DiscoveredBasket
+from src.data_operations.discovered_baskets import DiscoveredBasketCRUD
+from src.domain import Position, Signal, TickData, TradeLeg
+from src.monitoring.metrics import trading_signal_count
+from src.position_manager import BasePositionManager
+from src.strategies.base_strategy import BaseStrategy
+from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig
+from src.streams.consumer import BaseConsumer
+from src.streams.listeners import (
+    BasketDiscoveryListener,
+    BasketInvalidateListener,
+    PositionCloseListener,
+    StreamKey,
+    SymbolUntradeableListener,
+    parse_tick_data,
+)
+from src.streams.publisher import BasePublisher
+from src.utils.logging import logger
+
+
+class BasketStrategyConfig(BaseModel):
+    """Live trading config for BasketStrategy (ADR-016)."""
+
+    zscore_entry: float = 2.0
+    zscore_exit: float = 0.5
+    basket_capital_usd: float = 1000.0
+    max_positions: int = 1
+    commission_rate: float = 0.0005
+    min_profit_margin_pct: float = 0.003
+    ema_period: int = 1
+    tick_accumulation_period: float = 0.5
+    log_interval: float = 5.0
+    price_tracker: PriceTrackerConfig = PriceTrackerConfig()
+
+
+class BasketStrategy(
+    BaseStrategy,
+    PositionCloseListener,
+    BasketDiscoveryListener,
+    BasketInvalidateListener,
+    SymbolUntradeableListener,
+):
+    """Statistical arbitrage strategy for cointegrated asset baskets.
+
+    Trades the spread ``w · log(prices)`` where ``w`` is the Johansen
+    cointegrating vector discovered by :class:`BasketDiscoveryJob`.
+    Entry when ``|z| > zscore_entry``; exit when ``|z| < zscore_exit``.
+    """
+
+    strategy_name = "basket_strategy"
+
+    def __init__(
+        self,
+        config: BasketStrategyConfig,
+        position_manager: BasePositionManager,
+        publisher: Optional[BasePublisher] = None,
+        consumer: Optional[BaseConsumer] = None,
+        db_pool: Optional[Any] = None,
+    ):
+        super().__init__()
+
+        self.config = config
+        self.zscore_entry = config.zscore_entry
+        self.zscore_exit = config.zscore_exit
+        self.basket_capital_usd = config.basket_capital_usd
+        self.max_positions = config.max_positions
+        self.commission_rate = config.commission_rate
+        self.min_profit_margin_pct = config.min_profit_margin_pct
+
+        self.position_manager = position_manager
+        self.publisher = publisher
+        self.consumer = consumer
+        self._db_pool = db_pool
+        self.is_listening = False
+
+        # Active baskets: assets tuple → DiscoveredBasket
+        self._baskets: Dict[Tuple[str, ...], DiscoveredBasket] = {}
+
+        # CRUD (lazy-init on first DB access)
+        self._crud: Optional[DiscoveredBasketCRUD] = None
+
+        # Price trackers per symbol
+        self.price_trackers: Dict[str, PriceTracker] = {}
+
+        # Logging timers
+        self.log_interval = config.log_interval
+        self.last_log_time: Dict[str, float] = {
+            "market": 0,
+            "entry_eval": 0,
+            "exit_eval": 0,
+        }
+
+        logger.info(
+            f"BasketStrategy initialized: "
+            f"z_entry={self.zscore_entry}, z_exit={self.zscore_exit}, "
+            f"basket_capital={self.basket_capital_usd}USD, "
+            f"max_positions={self.max_positions}"
+        )
+
+    @property
+    def symbols(self) -> Set[str]:
+        """Return all symbols present in active baskets."""
+        symbols: Set[str] = set()
+        for basket in self._baskets.values():
+            symbols.update(basket.assets)
+        return symbols
+
+    @property
+    def baskets(self) -> List[DiscoveredBasket]:
+        """Return current active baskets."""
+        return list(self._baskets.values())
+
+    # ========================================================================
+    # Lifecycle
+    # ========================================================================
+
+    def start_listening(self) -> None:
+        """Start listening for tick data from consumer."""
+        if not self.consumer:
+            logger.error("Consumer not configured; cannot start listening.")
+            return
+
+        # Bootstrap baskets from DB before starting
+        async def _bootstrap() -> None:
+            await self._load_baskets_from_db()
+            await self._sync_symbol_callbacks()
+
+        try:
+            loop = asyncio.get_running_loop()
+            loop.create_task(_bootstrap())
+        except RuntimeError:
+            logger.warning("No event loop running; skipping basket load")
+
+        logger.info("BasketStrategy starting to listen for tick data")
+        self.is_listening = True
+        self.consumer.start()
+
+    def stop_listening(self) -> None:
+        """Stop listening for tick data."""
+        self.is_listening = False
+        if self.consumer:
+            self.consumer.stop()
+            logger.info("BasketStrategy stopped listening for tick data")
+
+    async def _load_baskets_from_db(self) -> None:
+        """Load active baskets from the DB on startup."""
+        if self._db_pool is None:
+            return
+        if self._crud is None:
+            self._crud = DiscoveredBasketCRUD(self._db_pool)
+        try:
+            active = await self._crud.get_active_baskets(
+                strategy_type=self.strategy_name
+            )
+            for basket in active:
+                self._baskets[basket.assets] = basket
+            logger.info(f"Loaded {len(active)} baskets from DB")
+        except Exception as e:
+            logger.error(f"Failed to load baskets from DB: {e}")
+
+    def _sync_symbol_callbacks(self) -> None:
+        """Sync price trackers and tick callbacks with current symbols."""
+        target = self.symbols
+        current = set(self.price_trackers.keys())
+
+        for symbol in target - current:
+            self._register_symbol(symbol)
+
+        for symbol in current - target:
+            self._unregister_symbol(symbol)
+
+    def _register_symbol(self, symbol: str) -> None:
+        """Register a price tracker + tick callback for a symbol."""
+        self.price_trackers[symbol] = PriceTracker(
+            PriceTrackerConfig(
+                lookback_period=self.config.price_tracker.lookback_period,
+                slow_ema_period=self.config.ema_period,
+                fast_ema_period=max(1, self.config.ema_period // 3),
+                tick_accumulation_sec=self.config.tick_accumulation_period,
+            )
+        )
+        if self.consumer:
+            self.consumer.register_callback(
+                StreamKey.market_data(symbol),
+                self.on_tick,
+                parser=parse_tick_data,
+            )
+
+    def _unregister_symbol(self, symbol: str) -> None:
+        """Unregister a price tracker + tick callback."""
+        if self.consumer:
+            self.consumer.unregister_callback(StreamKey.market_data(symbol))
+        self.price_trackers.pop(symbol, None)
+
+    # ========================================================================
+    # Event handlers (listener mixins)
+    # ========================================================================
+
+    async def on_discovered_baskets(self, event: dict) -> None:
+        """Handle basket update events from BasketDiscoveryJob.
+
+        The strategy is the owner of the ``discovered_baskets`` table
+        (ADR-009 D2 mirrored for baskets): it persists the incoming
+        discovery results and then updates its in-memory state.
+        """
+        strategy_name = event.get("strategy_name")
+        if strategy_name and strategy_name != self.strategy_name:
+            return
+
+        raw_baskets = event.get("baskets", [])
+        discovered = [DiscoveredBasket.from_dict(b) for b in raw_baskets]
+        if not discovered:
+            return
+
+        # Persist to DB (strategy is the sole writer)
+        if self._db_pool is not None:
+            if self._crud is None:
+                self._crud = DiscoveredBasketCRUD(self._db_pool)
+            try:
+                await self._crud.save_baskets(self.strategy_name, discovered)
+            except Exception as e:
+                logger.error(f"Failed to save baskets to DB: {e}")
+
+        # Update in-memory state
+        self._baskets.clear()
+        for basket in discovered:
+            self._baskets[basket.assets] = basket
+
+        self._sync_symbol_callbacks()
+        logger.info(f"BasketStrategy updated with {len(discovered)} baskets")
+
+    async def on_baskets_invalidated(self, event: dict) -> None:
+        """Handle operator-driven basket invalidations (ADR-013 D3 mirrored)."""
+        strategy_name = event.get("strategy_name")
+        if strategy_name and strategy_name != self.strategy_name:
+            return
+
+        invalidated = event.get("invalidated_baskets", []) or []
+        if not invalidated:
+            return
+
+        for assets_list in invalidated:
+            assets = tuple(assets_list)
+            if self._db_pool is not None and self._crud is not None:
+                try:
+                    await self._crud.invalidate_basket(
+                        self.strategy_name, assets
+                    )
+                except Exception as e:
+                    logger.error(f"Failed to invalidate basket {assets}: {e}")
+            # Remove from in-memory (existing positions exit normally)
+            if assets in self._baskets:
+                del self._baskets[assets]
+
+        self._sync_symbol_callbacks()
+
+    async def on_position_closed(self, position: Position) -> None:
+        """Cleanup after a position closes — drop baskets with no open positions."""
+        # The position's metadata carries the basket assets
+        basket_assets = position.metadata.get("basket_assets")
+        if basket_assets:
+            assets = tuple(basket_assets)
+            active_positions = await self.position_manager.get_active_positions(
+                strategy_type=self.strategy_name
+            )
+            has_open = any(
+                p.metadata.get("basket_assets") == list(assets)
+                for p in active_positions
+            )
+            if not has_open and assets in self._baskets:
+                del self._baskets[assets]
+                self._sync_symbol_callbacks()
+
+    async def on_symbols_untradeable(self, symbols: Set[str]) -> None:
+        """Handle symbols that failed to open a position."""
+        # Invalidate any baskets containing the untradeable symbols
+        to_invalidate = [
+            assets
+            for assets, basket in self._baskets.items()
+            if any(s in symbols for s in basket.assets)
+        ]
+        for assets in to_invalidate:
+            if self._db_pool is not None and self._crud is not None:
+                try:
+                    await self._crud.invalidate_basket(
+                        self.strategy_name, assets
+                    )
+                except Exception as e:
+                    logger.error(f"Failed to invalidate basket {assets}: {e}")
+            self._baskets.pop(assets, None)
+
+        self._sync_symbol_callbacks()
+
+    # ========================================================================
+    # Tick Processing (hot path)
+    # ========================================================================
+
+    async def on_tick(self, tick: TickData) -> None:
+        """Handle incoming tick data and react immediately.
+
+        Unlike the old MultivariantStrategy, this does NOT swallow
+        exceptions silently (per AGENTS.md anti-pattern: "Catching
+        exceptions broadly in execution without logging and re-raising").
+        """
+        try:
+            if tick.symbol not in self.price_trackers:
+                return
+
+            tracker = self.price_trackers[tick.symbol]
+            tracker.add_tick(tick)
+
+            # Process all baskets that contain this symbol
+            for assets, basket in list(self._baskets.items()):
+                if tick.symbol in assets:
+                    if self._has_sufficient_data(assets):
+                        await self.process_basket(basket)
+        except Exception as e:
+            logger.error(
+                f"Error processing tick for {tick.symbol}: {e}",
+                exc_info=True,
+            )
+            raise
+
+    async def process(self) -> Optional[Signal]:
+        """Process all active baskets (used by the simulation runner)."""
+        for basket in list(self._baskets.values()):
+            if self._has_sufficient_data(basket.assets):
+                await self.process_basket(basket)
+        return None
+
+    async def process_basket(self, basket: DiscoveredBasket) -> None:
+        """Process a single basket: compute spread, manage positions."""
+        try:
+            # Step 1: Get current prices for all assets
+            prices = self._get_current_prices(basket.assets)
+            log_prices = np.log(prices)
+
+            # Step 2: Compute spread = w · log(prices) (price-level, NOT returns)
+            w = np.array(basket.cointegrating_vector)
+            spread = float(w @ log_prices)
+
+            # Step 3: Z-score against discovery-time mean/std
+            if basket.spread_std <= 0:
+                return
+            z = (spread - basket.spread_mean) / basket.spread_std
+
+            # Step 4: Manage exits (close existing positions if z reverted)
+            active_positions = await self.position_manager.get_active_positions(
+                strategy_type=self.strategy_name
+            )
+            await self._manage_exits(z, basket, active_positions)
+
+            # Step 5: Manage entries (open new positions if z is extreme)
+            n_active = len(
+                [
+                    p
+                    for p in active_positions
+                    if p.metadata.get("basket_assets")
+                    == list(basket.assets)
+                ]
+            )
+            await self._manage_entries(z, basket, prices, n_active)
+
+        except Exception as e:
+            logger.error(
+                f"Error in process_basket for {basket.assets}: {e}",
+                exc_info=True,
+            )
+            raise
+
+    # ========================================================================
+    # Price Data Access
+    # ========================================================================
+
+    def _has_sufficient_data(self, assets: Tuple[str, ...]) -> bool:
+        """Check if all assets in the basket have enough price data."""
+        for asset in assets:
+            tracker = self.price_trackers.get(asset)
+            if tracker is None or not tracker.has_sufficient_data:
+                return False
+        return True
+
+    def _get_current_prices(self, assets: Tuple[str, ...]) -> np.ndarray:
+        """Get current prices for all assets in basket order."""
+        prices = []
+        for asset in assets:
+            tracker = self.price_trackers[asset]
+            price = tracker.current_price
+            if price is None or price <= 0:
+                raise ValueError(f"Invalid price for {asset}: {price}")
+            prices.append(price)
+        return np.array(prices)
+
+    # ========================================================================
+    # Entry Logic
+    # ========================================================================
+
+    async def _manage_entries(
+        self,
+        z: float,
+        basket: DiscoveredBasket,
+        prices: np.ndarray,
+        n_active: int,
+    ) -> None:
+        """Evaluate and potentially open a new basket position."""
+        if abs(z) <= self.zscore_entry:
+            return
+
+        if n_active >= self.max_positions:
+            return
+
+        # Profitability check
+        if not self._is_profitable(z, basket):
+            return
+
+        await self._open_position(z, basket, prices)
+
+    def _is_profitable(self, z: float, basket: DiscoveredBasket) -> bool:
+        """Check if expected profit exceeds commission + margin."""
+        z_change = abs(z) - self.zscore_exit
+        expected_profit_pct = z_change * basket.spread_std
+
+        w = np.array(basket.cointegrating_vector)
+        total_commission_pct = 2 * self.commission_rate * float(
+            np.sum(np.abs(w))
+        )
+        min_required = total_commission_pct + self.min_profit_margin_pct
+
+        profitable = expected_profit_pct > min_required
+
+        self._log_throttled(
+            "entry_eval",
+            f"Entry eval: z={z:.4f}, exp_profit={expected_profit_pct * 100:.4f}%, "
+            f"min_req={min_required * 100:.4f}%, profitable={profitable}",
+        )
+
+        return profitable
+
+    async def _open_position(
+        self,
+        z: float,
+        basket: DiscoveredBasket,
+        prices: np.ndarray,
+    ) -> None:
+        """Open a basket position with N legs from the cointegrating vector."""
+        w = np.array(basket.cointegrating_vector)
+
+        # Direction: positive z → spread too high → short the spread
+        direction = -1 if z > 0 else 1
+
+        legs: List[TradeLeg] = []
+        for i, asset in enumerate(basket.assets):
+            weight = abs(w[i])
+            if weight < 1e-6:
+                continue
+
+            side = "BUY" if (direction * w[i] > 0) else "SELL"
+            legs.append(
+                TradeLeg(
+                    symbol=asset,
+                    side=side,  # type: ignore[arg-type]
+                    ratio=weight,
+                    price=float(prices[i]),
+                )
+            )
+
+        if not legs:
+            logger.warning(f"No valid legs for basket {basket.assets}; skipping")
+            return
+
+        signal = Signal(
+            id=str(uuid4()),
+            strategy=self.strategy_name,
+            signal_type="OPEN",
+            legs=legs,
+            confidence=min(1.0, abs(z) / (2.0 * self.zscore_entry)),
+            metadata={
+                "reason": "COINTEGRATION_MEAN_REVERSION",
+                "basket_assets": list(basket.assets),
+                "cointegrating_vector": list(w),
+                "z_score_at_entry": z,
+                "spread_mean": basket.spread_mean,
+                "spread_std": basket.spread_std,
+                "position_budget_usd": self.basket_capital_usd,
+                "n_legs": len(legs),
+            },
+        )
+
+        if self.publisher:
+            await self.publisher.publish(
+                f"signals:{self.strategy_name}",
+                {"data": signal.model_dump_json()},
+            )
+
+        trading_signal_count.labels(
+            symbol=self.strategy_name, signal_type="OPEN"
+        ).inc()
+
+        logger.info(
+            f"Opened basket position {signal.id}: {len(legs)} legs, "
+            f"assets={basket.assets}, z={z:.4f}, "
+            f"confidence={signal.confidence:.2f}"
+        )
+
+    # ========================================================================
+    # Exit Logic
+    # ========================================================================
+
+    async def _manage_exits(
+        self,
+        z: float,
+        basket: DiscoveredBasket,
+        active_positions: List[Position],
+    ) -> None:
+        """Evaluate and potentially close existing basket positions."""
+        for position in active_positions:
+            pos_assets = position.metadata.get("basket_assets")
+            if pos_assets != list(basket.assets):
+                continue
+
+            if abs(z) < self.zscore_exit:
+                await self._close_position(position, "MEAN_REVERSION")
+
+    async def _close_position(
+        self,
+        position: Position,
+        reason: str = "UNKNOWN",
+    ) -> None:
+        """Close an existing basket position."""
+        legs = [
+            TradeLeg(
+                symbol=leg.symbol,
+                side="SELL" if leg.side == "LONG" else "BUY",  # type: ignore[arg-type]
+                ratio=1.0,
+                price=0.0,
+            )
+            for leg in position.legs
+        ]
+
+        signal = Signal(
+            id=str(uuid4()),
+            strategy=self.strategy_name,
+            signal_type="CLOSE",
+            legs=legs,
+            confidence=1.0,
+            metadata={
+                "position_id": position.id,
+                "close_reason": reason,
+            },
+        )
+
+        if self.publisher:
+            await self.publisher.publish(
+                f"signals:{self.strategy_name}",
+                {"data": signal.model_dump_json()},
+            )
+
+        trading_signal_count.labels(
+            symbol=self.strategy_name, signal_type="CLOSE"
+        ).inc()
+
+        logger.info(
+            f"Closed basket position {position.id}: "
+            f"{len(position.legs)} legs, reason={reason}"
+        )
+
+    # ========================================================================
+    # Metrics & Utilities
+    # ========================================================================
+
+    def get_metrics(self) -> Dict:
+        """Get strategy state and metrics."""
+        return {
+            "strategy": self.strategy_name,
+            "active_baskets": len(self._baskets),
+            "basket_assets": [list(b.assets) for b in self._baskets.values()],
+            "buffer_sizes": {
+                asset: tracker.get_buffer_size()
+                for asset, tracker in self.price_trackers.items()
+            },
+        }
+
+    def _log_throttled(self, key: str, message: str) -> None:
+        """Log message if enough time has passed."""
+        now = time.time()
+        if now - self.last_log_time.get(key, 0) >= self.log_interval:
+            logger.info(message)
+            self.last_log_time[key] = now
