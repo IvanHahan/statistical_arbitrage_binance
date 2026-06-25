@@ -348,7 +348,10 @@ class PairsStrategy(
             )
         previous = self.pause_level
         self.pause_level = level
-        self._entries_paused = level in (PauseLevel.ENTRIES, PauseLevel.ENTRIES_AND_EXITS)
+        self._entries_paused = level in (
+            PauseLevel.ENTRIES,
+            PauseLevel.ENTRIES_AND_EXITS,
+        )
         self._exits_paused = level == PauseLevel.ENTRIES_AND_EXITS
         if previous != level:
             logger.info(
@@ -1009,8 +1012,19 @@ class PairsStrategy(
         leg1_side = "BUY" if signal_type == "LONG_PAIR" else "SELL"
         leg2_side = "SELL" if signal_type == "LONG_PAIR" else "BUY"
 
-        leg1 = TradeLeg(symbol=pair[0], side=leg1_side, price=price1)  # type: ignore[arg-type]
-        leg2 = TradeLeg(symbol=pair[1], side=leg2_side, ratio=ratio, price=price2)  # type: ignore[arg-type]
+        # Uniform sizing contract: ratio = budget fraction (sums to 1).
+        # Convert the OLS hedge ratio β (a quantity ratio: q2 = β·q1)
+        # into budget fractions so the resulting quantities preserve the
+        # hedge.  With budget B:
+        #   q1 = (r1·B) / p1,  q2 = (r2·B) / p2
+        # We want q2/q1 = β  →  r2·p1 / (r1·p2) = β
+        # Choose r1 = p1/(p1 + β·p2), r2 = β·p2/(p1 + β·p2)  (Σ = 1).
+        denom = price1 + ratio * price2
+        ratio_1 = price1 / denom
+        ratio_2 = ratio * price2 / denom
+
+        leg1 = TradeLeg(symbol=pair[0], side=leg1_side, ratio=ratio_1, price=price1)  # type: ignore[arg-type]
+        leg2 = TradeLeg(symbol=pair[1], side=leg2_side, ratio=ratio_2, price=price2)  # type: ignore[arg-type]
 
         signal = Signal(
             id=str(uuid4()),

@@ -421,11 +421,13 @@ async def test_open_position_legs_use_cointegrating_vector(strategy, basket):
     # All 3 legs present (w = [1.0, -0.5, -0.5], all non-negligible)
     assert len(signal_dict["legs"]) == 3
 
-    # Ratios match |w_i|
+    # Ratios are budget fractions: |w_i| / Σ|w_j| (sums to 1)
     w = basket.cointegrating_vector
+    total_abs_w = sum(abs(x) for x in w)
     legs_by_symbol = {leg["symbol"]: leg for leg in signal_dict["legs"]}
     for i, asset in enumerate(basket.assets):
-        assert abs(legs_by_symbol[asset]["ratio"] - abs(w[i])) < 1e-6
+        expected = abs(w[i]) / total_abs_w
+        assert abs(legs_by_symbol[asset]["ratio"] - expected) < 1e-6
 
 
 # ============================================================================
