@@ -304,9 +304,33 @@ class TradeManager(TradeSignalListener):
 
     async def execute(self, signal: Signal) -> ExecutionResult:
         try:
-            signal.metadata["position_budget_usd"] = self.config.position_budget_usd
+            # ADR-016 D4: the strategy that emits the signal owns the
+            # notional via signal.metadata["position_budget_usd"]. If
+            # the strategy did not set it, fall back to the
+            # TradeManagerConfig default. This lets the basket strategy
+            # use basket_capital_usd and the pair strategy use
+            # position_budget_usd from its own config.
+            if "position_budget_usd" not in signal.metadata:
+                signal.metadata["position_budget_usd"] = (
+                    self.config.position_budget_usd
+                )
+            notional = signal.metadata["position_budget_usd"]
+
+            # ADR-016 D4: ratio-weighted leg sizing. Legs that carry a
+            # ``ratio`` (the basket strategy's cointegrating-vector
+            # weights, the pair strategy's OLS hedge ratio) are sized
+            # proportionally to |ratio_i| / Σ|ratio_j|. Legs with the
+            # default ratio=1.0 fall back to an equal split
+            # (Σ|ratio_j| = len(legs) → 1/len(legs) each).
+            total_abs_ratio = sum(abs(leg.ratio) for leg in signal.legs)
             for leg in signal.legs:
-                leg_budget = self.config.position_budget_usd / len(signal.legs)
+                if total_abs_ratio > 0:
+                    leg_budget = (
+                        abs(leg.ratio) / total_abs_ratio
+                    ) * notional
+                else:
+                    leg_budget = notional / len(signal.legs)
+
                 if leg.quantity or leg.price:
                     quantity = leg.quantity or leg_budget / leg.price
                     leg.quantity = quantity

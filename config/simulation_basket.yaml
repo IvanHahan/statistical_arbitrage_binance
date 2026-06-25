@@ -1,6 +1,6 @@
-# Simulation Configuration - Multivariant Strategy
+# Simulation Configuration - Basket Strategy
 #
-# Usage: python scripts/run_simulation.py --config config/simulation_multivariant.yaml
+# Usage: python scripts/run_simulation.py --config config/simulation_basket.yaml
 
 environment: simulation
 
@@ -48,24 +48,31 @@ position_manager:
   commission_rate: 0.0002
 
 strategies:
-  multivariant_strategy:
-    pca_stats_id: basket_btc_eth_bnb_v1
-    pca_stats_path: config/pca_stats.json
+  basket_strategy:
     zscore_entry: 2.0
     zscore_exit: 0.5
     basket_capital_usd: 1000.0
     max_positions: 1
-    max_holding_period: 86400
-    min_correlation: 0.6
-    max_component_weight: 0.5
-    min_variance_explained: 0.70
-    max_stats_age_days: 30
-    commission_rate: 0.000
-    min_profit_margin_pct: 0.00
-    max_residual_z_score_threshold: 2.0
-    stream_prefix: market_data
+    commission_rate: 0.0005
+    min_profit_margin_pct: 0.003
     ema_period: 1
     tick_accumulation_period: 0.5
+
+basket_discovery:
+  basket_size: 3
+  min_correlation: 0.6
+  max_trace_pvalue: 0.05
+  min_half_life_hours: 2.0
+  max_half_life_hours: 30.0
+  default_expiry_hours: 48
+  max_baskets: 10
+  timeframe: "1h"
+  batch_size: 1000
+  semaphore_limit: 5
+  check_interval_sec: 900
+  universe: top100
+  universe_top_k: 100
+  lookback_days: 30
 
 discovery_engine:
   min_correlation: 0.5

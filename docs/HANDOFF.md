@@ -1,22 +1,13 @@
 # handoff.md (canonical schema v1.1)
 
 ## Context Snapshot
-- T-033 (per-position close cooldown), T-034 (one image, two env files; ADR-012), T-035 (Settings.mode unification), T-036 (migration startup race hotfix), T-037 (manual pair invalidation + 48h default expiry + PairManager composition; ADR-013), and T-038 (multi-level pause; ADR-014) are merged to `main` (PRs #83, #84, #85, #86; commits `3a72aba`, `4cc2811`, `cd6332c`, `8b03b6f`, `6638f92`).
-- T-039 (dry-run mode, env-var-bound; ADR-015) is in planning slice on `feature/t-039-dry-run` (cut from `main` at `6638f92`); T-039a (planning + ADR-015 + docs + tracker + AGENTS + env templates) is in progress this session.
-- T-027 / T-031 / T-032 are code-complete on branches awaiting PR push (blocked on `gh` API access).
-- Quality gates green on the T-039 branch: **858/858 unit tests pass**; **267 mypy errors** (was 258 baseline; +9 line shifts in `runner.py` from T-038c; **0 new error types** on T-039a); **0 new F/W lint errors** in T-039-touched files; 19/19 relevant integration tests pass.
+- T-033 … T-038 are merged to `main` (PRs #83-#86). T-039 (dry-run, ADR-015) is on `feature/t-039-dry-run`. T-027/T-031/T-032 await PR push (blocked on `gh` API access).
+- **T-040 (Basket Strategy rewrite, ADR-016) is code-complete on `fix/multivariant-strategy`** (6 commits `ead4f34`→`872252a`, all pushed to origin). The PCA-on-returns `MultivariantStrategy` is deleted; the new `BasketStrategy` uses Johansen cointegration on k=3 triples — the N-asset generalization of the pair strategy. 897/897 unit tests pass (+36 new, −18 deleted); 260 mypy errors (−7 from PCA model deletion, 0 new types); 0 new F/W lint in touched files. Integration tests pending (need DB + Redis stack).
+- The old T-041/T-042 (bug fixes against the PCA code) are cancelled — their bug targets were in deleted code; surviving concerns (sizing contract, commission, docs) folded into T-040.
 - Operator action pending before deploy: real Telegram creds in `.env.live` + migrate `BINANCE_TESTNET_API_KEY` → `BINANCE_API_KEY`; create second Telegram bot via BotFather.
 
 ## Active Task(s)
-- **T-039 — Dry-run mode, env-var-bound (🔵 planning slice on `feature/t-039-dry-run`)** — per [ADR-015](docs/adrs/adr-015-dry-run.md) D1-D5. Acceptance:
-  - [ ] ADR-015 written at `docs/adrs/adr-015-dry-run.md` (D1-D5; ≥10 alternatives considered; compliance + references)
-  - [ ] `ExecutionConfig.dry_run: bool = False` binds from `EXECUTION__DRY_RUN` via `Settings.env_nested_delimiter = "__"`
-  - [ ] `ExchangeExecutionEngine._execute_leg` + `_rollback` short-circuit on `dry_run=True`; loud startup banner at engine `__init__`; new `dry_run_simulated_orders{side,symbol}` Prometheus counter
-  - [ ] `HybridPositionManager` + `InMemoryPositionManager` `dry_run` constructor arg; `create_position` / `close_position` / `_store_pnl_in_redis` / `_cleanup_redis_pnl` short-circuit on `dry_run=True`; in-memory `Position` returned + `positions:opened` / `positions:closed` events still publish
-  - [x] `PositionReconcilerJob` is not registered at all in dry-run (T-039d, this session; the runner gates job construction on `not self.config.execution.dry_run`; **supersedes the original ADR-015 § D4 "skip-alerts" approach**; the per-tick `account_info` Binance API weight is saved entirely)
-  - [ ] **No `set_dry_run` setter anywhere; no `Runner.set_dry_run` dispatcher; no Telegram UI; no flip-ON guard** — no-runtime-mutation invariant pinned by `tests/unit/test_runner_no_runtime_dry_run.py`
-  - [ ] ~22 new unit tests across 4 new test files; `make test-unit` 858 → ~880 pass; `make type-check` 267 → ≤268 errors (0 new types); `make lint` 0 new F/W in touched files
-  - [ ] Pre-flight greps clean; HANDOFF + TRACKER refreshed
+- **T-040 — Basket Strategy rewrite (🔵 code-complete on `fix/multivariant-strategy`; PR pending)** — per [ADR-016](docs/adrs/adr-016-basket-strategy-johansen.md) D1-D6. Sub-tasks T-040a-f all ✅. Remaining: open PR + run integration tests against DB/Redis stack + operator review. Acceptance criteria all checked in TRACKER T-040.
 
 ## Decisions Made
 - **T-038 — D1 Single `PauseLevel` enum, not two booleans** — collapses 2-bit space into 3 named values; derived `_entries_paused` / `_exits_paused` booleans; `start_listening` resets to `NONE`; `stop_listening` does NOT touch `pause_level` (link: [ADR-014](docs/adrs/adr-014-pause-levels.md))

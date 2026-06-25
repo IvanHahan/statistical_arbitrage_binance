@@ -351,7 +351,7 @@ class TestRunnerPersistedPairsLoading:
                 auto_selected=True,
             ),
         ]
-        multivariant_pairs = [
+        basket_pairs = [
             DiscoveredPair(
                 pair=("SOLUSDT", "ADAUSDT"),
                 correlation=0.78,
@@ -368,15 +368,15 @@ class TestRunnerPersistedPairsLoading:
         ]
 
         await crud.save_pairs("pairs_strategy", pairs_strategy)
-        await crud.save_pairs("multivariant", multivariant_pairs)
+        await crud.save_pairs("basket", basket_pairs)
 
         pairs_result = await crud.get_active_pairs(strategy_type="pairs_strategy")
         assert len(pairs_result) == 1
         assert pairs_result[0].pair == ("BTCUSDT", "ETHUSDT")
 
-        multi_result = await crud.get_active_pairs(strategy_type="multivariant")
-        assert len(multi_result) == 1
-        assert multi_result[0].pair == ("SOLUSDT", "ADAUSDT")
+        basket_result = await crud.get_active_pairs(strategy_type="basket")
+        assert len(basket_result) == 1
+        assert basket_result[0].pair == ("SOLUSDT", "ADAUSDT")
 
         all_result = await crud.get_active_pairs()
         assert len(all_result) == 2

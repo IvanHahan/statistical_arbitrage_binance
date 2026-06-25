@@ -58,7 +58,7 @@ src/
 ├── trade_manager.py     Signal → execution → position sync
 ├── portfolio_manager.py PnL aggregation per strategy/symbol
 ├── market_collector/    Stateless: Binance WS ingestion, tick validation, publishing
-├── strategies/          Stateless: pair, multivariant (PCA), trend, llm, price_tracker
+├── strategies/          Stateless: pair, basket (Johansen cointegration), trend, llm, price_tracker
 ├── execution/           Stateless: atomic multi-leg orders (exchange + paper)
 ├── pair_discovery/      engine + job (ProcessPoolExecutor) + models
 ├── streams/             Redis Streams publisher/consumer + parsers + stream-key constants

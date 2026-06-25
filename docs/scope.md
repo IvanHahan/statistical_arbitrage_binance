@@ -1,7 +1,7 @@
 # scope.md
 
-**Version:** 1.3
-**Last updated:** 2026-06-22
+**Version:** 1.4
+**Last updated:** 2026-06-25
 **Status:** Active — defines project boundaries and success criteria
 
 ---
@@ -14,19 +14,19 @@ This document defines what we're building, why we're building it, what success l
 
 ## Vision
 
-Extend the Statistical Arbitrage Trading Bot with advanced multivariate statistical strategies and trend-following capabilities while maintaining the existing pair arbitrage engine. The bot will evolve from handling bivariate relationships (two-asset pairs) to multivariate relationships (3+ correlated assets) and directional trend strategies, enabling detection and exploitation of more complex arbitrage opportunities and momentum-based trades in cryptocurrency markets. This allows traders to capture statistical mispricings across larger baskets of assets and trend-following profits, improving diversification and reducing single-strategy concentration risk.
+Extend the Statistical Arbitrage Trading Bot with basket cointegration strategies and trend-following capabilities while maintaining the existing pair arbitrage engine. The bot will evolve from handling bivariate relationships (two-asset pairs) to multivariate relationships (3-asset cointegrated baskets via Johansen) and directional trend strategies, enabling detection and exploitation of more complex arbitrage opportunities and momentum-based trades in cryptocurrency markets. This allows traders to capture statistical mispricings across larger baskets of assets and trend-following profits, improving diversification and reducing single-strategy concentration risk.
 
 ---
 
 ## Goals (what success looks like)
 
-- **Goal 1:** Multivariate strategy implementation complete with configurable asset baskets (3-5 assets per basket) using Principal Component Analysis (PCA) or cointegration for statistical relationships
+- **Goal 1:** Basket strategy implementation complete with configurable asset baskets (3-asset triples via Johansen cointegration) — the N-asset generalization of the pair strategy. (PCA-on-returns model replaced by ADR-016; see `docs/adrs/adr-016-basket-strategy-johansen.md`.)
 - **Goal 2:** Trend-following strategy implementation complete with EMA crossovers, RSI, and ADX indicators for single-asset directional trading
 - **Goal 3:** Existing pair strategy remains production-ready and fully backward-compatible; no breaking changes to position tracking or execution engine
-- **Goal 4:** All strategies (pair, multivariate, trend) pass integration tests with live/simulated market data and produce trade signals within expected latency bounds
-- **Goal 5:** Strategy configuration schema supports pair, multivariate, and trend strategies with clear, documented interface
+- **Goal 4:** All strategies (pair, basket, trend) pass integration tests with live/simulated market data and produce trade signals within expected latency bounds
+- **Goal 5:** Strategy configuration schema supports pair, basket, and trend strategies with clear, documented interface
 - **Goal 6:** Position Manager correctly handles multi-leg positions (5+ legs) and single-leg trend positions with atomic execution and rollback guarantees
-- **Goal 7:** Documentation updated with multivariate and trend strategy design, statistical assumptions, risk model, and operational runbook
+- **Goal 7:** Documentation updated with basket and trend strategy design, statistical assumptions, risk model, and operational runbook
 - **Goal 8:** Pair discovery system enables dynamic pair selection via Telegram bot with statistical validation (correlation, cointegration, half-life) and automatic pair rotation
 
 ---
@@ -37,7 +37,7 @@ Extend the Statistical Arbitrage Trading Bot with advanced multivariate statisti
 - **Position creation latency:** ≤ 1s from execution result to Position Manager persistence (p99)
 - **Test coverage on new strategy code:** ≥ 85% (unit + integration)
 - **Execution atomicity:** 0 partial fills without rollback; 100% multi-leg orders either fully execute or fully reverse
-- **Uptime of existing pair strategy:** ≥ 99.5% during multivariate development
+- **Uptime of existing pair strategy:** ≥ 99.5% during basket strategy development
 - **Documentation coverage:** All new modules have docstrings; design decisions documented in `design.md`
 - **Pair discovery latency:** ≤ 60s for universe of 20-50 assets (REST fetching + computation)
 - **Pair expiry accuracy:** No positions opened on expired pairs; existing positions continue to exit normally
@@ -47,7 +47,7 @@ Extend the Statistical Arbitrage Trading Bot with advanced multivariate statisti
 ## In Scope
 
 **Strategy Development:**
-- Multivariate statistical strategy implementation (PCA + z-score entry/exit, or cointegration-based)
+- Basket cointegration strategy implementation (Johansen cointegration on k=3 triples with correlation pre-screen; live spread = `w · log(prices)` z-scored against discovery-time mean/std — replaces the PCA-on-returns model per ADR-016; discovery mirrors the pair discovery architecture with a `BasketDiscoveryJob` + `discovered_baskets` table)
 - Trend-following strategy implementation (EMA crossovers, RSI, ADX indicators)
 - Configurable asset basket support (3-5 assets per basket, extensible to more)
 - Single-asset trend strategy with momentum indicators
@@ -61,17 +61,17 @@ Extend the Statistical Arbitrage Trading Bot with advanced multivariate statisti
 **System Integration:**
 - Extend existing execution engine to handle 5+ leg orders atomically
 - Update Position Manager to track multi-leg positions and single-leg trend positions with proper accounting
-- Add multivariate and trend strategy configuration schemas (YAML or dataclass)
-- Support strategy switching (pair ↔ multivariate ↔ trend) without redeployment
+- Add basket and trend strategy configuration schemas (YAML or dataclass)
+- Support strategy switching (pair ↔ basket ↔ trend) without redeployment
 
 **Testing & Validation:**
-- Unit tests for statistical calculations (PCA, cointegration, z-scores) and technical indicators (EMA, RSI, ADX, ATR)
+- Unit tests for statistical calculations (Johansen cointegration, z-scores, hedge-ratio sizing) and technical indicators (EMA, RSI, ADX, ATR)
 - Integration tests with live market collector and execution engine
 - Backtesting suite to validate strategy performance on historical data
 - Risk model validation (correlation breakdowns, regime changes, trend reversals)
 
 **Documentation:**
-- Update `design.md` with multivariate and trend strategy architecture
+- Update `design.md` with basket and trend strategy architecture
 - Add strategy configuration examples (YAML templates)
 - Operational runbook: monitoring, alerting, parameter tuning
 - Risk disclaimers and statistical/technical assumptions
@@ -100,7 +100,7 @@ Extend the Statistical Arbitrage Trading Bot with advanced multivariate statisti
 - Deployment runs in single Docker container (no orchestration changes)
 
 **Assumptions:**
-- Statistical relationships (PCA eigenvectors, cointegration vectors) remain stable across short trading windows (minutes to hours)
+- Statistical relationships (cointegration vectors) remain stable across short trading windows (minutes to hours)
 - Correlation structures are observable from 1-min or 5-min candle data (e.g., 100-period lookback)
 - Market microstructure (spreads, slippage) remains consistent with pair strategy model
 - No flash crashes or extreme volatility regimes exceed position manager's risk limits
@@ -114,7 +114,7 @@ Extend the Statistical Arbitrage Trading Bot with advanced multivariate statisti
 | Stakeholder | Role | Responsibility |
 |-------------|------|----------------|
 | You (Trader/Operator) | Owner | Define trading objectives, approve strategy configs, monitor live performance, manually intervene if needed |
-| AI Assistant | Developer/Implementer | Design multivariate strategy, implement code, run tests, document decisions |
+| AI Assistant | Developer/Implementer | Design basket strategy, implement code, run tests, document decisions |
 | Existing Position Manager | Actor (dependency) | Persist multi-leg positions, track P&L, provide state queries |
 | Execution Engine | Actor (dependency) | Execute atomic multi-leg orders, handle rollback on failures |
 
@@ -138,7 +138,7 @@ Extend the Statistical Arbitrage Trading Bot with advanced multivariate statisti
 > not on engineering work.
 
 - **M1:** ✅ Multivariate strategy design finalized and documented in `design.md` — was 2025-11-28
-- **M2:** ✅ Core multivariate strategy implementation (PCA, z-score entry/exit) + unit tests — was 2025-12-05
+- **M2:** ✅ Core multivariate strategy implementation (PCA, z-score entry/exit) + unit tests — was 2025-12-05. **Superseded by ADR-016 (2026-06-25):** the PCA-on-returns model is replaced by Johansen cointegration baskets (`BasketStrategy`); see T-040.
 - **M3:** ✅ Integration with execution engine (5-leg orders) + integration tests passing — was 2025-12-12
 - **M4:** ✅ Position Manager handles multi-leg positions correctly; backtest validation — was 2025-12-19
 - **M5:** ✅ Paper trading validation (live market data, no real positions) — was 2025-12-26
@@ -153,8 +153,8 @@ Extend the Statistical Arbitrage Trading Bot with advanced multivariate statisti
 
 | Dependency | Status | Owner/Note | Risk if Blocked |
 |------------|--------|-----------|-----------------|
-| Existing Position Manager refactoring (multi-leg support) | In Progress | Self | High — multivariate strategy cannot launch without this |
-| Execution Engine stability (pair strategy) | Stable | Existing codebase | Medium — any bugs in atomicity affect multivariate |
+| Existing Position Manager refactoring (multi-leg support) | In Progress | Self | High — basket strategy cannot launch without this |
+| Execution Engine stability (pair strategy) | Stable | Existing codebase | Medium — any bugs in atomicity affect basket |
 | Market Collector reliability | Stable | Existing codebase | Medium — data quality issues affect signal generation |
 | Binance Futures API availability | Stable | Binance | High — trading cannot proceed without API access |
 | PostgreSQL database schema (no breaking changes) | Agreed | Database team/self | Low — migrations backwards-compatible |
@@ -281,12 +281,12 @@ criteria for the new model.
 
 A successful completion of this scope means:
 
-1. ✅ Multivariate strategy successfully identifies and trades statistical arbitrage opportunities on 3-5 asset baskets
+1. ✅ Basket strategy successfully identifies and trades cointegration arbitrage opportunities on 3-asset baskets (Johansen; replaces PCA-on-returns per ADR-016)
 2. ✅ Trend-following strategy successfully identifies and trades momentum opportunities on single assets
 3. ✅ Pair strategy continues to operate without disruption; existing positions close normally
 4. ✅ All integration tests pass (collector → strategy → execution → position manager) for all three strategy types
 5. ✅ No data loss or position tracking errors across strategy transitions
-6. ✅ Operator can configure, launch, monitor, and stop all strategies (pair, multivariate, trend) from YAML config
+6. ✅ Operator can configure, launch, monitor, and stop all strategies (pair, basket, trend) from YAML config
 7. ✅ Documentation is clear enough for a future operator to understand strategy logic and troubleshoot issues
 8. ✅ Live paper trading for ≥ 1 week shows reasonable trade signals with no crashes
 
