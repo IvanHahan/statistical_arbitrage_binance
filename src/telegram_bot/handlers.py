@@ -23,10 +23,14 @@ from .keyboards import (
     get_main_keyboard,
     get_pairs_keyboard,
     get_positions_keyboard,
+    get_positions_strategy_keyboard,
+    get_positions_submenu_keyboard,
     get_shutdown_confirm_keyboard,
     get_status_keyboard,
     get_strategies_keyboard,
     get_strategy_pause_submenu,
+    get_strategy_status_back_keyboard,
+    get_strategy_status_keyboard,
     pause_level_label,
 )
 
@@ -232,6 +236,122 @@ def _humanize_seconds(seconds: float) -> str:
     days = int(seconds // 86400)
     hours = int((seconds % 86400) // 3600)
     return f"{days}d {hours}h"
+
+
+def format_position_concise(position: Position) -> str:
+    """One-line compact position summary for the All Positions view."""
+    is_open = position.status.lower() == "open"
+    emoji = "🟢" if is_open else "🔴"
+    pnl = position.total_unrealized_pnl if is_open else position.total_realized_pnl
+    pnl_str = f"{pnl:+.2f}"
+    legs = ", ".join(f"{leg.symbol} {leg.side}" for leg in position.legs)
+    return f"{emoji} [{position.strategy_type}] {position.id[:8]} PnL {pnl_str} | {legs}"
+
+
+def _format_strategy_status(name: str, strategy: Any) -> str:
+    """Format status text for a single strategy."""
+    is_listening = bool(getattr(strategy, "is_listening", False))
+    status_emoji = "🟢" if is_listening else "🔴"
+    lines: list[str] = [f"{status_emoji} {name}"]
+
+    if hasattr(strategy, "get_metrics"):
+        metrics = strategy.get_metrics()
+        pause_label = metrics.get("pause_label", "Full")
+        entries_paused = metrics.get("entries_paused", False)
+        exits_paused = metrics.get("exits_paused", False)
+        is_basket = isinstance(strategy, BasketStrategy)
+
+        lines.append(f"  Listening: {'yes' if is_listening else 'no'}")
+        if is_listening:
+            lines.append(f"  Pause level: {pause_label}")
+            if entries_paused or exits_paused:
+                flags: list[str] = []
+                if entries_paused:
+                    flags.append("entries blocked")
+                if exits_paused:
+                    flags.append("exits blocked")
+                lines.append(f"  ({', '.join(flags)})")
+
+        if is_basket:
+            total = metrics.get("active_baskets", 0)
+            basket_assets = metrics.get("basket_assets", [])
+            lines.append(f"  Baskets: {total}")
+            if basket_assets:
+                lines.append("  ")
+                lines.append("  Baskets:")
+                for assets in basket_assets:
+                    lines.append(f"    • {'/'.join(assets)}")
+        else:
+            total_pairs = metrics.get("total_pairs", 0)
+            pairs = metrics.get("pairs", [])
+            active_pairs = metrics.get("active_pairs", [])
+            lines.append(f"  Pairs: {total_pairs}")
+
+            if pairs:
+                lines.append("  ")
+                lines.append("  Pairs:")
+                for pair in pairs:
+                    pair_str = f"{pair[0]}/{pair[1]}"
+                    if pair in active_pairs:
+                        pair_expiry = metrics.get("pair_expiry", {})
+                        expiry_str = pair_expiry.get(pair_str, "")
+                        if expiry_str:
+                            try:
+                                expiry_dt = datetime.fromisoformat(
+                                    expiry_str.replace("Z", "+00:00")
+                                )
+                                remaining = expiry_dt - datetime.now(timezone.utc)
+                                if remaining.total_seconds() > 0:
+                                    hours = remaining.total_seconds() / 3600
+                                    lines.append(
+                                        f"    • {pair_str} — active (expires in {hours:.1f}h)"
+                                    )
+                                else:
+                                    lines.append(
+                                        f"    • {pair_str} — expired (exit only)"
+                                    )
+                            except Exception:
+                                lines.append(f"    • {pair_str} — active")
+                        else:
+                            lines.append(f"    • {pair_str} — active (no expiry)")
+                    else:
+                        lines.append(f"    • {pair_str} — expired (exit only)")
+
+            history_progress = metrics.get("pair_history_progress", {})
+            if history_progress:
+                lines.append("  ")
+                lines.append("  History progress:")
+                for pair in pairs:
+                    progress = history_progress.get(pair, {})
+                    sym1, sym2 = pair
+                    p1 = progress.get(sym1, {})
+                    p2 = progress.get(sym2, {})
+                    acc1 = p1.get("accumulated", 0)
+                    need1 = p1.get("needed", 0)
+                    acc2 = p2.get("accumulated", 0)
+                    need2 = p2.get("needed", 0)
+                    lines.append(
+                        f"    • {sym1}/{sym2}: "
+                        f"{sym1} {acc1}/{need1}, {sym2} {acc2}/{need2}"
+                    )
+
+            last_ticks = metrics.get("last_tick_per_symbol", {})
+            if last_ticks:
+                lines.append("  ")
+                lines.append("  Per-symbol last tick:")
+                for sym, ts in sorted(last_ticks.items()):
+                    lines.append(f"    • {sym} — {_time_ago(ts)}")
+    else:
+        extra_info = None
+        if hasattr(strategy, "pair"):
+            extra_info = f"pair={getattr(strategy, 'pair')}"
+        elif hasattr(strategy, "assets"):
+            extra_info = f"assets={getattr(strategy, 'assets')}"
+        lines.append(f"  Status: {'Active' if is_listening else 'Paused'}")
+        if extra_info:
+            lines.append(f"  {extra_info}")
+
+    return "\n".join(lines)
 
 
 # =============================================================================
@@ -485,14 +605,24 @@ async def handle_list_strategies(client: Client, message: Message) -> None:
 
 
 async def handle_get_positions(client: Client, message: Message) -> None:
-    """Show all active trading positions with inline close buttons."""
+    """Show positions submenu — select a strategy or view all."""
     positions = await get_position_manager().get_all_active_positions()
     if not positions:
         await message.reply_text("No active positions.")
         return
 
-    text = "\n\n".join(format_position_message(pos) for pos in positions)
-    await message.reply_text(text, reply_markup=get_positions_keyboard(positions))
+    strategies = sorted(set(p.strategy_type for p in positions))
+    lines = ["📊 Positions — select a strategy:", ""]
+    for name in strategies:
+        count = sum(1 for p in positions if p.strategy_type == name)
+        lines.append(f"• {name} ({count})")
+    lines.append("")
+    lines.append(f"Total: {len(positions)} positions across {len(strategies)} strategies")
+
+    await message.reply_text(
+        "\n".join(lines),
+        reply_markup=get_positions_strategy_keyboard(strategies),
+    )
 
 
 # =============================================================================
@@ -501,8 +631,61 @@ async def handle_get_positions(client: Client, message: Message) -> None:
 
 
 async def handle_positions_button(client: Client, message: Message) -> None:
-    """Handle Positions button from persistent keyboard."""
-    await handle_get_positions(client, message)
+    """Handle Positions button — switch to positions submenu keyboard."""
+    positions = await get_position_manager().get_all_active_positions()
+    strategies = sorted(set(p.strategy_type for p in positions)) if positions else []
+
+    await message.reply_text(
+        "📊 Positions — select a strategy below:",
+        reply_markup=get_positions_submenu_keyboard(strategies, dry_run=_is_dry_run_active()),
+    )
+
+
+async def handle_positions_all_button(client: Client, message: Message) -> None:
+    """Handle All Positions button — show concise format for all positions."""
+    positions = await get_position_manager().get_all_active_positions()
+    if not positions:
+        await message.reply_text("No active positions.")
+        return
+
+    lines = ["📋 All Positions:", ""]
+    lines.extend(format_position_concise(p) for p in positions)
+    await message.reply_text(
+        "\n".join(lines),
+        reply_markup=get_positions_submenu_keyboard(
+            sorted(set(p.strategy_type for p in positions)),
+            dry_run=_is_dry_run_active(),
+        ),
+    )
+
+
+async def handle_positions_strategy_button(client: Client, message: Message) -> None:
+    """Handle a per-strategy button from the positions submenu.
+
+    Expects ``message.text`` to be ``"📊 <strategy_name>"``.
+    """
+    raw = message.text or ""
+    if not raw.startswith("📊 "):
+        return
+    name = raw[2:].strip()
+    if not name:
+        return
+
+    positions = await get_position_manager().get_all_active_positions()
+    filtered = [p for p in positions if p.strategy_type == name]
+    if not filtered:
+        await message.reply_text(f"No active positions for '{name}'.")
+        return
+
+    lines = [f"📊 {name} — {len(filtered)} position(s):", ""]
+    lines.extend(format_position_message(p) for p in filtered)
+    await message.reply_text(
+        "\n".join(lines),
+        reply_markup=get_positions_submenu_keyboard(
+            sorted(set(p.strategy_type for p in positions)),
+            dry_run=_is_dry_run_active(),
+        ),
+    )
 
 
 async def handle_strategies_button(client: Client, message: Message) -> None:
@@ -639,7 +822,7 @@ async def handle_status_collector_button(client: Client, message: Message) -> No
 
 
 async def handle_status_strategy_button(client: Client, message: Message) -> None:
-    """Handle Strategy status button — show pair strategy metrics."""
+    """Handle Strategy status button — show strategy list with inline drill-down."""
     runner = get_runner()
     if not runner or not getattr(runner, "strategies", None):
         await message.reply_text(
@@ -648,123 +831,15 @@ async def handle_status_strategy_button(client: Client, message: Message) -> Non
         )
         return
 
-    lines = ["📊 Strategy Status"]
-
+    lines = ["📊 Strategy Status — select a strategy:"]
     for name, strategy in runner.strategies.items():
         is_listening = getattr(strategy, "is_listening", False)
         status_emoji = "🟢" if is_listening else "🔴"
-
-        lines.append("")
         lines.append(f"{status_emoji} {name}")
-
-        # Try to get metrics from the strategy
-        if hasattr(strategy, "get_metrics"):
-            metrics = strategy.get_metrics()
-            # T-038 / ADR-014 D4: surface the pause level in the
-            # status display so the operator sees the current
-            # state without opening the strategies submenu.
-            pause_label = metrics.get("pause_label", "Full")
-            entries_paused = metrics.get("entries_paused", False)
-            exits_paused = metrics.get("exits_paused", False)
-            is_basket = isinstance(strategy, BasketStrategy)
-
-            lines.append(f"  Listening: {'yes' if is_listening else 'no'}")
-            if is_listening:
-                lines.append(f"  Pause level: {pause_label}")
-                if entries_paused or exits_paused:
-                    flags = []
-                    if entries_paused:
-                        flags.append("entries blocked")
-                    if exits_paused:
-                        flags.append("exits blocked")
-                    lines.append(f"  ({', '.join(flags)})")
-
-            if is_basket:
-                total = metrics.get("active_baskets", 0)
-                basket_assets = metrics.get("basket_assets", [])
-                lines.append(f"  Baskets: {total}")
-                if basket_assets:
-                    lines.append("  ")
-                    lines.append("  Baskets:")
-                    for assets in basket_assets:
-                        lines.append(f"    • {'/'.join(assets)}")
-            else:
-                total_pairs = metrics.get("total_pairs", 0)
-                pairs = metrics.get("pairs", [])
-                active_pairs = metrics.get("active_pairs", [])
-                lines.append(f"  Pairs: {total_pairs}")
-
-                if pairs:
-                    lines.append("  ")
-                    lines.append("  Pairs:")
-                    for pair in pairs:
-                        pair_str = f"{pair[0]}/{pair[1]}"
-                        if pair in active_pairs:
-                            # Check if it has expiry
-                            pair_expiry = metrics.get("pair_expiry", {})
-                            expiry_str = pair_expiry.get(pair_str, "")
-                            if expiry_str:
-                                try:
-                                    expiry_dt = datetime.fromisoformat(
-                                        expiry_str.replace("Z", "+00:00")
-                                    )
-                                    remaining = expiry_dt - datetime.now(timezone.utc)
-                                    if remaining.total_seconds() > 0:
-                                        hours = remaining.total_seconds() / 3600
-                                        lines.append(
-                                            f"    • {pair_str} — active (expires in {hours:.1f}h)"
-                                        )
-                                    else:
-                                        lines.append(
-                                            f"    • {pair_str} — expired (exit only)"
-                                        )
-                                except Exception:
-                                    lines.append(f"    • {pair_str} — active")
-                            else:
-                                lines.append(f"    • {pair_str} — active (no expiry)")
-                        else:
-                            lines.append(f"    • {pair_str} — expired (exit only)")
-
-                # Per-pair history accumulation progress
-                history_progress = metrics.get("pair_history_progress", {})
-                if history_progress:
-                    lines.append("  ")
-                    lines.append("  History progress:")
-                    for pair in pairs:
-                        progress = history_progress.get(pair, {})
-                        sym1, sym2 = pair
-                        p1 = progress.get(sym1, {})
-                        p2 = progress.get(sym2, {})
-                        acc1 = p1.get("accumulated", 0)
-                        need1 = p1.get("needed", 0)
-                        acc2 = p2.get("accumulated", 0)
-                        need2 = p2.get("needed", 0)
-                        lines.append(
-                            f"    • {sym1}/{sym2}: "
-                            f"{sym1} {acc1}/{need1}, {sym2} {acc2}/{need2}"
-                        )
-
-                # Per-symbol last tick times
-                last_ticks = metrics.get("last_tick_per_symbol", {})
-                if last_ticks:
-                    lines.append("  ")
-                    lines.append("  Per-symbol last tick:")
-                    for sym, ts in sorted(last_ticks.items()):
-                        lines.append(f"    • {sym} — {_time_ago(ts)}")
-        else:
-            # Fallback if no get_metrics
-            extra_info = None
-            if hasattr(strategy, "pair"):
-                extra_info = f"pair={getattr(strategy, 'pair')}"
-            elif hasattr(strategy, "assets"):
-                extra_info = f"assets={getattr(strategy, 'assets')}"
-            lines.append(f"  Status: {'Active' if is_listening else 'Paused'}")
-            if extra_info:
-                lines.append(f"  {extra_info}")
 
     await message.reply_text(
         "\n".join(lines),
-        reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
+        reply_markup=get_strategy_status_keyboard(runner.strategies),
     )
 
 
@@ -1118,6 +1193,10 @@ async def handle_callback(client: Client, callback_query: CallbackQuery) -> None
         await callback_query.answer("No strategies available.")
     elif data == "get_positions_menu":
         await _handle_get_positions_callback(callback_query)
+    elif data.startswith("pos_strategy:"):
+        await _handle_positions_strategy_callback(callback_query, data)
+    elif data == "pos_strategy_back":
+        await _handle_positions_back_callback(callback_query)
     elif data.startswith("close_pos:"):
         await _handle_close_position_callback(callback_query, data)
     elif data == "close_all_positions":
@@ -1140,6 +1219,12 @@ async def handle_callback(client: Client, callback_query: CallbackQuery) -> None
     elif data == "pairs_refresh":
         # Re-render the Pairs submenu from the live strategy state.
         await _handle_pairs_refresh_callback(callback_query, runner)
+    elif data.startswith("stat_status:"):
+        # Status → Strategy drill-down — show per-strategy detail.
+        await _handle_stat_status_detail_callback(callback_query, data, runner)
+    elif data == "stat_status_back":
+        # Status → Strategy back — re-render the strategy list.
+        await _handle_stat_status_back_callback(callback_query, runner)
     else:
         await callback_query.answer("Unknown action")
 
@@ -1155,22 +1240,9 @@ async def _handle_close_position_callback(
         # Close the specific position
         await get_trade_manager().close_position(position_id)
 
-        # Refresh the positions display
+        # Refresh — go back to strategy selection
         positions = await get_position_manager().get_all_active_positions()
-
-        if positions:
-            new_text = "\n\n".join(format_position_message(pos) for pos in positions)
-        else:
-            new_text = "✅ Position closed. No active positions remaining."
-
-        await callback_query.edit_message_text(
-            new_text,
-            reply_markup=(
-                get_positions_keyboard(positions)
-                if positions
-                else get_strategies_keyboard(_strategy_states(get_runner()))
-            ),
-        )
+        await _render_positions_strategy_list(callback_query, positions)
     except Exception as e:
         logger.error(f"Failed to close position '{position_id}': {e}")
         await callback_query.answer(f"⚠️ Failed to close position: {e}", show_alert=True)
@@ -1209,22 +1281,9 @@ async def _handle_close_profitable_positions_callback(
             await callback_query.answer("No profitable positions to close.")
             return
 
-        # Refresh the positions display
+        # Refresh — go back to strategy selection
         positions = await get_position_manager().get_all_active_positions()
-
-        if positions:
-            new_text = "\n\n".join(format_position_message(pos) for pos in positions)
-        else:
-            new_text = f"✅ Closed {count} profitable position(s). No active positions remaining."
-
-        await callback_query.edit_message_text(
-            new_text,
-            reply_markup=(
-                get_positions_keyboard(positions)
-                if positions
-                else get_strategies_keyboard(_strategy_states(get_runner()))
-            ),
-        )
+        await _render_positions_strategy_list(callback_query, positions)
     except Exception as e:
         logger.error(f"Failed to close profitable positions: {e}")
         await callback_query.answer(
@@ -1233,44 +1292,107 @@ async def _handle_close_profitable_positions_callback(
 
 
 async def _handle_get_positions_callback(callback_query: CallbackQuery) -> None:
-    """Show active positions with close buttons for each position."""
+    """Refresh — re-render the strategy-selection submenu."""
     positions = await get_position_manager().get_all_active_positions()
 
-    # Build new text
-    if positions:
-        new_text = "\n\n".join(format_position_message(pos) for pos in positions)
-        keyboard = get_positions_keyboard(positions)
-    else:
-        new_text = "No active positions."
-        keyboard = get_strategies_keyboard(_strategy_states(get_runner()))
+    await callback_query.answer()
 
-    message = callback_query.message
-    current_text = message.text if message else None
-
-    # Determine whether the text is unchanged
-    unchanged = current_text == new_text
-
-    # Case 1: No positions + unchanged → nothing to update
-    if unchanged and not positions:
-        await callback_query.answer("No change in positions.")
+    if not positions:
+        try:
+            await callback_query.edit_message_text(
+                "No active positions.",
+                reply_markup=get_strategies_keyboard(_strategy_states(get_runner())),
+            )
+        except Exception as e:
+            logger.error(f"[PositionsCallback] edit_message_text failed: {e}")
         return
 
-    # Case 2: Positions exist + unchanged → force update with zero-width space
-    if unchanged and positions:
-        new_text += "\u200b"
+    strategies = sorted(set(p.strategy_type for p in positions))
+    lines = ["📊 Positions — select a strategy:", ""]
+    for name in strategies:
+        count = sum(1 for p in positions if p.strategy_type == name)
+        lines.append(f"• {name} ({count})")
+    lines.append("")
+    lines.append(f"Total: {len(positions)} positions across {len(strategies)} strategies")
 
-    # Try editing the message safely
-    # Answer callback first to avoid timeout, then edit
-    await callback_query.answer()
     try:
         await callback_query.edit_message_text(
-            new_text,
-            reply_markup=keyboard,
+            "\n".join(lines),
+            reply_markup=get_positions_strategy_keyboard(strategies),
         )
     except Exception as e:
-        # This handles deleted messages, race conditions, and Telegram internals
-        # Note: callback already answered above, so just log the error
         logger.error(f"[PositionsCallback] edit_message_text failed: {e}")
+
+
+async def _render_positions_strategy_list(
+    callback_query: CallbackQuery, positions: list[Position]
+) -> None:
+    """Render the strategy-selection view for the Positions submenu."""
+    if not positions:
+        try:
+            await callback_query.edit_message_text(
+                "No active positions.",
+                reply_markup=get_strategies_keyboard(_strategy_states(get_runner())),
+            )
+        except Exception as e:
+            logger.error(f"[Positions] edit_message_text failed: {e}")
+        return
+
+    strategies = sorted(set(p.strategy_type for p in positions))
+    lines = ["📊 Positions — select a strategy:", ""]
+    for name in strategies:
+        count = sum(1 for p in positions if p.strategy_type == name)
+        lines.append(f"• {name} ({count})")
+    lines.append("")
+    lines.append(f"Total: {len(positions)} positions across {len(strategies)} strategies")
+
+    try:
+        await callback_query.edit_message_text(
+            "\n".join(lines),
+            reply_markup=get_positions_strategy_keyboard(strategies),
+        )
+    except Exception as e:
+        logger.error(f"[Positions] edit_message_text failed: {e}")
+
+
+async def _handle_positions_strategy_callback(
+    callback_query: CallbackQuery, data: str
+) -> None:
+    """Show positions for a single strategy (verbose) or all (concise)."""
+    positions = await get_position_manager().get_all_active_positions()
+    if not positions:
+        await callback_query.answer("No active positions.")
+        return
+
+    strategy = data.split(":", 1)[1]
+
+    await callback_query.answer()
+
+    if strategy == "all":
+        lines = ["📋 All Positions:", ""]
+        lines.extend(format_position_concise(p) for p in positions)
+        await callback_query.edit_message_text(
+            "\n".join(lines),
+            reply_markup=get_positions_keyboard(positions, show_back=True),
+        )
+    else:
+        filtered = [p for p in positions if p.strategy_type == strategy]
+        if not filtered:
+            await callback_query.answer(f"No active positions for '{strategy}'.")
+            return
+        lines = [f"📊 {strategy} — {len(filtered)} position(s):", ""]
+        lines.extend(format_position_message(p) for p in filtered)
+        await callback_query.edit_message_text(
+            "\n".join(lines),
+            reply_markup=get_positions_keyboard(filtered, show_back=True),
+        )
+
+
+async def _handle_positions_back_callback(callback_query: CallbackQuery) -> None:
+    """Go back to the strategy-selection view."""
+    positions = await get_position_manager().get_all_active_positions()
+    await callback_query.answer()
+    await _render_positions_strategy_list(callback_query, positions)
 
 
 async def _handle_start_strategy_callback(
@@ -1772,3 +1894,48 @@ async def _handle_pairs_refresh_callback(
         await callback_query.edit_message_reply_markup(get_pairs_keyboard(active_pairs))
     except Exception as e:
         logger.debug(f"edit_message_reply_markup noop on refresh: {e}")
+
+
+async def _handle_stat_status_detail_callback(
+    callback_query: CallbackQuery, data: str, runner: Any
+) -> None:
+    """Show per-strategy status detail (Status → Strategy drill-down).
+
+    Uses the same ``_format_strategy_status`` helper that renders
+    pause level, basket/pair assets, history progress, and last-tick
+    times for a single strategy.
+    """
+    name = data.split(":", 1)[1]
+    strategy = runner.strategies.get(name) if runner else None
+    if not strategy:
+        await callback_query.answer(f"Strategy '{name}' not found.")
+        return
+
+    await callback_query.answer()
+    text = _format_strategy_status(name, strategy)
+    await callback_query.edit_message_text(
+        text,
+        reply_markup=get_strategy_status_back_keyboard(),
+    )
+
+
+async def _handle_stat_status_back_callback(
+    callback_query: CallbackQuery, runner: Any
+) -> None:
+    """Go back to the strategy status list."""
+    await callback_query.answer()
+    strategies = getattr(runner, "strategies", None) if runner else None
+    if not strategies:
+        await callback_query.edit_message_text("No strategies available.")
+        return
+
+    lines = ["📊 Strategy Status — select a strategy:"]
+    for name, strategy in strategies.items():
+        is_listening = bool(getattr(strategy, "is_listening", False))
+        status_emoji = "🟢" if is_listening else "🔴"
+        lines.append(f"{status_emoji} {name}")
+
+    await callback_query.edit_message_text(
+        "\n".join(lines),
+        reply_markup=get_strategy_status_keyboard(strategies),
+    )

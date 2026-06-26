@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from src.telegram_bot.handlers import (
+    _format_strategy_status,
     _time_ago,
     handle_status_pairs_button,
     handle_status_strategy_button,
@@ -164,16 +165,17 @@ class TestStatusPairsButton:
         assert _time_ago("not-a-timestamp") == "unknown"
 
 
-class TestStatusStrategyButtonPauseLevel:
-    """T-038 / ADR-014 D4: the ``Status → Strategy`` button handler
-    must surface the current ``pause_level`` so the operator can
-    see the strategy's lifecycle state without opening the
-    strategies submenu.
+class TestFormatStrategyStatus:
+    """T-038 / ADR-014 D4: the ``_format_strategy_status`` helper
+    must surface the current ``pause_level`` for a single strategy.
+
+    The ``Status → Strategy`` button now shows a compact strategy
+    list with inline drill-down; detailed pause-level rendering
+    is delegated to ``_format_strategy_status``.
     """
 
-    @pytest.mark.asyncio
-    async def test_status_strategy_button_shows_pause_level_full(self):
-        """A strategy with ``pause_level=NONE`` shows
+    def test_format_strategy_status_shows_pause_level_full(self):
+        """A strategy with ``pause_label="Full"`` shows
         ``Pause level: Full`` in the status text."""
         fake_strategy = MagicMock()
         fake_strategy.get_metrics.return_value = {
@@ -188,24 +190,14 @@ class TestStatusStrategyButtonPauseLevel:
             "pair_history_progress": {},
         }
         fake_strategy.is_listening = True
-        fake_runner = MagicMock()
-        fake_runner.strategies = {"pairs_strategy": fake_strategy}
-        fake_message = MagicMock()
-        fake_message.reply_text = AsyncMock()
 
-        with patch("src.telegram_bot.handlers.get_runner", return_value=fake_runner):
-            await handle_status_strategy_button(None, fake_message)
-
-        text = fake_message.reply_text.call_args.args[0]
+        text = _format_strategy_status("pairs_strategy", fake_strategy)
         assert "Pause level: Full" in text
-        # No flags line when nothing is paused.
         assert "blocked" not in text
 
-    @pytest.mark.asyncio
-    async def test_status_strategy_button_shows_pause_level_entries(self):
-        """A strategy with ``pause_level=ENTRIES`` shows
-        ``Pause level: Entries paused`` and a flag
-        ``(entries blocked)``."""
+    def test_format_strategy_status_shows_pause_level_entries(self):
+        """A strategy with ``pause_label="Entries paused"`` shows
+        ``Pause level: Entries paused`` and ``(entries blocked)``."""
         fake_strategy = MagicMock()
         fake_strategy.get_metrics.return_value = {
             "total_pairs": 0,
@@ -219,26 +211,15 @@ class TestStatusStrategyButtonPauseLevel:
             "pair_history_progress": {},
         }
         fake_strategy.is_listening = True
-        fake_runner = MagicMock()
-        fake_runner.strategies = {"pairs_strategy": fake_strategy}
-        fake_message = MagicMock()
-        fake_message.reply_text = AsyncMock()
 
-        with patch("src.telegram_bot.handlers.get_runner", return_value=fake_runner):
-            await handle_status_strategy_button(None, fake_message)
-
-        text = fake_message.reply_text.call_args.args[0]
+        text = _format_strategy_status("pairs_strategy", fake_strategy)
         assert "Pause level: Entries paused" in text
         assert "entries blocked" in text
-        # exits NOT blocked in this state.
         assert "exits blocked" not in text
 
-    @pytest.mark.asyncio
-    async def test_status_strategy_button_shows_pause_level_entries_and_exits(
-        self,
-    ):
-        """A strategy with ``pause_level=ENTRIES_AND_EXITS`` shows
-        both ``entries blocked`` and ``exits blocked`` flags."""
+    def test_format_strategy_status_shows_pause_level_entries_and_exits(self):
+        """A strategy with ``pause_label="Entries+exits paused"``
+        shows both ``entries blocked`` and ``exits blocked``."""
         fake_strategy = MagicMock()
         fake_strategy.get_metrics.return_value = {
             "total_pairs": 0,
@@ -252,26 +233,15 @@ class TestStatusStrategyButtonPauseLevel:
             "pair_history_progress": {},
         }
         fake_strategy.is_listening = True
-        fake_runner = MagicMock()
-        fake_runner.strategies = {"pairs_strategy": fake_strategy}
-        fake_message = MagicMock()
-        fake_message.reply_text = AsyncMock()
 
-        with patch("src.telegram_bot.handlers.get_runner", return_value=fake_runner):
-            await handle_status_strategy_button(None, fake_message)
-
-        text = fake_message.reply_text.call_args.args[0]
+        text = _format_strategy_status("pairs_strategy", fake_strategy)
         assert "Pause level: Entries+exits paused" in text
         assert "entries blocked" in text
         assert "exits blocked" in text
 
-    @pytest.mark.asyncio
-    async def test_status_strategy_button_omits_pause_level_when_not_listening(
-        self,
-    ):
-        """A strategy with ``is_listening=False`` (fully shut) does
-        NOT show a ``Pause level:`` line — the pause level is not
-        observable when the consumer is off (per ADR-014 D1)."""
+    def test_format_strategy_status_omits_pause_level_when_not_listening(self):
+        """A strategy with ``is_listening=False`` does NOT show
+        a ``Pause level:`` line."""
         fake_strategy = MagicMock()
         fake_strategy.get_metrics.return_value = {
             "total_pairs": 0,
@@ -285,15 +255,7 @@ class TestStatusStrategyButtonPauseLevel:
             "pair_history_progress": {},
         }
         fake_strategy.is_listening = False
-        fake_runner = MagicMock()
-        fake_runner.strategies = {"pairs_strategy": fake_strategy}
-        fake_message = MagicMock()
-        fake_message.reply_text = AsyncMock()
 
-        with patch("src.telegram_bot.handlers.get_runner", return_value=fake_runner):
-            await handle_status_strategy_button(None, fake_message)
-
-        text = fake_message.reply_text.call_args.args[0]
-        # No pause-level line when not listening.
+        text = _format_strategy_status("pairs_strategy", fake_strategy)
         assert "Pause level:" not in text
         assert "Listening: no" in text
