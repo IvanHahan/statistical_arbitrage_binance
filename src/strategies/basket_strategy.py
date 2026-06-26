@@ -650,14 +650,28 @@ class BasketStrategy(
 
     def get_metrics(self) -> Dict:
         """Get strategy state and metrics."""
+        # Per-asset price-tracker progress (accumulated candles vs
+        # lookback). One tracker per symbol; an asset may belong to
+        # multiple baskets but shares a single tracker. Mirrors the
+        # pair strategy's ``pair_history_progress`` so the operator
+        # status view can render the same ``accumulated/needed``
+        # breakdown per basket.
+        buffer_progress: Dict[str, Dict[str, int]] = {
+            asset: {
+                "accumulated": tracker.get_buffer_size(),
+                "needed": tracker.lookback_period,
+            }
+            for asset, tracker in self.price_trackers.items()
+        }
         return {
             "strategy": self.strategy_name,
             "active_baskets": len(self._baskets),
             "basket_assets": [list(b.assets) for b in self._baskets.values()],
             "buffer_sizes": {
-                asset: tracker.get_buffer_size()
-                for asset, tracker in self.price_trackers.items()
+                asset: prog["accumulated"]
+                for asset, prog in buffer_progress.items()
             },
+            "buffer_progress": buffer_progress,
         }
 
     def _log_throttled(self, key: str, message: str) -> None:

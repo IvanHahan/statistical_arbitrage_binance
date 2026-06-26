@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from src.strategies.basket_strategy import BasketStrategy
 from src.telegram_bot.handlers import (
     _format_strategy_status,
     _time_ago,
@@ -259,3 +260,58 @@ class TestFormatStrategyStatus:
         text = _format_strategy_status("pairs_strategy", fake_strategy)
         assert "Pause level:" not in text
         assert "Listening: no" in text
+
+    def test_format_strategy_status_pair_shows_history_progress(self):
+        """The pair branch surfaces per-pair tick accumulation
+        (``accumulated/needed``) under a ``History progress`` header."""
+        fake_strategy = MagicMock()
+        fake_strategy.get_metrics.return_value = {
+            "total_pairs": 1,
+            "pairs": [("BTCUSDT", "ETHUSDT")],
+            "active_pairs": [("BTCUSDT", "ETHUSDT")],
+            "expired_pairs": [],
+            "pair_expiry": {},
+            "pause_label": "Full",
+            "entries_paused": False,
+            "exits_paused": False,
+            "last_tick_per_symbol": {},
+            "pair_history_progress": {
+                ("BTCUSDT", "ETHUSDT"): {
+                    "BTCUSDT": {"accumulated": 150, "needed": 200},
+                    "ETHUSDT": {"accumulated": 200, "needed": 200},
+                }
+            },
+        }
+        fake_strategy.is_listening = True
+
+        text = _format_strategy_status("pairs_strategy", fake_strategy)
+        assert "History progress:" in text
+        assert "BTCUSDT/ETHUSDT:" in text
+        assert "BTCUSDT 150/200" in text
+        assert "ETHUSDT 200/200" in text
+
+    def test_format_strategy_status_basket_shows_history_progress(self):
+        """The basket branch surfaces per-basket tick accumulation
+        (``accumulated/needed``) under a ``History progress`` header,
+        mirroring the pair strategy."""
+        fake_strategy = MagicMock(spec=BasketStrategy)
+        fake_strategy.get_metrics.return_value = {
+            "active_baskets": 1,
+            "basket_assets": [["BTC", "ETH", "SOL"]],
+            "buffer_progress": {
+                "BTC": {"accumulated": 150, "needed": 200},
+                "ETH": {"accumulated": 200, "needed": 200},
+                "SOL": {"accumulated": 80, "needed": 200},
+            },
+            "pause_label": "Full",
+            "entries_paused": False,
+            "exits_paused": False,
+        }
+        fake_strategy.is_listening = True
+
+        text = _format_strategy_status("basket_strategy", fake_strategy)
+        assert "History progress:" in text
+        assert "BTC/ETH/SOL:" in text
+        assert "BTC 150/200" in text
+        assert "ETH 200/200" in text
+        assert "SOL 80/200" in text
