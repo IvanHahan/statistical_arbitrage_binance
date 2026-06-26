@@ -43,9 +43,9 @@ async def main():
     for basket_size, label in sizes:
         universe = top100
         print("=" * 66)
-        print(f"BASKET SIZE = {label}  |  universe = top100  (greedy, seeds=100)")
+        print(f"BASKET SIZE = {label}  |  universe = top100  (greedy, seeds={config.greedy_seed_pairs})")
         print(f"  Full enumeration would be: C(100,{basket_size}) ≈ {comb(100, basket_size):_}")
-        print(f"  Greedy: ~100 seeds × {basket_size-1} steps × 100 candidates ≈ {100 * (basket_size-1) * 100:_} Johansen tests")
+        print(f"  Greedy: ~{config.greedy_seed_pairs} seeds × {basket_size-1} steps × 100 candidates ≈ {config.greedy_seed_pairs * (basket_size-1) * 100:_} Johansen tests")
 
         config = BasketDiscoveryConfig(
             basket_size=basket_size,

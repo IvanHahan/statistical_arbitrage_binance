@@ -297,7 +297,7 @@ def test_discovered_basket_score():
 def test_config_greedy_defaults():
     """Greedy is always enabled."""
     cfg = BasketDiscoveryConfig()
-    assert cfg.greedy_seed_pairs == 100
+    assert cfg.greedy_seed_pairs == 1000
 
 
 def test_config_min_correlation_default():
