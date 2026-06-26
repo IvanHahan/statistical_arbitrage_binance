@@ -113,8 +113,6 @@ def config() -> BasketStrategyConfig:
         max_positions=1,
         commission_rate=0.0005,
         min_profit_margin_pct=0.003,
-        ema_period=1,
-        tick_accumulation_period=0.5,
         log_interval=5.0,
         price_tracker=PriceTrackerConfig(
             lookback_period=10,

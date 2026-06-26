@@ -9,13 +9,13 @@ global_config:
   backoff_entry_sec: 300
 
 risk_manager:
-  stop_loss_pct: 0.03          # 3% — close if position drops 3% from entry
-  take_profit_pct: 0.1         # 10% — close if position gains
-  trailing_stop_pct: 0.003           # 0.3% — close if position drops 0.3% from peak
+  stop_loss_pct: 0.03 # 3% — close if position drops 3% from entry
+  take_profit_pct: 0.1 # 10% — close if position gains
+  trailing_stop_pct: 0.003 # 0.3% — close if position drops 0.3% from peak
   trailing_stop_activation_pct: 0.005 # 0.5% — only activate after +0.5% profit
   price_tracker:
-    tick_accumulation_sec: 60         # Align with pair strategy candle period
-  max_holding_period: 8640000         # Maximum hold time in seconds (100 days)
+    tick_accumulation_sec: 60 # Align with pair strategy candle period
+  max_holding_period: 8640000 # Maximum hold time in seconds (100 days)
 
 logging:
   verbosity: INFO
@@ -51,15 +51,14 @@ position_manager:
   mode: hybrid
 
 strategies:
-
   trend_strategy:
-    symbols: 
+    symbols:
       - BTCUSDT
       - ETHUSDT
       - SOLUSDT
-      - XRPUSDT        # Minimum ADX for trend confirmation
+      - XRPUSDT # Minimum ADX for trend confirmation
       - BNBUSDT
-    max_positions: 3             # Maximum concurrent positions
+    max_positions: 3 # Maximum concurrent positions
 
   llm_strategy:
     symbols:
@@ -68,7 +67,7 @@ strategies:
     price_tracker:
       lookback_period: 100
       tick_accumulation_sec: 1800
-    max_positions: 3             # Maximum concurrent positions
+    max_positions: 3 # Maximum concurrent positions
 
   pairs_strategy:
     pair_source:
@@ -143,27 +142,27 @@ basket_discoveries:
     batch_size: 1000
     semaphore_limit: 5
     check_interval_sec: 900
-    universe: top100        # C(100,2) = 4,950 — trivial
+    universe: top100 # C(100,2) = 4,950 — trivial
     universe_top_k: 100
     lookback_days: 30
   basket_strategy_3:
     <<: *discovery_base
     basket_size: 3
-    universe: top100        # C(100,3) = 161,700 — feasible
+    universe: top100 # C(100,3) = 161,700 — feasible
   basket_strategy_5:
     <<: *discovery_base
     basket_size: 5
-    universe: top40         # C(40,5) = 658,008 — feasible
+    universe: top40 # C(40,5) = 658,008 — feasible
     universe_top_k: 40
   basket_strategy_7:
     <<: *discovery_base
     basket_size: 7
-    universe: top25         # C(25,7) = 480,700 — feasible
+    universe: top25 # C(25,7) = 480,700 — feasible
     universe_top_k: 25
   basket_strategy_10:
     <<: *discovery_base
     basket_size: 10
-    universe: top20         # C(20,10) = 184,756 — feasible
+    universe: top20 # C(20,10) = 184,756 — feasible
     universe_top_k: 20
 
 trade_manager:

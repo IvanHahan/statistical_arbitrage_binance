@@ -776,9 +776,9 @@ class BasketStrategyConfig(BaseModel):
     max_positions: int = 1                 # max concurrent active baskets
     commission_rate: float = 0.0005        # 0.05% per leg per side
     min_profit_margin_pct: float = 0.003   # safety margin above commission
-    ema_period: int = 1
-    tick_accumulation_period: float = 0.5
     log_interval: float = 5.0
+    # price_tracker: PriceTrackerConfig — the candle window lives here as
+    # tick_accumulation_sec (mirrors PairsStrategy; no redundant top-level knob).
 
 class BasketDiscoveryConfig(BaseModel):
     """Discovery config for BasketDiscoveryJob (mirrors DiscoveryConfig)."""

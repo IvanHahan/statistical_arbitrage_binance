@@ -55,8 +55,6 @@ class BasketStrategyConfig(BaseModel):
     commission_rate: float = 0.0005
     min_profit_margin_pct: float = 0.003
     min_spread_pct: float = 0.003  # Min expected profit % of position value (0.3%)
-    ema_period: int = 1
-    tick_accumulation_period: float = 0.5
     log_interval: float = 5.0
     price_tracker: PriceTrackerConfig = PriceTrackerConfig()
 
@@ -209,21 +207,26 @@ class BasketStrategy(
             self._unregister_symbol(symbol)
 
     def _register_symbol(self, symbol: str) -> None:
-        """Register a price tracker + tick callback for a symbol."""
-        self.price_trackers[symbol] = PriceTracker(
-            PriceTrackerConfig(
-                lookback_period=self.config.price_tracker.lookback_period,
-                slow_ema_period=self.config.ema_period,
-                fast_ema_period=max(1, self.config.ema_period // 3),
-                tick_accumulation_sec=self.config.tick_accumulation_period,
-            )
-        )
+        """Register a price tracker + tick callback for a symbol.
+
+        Mirrors ``PairsStrategy._register_symbol``: the tracker reads
+        the full nested ``price_tracker`` config (candle window, EMA
+        periods, lookback) instead of reconstructing a partial
+        ``PriceTrackerConfig`` from redundant top-level knobs. The
+        live candle window is therefore ``price_tracker.tick_accumulation_sec``
+        — the same field ``Runner._preload_ohlcv`` reads, so the seeded
+        history and the live accumulation never disagree.
+        """
+        if symbol in self.price_trackers:
+            return
+        self.price_trackers[symbol] = PriceTracker(self.config.price_tracker)
         if self.consumer:
             self.consumer.register_callback(
                 StreamKey.market_data(symbol),
                 self.on_tick,
                 parser=parse_tick_data,
             )
+        logger.info(f"Added new price tracker and tick callback for {symbol}")
 
     def _unregister_symbol(self, symbol: str) -> None:
         """Unregister a price tracker + tick callback."""
