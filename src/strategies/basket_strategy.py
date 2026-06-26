@@ -63,6 +63,10 @@ class BasketStrategyConfig(BaseModel):
     log_interval: float = 5.0
     price_tracker: PriceTrackerConfig = PriceTrackerConfig()
 
+    # ADR-018 D4: per-position risk thresholds derived from spread variance
+    stop_loss_spread_multiplier: float = 3.0
+    half_life_multiplier: float = 5.0
+
 
 class BasketStrategy(
     BaseStrategy,
@@ -576,6 +580,19 @@ class BasketStrategy(
             logger.warning(f"No valid legs for basket {basket.assets}; skipping")
             return
 
+        # ADR-018 D4: compute per-position risk thresholds from discovery spread_std
+        avg_basket_price = float(np.mean(prices))
+        stop_loss_pct = (
+            self.config.stop_loss_spread_multiplier
+            * basket.spread_std
+            / avg_basket_price
+            if avg_basket_price > 0
+            else None
+        )
+        max_holding_period = int(
+            basket.half_life_hours * self.config.half_life_multiplier * 3600
+        )
+
         signal = Signal(
             id=str(uuid4()),
             strategy=self.strategy_name,
@@ -591,6 +608,8 @@ class BasketStrategy(
                 "spread_std": basket.spread_std,
                 "position_budget_usd": self.basket_capital_usd,
                 "n_legs": len(legs),
+                "stop_loss_pct": stop_loss_pct,
+                "max_holding_period": max_holding_period,
             },
         )
 

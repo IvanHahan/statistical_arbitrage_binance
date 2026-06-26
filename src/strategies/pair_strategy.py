@@ -118,6 +118,10 @@ class PairsStrategyConfig(BaseModel):
         False  # If True, exit only when z-score crosses to opposite extreme
     )
 
+    # ADR-018 D3: per-position risk thresholds derived from spread variance
+    stop_loss_spread_multiplier: float = 3.0
+    half_life_multiplier: float = 5.0
+
 
 # PauseLevel + _PAUSE_LABELS live on BaseStrategy (shared by all
 # strategies). Re-exported here for backward compatibility with
@@ -724,6 +728,24 @@ class PairsStrategy(
 
         if entry_signal is not None:
             confidence = self._calculate_confidence(analysis)
+
+            # ADR-018 D3: compute per-position risk thresholds
+            avg_entry_price = (price1 + abs(analysis.ratio) * price2) / 2
+            stop_loss_pct = (
+                self.config.stop_loss_spread_multiplier
+                * analysis.std_spread
+                / avg_entry_price
+                if avg_entry_price > 0
+                else None
+            )
+            # Half-life from discovered pair metadata (if available)
+            pair_state = self.pair_manager._pairs.get(pair)
+            if pair_state and pair_state.metadata and hasattr(pair_state.metadata, "half_life_hours"):
+                hh = pair_state.metadata.half_life_hours
+                max_holding_period = int(hh * self.config.half_life_multiplier * 3600)
+            else:
+                max_holding_period = None
+
             await self.open_position(
                 entry_signal,
                 analysis.ratio,
@@ -738,6 +760,8 @@ class PairsStrategy(
                     "std_spread": analysis.std_spread,
                     "z_score": analysis.z_score,
                     "entry_z_score": analysis.z_score,
+                    "stop_loss_pct": stop_loss_pct,
+                    "max_holding_period": max_holding_period,
                 },
             )
             self.pair_manager.record_entry(pair)

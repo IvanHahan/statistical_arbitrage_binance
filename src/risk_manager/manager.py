@@ -214,17 +214,28 @@ class RiskManager(TickListener):
                 await self._trigger_close(position, reason="TRAILING_STOP_HIT")
                 continue
 
-            holding_period = (
-                datetime.now(timezone.utc) - position.entry_time
-            ).total_seconds()
-            if holding_period > self.config.max_holding_period:
-                await self._trigger_close(position, reason="HOLDING_PERIOD_EXCEEDED")
-                continue
+            # ADR-018 D1: per-position thresholds from metadata (fallback to global config)
+            per_position_sl = position.metadata.get(
+                "stop_loss_pct", self.config.stop_loss_pct
+            )
+            per_position_max_holding = position.metadata.get(
+                "max_holding_period", self.config.max_holding_period
+            )
+
+            if per_position_max_holding is not None:
+                holding_period = (
+                    datetime.now(timezone.utc) - position.entry_time
+                ).total_seconds()
+                if holding_period > per_position_max_holding:
+                    await self._trigger_close(
+                        position, reason="HOLDING_PERIOD_EXCEEDED"
+                    )
+                    continue
 
             stop_loss_hit = self._is_combined_stop_loss_hit(
                 combined_pnl_pct=combined_pnl_pct,
                 combined_pnl_usd=combined_pnl_usd,
-                stop_loss_pct=self.config.stop_loss_pct,
+                stop_loss_pct=per_position_sl,
                 max_position_loss_usd=self.config.max_position_loss_usd,
             )
             if stop_loss_hit:
