@@ -85,12 +85,12 @@ strategies:
     max_positions_per_pair: 4
     min_spread_pct: 0.003
 
-  # ADR-017: one BasketStrategy instance per basket size (k = 3/5/7/10).
+  # ADR-017: one BasketStrategy instance per basket size (k = 2/3/5/7/10).
   # Each name follows the `basket_strategy_<size>` convention and must have a
   # matching entry under `basket_discoveries:` below (the size lives on the
   # discovery config, not the strategy config). The shared runtime knobs are
   # anchored; override per-instance as needed.
-  basket_strategy_3: &basket_base
+  basket_strategy_2: &basket_base
     zscore_entry: 2.0
     zscore_exit: 0.5
     basket_capital_usd: 1000.0
@@ -102,6 +102,8 @@ strategies:
     price_tracker:
       tick_accumulation_sec: 60
       lookback_period: 1000
+  basket_strategy_3:
+    <<: *basket_base
   basket_strategy_5:
     <<: *basket_base
   basket_strategy_7:
@@ -129,8 +131,8 @@ basket_discoveries:
   # `basket_size` + `universe` — larger k needs a smaller universe because
   # `combinations(universe, basket_size)` explodes (C(100,10) ~ 1.7e13 is
   # infeasible; C(20,10) ~ 184K is fine). The shared knobs are anchored.
-  basket_strategy_3: &discovery_base
-    basket_size: 3
+  basket_strategy_2: &discovery_base
+    basket_size: 2
     min_correlation: 0.6
     max_trace_pvalue: 0.05
     min_half_life_hours: 2.0
@@ -141,9 +143,13 @@ basket_discoveries:
     batch_size: 1000
     semaphore_limit: 5
     check_interval_sec: 900
-    universe: top100        # C(100,3) = 161,700 — feasible
+    universe: top100        # C(100,2) = 4,950 — trivial
     universe_top_k: 100
     lookback_days: 30
+  basket_strategy_3:
+    <<: *discovery_base
+    basket_size: 3
+    universe: top100        # C(100,3) = 161,700 — feasible
   basket_strategy_5:
     <<: *discovery_base
     basket_size: 5

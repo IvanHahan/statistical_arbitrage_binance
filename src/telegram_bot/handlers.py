@@ -10,6 +10,7 @@ from pyrogram.types import CallbackQuery, Message
 from src.domain import Position
 from src.position_manager import get_position_manager
 from src.runner import get_runner
+from src.strategies.basket_strategy import BasketStrategy
 from src.trade_manager import get_trade_manager
 from src.utils.visualization import draw_bar_chart, draw_pie_chart
 
@@ -659,15 +660,13 @@ async def handle_status_strategy_button(client: Client, message: Message) -> Non
         # Try to get metrics from the strategy
         if hasattr(strategy, "get_metrics"):
             metrics = strategy.get_metrics()
-            total_pairs = metrics.get("total_pairs", 0)
-            pairs = metrics.get("pairs", [])
-            active_pairs = metrics.get("active_pairs", [])
             # T-038 / ADR-014 D4: surface the pause level in the
             # status display so the operator sees the current
             # state without opening the strategies submenu.
             pause_label = metrics.get("pause_label", "Full")
             entries_paused = metrics.get("entries_paused", False)
             exits_paused = metrics.get("exits_paused", False)
+            is_basket = isinstance(strategy, BasketStrategy)
 
             lines.append(f"  Listening: {'yes' if is_listening else 'no'}")
             if is_listening:
@@ -679,65 +678,79 @@ async def handle_status_strategy_button(client: Client, message: Message) -> Non
                     if exits_paused:
                         flags.append("exits blocked")
                     lines.append(f"  ({', '.join(flags)})")
-            lines.append(f"  Pairs: {total_pairs}")
 
-            if pairs:
-                lines.append("  ")
-                lines.append("  Pairs:")
-                for pair in pairs:
-                    pair_str = f"{pair[0]}/{pair[1]}"
-                    if pair in active_pairs:
-                        # Check if it has expiry
-                        pair_expiry = metrics.get("pair_expiry", {})
-                        expiry_str = pair_expiry.get(pair_str, "")
-                        if expiry_str:
-                            try:
-                                expiry_dt = datetime.fromisoformat(
-                                    expiry_str.replace("Z", "+00:00")
-                                )
-                                remaining = expiry_dt - datetime.now(timezone.utc)
-                                if remaining.total_seconds() > 0:
-                                    hours = remaining.total_seconds() / 3600
-                                    lines.append(
-                                        f"    • {pair_str} — active (expires in {hours:.1f}h)"
+            if is_basket:
+                total = metrics.get("active_baskets", 0)
+                basket_assets = metrics.get("basket_assets", [])
+                lines.append(f"  Baskets: {total}")
+                if basket_assets:
+                    lines.append("  ")
+                    lines.append("  Baskets:")
+                    for assets in basket_assets:
+                        lines.append(f"    • {'/'.join(assets)}")
+            else:
+                total_pairs = metrics.get("total_pairs", 0)
+                pairs = metrics.get("pairs", [])
+                active_pairs = metrics.get("active_pairs", [])
+                lines.append(f"  Pairs: {total_pairs}")
+
+                if pairs:
+                    lines.append("  ")
+                    lines.append("  Pairs:")
+                    for pair in pairs:
+                        pair_str = f"{pair[0]}/{pair[1]}"
+                        if pair in active_pairs:
+                            # Check if it has expiry
+                            pair_expiry = metrics.get("pair_expiry", {})
+                            expiry_str = pair_expiry.get(pair_str, "")
+                            if expiry_str:
+                                try:
+                                    expiry_dt = datetime.fromisoformat(
+                                        expiry_str.replace("Z", "+00:00")
                                     )
-                                else:
-                                    lines.append(
-                                        f"    • {pair_str} — expired (exit only)"
-                                    )
-                            except Exception:
-                                lines.append(f"    • {pair_str} — active")
+                                    remaining = expiry_dt - datetime.now(timezone.utc)
+                                    if remaining.total_seconds() > 0:
+                                        hours = remaining.total_seconds() / 3600
+                                        lines.append(
+                                            f"    • {pair_str} — active (expires in {hours:.1f}h)"
+                                        )
+                                    else:
+                                        lines.append(
+                                            f"    • {pair_str} — expired (exit only)"
+                                        )
+                                except Exception:
+                                    lines.append(f"    • {pair_str} — active")
+                            else:
+                                lines.append(f"    • {pair_str} — active (no expiry)")
                         else:
-                            lines.append(f"    • {pair_str} — active (no expiry)")
-                    else:
-                        lines.append(f"    • {pair_str} — expired (exit only)")
+                            lines.append(f"    • {pair_str} — expired (exit only)")
 
-            # Per-pair history accumulation progress
-            history_progress = metrics.get("pair_history_progress", {})
-            if history_progress:
-                lines.append("  ")
-                lines.append("  History progress:")
-                for pair in pairs:
-                    progress = history_progress.get(pair, {})
-                    sym1, sym2 = pair
-                    p1 = progress.get(sym1, {})
-                    p2 = progress.get(sym2, {})
-                    acc1 = p1.get("accumulated", 0)
-                    need1 = p1.get("needed", 0)
-                    acc2 = p2.get("accumulated", 0)
-                    need2 = p2.get("needed", 0)
-                    lines.append(
-                        f"    • {sym1}/{sym2}: "
-                        f"{sym1} {acc1}/{need1}, {sym2} {acc2}/{need2}"
-                    )
+                # Per-pair history accumulation progress
+                history_progress = metrics.get("pair_history_progress", {})
+                if history_progress:
+                    lines.append("  ")
+                    lines.append("  History progress:")
+                    for pair in pairs:
+                        progress = history_progress.get(pair, {})
+                        sym1, sym2 = pair
+                        p1 = progress.get(sym1, {})
+                        p2 = progress.get(sym2, {})
+                        acc1 = p1.get("accumulated", 0)
+                        need1 = p1.get("needed", 0)
+                        acc2 = p2.get("accumulated", 0)
+                        need2 = p2.get("needed", 0)
+                        lines.append(
+                            f"    • {sym1}/{sym2}: "
+                            f"{sym1} {acc1}/{need1}, {sym2} {acc2}/{need2}"
+                        )
 
-            # Per-symbol last tick times
-            last_ticks = metrics.get("last_tick_per_symbol", {})
-            if last_ticks:
-                lines.append("  ")
-                lines.append("  Per-symbol last tick:")
-                for sym, ts in sorted(last_ticks.items()):
-                    lines.append(f"    • {sym} — {_time_ago(ts)}")
+                # Per-symbol last tick times
+                last_ticks = metrics.get("last_tick_per_symbol", {})
+                if last_ticks:
+                    lines.append("  ")
+                    lines.append("  Per-symbol last tick:")
+                    for sym, ts in sorted(last_ticks.items()):
+                        lines.append(f"    • {sym} — {_time_ago(ts)}")
         else:
             # Fallback if no get_metrics
             extra_info = None
