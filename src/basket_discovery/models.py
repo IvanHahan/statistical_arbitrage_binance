@@ -138,7 +138,7 @@ class BasketDiscoveryConfig(BaseModel):
     # ------------------------------------------------------------------
 
     greedy_seed_pairs: int = Field(
-        default=100,
+        default=1000,
         ge=1,
         description=(
             "Number of top-correlated seed pairs to expand greedily.  "

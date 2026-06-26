@@ -33,10 +33,6 @@ BTN_STATUS_RISK = "🛡 Risk"
 BTN_STATUS_SCHEDULER = "⏱ Scheduler"
 BTN_STATUS_PAIRS = "📋 Pairs"
 
-# Positions submenu buttons
-BTN_POSITIONS_ALL = "📋 All Positions"
-BTN_POSITIONS_CLOSE_ALL = "❌ Close All"
-
 # Dry-run badge — pinned as the top row of every reply keyboard when
 # ``ExecutionConfig.dry_run`` is on (ADR-015 D1). Mirrors the existing
 # ``_dry_run_badge`` message-text prefix in ``handlers.py`` so the
@@ -393,27 +389,6 @@ def get_positions_strategy_keyboard(strategies: list[str]) -> InlineKeyboardMark
         [InlineKeyboardButton("❌ Close All", callback_data="close_all_positions")]
     )
     return InlineKeyboardMarkup(rows)
-
-
-def get_positions_submenu_keyboard(
-    strategies: list[str], dry_run: bool = False
-) -> ReplyKeyboardMarkup:
-    """Build reply keyboard for the Positions submenu.
-
-    Shows per-strategy buttons (2 per row), plus an ``All Positions``
-    and ``Close All`` row, plus a ``Back`` row. Empty strategy list
-    renders a minimal keyboard with just Back.
-    """
-    rows: list[list[KeyboardButton | str]] = [[*_dry_run_header_row(dry_run)]]
-    rows.append([KeyboardButton(BTN_BACK)])
-    sorted_names = sorted(strategies)
-    for i in range(0, len(sorted_names), 2):
-        row: list[KeyboardButton | str] = [KeyboardButton(f"📊 {sorted_names[i]}")]
-        if i + 1 < len(sorted_names):
-            row.append(KeyboardButton(f"📊 {sorted_names[i + 1]}"))
-        rows.append(row)
-    rows.append([KeyboardButton(BTN_POSITIONS_ALL), KeyboardButton(BTN_POSITIONS_CLOSE_ALL)])
-    return ReplyKeyboardMarkup(rows, resize_keyboard=True, is_persistent=True)
 
 
 def get_status_keyboard(dry_run: bool = False) -> ReplyKeyboardMarkup:

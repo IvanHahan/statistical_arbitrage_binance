@@ -39,9 +39,7 @@ from .handlers import (
     handle_pause_level,
     handle_pause_strategy,
     handle_ping,
-    handle_positions_all_button,
     handle_positions_button,
-    handle_positions_strategy_button,
     handle_start_all,
     handle_start_all_button,
     handle_start_strategy,
@@ -66,8 +64,6 @@ from .keyboards import (
     BTN_PER_STRATEGY_PNL,
     BTN_PER_SYMBOL_PNL,
     BTN_POSITIONS,
-    BTN_POSITIONS_ALL,
-    BTN_POSITIONS_CLOSE_ALL,
     BTN_START_ALL,
     BTN_STATISTICS,
     BTN_STATUS,
@@ -129,16 +125,6 @@ class TelegramBot(TelegramNotificationListener):
         # Persistent keyboard button handlers
         self.bot.on_message(filters.regex(f"^{BTN_POSITIONS}$"))(
             handle_positions_button
-        )
-        # Positions submenu button handlers
-        self.bot.on_message(filters.regex(f"^{BTN_POSITIONS_ALL}$"))(
-            handle_positions_all_button
-        )
-        self.bot.on_message(filters.regex(f"^{BTN_POSITIONS_CLOSE_ALL}$"))(
-            handle_close_all_button
-        )
-        self.bot.on_message(filters.regex(r"^📊 .+"))(
-            handle_positions_strategy_button
         )
         self.bot.on_message(filters.regex(f"^{BTN_STRATEGIES}$"))(
             handle_strategies_button

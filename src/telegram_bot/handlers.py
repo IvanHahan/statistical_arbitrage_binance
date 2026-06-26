@@ -24,7 +24,6 @@ from .keyboards import (
     get_pairs_keyboard,
     get_positions_keyboard,
     get_positions_strategy_keyboard,
-    get_positions_submenu_keyboard,
     get_shutdown_confirm_keyboard,
     get_status_keyboard,
     get_strategies_keyboard,
@@ -631,61 +630,15 @@ async def handle_get_positions(client: Client, message: Message) -> None:
 
 
 async def handle_positions_button(client: Client, message: Message) -> None:
-    """Handle Positions button — switch to positions submenu keyboard."""
-    positions = await get_position_manager().get_all_active_positions()
-    strategies = sorted(set(p.strategy_type for p in positions)) if positions else []
+    """Handle Positions button — show the per-strategy submenu.
 
-    await message.reply_text(
-        "📊 Positions — select a strategy below:",
-        reply_markup=get_positions_submenu_keyboard(strategies, dry_run=_is_dry_run_active()),
-    )
-
-
-async def handle_positions_all_button(client: Client, message: Message) -> None:
-    """Handle All Positions button — show concise format for all positions."""
-    positions = await get_position_manager().get_all_active_positions()
-    if not positions:
-        await message.reply_text("No active positions.")
-        return
-
-    lines = ["📋 All Positions:", ""]
-    lines.extend(format_position_concise(p) for p in positions)
-    await message.reply_text(
-        "\n".join(lines),
-        reply_markup=get_positions_submenu_keyboard(
-            sorted(set(p.strategy_type for p in positions)),
-            dry_run=_is_dry_run_active(),
-        ),
-    )
-
-
-async def handle_positions_strategy_button(client: Client, message: Message) -> None:
-    """Handle a per-strategy button from the positions submenu.
-
-    Expects ``message.text`` to be ``"📊 <strategy_name>"``.
+    Renders an inline keyboard with one button per strategy that has
+    active positions, plus an ``All Positions`` shortcut. The drill-down
+    (per-strategy positions with close buttons, or all positions in
+    concise form) is handled by the inline ``pos_strategy:`` callbacks
+    in :func:`_handle_positions_strategy_callback`.
     """
-    raw = message.text or ""
-    if not raw.startswith("📊 "):
-        return
-    name = raw[2:].strip()
-    if not name:
-        return
-
-    positions = await get_position_manager().get_all_active_positions()
-    filtered = [p for p in positions if p.strategy_type == name]
-    if not filtered:
-        await message.reply_text(f"No active positions for '{name}'.")
-        return
-
-    lines = [f"📊 {name} — {len(filtered)} position(s):", ""]
-    lines.extend(format_position_message(p) for p in filtered)
-    await message.reply_text(
-        "\n".join(lines),
-        reply_markup=get_positions_submenu_keyboard(
-            sorted(set(p.strategy_type for p in positions)),
-            dry_run=_is_dry_run_active(),
-        ),
-    )
+    await handle_get_positions(client, message)
 
 
 async def handle_strategies_button(client: Client, message: Message) -> None:
