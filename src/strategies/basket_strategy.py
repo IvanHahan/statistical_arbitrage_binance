@@ -19,6 +19,7 @@ Key differences from the old PCA-on-returns ``MultivariantStrategy``
 
 import asyncio
 import time
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 from uuid import uuid4
 
@@ -30,7 +31,11 @@ from src.data_operations.discovered_baskets import DiscoveredBasketCRUD
 from src.domain import Position, Signal, TickData, TradeLeg
 from src.monitoring.metrics import trading_signal_count
 from src.position_manager import BasePositionManager
-from src.strategies.base_strategy import BaseStrategy, PauseLevel
+from src.strategies.base_strategy import (
+    BaseStrategy,
+    PauseLevel,
+    _PAUSE_LABELS,
+)
 from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig
 from src.streams.consumer import BaseConsumer
 from src.streams.listeners import (
@@ -110,6 +115,10 @@ class BasketStrategy(
 
         # Price trackers per symbol
         self.price_trackers: Dict[str, PriceTracker] = {}
+
+        # Per-symbol last tick tracking for status queries (mirrors
+        # PairsStrategy._last_tick_per_symbol).
+        self._last_tick_per_symbol: Dict[str, datetime] = {}
 
         # Logging timers
         self.log_interval = config.log_interval
@@ -229,10 +238,21 @@ class BasketStrategy(
         logger.info(f"Added new price tracker and tick callback for {symbol}")
 
     def _unregister_symbol(self, symbol: str) -> None:
-        """Unregister a price tracker + tick callback."""
+        """Remove PriceTracker and unregister tick callback for a symbol.
+
+        Mirrors ``PairsStrategy._unregister_symbol``: passes the
+        callback to ``unregister_callback`` so ``BaseConsumer`` can
+        match and remove the exact ``on_tick`` entry (the callback is
+        a required positional arg; omitting it raised ``TypeError``
+        on every symbol drop).
+        """
+        if symbol in self.price_trackers:
+            self.price_trackers.pop(symbol, None)
         if self.consumer:
-            self.consumer.unregister_callback(StreamKey.market_data(symbol))
-        self.price_trackers.pop(symbol, None)
+            self.consumer.unregister_callback(
+                StreamKey.market_data(symbol), self.on_tick
+            )
+        logger.info(f"Removed price tracker and tick callback for {symbol}")
 
     # ========================================================================
     # Event handlers (listener mixins)
@@ -343,6 +363,9 @@ class BasketStrategy(
         try:
             if tick.symbol not in self.price_trackers:
                 return
+
+            # Track last tick time per symbol for status queries
+            self._last_tick_per_symbol[tick.symbol] = datetime.now(timezone.utc)
 
             tracker = self.price_trackers[tick.symbol]
             tracker.add_tick(tick)
@@ -652,7 +675,26 @@ class BasketStrategy(
     # ========================================================================
 
     def get_metrics(self) -> Dict:
-        """Get strategy state and metrics."""
+        """Get strategy state and metrics.
+
+        Mirrors ``PairsStrategy.get_metrics``: emits the pause-level
+        state (``pause_level`` / ``pause_label`` / ``entries_paused`` /
+        ``exits_paused``) and ``last_tick_per_symbol`` so the shared
+        operator status view (``_format_strategy_status``) renders the
+        correct pause level and last-tick times for baskets, not just
+        pairs. Without these keys a basket that is paused at ENTRIES /
+        ENTRIES_AND_EXITS still renders as "Pause level: Full".
+        """
+        # Per-symbol last tick times (ISO format, or None if no tick yet)
+        last_tick_per_symbol = {
+            asset: (
+                self._last_tick_per_symbol[asset].isoformat()
+                if asset in self._last_tick_per_symbol
+                else None
+            )
+            for asset in self.price_trackers
+        }
+
         # Per-asset price-tracker progress (accumulated candles vs
         # lookback). One tracker per symbol; an asset may belong to
         # multiple baskets but shares a single tracker. Mirrors the
@@ -668,6 +710,11 @@ class BasketStrategy(
         }
         return {
             "strategy": self.strategy_name,
+            "is_listening": self.is_listening,
+            "pause_level": self.pause_level.value,
+            "pause_label": _PAUSE_LABELS[self.pause_level],
+            "entries_paused": self._entries_paused,
+            "exits_paused": self._exits_paused,
             "active_baskets": len(self._baskets),
             "basket_assets": [list(b.assets) for b in self._baskets.values()],
             "buffer_sizes": {
@@ -675,6 +722,7 @@ class BasketStrategy(
                 for asset, prog in buffer_progress.items()
             },
             "buffer_progress": buffer_progress,
+            "last_tick_per_symbol": last_tick_per_symbol,
         }
 
     def _log_throttled(self, key: str, message: str) -> None:

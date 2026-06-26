@@ -465,12 +465,61 @@ def test_commission_formula(strategy, basket):
 
 @pytest.mark.asyncio
 async def test_get_metrics(strategy, basket):
-    """Test metrics retrieval."""
+    """Test metrics retrieval.
+
+    Mirrors the fields ``PairsStrategy.get_metrics`` emits so the
+    shared status view renders the pause level + last-tick times for
+    baskets too (fix: basket used to omit ``pause_label`` /
+    ``entries_paused`` / ``exits_paused`` / ``last_tick_per_symbol``).
+    """
     metrics = strategy.get_metrics()
     assert metrics["strategy"] == "basket_strategy"
     assert metrics["active_baskets"] == 1
     assert len(metrics["basket_assets"]) == 1
     assert metrics["basket_assets"][0] == list(basket.assets)
+    # Pause-level state (read by _format_strategy_status for both strategies)
+    assert metrics["pause_level"] == PauseLevel.NONE.value
+    assert metrics["pause_label"] == "Full"
+    assert metrics["entries_paused"] is False
+    assert metrics["exits_paused"] is False
+    # last_tick_per_symbol present for every tracked asset (None until a tick)
+    assert set(metrics["last_tick_per_symbol"]) == set(basket.assets)
+    for val in metrics["last_tick_per_symbol"].values():
+        assert val is None
+
+
+def test_get_metrics_reflects_pause_level(strategy):
+    """get_metrics must reflect a non-NONE pause level (regression)."""
+    strategy.set_pause_level(PauseLevel.ENTRIES_AND_EXITS)
+    metrics = strategy.get_metrics()
+    assert metrics["pause_level"] == PauseLevel.ENTRIES_AND_EXITS.value
+    assert metrics["entries_paused"] is True
+    assert metrics["exits_paused"] is True
+
+
+# ============================================================================
+# Tests: Symbol (un)registration
+# ============================================================================
+
+
+def test_unregister_symbol_passes_callback(strategy):
+    """_unregister_symbol must pass on_tick to unregister_callback.
+
+    Regression: basket called unregister_callback(stream_key) without
+    the callback, but BaseConsumer.unregister_callback requires it as a
+    positional arg -- so every symbol drop raised TypeError at runtime.
+    """
+    consumer = MagicMock()
+    strategy.consumer = consumer
+    symbol = next(iter(strategy.price_trackers))
+
+    strategy._unregister_symbol(symbol)
+
+    consumer.unregister_callback.assert_called_once()
+    args, _ = consumer.unregister_callback.call_args
+    assert args[0] == f"market_data:{symbol}"
+    assert args[1] == strategy.on_tick
+    assert symbol not in strategy.price_trackers
 
 
 # ============================================================================
