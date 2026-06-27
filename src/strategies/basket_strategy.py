@@ -57,11 +57,15 @@ class BasketStrategyConfig(BaseModel):
     zscore_exit: float = 0.5
     basket_capital_usd: float = 1000.0
     max_positions: int = 1
+    max_positions_per_basket: int = 1
     commission_rate: float = 0.0005
     min_profit_margin_pct: float = 0.003
     min_spread_pct: float = 0.003  # Min expected profit % of position value (0.3%)
     log_interval: float = 5.0
     price_tracker: PriceTrackerConfig = PriceTrackerConfig(lookback_period=1)
+
+    # Backoff to prevent rapid re-entries after closing a position
+    backoff_entry_sec: float = 60.0
 
     # ADR-018 D4: per-position risk thresholds derived from spread variance
     stop_loss_spread_multiplier: float = 3.0
@@ -99,6 +103,7 @@ class BasketStrategy(
         self.zscore_exit = config.zscore_exit
         self.basket_capital_usd = config.basket_capital_usd
         self.max_positions = config.max_positions
+        self.max_positions_per_basket = config.max_positions_per_basket
         self.commission_rate = config.commission_rate
         self.min_profit_margin_pct = config.min_profit_margin_pct
         self.min_spread_pct = config.min_spread_pct
@@ -123,6 +128,9 @@ class BasketStrategy(
         # Per-symbol last tick tracking for status queries (mirrors
         # PairsStrategy._last_tick_per_symbol).
         self._last_tick_per_symbol: Dict[str, datetime] = {}
+
+        # Backoff: prevent rapid re-entries per basket
+        self._last_entry_time: Dict[Tuple[str, ...], float] = {}
 
         # Logging timers
         self.log_interval = config.log_interval
@@ -442,6 +450,13 @@ class BasketStrategy(
             # Step 5: Manage entries (open new positions if z is extreme)
             # ADR-014 D2: skip if entries_paused.
             if not self._entries_paused:
+                if len(active_positions) >= self.max_positions:
+                    self._log_throttled(
+                        "entry_eval",
+                        f"Entry skip: {len(active_positions)} active "
+                        f">= max_positions={self.max_positions} (global)",
+                    )
+                    return
                 n_active = len(
                     [
                         p
@@ -496,7 +511,23 @@ class BasketStrategy(
         if abs(z) <= self.zscore_entry:
             return
 
-        if n_active >= self.max_positions:
+        if n_active >= self.max_positions_per_basket:
+            self._log_throttled(
+                "entry_eval",
+                f"Entry skip: {n_active} active on {basket.assets} "
+                f">= max_positions_per_basket={self.max_positions_per_basket}",
+            )
+            return
+
+        # Backoff: avoid re-entering the same basket too soon after closing
+        now = time.time()
+        last = self._last_entry_time.get(basket.assets, 0.0)
+        if now - last < self.config.backoff_entry_sec:
+            self._log_throttled(
+                "entry_eval",
+                f"Entry skip: {now - last:.0f}s since last entry on "
+                f"{basket.assets} < backoff_entry_sec={self.config.backoff_entry_sec}",
+            )
             return
 
         # Min spread profit % check (position-value-based)
@@ -620,6 +651,7 @@ class BasketStrategy(
             )
 
         trading_signal_count.labels(symbol=self.strategy_name, signal_type="OPEN").inc()
+        self._last_entry_time[basket.assets] = time.time()
 
         logger.info(
             f"Opened basket position {signal.id}: {len(legs)} legs, "
