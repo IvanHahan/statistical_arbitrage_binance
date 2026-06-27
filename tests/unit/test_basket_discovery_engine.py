@@ -67,7 +67,8 @@ def test_config_defaults():
     assert cfg.basket_size == 3
     assert cfg.min_correlation == 0.5
     assert cfg.max_trace_pvalue == 0.01
-    assert cfg.default_expiry_hours == 100.0
+    assert cfg.expiry_multiplier == 4.0
+    assert cfg.max_expiry_hours == 200.0
 
 
 # ============================================================================

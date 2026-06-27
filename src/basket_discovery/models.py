@@ -105,12 +105,22 @@ class BasketDiscoveryConfig(BaseModel):
     )
     min_half_life_hours: float = 2.0
     max_half_life_hours: float = 30.0
-    default_expiry_hours: float = Field(
-        default=100.0,
+    expiry_multiplier: float = Field(
+        default=4.0,
         gt=0,
         description=(
-            "Absolute expiry window in hours (ADR-013 D2 mirrored for baskets)."
+            "Expiry is ``expiry_multiplier × half_life_hours`` computed per "
+            "basket at discovery time.  Default 4.0 means a basket with "
+            "10h half-life expires in 40h.  Mirrors ADR-013 D2 but uses "
+            "half-life instead of a fixed expiry window (basket stats are "
+            "frozen at discovery, unlike pair stats which are recomputed "
+            "every tick)."
         ),
+    )
+    max_expiry_hours: float = Field(
+        default=200.0,
+        gt=0,
+        description="Absolute ceiling on per-basket expiry (safety guard).",
     )
     max_baskets: int = Field(default=30, ge=1)
     timeframe: str = "1h"

@@ -204,14 +204,21 @@ def _filter_and_rank_baskets(
     lookback_days: int,
     config: BasketDiscoveryConfig,
 ) -> List[Dict[str, Any]]:
-    """Apply thresholds and rank baskets by composite score (mirrors pairs)."""
+    """Apply thresholds and rank baskets by composite score (mirrors pairs).
+
+    Expiry is per-basket: ``expiry_multiplier × half_life_hours``,
+    capped at ``max_expiry_hours``.  This is necessary because basket
+    statistics are frozen at discovery (unlike pair statistics which are
+    recomputed every tick), so the validity window scales with the
+    relationship's own time constant.
+    """
     min_hl = config.min_half_life_hours
     max_hl = config.max_half_life_hours
     max_baskets = config.max_baskets
-    default_expiry_hours = config.default_expiry_hours
+    expiry_multiplier = config.expiry_multiplier
+    max_expiry_hours = config.max_expiry_hours
 
     discovered_at = datetime.now(timezone.utc)
-    expires_at = discovered_at + timedelta(hours=default_expiry_hours)
 
     results: List[Dict[str, Any]] = []
     half_life_failed = 0
@@ -223,6 +230,10 @@ def _filter_and_rank_baskets(
         if not (min_hl <= hl <= max_hl):
             half_life_failed += 1
             continue
+
+        expiry_hours = min(hl * expiry_multiplier, max_expiry_hours)
+        expires_at = discovered_at + timedelta(hours=expiry_hours)
+
         dp = {
             "assets": stats["assets"],
             "cointegrating_vector": stats["cointegrating_vector"],

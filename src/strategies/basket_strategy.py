@@ -61,7 +61,7 @@ class BasketStrategyConfig(BaseModel):
     min_profit_margin_pct: float = 0.003
     min_spread_pct: float = 0.003  # Min expected profit % of position value (0.3%)
     log_interval: float = 5.0
-    price_tracker: PriceTrackerConfig = PriceTrackerConfig()
+    price_tracker: PriceTrackerConfig = PriceTrackerConfig(lookback_period=1)
 
     # ADR-018 D4: per-position risk thresholds derived from spread variance
     stop_loss_spread_multiplier: float = 3.0
