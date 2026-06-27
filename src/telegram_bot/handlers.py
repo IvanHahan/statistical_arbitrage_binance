@@ -10,6 +10,7 @@ from pyrogram.types import CallbackQuery, Message
 from src.domain import Position
 from src.position_manager import get_position_manager
 from src.runner import get_runner
+from src.telegram_bot.utils import split_message, TELEGRAM_MAX_MESSAGE_LENGTH
 from src.strategies.basket_strategy import BasketStrategy
 from src.trade_manager import get_trade_manager
 from src.utils.visualization import draw_bar_chart, draw_pie_chart
@@ -32,6 +33,33 @@ from .keyboards import (
     get_strategy_status_keyboard,
     pause_level_label,
 )
+
+
+async def _safe_edit_or_send(
+    callback_query: CallbackQuery, text: str, reply_markup=None
+) -> None:
+    """Edit callback message, or send chunked if text exceeds the limit."""
+    if len(text) <= TELEGRAM_MAX_MESSAGE_LENGTH:
+        await callback_query.edit_message_text(text, reply_markup=reply_markup)
+    else:
+        await callback_query.answer()
+        chat_id = callback_query.message.chat.id
+        await callback_query.message.delete()
+        for chunk in split_message(text):
+            await callback_query.message.bot.send_message(
+                chat_id=chat_id,
+                text=chunk,
+                reply_markup=reply_markup,
+            )
+            reply_markup = None
+
+
+async def _safe_reply(message: Message, text: str, reply_markup=None) -> None:
+    """Reply with *text*, splitting into multiple messages if too long."""
+    chunks = split_message(text)
+    for i, chunk in enumerate(chunks):
+        kwargs = {"reply_markup": reply_markup} if i == 0 else {}
+        await message.reply_text(chunk, **kwargs)
 
 
 def _strategy_states(runner) -> dict[str, StrategyState]:
@@ -637,7 +665,8 @@ async def handle_get_positions(client: Client, message: Message) -> None:
     lines.append("")
     lines.append(f"Total: {len(positions)} positions across {len(strategies)} strategies")
 
-    await message.reply_text(
+    await _safe_reply(
+        message,
         "\n".join(lines),
         reply_markup=get_positions_strategy_keyboard(strategies),
     )
@@ -681,7 +710,8 @@ async def handle_strategies_button(client: Client, message: Message) -> None:
             line += f" ({extra_info})"
         lines.append(line)
 
-    await message.reply_text(
+    await _safe_reply(
+        message,
         "\n".join(lines),
         reply_markup=get_strategies_keyboard(_strategy_states(runner)),
     )
@@ -787,7 +817,8 @@ async def handle_status_collector_button(client: Client, message: Message) -> No
         for sym, ts in sorted(last_ticks.items()):
             lines.append(f"  • {sym} — {_time_ago(ts)}")
 
-    await message.reply_text(
+    await _safe_reply(
+        message,
         "\n".join(lines),
         reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
     )
@@ -809,7 +840,8 @@ async def handle_status_strategy_button(client: Client, message: Message) -> Non
         status_emoji = "🟢" if is_listening else "🔴"
         lines.append(f"{status_emoji} {name}")
 
-    await message.reply_text(
+    await _safe_reply(
+        message,
         "\n".join(lines),
         reply_markup=get_strategy_status_keyboard(runner.strategies),
     )
@@ -848,7 +880,8 @@ async def handle_status_risk_button(client: Client, message: Message) -> None:
         for sym, ts in sorted(last_ticks.items()):
             lines.append(f"  • {sym} — {_time_ago(ts)}")
 
-    await message.reply_text(
+    await _safe_reply(
+        message,
         "\n".join(lines),
         reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
     )
@@ -905,7 +938,8 @@ async def handle_status_scheduler_button(client: Client, message: Message) -> No
 
         lines.append(f"  last run: {_time_ago_dt(status.last_run_at)}")
 
-    await message.reply_text(
+    await _safe_reply(
+        message,
         "\n".join(lines),
         reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
     )
@@ -1047,7 +1081,8 @@ async def handler_per_strategy_stats_button(client: Client, message: Message) ->
     else:
         await message.reply_text("📊 No strategy PnL data yet — chart unavailable.")
 
-    await message.reply_text(
+    await _safe_reply(
+        message,
         "\n".join(lines),
         reply_markup=get_statistics_keyboard(dry_run=_is_dry_run_active()),
     )
@@ -1094,7 +1129,8 @@ async def handler_per_symbol_stats_button(client: Client, message: Message) -> N
     else:
         await message.reply_text("📈 No symbol PnL data yet — chart unavailable.")
 
-    await message.reply_text(
+    await _safe_reply(
+        message,
         "\n".join(lines),
         reply_markup=get_statistics_keyboard(dry_run=_is_dry_run_active()),
     )
@@ -1343,7 +1379,8 @@ async def _handle_positions_strategy_callback(
     if strategy == "all":
         lines = ["📋 All Positions:", ""]
         lines.extend(format_position_concise(p) for p in positions)
-        await callback_query.edit_message_text(
+        await _safe_edit_or_send(
+            callback_query,
             "\n".join(lines),
             reply_markup=get_positions_keyboard(positions, show_back=True),
         )
@@ -1354,7 +1391,8 @@ async def _handle_positions_strategy_callback(
             return
         lines = [f"📊 {strategy} — {len(filtered)} position(s):", ""]
         lines.extend(format_position_message(p) for p in filtered)
-        await callback_query.edit_message_text(
+        await _safe_edit_or_send(
+            callback_query,
             "\n".join(lines),
             reply_markup=get_positions_keyboard(filtered, show_back=True),
         )
@@ -1885,7 +1923,8 @@ async def _handle_stat_status_detail_callback(
 
     await callback_query.answer()
     text = _format_strategy_status(name, strategy)
-    await callback_query.edit_message_text(
+    await _safe_edit_or_send(
+        callback_query,
         text,
         reply_markup=get_strategy_status_back_keyboard(),
     )

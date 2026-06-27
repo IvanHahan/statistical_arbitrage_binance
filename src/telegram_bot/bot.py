@@ -19,6 +19,7 @@ from src.utils.config import TelegramConfig
 from src.utils.logging import logger
 
 from .discovery_handlers import handle_discover_pairs, handle_discover_pairs_button
+from .utils import split_message
 from .handlers import (
     _is_dry_run_active,
     format_position_message,
@@ -176,8 +177,8 @@ class TelegramBot(TelegramNotificationListener):
 
     async def on_position_update(self, position: Position) -> None:
         """Handle position updates from the trades stream."""
-        message = format_position_message(position)
-        await self.bot.send_message(chat_id=self.config.chat_id, text=message)
+        for chunk in split_message(format_position_message(position)):
+            await self.bot.send_message(chat_id=self.config.chat_id, text=chunk)
 
     async def on_telegram_notification(
         self, notification: TelegramNotification
@@ -193,9 +194,10 @@ class TelegramBot(TelegramNotificationListener):
         in the stream for replay.
         """
         try:
-            await self.bot.send_message(
-                chat_id=self.config.chat_id, text=notification.text
-            )
+            for chunk in split_message(notification.text):
+                await self.bot.send_message(
+                    chat_id=self.config.chat_id, text=chunk
+                )
         except Exception:  # noqa: BLE001
             logger.debug("Failed to send Telegram notification")
 
