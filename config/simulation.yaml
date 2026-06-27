@@ -96,11 +96,6 @@ strategies:
     max_positions: 1
     commission_rate: 0.0005
     min_profit_margin_pct: 0.003
-    ema_period: 1
-    tick_accumulation_period: 0.5
-    price_tracker:
-      tick_accumulation_sec: 60
-      lookback_period: 1000
   basket_strategy_3:
     <<: *basket_base
   basket_strategy_5:
@@ -136,7 +131,8 @@ basket_discoveries:
     max_trace_pvalue: 0.05
     min_half_life_hours: 2.0
     max_half_life_hours: 30.0
-    default_expiry_hours: 48
+    expiry_multiplier: 4.0
+    max_expiry_hours: 200.0
     max_baskets: 10
     timeframe: "1h"
     batch_size: 1000
