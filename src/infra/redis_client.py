@@ -38,11 +38,11 @@ class RedisConfig(PydanticBaseSettings):
     host: str = Field(
         default="localhost", description="Redis host (set at image build)"
     )
-    port: int = Field(
-        default=6379, description="Redis port (set at image build)"
-    )
+    port: int = Field(default=6379, description="Redis port (set at image build)")
 
-    db: int = Field(default=0, description="Redis logical database number (within-mode)")
+    db: int = Field(
+        default=0, description="Redis logical database number (within-mode)"
+    )
     password: Optional[str] = Field(default=None, description="Redis password")
 
     # Connection settings
@@ -94,12 +94,18 @@ class RedisClient:
         """
         try:
             if not self.client:
+                if self.config.password:
+                    url = (
+                        f"redis://:{self.config.password}@"
+                        f"{self.config.host}:{self.config.port}/{self.config.db}"
+                    )
+                else:
+                    url = (
+                        f"redis://{self.config.host}:"
+                        f"{self.config.port}/{self.config.db}"
+                    )
                 self.client = await redis.from_url(
-                    (
-                        f"redis://:{self.config.password}@{self.config.host}:{self.config.port}/{self.config.db}"
-                        if self.config.password
-                        else f"redis://{self.config.host}:{self.config.port}/{self.config.db}"
-                    ),
+                    url,
                     decode_responses=self.config.decode_responses,
                     socket_connect_timeout=5,
                     socket_keepalive=True,
@@ -174,7 +180,7 @@ class RedisClient:
             return None
 
         try:
-            entry_id = await self.client.xadd(
+            entry_id: Optional[str] = await self.client.xadd(
                 stream_key, data, maxlen=max_len, approximate=True
             )
             return entry_id
@@ -203,7 +209,9 @@ class RedisClient:
             return None
 
         try:
-            result = await self.client.xread(streams, count=count, block=block)
+            result: Optional[list] = await self.client.xread(
+                streams, count=count, block=block
+            )
             return result
         except Exception as e:
             logger.error(f"Error reading from Redis streams: {e}")

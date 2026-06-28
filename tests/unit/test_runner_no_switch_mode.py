@@ -21,7 +21,6 @@ from pathlib import Path
 
 import pytest
 
-
 SRC_DIR = Path(__file__).resolve().parents[2] / "src"
 RUNNER_PY = SRC_DIR / "runner.py"
 

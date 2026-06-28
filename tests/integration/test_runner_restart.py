@@ -7,14 +7,14 @@ Tests that the runner correctly:
 
 import uuid
 from datetime import datetime, timedelta, timezone
-from unittest.mock import AsyncMock, MagicMock, patch
+
 
 import pytest
 import pytest_asyncio
 
 from src.data_operations.discovered_pairs import DiscoveredPairCRUD
 from src.data_operations.positions import PositionCRUD
-from src.domain import ExecutionResult, Order, PositionLeg, Signal, TradeLeg
+from src.domain import ExecutionResult, Order, Signal, TradeLeg
 from src.pair_discovery.models import DiscoveredPair
 from src.position_manager import HybridPositionManager
 
@@ -162,9 +162,6 @@ class TestRunnerSymbolSyncOnRestart:
         redis_client,
     ):
         """Test that _sync_symbols_from_open_positions adds missing symbols."""
-        from src.runner import Runner
-        from src.utils.config import Settings
-
         position_manager = HybridPositionManager(
             db_pool=db_pool,
             redis_client=redis_client,

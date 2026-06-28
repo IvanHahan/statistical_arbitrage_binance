@@ -160,7 +160,7 @@ class CircuitBreaker:
         self.failure_count = 0
         self.success_count = 0
         self.state = "closed"  # closed, open, half-open
-        self.last_failure_time = None
+        self.last_failure_time: Optional[float] = None
 
     def record_success(self) -> None:
         """Record a successful operation."""
@@ -204,7 +204,11 @@ class CircuitBreaker:
 
         if self.state == "open":
             now = time.time()
-            if now - self.last_failure_time >= self.config.recovery_timeout_seconds:
+            if (
+                self.last_failure_time is not None
+                and now - self.last_failure_time
+                >= self.config.recovery_timeout_seconds
+            ):
                 self.state = "half-open"
                 self.success_count = 0
                 logger.info("Circuit breaker half-open, attempting recovery")

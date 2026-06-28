@@ -11,6 +11,7 @@ import json
 from concurrent.futures import ProcessPoolExecutor
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set
 
+from src.basket_discovery.job import BasketDiscoveryJob
 from src.data_operations.discovered_pairs import DiscoveredPairCRUD
 from src.execution import create_execution_engine
 from src.infra.db import init_db
@@ -22,9 +23,8 @@ from src.market_collector.jobs import (
     TickerHeartbeatJob,
 )
 from src.pair_discovery.job import PairDiscoveryJob
-from src.basket_discovery.job import BasketDiscoveryJob
 from src.portfolio_manager import PortfolioManager
-from src.position_manager import init_position_manager
+from src.position_manager import BasePositionManager, init_position_manager
 from src.position_reconciler.job import PositionReconcilerJob
 from src.risk_manager import RiskManager
 from src.scheduler.scheduler import Scheduler
@@ -48,7 +48,7 @@ from src.streams.listeners import (
     parse_tick_data,
 )
 from src.streams.publisher import RedisPublisher
-from src.trade_manager import init_trade_manager
+from src.trade_manager import TradeManager, init_trade_manager
 from src.utils.config import Settings
 from src.utils.logging import logger
 
@@ -150,14 +150,14 @@ class Runner:
         before re-running ``_setup`` (e.g. in a future restart path)
         guarantees a clean rebuild.
         """
-        self.position_manager = None
-        self.market_collector = None
+        self.position_manager: Optional[BasePositionManager] = None
+        self.market_collector: Optional[MarketDataCollector] = None
         self.strategies: Dict[str, BaseStrategy] = {}
-        self.risk_manager = None
-        self.trade_manager = None
-        self.portfolio_manager = None
-        self.discovered_pair_crud = None
-        self.publisher = None
+        self.risk_manager: Optional[RiskManager] = None
+        self.trade_manager: Optional[TradeManager] = None
+        self.portfolio_manager: Optional[PortfolioManager] = None
+        self.discovered_pair_crud: Optional[DiscoveredPairCRUD] = None
+        self.publisher: Optional[RedisPublisher] = None
         # ``pair_discovery_job`` is the only job the runner holds a
         # direct reference to — used to inject ``crud`` at construction
         # and to toggle scheduling from the strategy lifecycle hooks
@@ -177,7 +177,7 @@ class Runner:
     # Public lifecycle
     # ------------------------------------------------------------------
 
-    async def start(self):
+    async def start(self) -> None:
         """Start everything EXCEPT strategies."""
         await self.db.initialize()
         await self.redis.connect()
@@ -189,7 +189,7 @@ class Runner:
     # _setup: construct components, wire ALL callbacks
     # ------------------------------------------------------------------
 
-    async def _setup(self):
+    async def _setup(self) -> None:
         """Instantiate all components and register callbacks."""
         # Position manager
         self.position_manager = init_position_manager(

@@ -2,7 +2,7 @@ import asyncio
 from typing import Dict, List, Set
 
 import aiohttp
-import feedparser
+import feedparser  # type: ignore[import]
 from pydantic import BaseModel
 
 
@@ -28,10 +28,12 @@ class NewsFetcher:
         self.seen_ids: Set[str] = set()
 
     async def _fetch_text(self, session: aiohttp.ClientSession, url: str) -> str:
-        async with session.get(url, timeout=10) as resp:
+        async with session.get(url, timeout=aiohttp.ClientTimeout(total=10)) as resp:
             return await resp.text()
 
-    async def _fetch_feed(self, session, source: str, url: str) -> List[NewsItem]:
+    async def _fetch_feed(
+        self, session: aiohttp.ClientSession, source: str, url: str
+    ) -> List[NewsItem]:
         try:
             raw = await self._fetch_text(session, url)
             parsed = feedparser.parse(raw)
@@ -83,7 +85,7 @@ if __name__ == "__main__":
 
     fetcher = NewsFetcher(feeds)
 
-    async def main():
+    async def main() -> None:
         news_items = await fetcher.get_latest_news()
         for item in news_items:
             print(f"[{item.source}] {item.title} - {item.summary}")

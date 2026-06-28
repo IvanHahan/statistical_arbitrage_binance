@@ -211,9 +211,7 @@ def reconcile(
                 )
             )
         else:
-            threshold = _tolerance_threshold(
-                db_qty_signed, tolerance_pct, min_step_qty
-            )
+            threshold = _tolerance_threshold(db_qty_signed, tolerance_pct, min_step_qty)
             if abs(db_qty_signed - ex_qty_signed) > threshold:
                 discrepancies.append(
                     Discrepancy(

@@ -2,7 +2,7 @@
 
 from abc import abstractmethod
 from enum import Enum
-from typing import Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from src.domain import Candlestick, Signal, TickData
 from src.streams.listeners import TickListener
@@ -36,7 +36,7 @@ class BaseStrategy(TickListener):
     strategy_name: str
     is_listening: bool = False
 
-    def __init__(self):
+    def __init__(self, **kwargs: Any) -> None:
         # Pause level (ADR-014 D1): orthogonal to is_listening; gates
         # the decision paths in the strategy's process method. The
         # consumer keeps running in all non-NONE values so the price
@@ -54,8 +54,9 @@ class BaseStrategy(TickListener):
     async def on_tick(self, tick: TickData) -> None:
         pass
 
+    @abstractmethod
     def validate_signal(self, signal: Signal) -> bool:
-        pass
+        return True
 
     def start_listening(self) -> None:
         """Reset pause level to NONE (ADR-014 D1).
@@ -115,5 +116,7 @@ class BaseStrategy(TickListener):
         """Convenience wrapper: ``set_pause_level(PauseLevel.NONE)`` (back to full)."""
         self.set_pause_level(PauseLevel.NONE)
 
-    def load_historical_data(self, ticks_histories: Dict[str, Candlestick]) -> None:
+    def load_historical_data(
+        self, ticks_histories: Dict[str, Any]
+    ) -> None:
         pass

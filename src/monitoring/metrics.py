@@ -140,7 +140,8 @@ execution_pairs_failed = Counter(
 
 dry_run_simulated_orders = Counter(
     "dry_run_simulated_orders",
-    "Dry-run simulated orders (would-have-been-placed); non-zero only when EXECUTION__DRY_RUN=true (ADR-015)",
+    "Dry-run simulated orders (would-have-been-placed); "
+    "non-zero only when EXECUTION__DRY_RUN=true (ADR-015)",
     labelnames=["side", "symbol"],
 )
 
@@ -388,7 +389,7 @@ def track_latency(metric: Histogram) -> Callable:
 
     def decorator(func: Callable) -> Callable:
         @wraps(func)
-        async def async_wrapper(*args, **kwargs) -> Any:
+        async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
             start_time = time.perf_counter()
             try:
                 return await func(*args, **kwargs)
@@ -401,7 +402,7 @@ def track_latency(metric: Histogram) -> Callable:
                     logger.warning(f"Failed to record latency metric: {e}")
 
         @wraps(func)
-        def sync_wrapper(*args, **kwargs) -> Any:
+        def sync_wrapper(*args: Any, **kwargs: Any) -> Any:
             start_time = time.perf_counter()
             try:
                 return func(*args, **kwargs)
@@ -440,7 +441,7 @@ def track_counter(metric: Counter) -> Callable:
 
     def decorator(func: Callable) -> Callable:
         @wraps(func)
-        async def async_wrapper(*args, **kwargs) -> Any:
+        async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
             result = await func(*args, **kwargs)
             labels = _extract_labels(func, args, kwargs)
             try:
@@ -450,7 +451,7 @@ def track_counter(metric: Counter) -> Callable:
             return result
 
         @wraps(func)
-        def sync_wrapper(*args, **kwargs) -> Any:
+        def sync_wrapper(*args: Any, **kwargs: Any) -> Any:
             result = func(*args, **kwargs)
             labels = _extract_labels(func, args, kwargs)
             try:
@@ -485,7 +486,7 @@ def track_gauge_value(metric: Gauge) -> Callable:
 
     def decorator(func: Callable) -> Callable:
         @wraps(func)
-        async def async_wrapper(*args, **kwargs) -> Any:
+        async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
             result = await func(*args, **kwargs)
             if isinstance(result, (int, float)):
                 try:
@@ -495,7 +496,7 @@ def track_gauge_value(metric: Gauge) -> Callable:
             return result
 
         @wraps(func)
-        def sync_wrapper(*args, **kwargs) -> Any:
+        def sync_wrapper(*args: Any, **kwargs: Any) -> Any:
             result = func(*args, **kwargs)
             if isinstance(result, (int, float)):
                 try:
@@ -568,9 +569,10 @@ def get_metrics_summary() -> Dict[str, Any]:
 
     Note: This is a snapshot and doesn't include all metric types
     """
-    summary = {
+    metrics: Dict[str, Dict[str, Any]] = {}
+    summary: Dict[str, Any] = {
         "timestamp": time.time(),
-        "metrics": {},
+        "metrics": metrics,
     }
 
     # Collect all metrics from REGISTRY
@@ -578,7 +580,7 @@ def get_metrics_summary() -> Dict[str, Any]:
         if hasattr(collector, "_metrics"):
             for metric_name, metric in collector._metrics.items():
                 if hasattr(metric, "_value"):
-                    summary["metrics"][metric_name] = {
+                    metrics[metric_name] = {
                         "type": type(metric).__name__,
                         "value": metric._value.get(),
                     }

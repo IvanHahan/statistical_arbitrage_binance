@@ -279,7 +279,7 @@ class Position(BaseModel):
     @property
     def unrealized_pnl_pct(self) -> float:
         """Calculate total PnL percentage based on entry prices."""
-        total_entry_value = self.metadata.get("position_budget_usd", 0.0)
+        total_entry_value: float = self.metadata.get("position_budget_usd", 0.0)
         if total_entry_value == 0:
             return 0.0
         return self.total_unrealized_pnl / total_entry_value

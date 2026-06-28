@@ -184,7 +184,7 @@ def failed_execution_result():
 async def test_failed_open_does_not_crash(
     trade_manager, sample_open_signal, failed_execution_result, mock_execution_engine
 ):
-    """Failed OPEN execution must not crash with 'NoneType has no attribute metadata'."""
+    """Failed OPEN execution must not crash with 'NoneType has no attribute...'."""
     mock_execution_engine.execute = AsyncMock(return_value=failed_execution_result)
 
     # Should not raise AttributeError
@@ -201,7 +201,7 @@ async def test_failed_close_does_not_crash(
     mock_execution_engine,
     mock_position_manager,
 ):
-    """Failed CLOSE execution must not crash with 'NoneType has no attribute metadata'."""
+    """Failed CLOSE execution must not crash with 'NoneType has no attribute...'."""
     # Position exists in active positions
     mock_position_manager.get_all_active_positions = AsyncMock(
         return_value=[
@@ -278,7 +278,8 @@ async def test_successful_open_publishes_to_trades_stream(
 
     await trade_manager.on_trade_signal(sample_open_signal)
 
-    # sync_position publishes to positions:opened, then on_trade_signal publishes to TRADES_STREAM
+    # sync_position publishes to positions:opened, then on_trade_signal
+    # publishes to TRADES_STREAM
     trades_calls = [
         c for c in mock_publisher.publish.call_args_list if c[0][0] == TRADES_STREAM
     ]
@@ -687,7 +688,7 @@ async def test_cooldown_skipped_signal_does_not_publish_alert(
     mock_position_manager,
     mock_publisher,
 ):
-    """Signals skipped by the close cooldown must NOT publish (no execution happened)."""
+    """Signals skipped by close cooldown must NOT publish (no execution)."""
     mock_position_manager.get_all_active_positions = AsyncMock(
         return_value=[
             Position(
@@ -833,9 +834,7 @@ class TestNotifyExecutionFailureErrorCode:
         )
 
     @pytest.mark.asyncio
-    async def test_alert_body_for_code_minus_2019(
-        self, trade_manager, mock_publisher
-    ):
+    async def test_alert_body_for_code_minus_2019(self, trade_manager, mock_publisher):
         """Insufficient-margin failure (-2019) appends `[code=-2019]`."""
         signal = self._build_signal()
         result = self._failed_result(
@@ -863,9 +862,7 @@ class TestNotifyExecutionFailureErrorCode:
         assert len(body) <= TELEGRAM_MAX_MESSAGE_LENGTH
 
     @pytest.mark.asyncio
-    async def test_alert_body_for_code_minus_4164(
-        self, trade_manager, mock_publisher
-    ):
+    async def test_alert_body_for_code_minus_4164(self, trade_manager, mock_publisher):
         """Min-notional failure (-4164) appends `[code=-4164]` suffix."""
         signal = self._build_signal()
         result = self._failed_result(
@@ -893,9 +890,7 @@ class TestNotifyExecutionFailureErrorCode:
         assert len(body) <= TELEGRAM_MAX_MESSAGE_LENGTH
 
     @pytest.mark.asyncio
-    async def test_alert_body_for_code_minus_2027(
-        self, trade_manager, mock_publisher
-    ):
+    async def test_alert_body_for_code_minus_2027(self, trade_manager, mock_publisher):
         """Per-symbol cap failure (-2027) appends `[code=-2027]` suffix."""
         signal = self._build_signal()
         result = self._failed_result(
@@ -1017,7 +1012,7 @@ class TestNotifyExecutionFailureErrorCode:
 
 
 class TestOpenFailureUntradeableEvent:
-    """Failed OPEN execution must publish symbols:untradeable with failed symbols only."""
+    """Failed OPEN execution must publish symbols:untradeable with failed symbols only."""  # noqa: E501
 
     @pytest.mark.asyncio
     async def test_failed_open_publishes_untradeable_event(
@@ -1130,9 +1125,7 @@ async def test_create_position_refused_does_not_publish(
     """T-032: create_position None → no stream events."""
     from src.trade_manager import POSITIONS_OPENED_STREAM
 
-    mock_execution_engine.execute = AsyncMock(
-        return_value=filled_execution_result
-    )
+    mock_execution_engine.execute = AsyncMock(return_value=filled_execution_result)
     mock_position_manager.create_position = AsyncMock(return_value=None)
 
     await trade_manager.on_trade_signal(sample_open_signal)

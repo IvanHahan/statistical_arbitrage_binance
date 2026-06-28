@@ -20,8 +20,9 @@ client-side error codes (-4028, -4046, etc.) fail fast without
 tripping the circuit breaker.
 """
 
-import pytest
 from unittest.mock import AsyncMock, patch
+
+import pytest
 
 from src.infra.exchange.binance_client import (
     BinanceClient,
@@ -29,9 +30,7 @@ from src.infra.exchange.binance_client import (
     BinanceRestClientConfig,
 )
 from src.infra.exchange.utils import CircuitBreakerConfig, RateLimitConfig, RetryConfig
-
 from tests.integration.conftest import TESTNET_API_KEY, TESTNET_API_SECRET
-
 
 pytestmark = pytest.mark.integration
 
@@ -76,9 +75,9 @@ class TestNonRetryableCodesFailFast:
     async def test_no_need_to_change_errors_fail_fast(
         self, client, error_code, error_msg
     ):
-        """-4021, -4028 and -4046 are client-side parameter errors: retrying is pointless.
+        """-4021, -4028 and -4046 are client-side parameter errors: retrying pointless.
 
-        Regression: -4028 and -4046 were missing from ``_NON_RETRYABLE_CLIENT_CODES``,
+         Regression: -4028 and -4046 were missing from ``_NON_RETRYABLE_CLIENT_CODES``,
         so ``_request`` retried them 3× and recorded 3 circuit-breaker
         failures per call.  A two-leg pair trade therefore tripped the
         breaker after the first signal, blocking all subsequent orders.
@@ -93,8 +92,9 @@ class TestNonRetryableCodesFailFast:
         The dry-run path now uses ``fetch_book_ticker`` (no limit), and
         -4021 short-circuits here regardless of which path triggers it.
         """
-        from binance.exceptions import BinanceAPIException
         from unittest.mock import MagicMock
+
+        from binance.exceptions import BinanceAPIException
 
         response = MagicMock()
         response.text = error_msg
@@ -123,8 +123,9 @@ class TestNonRetryableCodesFailFast:
     @pytest.mark.asyncio
     async def test_retryable_error_increments_failure_count(self, client):
         """A genuine retryable error (e.g. timeout) should record failures."""
-        from binance.exceptions import BinanceAPIException
         from unittest.mock import MagicMock
+
+        from binance.exceptions import BinanceAPIException
 
         response = MagicMock()
         response.text = "Internal server error"
@@ -155,8 +156,9 @@ class TestOrderNotFoundRetryBehaviour:
     @pytest.mark.asyncio
     async def test_2013_on_fetch_order_is_retried(self, client):
         """A transient -2013 on futures_get_order should retry and succeed."""
-        from binance.exceptions import BinanceAPIException
         from unittest.mock import MagicMock
+
+        from binance.exceptions import BinanceAPIException
 
         response = MagicMock()
         response.text = "futures_get_order: APIError(code=-2013): Order does not exist."

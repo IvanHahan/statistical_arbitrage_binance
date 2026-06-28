@@ -24,7 +24,6 @@ from src.strategies.trend_strategy import (
 )
 from src.streams.publisher import BasePublisher
 
-
 # ============================================================================
 # Fixtures
 # ============================================================================

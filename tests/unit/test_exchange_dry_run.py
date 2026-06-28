@@ -31,7 +31,7 @@ from src.domain import (
     SymbolInfo,
     TradeLeg,
 )
-from src.execution import ExecutionConfig, ExchangeExecutionEngine, PaperExecutionEngine
+from src.execution import ExchangeExecutionEngine, ExecutionConfig, PaperExecutionEngine
 from src.utils.config import Settings
 
 EXECUTION_DRY_RUN_TOTAL = "dry_run_simulated_orders_total"
@@ -90,7 +90,9 @@ def _mock_client() -> AsyncMock:
     return client
 
 
-def _buy_leg(symbol: str = "BTCUSDT", quantity: float = 0.5, price: float = 50000.0) -> TradeLeg:
+def _buy_leg(
+    symbol: str = "BTCUSDT", quantity: float = 0.5, price: float = 50000.0
+) -> TradeLeg:
     return TradeLeg(
         symbol=symbol,
         side="BUY",
@@ -114,7 +116,7 @@ def _counter_value(side: str, symbol: str) -> float:
 
 class TestExecutionConfigDryRun:
     def test_dry_run_default_is_false(self):
-        """The new field defaults to False (current real-live default; no breaking change)."""
+        """The new field defaults to False (current real-live default)."""
         cfg = ExecutionConfig()
         assert cfg.dry_run is False
 
@@ -127,7 +129,7 @@ class TestExecutionConfigDryRun:
         ],
     )
     def test_dry_run_env_var_binds(self, monkeypatch, env_value, expected):
-        """``EXECUTION__DRY_RUN`` env var binds via ``Settings.env_nested_delimiter``."""
+        """``EXECUTION__DRY_RUN`` binds via ``Settings.env_nested_delimiter``."""
         monkeypatch.setenv("EXECUTION__DRY_RUN", env_value)
         settings = Settings()
         assert settings.execution.dry_run is expected
@@ -139,12 +141,10 @@ class TestExecutionConfigDryRun:
         assert settings.execution.dry_run is False
 
     def test_dry_run_yaml_binding(self, tmp_path, monkeypatch):
-        """``execution: {dry_run: true}`` in YAML binds to ``Settings.execution.dry_run``."""
+        """``execution: {dry_run: true}`` in YAML binds to ``Settings.execution.dry_run``."""  # noqa: E501
         monkeypatch.delenv("EXECUTION__DRY_RUN", raising=False)
         yaml_path = tmp_path / "settings.yaml"
-        yaml_path.write_text(
-            yaml.safe_dump({"execution": {"dry_run": True}})
-        )
+        yaml_path.write_text(yaml.safe_dump({"execution": {"dry_run": True}}))
         settings = Settings.from_yaml(yaml_path)
         assert settings.execution.dry_run is True
 
@@ -157,16 +157,18 @@ class TestExecutionConfigDryRun:
 class TestExchangeExecutionEngineDryRun:
     @pytest.mark.asyncio
     async def test_execute_leg_short_circuits_on_dry_run_true(self):
-        """``_execute_leg`` short-circuits to ``_execute_leg_dry_run`` when the flag is on.
+        """``_execute_leg`` short-circuits to ``_execute_leg_dry_run`` when flag is on.
 
-        Verifies that no real ``place_order`` / ``set_leverage`` / ``set_margin_type``
-        / ``_poll_order_status`` calls fire, and that the fabricated ``Order`` has
-        the expected shape (``DRYRUN-<uuid>`` prefix, ``FILLED`` status, calibrated
-        ``filled_qty`` + ``avg_price``). The bookTicker pull fires but returns
-        an empty ticker (no bid/ask) so ``leg.price`` is used as the fill price.
+         Verifies no real ``place_order`` / ``set_leverage`` / ``set_margin_type``
+         / ``_poll_order_status`` calls fire, and that the fabricated ``Order`` has
+         expected shape (``DRYRUN-<uuid>`` prefix, ``FILLED`` status, calibrated
+         ``filled_qty`` + ``avg_price``). The bookTicker pull fires but returns
+         an empty ticker (no bid/ask) so ``leg.price`` is used as the fill price.
         """
         client = _mock_client()
-        engine = ExchangeExecutionEngine(client=client, config=_futures_config(dry_run=True))
+        engine = ExchangeExecutionEngine(
+            client=client, config=_futures_config(dry_run=True)
+        )
         leg = _buy_leg(quantity=0.5, price=50000.0)
 
         before = _counter_value("BUY", "BTCUSDT")
@@ -211,7 +213,9 @@ class TestExchangeExecutionEngineDryRun:
         client.place_order.return_value = placed
         client.fetch_order.return_value = placed
 
-        engine = ExchangeExecutionEngine(client=client, config=_futures_config(dry_run=False))
+        engine = ExchangeExecutionEngine(
+            client=client, config=_futures_config(dry_run=False)
+        )
         leg = _buy_leg(quantity=0.5, price=50000.0)
 
         result = await engine._execute_leg(leg, idx=0)
@@ -224,10 +228,12 @@ class TestExchangeExecutionEngineDryRun:
 
     @pytest.mark.asyncio
     async def test_rollback_short_circuits_on_dry_run_true(self, mocker):
-        """``_rollback`` short-circuits on ``dry_run=True`` (no real orders to reverse)."""
+        """``_rollback`` short-circuits on ``dry_run=True`` (no real orders to reverse)."""  # noqa: E501
         client = _mock_client()
         warning_mock = mocker.patch("src.execution.exchange.logger.warning")
-        engine = ExchangeExecutionEngine(client=client, config=_futures_config(dry_run=True))
+        engine = ExchangeExecutionEngine(
+            client=client, config=_futures_config(dry_run=True)
+        )
         stub_order = Order(
             symbol="BTCUSDT",
             side="BUY",
@@ -267,7 +273,9 @@ class TestExchangeExecutionEngineDryRun:
         client.place_order.return_value = placed
         client.fetch_order.return_value = placed
 
-        engine = ExchangeExecutionEngine(client=client, config=_futures_config(dry_run=False))
+        engine = ExchangeExecutionEngine(
+            client=client, config=_futures_config(dry_run=False)
+        )
         original = Order(
             symbol="BTCUSDT",
             side="BUY",
@@ -288,7 +296,7 @@ class TestExchangeExecutionEngineDryRun:
         assert reverse_call.symbol == "BTCUSDT"
 
     def test_startup_banner_logged_when_dry_run_true(self, mocker):
-        """Loud ``DRY-RUN MODE IS ACTIVE...`` banner is logged at engine ``__init__``."""
+        """Loud ``DRY-RUN MODE IS ACTIVE...`` banner logged at engine ``__init__``."""
         warning_mock = mocker.patch("src.execution.exchange.logger.warning")
         client = _mock_client()
         ExchangeExecutionEngine(client=client, config=_futures_config(dry_run=True))
@@ -312,7 +320,9 @@ class TestExchangeExecutionEngineDryRun:
     async def test_prometheus_counter_increments_on_stubbed_fill(self):
         """The counter increments per stubbed fill and is silent on real fills."""
         client = _mock_client()
-        engine = ExchangeExecutionEngine(client=client, config=_futures_config(dry_run=True))
+        engine = ExchangeExecutionEngine(
+            client=client, config=_futures_config(dry_run=True)
+        )
 
         before = _counter_value("SELL", "ETHUSDT")
         leg = TradeLeg(symbol="ETHUSDT", side="SELL", quantity=1.0, price=3000.0)
@@ -329,7 +339,9 @@ class TestExchangeExecutionEngineDryRun:
         """``[DRY-RUN] Would have placed ...`` log line fires on each stubbed fill."""
         info_mock = mocker.patch("src.execution.exchange.logger.info")
         client = _mock_client()
-        engine = ExchangeExecutionEngine(client=client, config=_futures_config(dry_run=True))
+        engine = ExchangeExecutionEngine(
+            client=client, config=_futures_config(dry_run=True)
+        )
         leg = _buy_leg(quantity=0.5, price=50000.0)
 
         await engine._execute_leg_dry_run(leg, idx=0)
@@ -367,7 +379,9 @@ class TestExchangeExecutionEngineDryRun:
             "ask_price": "50001.0",
             "ask_qty": "1.0",
         }
-        engine = ExchangeExecutionEngine(client=client, config=_futures_config(dry_run=True))
+        engine = ExchangeExecutionEngine(
+            client=client, config=_futures_config(dry_run=True)
+        )
         leg = TradeLeg(
             symbol="BTCUSDT",
             side=side,
@@ -386,7 +400,9 @@ class TestExchangeExecutionEngineDryRun:
         """If the bookTicker pull raises, fill price falls back to ``leg.price``."""
         client = _mock_client()
         client.fetch_book_ticker.side_effect = RuntimeError("rate limit")
-        engine = ExchangeExecutionEngine(client=client, config=_futures_config(dry_run=True))
+        engine = ExchangeExecutionEngine(
+            client=client, config=_futures_config(dry_run=True)
+        )
         leg = _buy_leg(quantity=0.5, price=50000.0)
 
         result = await engine._execute_leg_dry_run(leg, idx=0)
@@ -417,7 +433,7 @@ class TestPaperEngineUnaffected:
         )
 
     def test_paper_engine_constructs_with_dry_run_true(self):
-        """``PaperExecutionEngine`` accepts ``ExecutionConfig(dry_run=True)`` unchanged."""
+        """``PaperExecutionEngine`` accepts ``ExecutionConfig(dry_run=True)``."""
         config = ExecutionConfig(execution_mode="paper", dry_run=True)
         engine = PaperExecutionEngine(config=config)
         assert engine.config.dry_run is True

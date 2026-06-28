@@ -13,11 +13,9 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
-
 from src.position_manager import BasePositionManager
-from src.streams.listeners import StreamKey
 from src.strategies.basket_strategy import BasketStrategy, BasketStrategyConfig
+from src.streams.listeners import StreamKey
 
 
 def _make_basket_strategy() -> BasketStrategy:
@@ -52,7 +50,9 @@ def test_register_callbacks_wires_baskets_updated():
 
     runner._register_all_callbacks()
 
-    registered_streams = [c.args[0] for c in strat.consumer.register_callback.call_args_list]
+    registered_streams = [
+        c.args[0] for c in strat.consumer.register_callback.call_args_list
+    ]
     assert StreamKey.BASKETS_UPDATED in registered_streams
 
 
@@ -65,7 +65,9 @@ def test_register_callbacks_wires_baskets_invalidate():
 
     runner._register_all_callbacks()
 
-    registered_streams = [c.args[0] for c in strat.consumer.register_callback.call_args_list]
+    registered_streams = [
+        c.args[0] for c in strat.consumer.register_callback.call_args_list
+    ]
     assert StreamKey.BASKETS_INVALIDATE in registered_streams
 
 
@@ -84,7 +86,9 @@ def test_register_callbacks_wires_basket_listeners_for_multiple_instances():
     for name, strat in strats.items():
         streams = [c.args[0] for c in strat.consumer.register_callback.call_args_list]
         assert StreamKey.BASKETS_UPDATED in streams, f"{name} missing BASKETS_UPDATED"
-        assert StreamKey.BASKETS_INVALIDATE in streams, f"{name} missing BASKETS_INVALIDATE"
+        assert (
+            StreamKey.BASKETS_INVALIDATE in streams
+        ), f"{name} missing BASKETS_INVALIDATE"
 
 
 def test_register_callbacks_uses_the_strategy_callback_handlers():

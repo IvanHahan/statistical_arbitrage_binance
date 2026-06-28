@@ -29,8 +29,8 @@ from src.telegram_bot.keyboards import (
     get_shutdown_confirm_keyboard,
     get_statistics_keyboard,
     get_status_keyboard,
-    get_strategy_pause_submenu,
     get_strategies_keyboard,
+    get_strategy_pause_submenu,
     pause_level_label,
 )
 
@@ -107,9 +107,7 @@ def test_entries_paused_strategy_renders_resume_and_change_pause():
     """T-038 / ADR-014 D4: a strategy in ``PauseLevel.ENTRIES`` gets
     TWO buttons: ``▶️ Resume <name>`` (callback ``resume:<name>``) and
     ``🔧 Change pause <name>`` (callback ``pause_menu:<name>``)."""
-    markup = get_strategies_keyboard(
-        {"pairs": _active(PAUSE_LEVEL_ENTRIES)}
-    )
+    markup = get_strategies_keyboard({"pairs": _active(PAUSE_LEVEL_ENTRIES)})
     data = _callback_data(markup)
     texts = _button_texts(markup)
 
@@ -124,9 +122,7 @@ def test_entries_and_exits_paused_strategy_renders_resume_and_change_pause():
     ``PauseLevel.ENTRIES_AND_EXITS`` also gets the Resume + Change
     pause row (the operator can switch from passive to close-only
     without first resuming to full)."""
-    markup = get_strategies_keyboard(
-        {"pairs": _active(PAUSE_LEVEL_ENTRIES_AND_EXITS)}
-    )
+    markup = get_strategies_keyboard({"pairs": _active(PAUSE_LEVEL_ENTRIES_AND_EXITS)})
     data = _callback_data(markup)
     texts = _button_texts(markup)
 
@@ -196,9 +192,7 @@ def test_per_strategy_buttons_in_input_order():
 def test_button_text_matches_state():
     """Per-strategy button text reflects the *desired next* action
     (a user clicking it will toggle the strategy toward that state)."""
-    markup = get_strategies_keyboard(
-        {"active_one": _active(), "paused_one": _shut()}
-    )
+    markup = get_strategies_keyboard({"active_one": _active(), "paused_one": _shut()})
     texts = _button_texts(markup)
 
     assert "⏸ Pause… active_one" in texts
@@ -299,7 +293,9 @@ def test_pause_submenu_renders_three_explicit_pause_buttons():
     assert "pause_shutdown:pairs" in data
     # No "Resume" / "Full" row in the submenu.
     assert "resume:pairs" not in data
-    assert "pause:pairs" not in data  # The old "shut" callback is gated by the confirm keyboard.
+    assert (
+        "pause:pairs" not in data
+    )  # The old "shut" callback is gated by the confirm keyboard.
     # Button labels.
     assert "⏸️ Pause new entries" in texts
     assert "⏸️ Pause entries+exits" in texts
@@ -334,9 +330,7 @@ def test_pause_level_label_known_levels():
     """Known pause-level strings map to human-readable labels."""
     assert pause_level_label(PAUSE_LEVEL_NONE) == "Full"
     assert pause_level_label(PAUSE_LEVEL_ENTRIES) == "Entries paused"
-    assert (
-        pause_level_label(PAUSE_LEVEL_ENTRIES_AND_EXITS) == "Entries+exits paused"
-    )
+    assert pause_level_label(PAUSE_LEVEL_ENTRIES_AND_EXITS) == "Entries+exits paused"
 
 
 def test_pause_level_label_unknown_level_returns_raw_value():

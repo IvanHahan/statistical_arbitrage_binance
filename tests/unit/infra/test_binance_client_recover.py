@@ -90,9 +90,7 @@ async def test_recover_avg_price_filters_by_order_id(mock_binance_client):
 async def test_recover_avg_price_no_match_returns_none(mock_binance_client):
     """No matching trade: returns None after max_attempts retries."""
     raw_client = AsyncMock()
-    raw_client.futures_account_trades = AsyncMock(
-        return_value=[_trade(99999, 1.0, 10)]
-    )
+    raw_client.futures_account_trades = AsyncMock(return_value=[_trade(99999, 1.0, 10)])
     mock_binance_client._get_client = MagicMock(return_value=raw_client)
 
     price = await mock_binance_client.recover_avg_price(
@@ -175,9 +173,7 @@ async def test_recover_avg_price_zero_price_in_trade_returns_none(
 ):
     """All trades have price=0: returns None (defensive)."""
     raw_client = AsyncMock()
-    raw_client.futures_account_trades = AsyncMock(
-        return_value=[_trade(12345, 0, 92)]
-    )
+    raw_client.futures_account_trades = AsyncMock(return_value=[_trade(12345, 0, 92)])
     mock_binance_client._get_client = MagicMock(return_value=raw_client)
 
     price = await mock_binance_client.recover_avg_price(

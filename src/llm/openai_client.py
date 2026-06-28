@@ -15,7 +15,7 @@ class OpenAIClient:
         self.settings = settings or OpenAISettings()
         self.client = AsyncOpenAI(api_key=self.settings.api_key)
 
-    async def run(self, message: str, model: str = "gpt-5-nano", **kwargs) -> Any:
+    async def run(self, message: str, model: str = "gpt-5-nano", **kwargs: Any) -> Any:
         response = await self.client.responses.create(
             model=model, tools=[{"type": "web_search"}], input=message
         )
@@ -24,8 +24,10 @@ class OpenAIClient:
 
 prompt = """
 You are a professional trader specializing in BTC.
-You have access to web search tools to analyze current market risks, news, and sentiment.
-Based on your research, provide a clear recommendation: should you go long, short, or hold a position in {asset}?
+You have access to web search tools to analyze current market
+risks, news, and sentiment.
+Based on your research, provide a clear recommendation: should you
+go long, short, or hold a position in {asset}?
 Justify your conclusion with relevant market data and reasoning.
 """
 

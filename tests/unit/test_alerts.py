@@ -25,9 +25,7 @@ class MockPublisher:
     def __init__(self) -> None:
         self.calls: list[tuple[str, Dict[str, Any]]] = []
 
-    async def publish(
-        self, stream: str, data: Dict[str, Any]
-    ) -> Optional[str]:
+    async def publish(self, stream: str, data: Dict[str, Any]) -> Optional[str]:
         self.calls.append((stream, data))
         return f"{len(self.calls) - 1}-0"
 
@@ -47,9 +45,7 @@ async def test_publish_alert_default_level_is_info() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "level", ["info", "warning", "error"]
-)
+@pytest.mark.parametrize("level", ["info", "warning", "error"])
 async def test_publish_alert_preserves_explicit_level(level: str) -> None:
     publisher = MockPublisher()
     await publish_alert(publisher, "msg", level=level)
@@ -81,9 +77,7 @@ async def test_publish_alert_payload_round_trips_through_telegram_notification()
     _stream, data = publisher.calls[0]
     assert isinstance(data["data"], str)
     notification = TelegramNotification(**json.loads(data["data"]))
-    assert notification == TelegramNotification(
-        text="round-trip", level="error"
-    )
+    assert notification == TelegramNotification(text="round-trip", level="error")
 
 
 @pytest.mark.asyncio
@@ -98,9 +92,7 @@ async def test_publish_alert_propagates_publisher_exceptions() -> None:
     """
 
     class FailingPublisher:
-        async def publish(
-            self, stream: str, data: Dict[str, Any]
-        ) -> Optional[str]:
+        async def publish(self, stream: str, data: Dict[str, Any]) -> Optional[str]:
             raise ConnectionError("bus down")
 
     with pytest.raises(ConnectionError):

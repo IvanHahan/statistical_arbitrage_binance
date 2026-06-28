@@ -191,7 +191,7 @@ def _has_received_ticks(strategy: PairsStrategy, symbol: str) -> bool:
 async def test_collector_restarts_and_strategy_receives_new_symbol_ticks(
     market_collector, pair_strategy, mock_ws_client
 ):
-    """Full regression test: collector restart + strategy tick flow after pair discovery."""
+    """Full regression: collector restart + strategy tick flow after pair discovery."""
 
     # Phase 1: Start collector and strategy with initial symbols
     await market_collector.start()
@@ -217,13 +217,15 @@ async def test_collector_restarts_and_strategy_receives_new_symbol_ticks(
 
     # CRITICAL: Verify the WebSocket reconnected (was broken before the fix)
     assert mock_ws_client.connected_count == 2, (
-        f"Expected WebSocket to reconnect (count=2), got {mock_ws_client.connected_count}. "
-        f"This means _stop was not cleared and watch_ticker exited immediately."
+        f"Expected WebSocket to reconnect (count=2), "
+        f"got {mock_ws_client.connected_count}. "
+        "This means _stop was not cleared and watch_ticker exited immediately."
     )
     assert "SOLUSDT" in mock_ws_client.symbols
 
-    # Phase 3: Verify strategy was updated with new pairs/symbols
-    # In real flow, Runner routes pairs:updated to strategy.on_discovered_pairs() after add_symbols()
+    # Phase 3: Verify strategy was updated with new pairs/symbols.
+    # In real flow, Runner routes pairs:updated to strategy.
+    # on_discovered_pairs() after add_symbols().
     now = datetime.now(timezone.utc)
     discovered = [
         DiscoveredPair(

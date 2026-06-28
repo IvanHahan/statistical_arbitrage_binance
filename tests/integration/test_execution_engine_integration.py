@@ -214,9 +214,11 @@ class TestExecutionEngineIntegration:
         close_btc_order = close_result.orders[0]
         close_eth_order = close_result.orders[1]
         print(
-            f"✓ Positions closed:\n"
-            f"  Leg 1: {close_btc_order.side} {close_btc_order.filled_qty} {close_btc_order.symbol}\n"
-            f"  Leg 2: {close_eth_order.side} {close_eth_order.filled_qty} {close_eth_order.symbol}"
+            "✓ Positions closed:\n"
+            f"  Leg 1: {close_btc_order.side} {close_btc_order.filled_qty} "
+            f"{close_btc_order.symbol}\n"
+            f"  Leg 2: {close_eth_order.side} {close_eth_order.filled_qty} "
+            f"{close_eth_order.symbol}"
         )
 
     @pytest.mark.parametrize(
@@ -371,7 +373,8 @@ class TestExecutionEngineRobustness:
                 print(f"✓ Small position closed: {close_order.filled_qty} BTC")
         else:
             print(
-                f"✓ Small order rejected as expected (minimum order size): {result.error}"
+                "✓ Small order rejected as expected "
+                f"(minimum order size): {result.error}"
             )
 
     async def test_order_details_accuracy(self, testnet_binance_futures_client):
@@ -450,8 +453,8 @@ class TestExecutionEngineRobustness:
 
         close_result = await engine.execute(close_signal)
         assert close_result.success is True
-        close_order = close_result.orders[0]
-        print(f"✓ Position closed with details accuracy verified")
+        _ = close_result.orders[0]
+        print("✓ Position closed with details accuracy verified")
 
 
 # ============================================================================

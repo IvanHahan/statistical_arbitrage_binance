@@ -29,7 +29,7 @@ def parse_sections(response: str) -> Dict[str, str]:
 
 def parse_json(
     response: str, data_schema: Optional[Type] = None
-) -> Dict[str, Any] | Type:
+) -> Any:
     """Extract and parse JSON object from the response.
 
     Args:
@@ -87,7 +87,7 @@ def parse_thoughts(text: str) -> List[str]:
 
 
 def parse_output_with_thinking(
-    text: str, thinking_token="THINKING"
+    text: str, thinking_token: str = "THINKING"
 ) -> ThoughtfulResponse[str]:
     """Extract reasoning from the text within <reasoning> tags.
 

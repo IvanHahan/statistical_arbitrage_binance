@@ -11,7 +11,7 @@ This module implements a trend-following strategy that:
 import asyncio
 import time
 import warnings
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional, Set, cast
 from uuid import uuid4
 
 import numpy as np
@@ -140,7 +140,8 @@ class TrendStrategy(BaseStrategy):
 
         # Price trackers - one per symbol
         self.price_trackers: Dict[str, PriceTracker] = {
-            symbol: PriceTracker(config.price_tracker) for symbol in self._configured_symbols
+            symbol: PriceTracker(config.price_tracker)
+            for symbol in self._configured_symbols
         }
 
         # Logging timers - per symbol
@@ -159,6 +160,9 @@ class TrendStrategy(BaseStrategy):
             f"TrendStrategy initialized: symbols={self._configured_symbols}, "
             f"min_adx={self.min_adx}, "
         )
+
+    def validate_signal(self, signal: Signal) -> bool:
+        return True
 
     # ========================================================================
     # TickListener interface
@@ -184,7 +188,7 @@ class TrendStrategy(BaseStrategy):
                 self.price_trackers[symbol] = PriceTracker(self.config.price_tracker)
             self.consumer.register_callback(
                 StreamKey.market_data(symbol),
-                self.on_tick,
+                cast(Callable[[Any], Awaitable[None]], self.on_tick),
                 parser=parse_tick_data,
             )
 
@@ -198,12 +202,15 @@ class TrendStrategy(BaseStrategy):
         if self.consumer:
             for symbol in self._configured_symbols:
                 self.consumer.unregister_callback(
-                    StreamKey.market_data(symbol), self.on_tick
+                    StreamKey.market_data(symbol),
+                    cast(Callable[[Any], Awaitable[None]], self.on_tick),
                 )
             self.consumer.stop()
             logger.info("TrendStrategy stopped listening for tick data")
 
-    def load_historical_data(self, ticks_histories: Dict[str, Candlestick]) -> None:
+    def load_historical_data(
+        self, ticks_histories: Dict[str, List[Candlestick]]
+    ) -> None:
 
         for symbol in self._configured_symbols:
             if symbol not in ticks_histories:
@@ -212,12 +219,12 @@ class TrendStrategy(BaseStrategy):
                 )
                 continue
 
-            historical_data = ticks_histories[symbol]
-            for candle in historical_data:
+            candles = ticks_histories[symbol]
+            for candle in candles:
                 self.price_trackers[symbol].add_candlestick(candle)
 
             logger.info(
-                f"Loaded {len(historical_data)} historical data points for {symbol}"
+                f"Loaded {len(candles)} historical data points for {symbol}"
             )
 
     async def on_tick(self, tick: TickData) -> None:
@@ -246,15 +253,21 @@ class TrendStrategy(BaseStrategy):
             logger.error(f"Error processing tick for {tick.symbol}: {e}")
 
     async def process(self) -> Optional[Signal]:
-        """Main strategy processing: analyze trend and manage positions for all symbols."""
+        """Analyze trend and manage positions for all symbols."""
         for symbol in self._configured_symbols:
             if self._has_sufficient_data(symbol):
                 await self.process_symbol(symbol)
+        return None
 
     async def process_symbol(self, symbol: str) -> Optional[Signal]:
         try:
-            current_price = self.price_trackers[symbol].current_candle.close
+            current_candle = self.price_trackers[symbol].current_candle
+            if current_candle is None:
+                return None
+            current_price = current_candle.close
             analysis = self.price_trackers[symbol].analyze_trend()
+            if analysis is None:
+                return None
 
             all_positions = await self.position_manager.get_active_positions(
                 strategy_type=self.strategy_name
@@ -273,12 +286,16 @@ class TrendStrategy(BaseStrategy):
                 )
             else:
                 logger.debug(
-                    f"Skipping entry management for {symbol}: only {now - self._last_entry_time[symbol]:.1f}s since last entry."
+                    "Skipping entry management for "
+                    f"{symbol}: only {now - self._last_entry_time[symbol]:.1f}s "
+                    "since last entry."
                 )
 
         except Exception as e:
             logger.error(f"Error in process_symbol({symbol}): {e}", exc_info=True)
             raise
+
+        return None
 
     def _has_sufficient_data(self, symbol: str) -> bool:
         tracker = self.price_trackers[symbol]
@@ -331,7 +348,9 @@ class TrendStrategy(BaseStrategy):
             self._log_throttled(
                 symbol,
                 "entry_eval",
-                f"[{symbol}] Entry rejected: trend_strength={analysis.trend_strength:.2f} < min_adx={self.min_adx}",
+                f"[{symbol}] Entry rejected: "
+                f"trend_strength={analysis.trend_strength:.2f} < "
+                f"min_adx={self.min_adx}",
             )
             self._reset_entry_signals(symbol)
             return None
@@ -341,7 +360,9 @@ class TrendStrategy(BaseStrategy):
             self._log_throttled(
                 symbol,
                 "entry_eval",
-                f"[{symbol}] Entry rejected: EMA diff={analysis.ema_diff_pct:.4f} < min_distance={self.min_ema_distance_pct}",
+                f"[{symbol}] Entry rejected: "
+                f"EMA diff={analysis.ema_diff_pct:.4f} < "
+                f"min_distance={self.min_ema_distance_pct}",
             )
             self._reset_entry_signals(symbol)
             return None
@@ -351,7 +372,9 @@ class TrendStrategy(BaseStrategy):
             self._log_throttled(
                 symbol,
                 "entry_eval",
-                f"[{symbol}] Entry rejected: EMA slope={analysis.ema_slope:.6f} < min_slope={self.min_ema_slope}",
+                f"[{symbol}] Entry rejected: "
+                f"EMA slope={analysis.ema_slope:.6f} < "
+                f"min_slope={self.min_ema_slope}",
             )
             self._reset_entry_signals(symbol)
             return None
@@ -361,7 +384,8 @@ class TrendStrategy(BaseStrategy):
             self._log_throttled(
                 symbol,
                 "entry_eval",
-                f"[{symbol}] Entry rejected: ATR={analysis.atr:.6f} < min_atr={self.min_atr}",
+                f"[{symbol}] Entry rejected: "
+                f"ATR={analysis.atr:.6f} < min_atr={self.min_atr}",
             )
             self._reset_entry_signals(symbol)
             return None
@@ -371,7 +395,9 @@ class TrendStrategy(BaseStrategy):
             self._log_throttled(
                 symbol,
                 "entry_eval",
-                f"[{symbol}] Entry rejected: momentum={analysis.momentum:.4f}% < min_momentum={self.min_momentum_pct}%",
+                f"[{symbol}] Entry rejected: "
+                f"momentum={analysis.momentum:.4f}% < "
+                f"min_momentum={self.min_momentum_pct}%",
             )
             self._reset_entry_signals(symbol)
             return None
@@ -381,7 +407,9 @@ class TrendStrategy(BaseStrategy):
             self._log_throttled(
                 symbol,
                 "entry_eval",
-                f"[{symbol}] LONG rejected: RSI={analysis.rsi:.2f} > overbought={self.rsi_overbought}",
+                f"[{symbol}] LONG rejected: "
+                f"RSI={analysis.rsi:.2f} > "
+                f"overbought={self.rsi_overbought}",
             )
             self._reset_entry_signals(symbol)
             return None
@@ -389,7 +417,9 @@ class TrendStrategy(BaseStrategy):
             self._log_throttled(
                 symbol,
                 "entry_eval",
-                f"[{symbol}] SHORT rejected: RSI={analysis.rsi:.2f} < oversold={self.rsi_oversold}",
+                f"[{symbol}] SHORT rejected: "
+                f"RSI={analysis.rsi:.2f} < "
+                f"oversold={self.rsi_oversold}",
             )
             self._reset_entry_signals(symbol)
             return None
@@ -406,16 +436,21 @@ class TrendStrategy(BaseStrategy):
                 self._log_throttled(
                     symbol,
                     "entry_eval",
-                    f"[{symbol}] LONG signal confirmed ({self._entry_signals[symbol][self.SIGNAL_LONG]} consecutive): "
+                    f"[{symbol}] LONG signal confirmed "
+                    f"({self._entry_signals[symbol][self.SIGNAL_LONG]} consecutive): "
                     f"ema_diff={analysis.ema_diff_pct*100:.4f}%, "
-                    f"ema_slope={analysis.ema_slope:.6f}, momentum={analysis.momentum:.4f}%, "
-                    f"rsi={analysis.rsi:.2f}, adx={analysis.trend_strength:.2f}, atr={analysis.atr:.6f}",
+                    f"ema_slope={analysis.ema_slope:.6f}, "
+                    f"momentum={analysis.momentum:.4f}%, "
+                    f"rsi={analysis.rsi:.2f}, adx={analysis.trend_strength:.2f}, "
+                    f"atr={analysis.atr:.6f}",
                 )
                 self._reset_entry_signals(symbol)
                 return self.SIGNAL_LONG
             else:
                 logger.debug(
-                    f"[{symbol}] LONG signal {self._entry_signals[symbol][self.SIGNAL_LONG]}/{self.entry_candle_confirmations}"
+                    f"[{symbol}] LONG signal "
+                    f"{self._entry_signals[symbol][self.SIGNAL_LONG]}/"
+                    f"{self.entry_candle_confirmations}"
                 )
                 return None
 
@@ -430,16 +465,21 @@ class TrendStrategy(BaseStrategy):
                 self._log_throttled(
                     symbol,
                     "entry_eval",
-                    f"[{symbol}] SHORT signal confirmed ({self._entry_signals[symbol][self.SIGNAL_SHORT]} consecutive): "
+                    f"[{symbol}] SHORT signal confirmed "
+                    f"({self._entry_signals[symbol][self.SIGNAL_SHORT]} consecutive): "
                     f"ema_diff={analysis.ema_diff_pct*100:.4f}%, "
-                    f"ema_slope={analysis.ema_slope:.6f}, momentum={analysis.momentum:.4f}%, "
-                    f"rsi={analysis.rsi:.2f}, adx={analysis.trend_strength:.2f}, atr={analysis.atr:.6f}",
+                    f"ema_slope={analysis.ema_slope:.6f}, "
+                    f"momentum={analysis.momentum:.4f}%, "
+                    f"rsi={analysis.rsi:.2f}, adx={analysis.trend_strength:.2f}, "
+                    f"atr={analysis.atr:.6f}",
                 )
                 self._reset_entry_signals(symbol)
                 return self.SIGNAL_SHORT
             else:
                 logger.debug(
-                    f"[{symbol}] SHORT signal {self._entry_signals[symbol][self.SIGNAL_SHORT]}/{self.entry_candle_confirmations}"
+                    f"[{symbol}] SHORT signal "
+                    f"{self._entry_signals[symbol][self.SIGNAL_SHORT]}/"
+                    f"{self.entry_candle_confirmations}"
                 )
                 return None
 
@@ -549,34 +589,64 @@ class TrendStrategy(BaseStrategy):
             ):
                 # Build log message based on signal type
                 if primary_signal == "TREND_REVERSAL_BEARISH":
-                    log_msg = f"[{symbol}] EXIT LONG: Trend reversal detected (bearish EMA crossover)"
+                    log_msg = (
+                        f"[{symbol}] EXIT LONG: "
+                        "Trend reversal detected (bearish EMA crossover)"
+                    )
                 elif primary_signal == "TREND_REVERSAL_BULLISH":
-                    log_msg = f"[{symbol}] EXIT SHORT: Trend reversal detected (bullish EMA crossover)"
+                    log_msg = (
+                        f"[{symbol}] EXIT SHORT: "
+                        "Trend reversal detected (bullish EMA crossover)"
+                    )
                 elif primary_signal == "WEAK_TREND":
-                    log_msg = f"[{symbol}] EXIT: Weakening trend (ADX={analysis.trend_strength:.2f} < {self.min_adx * 0.7:.2f})"
+                    log_msg = (
+                        f"[{symbol}] EXIT: Weakening trend "
+                        f"(ADX={analysis.trend_strength:.2f} < "
+                        f"{self.min_adx * 0.7:.2f})"
+                    )
                 elif primary_signal == "MOMENTUM_REVERSAL_DOWN":
-                    log_msg = f"[{symbol}] EXIT LONG: Negative momentum detected ({analysis.momentum:.4f}%)"
+                    log_msg = (
+                        f"[{symbol}] EXIT LONG: "
+                        f"Negative momentum detected ({analysis.momentum:.4f}%)"
+                    )
                 elif primary_signal == "MOMENTUM_REVERSAL_UP":
-                    log_msg = f"[{symbol}] EXIT SHORT: Positive momentum detected ({analysis.momentum:.4f}%)"
+                    log_msg = (
+                        f"[{symbol}] EXIT SHORT: "
+                        f"Positive momentum detected ({analysis.momentum:.4f}%)"
+                    )
                 elif primary_signal == "RSI_OVERBOUGHT":
-                    log_msg = f"[{symbol}] EXIT LONG: Overbought RSI ({analysis.rsi:.2f} > {self.rsi_overbought})"
+                    log_msg = (
+                        f"[{symbol}] EXIT LONG: Overbought RSI "
+                        f"({analysis.rsi:.2f} > {self.rsi_overbought})"
+                    )
                 elif primary_signal == "RSI_OVERSOLD":
-                    log_msg = f"[{symbol}] EXIT SHORT: Oversold RSI ({analysis.rsi:.2f} < {self.rsi_oversold})"
+                    log_msg = (
+                        f"[{symbol}] EXIT SHORT: Oversold RSI "
+                        f"({analysis.rsi:.2f} < {self.rsi_oversold})"
+                    )
                 elif primary_signal == "EMA_CONVERGENCE":
-                    log_msg = f"[{symbol}] EXIT: EMAs converging (diff={analysis.ema_diff_pct:.4f}% < {self.min_ema_distance_pct * 0.5:.4f}%)"
+                    log_msg = (
+                        f"[{symbol}] EXIT: EMAs converging "
+                        f"(diff={analysis.ema_diff_pct:.4f}% < "
+                        f"{self.min_ema_distance_pct * 0.5:.4f}%)"
+                    )
                 else:
                     log_msg = f"[{symbol}] EXIT: {primary_signal}"
 
                 self._log_throttled(
                     symbol,
                     "exit_eval",
-                    f"{log_msg} (confirmed after {self._exit_signals[symbol][primary_signal]} consecutive signals)",
+                    f"{log_msg} (confirmed after "
+                    f"{self._exit_signals[symbol][primary_signal]} "
+                    "consecutive signals)",
                 )
                 self._reset_exit_signals(symbol)
                 return primary_signal
             else:
                 logger.debug(
-                    f"[{symbol}] Exit signal {primary_signal}: {self._exit_signals[symbol][primary_signal]}/{self.exit_candle_confirmations}"
+                    f"[{symbol}] Exit signal {primary_signal}: "
+                    f"{self._exit_signals[symbol][primary_signal]}/"
+                    f"{self.exit_candle_confirmations}"
                 )
                 return None
         else:
@@ -610,11 +680,9 @@ class TrendStrategy(BaseStrategy):
         confidence: float,
         metadata: Optional[Dict] = None,
     ) -> None:
-        side = "BUY" if signal_type == "LONG" else "SELL"
-
         leg = TradeLeg(
             symbol=symbol,
-            side=side,
+            side="BUY" if signal_type == "LONG" else "SELL",
             price=current_price,
         )
 
@@ -638,12 +706,11 @@ class TrendStrategy(BaseStrategy):
     ) -> None:
         """Close existing trend position."""
         leg = position.legs[0]
-        closing_side = "SELL" if leg.side == "LONG" else "BUY"
 
         closing_leg = TradeLeg(
             id=leg.id,
             symbol=leg.symbol,
-            side=closing_side,
+            side="SELL" if leg.side == "LONG" else "BUY",
             quantity=leg.quantity,
             price=current_price,
         )
@@ -662,6 +729,10 @@ class TrendStrategy(BaseStrategy):
 
     async def _publish_signal(self, signal: Signal) -> None:
         """Publish signal to Redis stream."""
+        if self.publisher is None:
+            logger.warning("No publisher configured; cannot publish signal")
+            return
+
         stream_name = f"signals:{self.strategy_name.lower()}"
         entry_id = await self.publisher.publish(
             stream_name, {"data": signal.model_dump_json()}

@@ -35,7 +35,7 @@ class BinanceWebSocketClient:
     def __init__(self, config: BinanceClientConfig):
         self.config = config
         self._stop = asyncio.Event()
-        self._active_ws: set[websockets.WebSocketClientProtocol] = set()
+        self._active_ws: set[Any] = set()
 
         logger.info(f"BinanceWebSocketClient initialized (mode={config.mode})")
 
@@ -166,8 +166,8 @@ class BinanceWebSocketClient:
             "active_connections": len(self._active_ws),
         }
 
-    async def __aenter__(self):
+    async def __aenter__(self) -> "BinanceWebSocketClient":
         return self
 
-    async def __aexit__(self, exc_type, exc_val, exc_tb):
+    async def __aexit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
         await self.close()

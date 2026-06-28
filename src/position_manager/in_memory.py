@@ -1,7 +1,7 @@
 """In-memory position manager for backtesting and simulations."""
 
 from datetime import datetime, timezone
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional, cast
 
 from loguru import logger
 
@@ -69,9 +69,7 @@ class InMemoryPositionManager(BasePositionManager):
         """
         position = self._create_position_from_signal(signal, execution_result)
 
-        corrupt_legs = [
-            leg.symbol for leg in position.legs if leg.entry_price == 0
-        ]
+        corrupt_legs = [leg.symbol for leg in position.legs if leg.entry_price == 0]
         if corrupt_legs:
             logger.error(
                 f"Refusing to persist in-memory position {position.id}: "
@@ -86,7 +84,12 @@ class InMemoryPositionManager(BasePositionManager):
 
         return position
 
-    async def get_active_positions(self, strategy_type: str) -> List[Position]:
+    async def get_active_positions(
+        self,
+        strategy_type: Optional[str] = None,
+        symbol: Optional[str] = None,
+        lookback_days: Optional[int] = None,
+    ) -> List[Position]:
         """Get all active positions for a strategy from memory.
 
         Args:
@@ -95,7 +98,7 @@ class InMemoryPositionManager(BasePositionManager):
         Returns:
             List of open positions for the strategy
         """
-        if strategy_type in self._active_positions_cache:
+        if strategy_type and strategy_type in self._active_positions_cache:
             return list(self._active_positions_cache[strategy_type].values())
         return []
 
@@ -129,7 +132,8 @@ class InMemoryPositionManager(BasePositionManager):
             if any(leg.symbol == symbol for leg in pos.legs)
         ]
         logger.debug(
-            f"Retrieved {len(positions_with_symbol)} active positions containing {symbol}"
+            f"Retrieved {len(positions_with_symbol)} active positions "
+            f"containing {symbol}"
         )
         return positions_with_symbol
 
@@ -140,6 +144,7 @@ class InMemoryPositionManager(BasePositionManager):
         expected_exit_prices: Optional[Dict[str, float]] = None,
         status: str = "CLOSED",
         reason: Optional[str] = None,
+        # status narrowed to Literal["CLOSED", "FAILED"] at runtime via close_position
     ) -> Optional[Position]:
         """Close a position in memory and calculate final P&L.
 
@@ -168,46 +173,58 @@ class InMemoryPositionManager(BasePositionManager):
             )
 
         # Update position totals
-        position.status = status
+        position.status = cast(Any, status)
         position.total_realized_pnl = sum(leg.realized_pnl for leg in position.legs)
         position.total_expected_pnl = sum(leg.expected_pnl for leg in position.legs)
         position.total_unrealized_pnl = 0.0
         position.close_time = datetime.now(timezone.utc)
 
         logger.info(
-            f"Closed position {position_id} with profit: {position.total_realized_pnl} and expected profit: {position.total_expected_pnl}. Reason {position.metadata.get('reason', 'N/A')}"
+            f"Closed position {position_id} with profit: "
+            f"{position.total_realized_pnl} and expected profit: "
+            f"{position.total_expected_pnl}. "
+            f"Reason {position.metadata.get('reason', 'N/A')}"
         )
 
         return position
 
     async def update_position_pnl(
         self,
-        position_id: str,
+        position: str | Position,
         current_prices: Dict[str, float],
+        exit_prices: Dict[str, float] = {},
+        expected_exit_prices: Dict[str, float] = {},
     ) -> Optional[Position]:
         """Update unrealized P&L for a position in memory.
 
         Args:
-            position_id: Position identifier
+            position: Position object or position identifier
             current_prices: Dict mapping symbol to current price
 
         Returns:
             Updated Position object if found, None otherwise
         """
-        position = self._find_position_in_cache(position_id)
-        if not position:
+        position_id = position if isinstance(position, str) else position.id
+        pos = self._find_position_in_cache(position_id)
+        if not pos:
             logger.warning(f"Position {position_id} not found for P&L update")
             return None
 
         # Update leg P&L
-        for leg in position.legs:
-            if leg.symbol in current_prices:
-                self._calculate_leg_pnl(leg, current_price=current_prices[leg.symbol])
+        for leg in pos.legs:
+            price = current_prices.get(leg.id) or current_prices.get(leg.symbol)
+            if price is not None:
+                self._calculate_leg_pnl(
+                    leg,
+                    current_price=price,
+                    exit_price=exit_prices.get(leg.id),
+                    expected_exit_price=expected_exit_prices.get(leg.id),
+                )
 
         # Update position totals
-        position.total_unrealized_pnl = sum(leg.unrealized_pnl for leg in position.legs)
-        position.total_expected_pnl = sum(leg.expected_pnl for leg in position.legs)
-        return position
+        pos.total_unrealized_pnl = sum(leg.unrealized_pnl for leg in pos.legs)
+        pos.total_expected_pnl = sum(leg.expected_pnl for leg in pos.legs)
+        return pos
 
     async def get_position_summary(self, position_id: Optional[str] = None) -> Dict:
         """Get summary statistics for positions in memory.

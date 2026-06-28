@@ -161,7 +161,7 @@ def test_market_collector_restart_scheduled():
 
 
 def test_market_collector_restart_job_registered_in_setup():
-    """``Runner._setup`` registers :class:`MarketCollectorRestartJob` with the unified scheduler.
+    """``Runner._setup`` registers :class:`MarketCollectorRestartJob` with scheduler.
 
     T-025: this is the canonical "add a new job" example. The
     restart job replaces the previous inline

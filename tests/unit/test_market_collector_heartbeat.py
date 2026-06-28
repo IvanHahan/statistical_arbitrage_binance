@@ -76,9 +76,7 @@ class TestCollectorCache:
         collector.symbols = ["ACTUSDT"]
         collector.is_running = True
 
-        await collector._on_ticker_update(
-            "ACTUSDT", _raw_payload("ACTUSDT", 0.0105)
-        )
+        await collector._on_ticker_update("ACTUSDT", _raw_payload("ACTUSDT", 0.0105))
 
         cached = collector.get_last_known_tick("ACTUSDT")
         assert cached is not None
@@ -93,9 +91,7 @@ class TestCollectorCache:
         collector.symbols = ["ACTUSDT"]
         collector.is_running = True
 
-        await collector._on_ticker_update(
-            "ACTUSDT", _raw_payload("ACTUSDT", 0.0105)
-        )
+        await collector._on_ticker_update("ACTUSDT", _raw_payload("ACTUSDT", 0.0105))
 
         # Reactive path publishes to market_data:{sym} and (optionally)
         # market_data:all. No heartbeat leak from the collector.
@@ -109,12 +105,8 @@ class TestCollectorCache:
         collector.symbols = ["ACTUSDT", "KMNOUSDT"]
         collector.is_running = True
 
-        await collector._on_ticker_update(
-            "ACTUSDT", _raw_payload("ACTUSDT", 0.0105)
-        )
-        await collector._on_ticker_update(
-            "KMNOUSDT", _raw_payload("KMNOUSDT", 1.23)
-        )
+        await collector._on_ticker_update("ACTUSDT", _raw_payload("ACTUSDT", 0.0105))
+        await collector._on_ticker_update("KMNOUSDT", _raw_payload("KMNOUSDT", 1.23))
 
         all_ticks = collector.get_all_last_known_ticks()
         assert set(all_ticks.keys()) == {"ACTUSDT", "KMNOUSDT"}
@@ -125,9 +117,7 @@ class TestCollectorCache:
         all_ticks["ACTUSDT"] = None
         assert collector.get_last_known_tick("ACTUSDT") is not None
 
-    def test_get_last_known_tick_returns_none_for_unseen_symbol(
-        self, collector
-    ):
+    def test_get_last_known_tick_returns_none_for_unseen_symbol(self, collector):
         assert collector.get_last_known_tick("NEVERUSDT") is None
 
 
@@ -135,20 +125,12 @@ class TestRestartEvictsStaleCache:
     """restart() drops cache entries for symbols no longer active."""
 
     @pytest.mark.asyncio
-    async def test_restart_evicts_symbols_no_longer_active(
-        self, collector
-    ):
+    async def test_restart_evicts_symbols_no_longer_active(self, collector):
         collector.symbols = ["ACTUSDT", "KMNOUSDT", "OLDUSDT"]
         collector.is_running = False
-        await collector._on_ticker_update(
-            "ACTUSDT", _raw_payload("ACTUSDT", 0.0105)
-        )
-        await collector._on_ticker_update(
-            "KMNOUSDT", _raw_payload("KMNOUSDT", 1.23)
-        )
-        await collector._on_ticker_update(
-            "OLDUSDT", _raw_payload("OLDUSDT", 99.0)
-        )
+        await collector._on_ticker_update("ACTUSDT", _raw_payload("ACTUSDT", 0.0105))
+        await collector._on_ticker_update("KMNOUSDT", _raw_payload("KMNOUSDT", 1.23))
+        await collector._on_ticker_update("OLDUSDT", _raw_payload("OLDUSDT", 99.0))
 
         # Simulate rediscovery: only ACTUSDT and KMNOUSDT are still active.
         async def fake_get_active():
@@ -163,18 +145,12 @@ class TestRestartEvictsStaleCache:
         assert "KMNOUSDT" in collector.get_all_last_known_ticks()
 
     @pytest.mark.asyncio
-    async def test_restart_also_clears_last_tick_per_symbol(
-        self, collector
-    ):
+    async def test_restart_also_clears_last_tick_per_symbol(self, collector):
         """The "27m ago" diagnostic must drop removed symbols too."""
         collector.symbols = ["ACTUSDT", "OLDUSDT"]
         collector.is_running = False
-        await collector._on_ticker_update(
-            "ACTUSDT", _raw_payload("ACTUSDT", 0.0105)
-        )
-        await collector._on_ticker_update(
-            "OLDUSDT", _raw_payload("OLDUSDT", 99.0)
-        )
+        await collector._on_ticker_update("ACTUSDT", _raw_payload("ACTUSDT", 0.0105))
+        await collector._on_ticker_update("OLDUSDT", _raw_payload("OLDUSDT", 99.0))
         assert "OLDUSDT" in collector._last_tick_per_symbol
         assert "ACTUSDT" in collector._last_tick_per_symbol
 
@@ -195,14 +171,10 @@ class TestRestartEvictsStaleCache:
         assert metrics["last_tick_per_symbol"]["ACTUSDT"] is not None
 
     @pytest.mark.asyncio
-    async def test_restart_keeps_cache_when_nothing_changed(
-        self, collector
-    ):
+    async def test_restart_keeps_cache_when_nothing_changed(self, collector):
         collector.symbols = ["ACTUSDT"]
         collector.is_running = False
-        await collector._on_ticker_update(
-            "ACTUSDT", _raw_payload("ACTUSDT", 0.0105)
-        )
+        await collector._on_ticker_update("ACTUSDT", _raw_payload("ACTUSDT", 0.0105))
 
         async def fake_get_active():
             return {"ACTUSDT"}
@@ -229,18 +201,12 @@ def _make_heartbeat_job(collector, publisher, **overrides):
 
 class TestTickerHeartbeatJob:
     @pytest.mark.asyncio
-    async def test_publishes_one_message_per_cached_symbol(
-        self, collector, publisher
-    ):
+    async def test_publishes_one_message_per_cached_symbol(self, collector, publisher):
         """One tick = two publishes (per-symbol + unified)."""
         collector.symbols = ["ACTUSDT", "KMNOUSDT"]
         collector.is_running = True
-        await collector._on_ticker_update(
-            "ACTUSDT", _raw_payload("ACTUSDT", 0.0105)
-        )
-        await collector._on_ticker_update(
-            "KMNOUSDT", _raw_payload("KMNOUSDT", 1.23)
-        )
+        await collector._on_ticker_update("ACTUSDT", _raw_payload("ACTUSDT", 0.0105))
+        await collector._on_ticker_update("KMNOUSDT", _raw_payload("KMNOUSDT", 1.23))
 
         publisher.publish.reset_mock()
         job = _make_heartbeat_job(collector, publisher)
@@ -262,18 +228,12 @@ class TestTickerHeartbeatJob:
         publisher.publish.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_continues_when_one_symbol_fails(
-        self, collector, publisher
-    ):
+    async def test_continues_when_one_symbol_fails(self, collector, publisher):
         """A bad symbol must not stop the rest of the heartbeat."""
         collector.symbols = ["ACTUSDT", "KMNOUSDT"]
         collector.is_running = True
-        await collector._on_ticker_update(
-            "ACTUSDT", _raw_payload("ACTUSDT", 0.0105)
-        )
-        await collector._on_ticker_update(
-            "KMNOUSDT", _raw_payload("KMNOUSDT", 1.23)
-        )
+        await collector._on_ticker_update("ACTUSDT", _raw_payload("ACTUSDT", 0.0105))
+        await collector._on_ticker_update("KMNOUSDT", _raw_payload("KMNOUSDT", 1.23))
 
         failed_streams: list = []
         succeeded_streams: list = []

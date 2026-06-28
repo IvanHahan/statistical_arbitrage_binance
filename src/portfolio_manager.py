@@ -1,3 +1,5 @@
+from typing import Any
+
 from src.infra.exchange.binance_client import BinanceClient
 from src.position_manager import BasePositionManager, get_position_manager
 
@@ -18,7 +20,7 @@ class PortfolioManager:
         strategies = await self.position_manager.get_strategies()
         symbols = await self.position_manager.get_traded_symbols()
 
-        stats = {
+        stats: dict[str, Any] = {
             "exchange_unrealized_profit": account_info.total_unrealized_profit,
             "total_unrealized_pnl": 0.0,
             "total_realized_pnl": 0.0,

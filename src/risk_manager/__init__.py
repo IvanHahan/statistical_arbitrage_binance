@@ -36,7 +36,7 @@ __all__ = [
     "RiskManagerConfig",
 ]
 
-_risk_manager: RiskManager = None
+_risk_manager: Optional[RiskManager] = None
 
 
 def init_risk_manager(
@@ -48,6 +48,8 @@ def init_risk_manager(
     global _risk_manager
     position_manager = position_manager or get_position_manager()
     assert position_manager is not None, "Position manager must be initialized"
+    assert consumer is not None, "Consumer must be provided"
+    assert publisher is not None, "Publisher must be provided"
     _risk_manager = RiskManager(
         config=config,
         position_manager=position_manager,
@@ -56,5 +58,5 @@ def init_risk_manager(
     )
 
 
-def get_risk_manager() -> RiskManager:
+def get_risk_manager() -> Optional[RiskManager]:
     return _risk_manager

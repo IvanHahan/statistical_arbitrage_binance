@@ -49,34 +49,38 @@ class PaperExecutionEngine(BaseExecutionEngine):
         actual_slippage_bps = random.uniform(0, self.slippage_bps)
         slippage_multiplier = actual_slippage_bps / 10000.0
 
+        price = leg.price or 0.0
+        quantity = leg.quantity or 0.0
+
         if leg.side == "BUY":
             # Slippage makes buy price higher
-            fill_price = leg.price * (1 + slippage_multiplier)
+            fill_price = price * (1 + slippage_multiplier)
         else:
             # Slippage makes sell price lower
-            fill_price = leg.price * (1 - slippage_multiplier)
+            fill_price = price * (1 - slippage_multiplier)
 
         # Simulate execution latency (1-50ms)
         simulated_latency_ms = random.randint(1, 50)
 
         logger.debug(
-            f"Simulating leg {idx}: {leg.side} {leg.quantity} {leg.symbol} "
-            f"@ {fill_price:.6f} (expected: {leg.price:.6f}, slippage: {actual_slippage_bps:.2f}bps)"
+            f"Simulating leg {idx}: {leg.side} {quantity} {leg.symbol} "
+            f"@ {fill_price:.6f} (expected: {price:.6f}, "
+            f"slippage: {actual_slippage_bps:.2f}bps)"
         )
 
         # Create filled Order object
         order = Order(
             symbol=leg.symbol,
             side=leg.side,
-            qty=leg.quantity,
+            qty=quantity,
             order_type="market",
             market="futures" if self.config.client_type == "futures" else "spot",
             client_order_id=leg.id,
             order_id=f"SIM-{leg.id}",
             status="FILLED",
-            filled_qty=leg.quantity,
+            filled_qty=quantity,
             avg_price=fill_price,
-            commission=leg.quantity * fill_price * 0.0004,  # Simulate 0.04% commission
+            commission=quantity * fill_price * 0.0004,  # Simulate 0.04% commission
             latency_ms=simulated_latency_ms,
         )
 
@@ -96,5 +100,6 @@ class PaperExecutionEngine(BaseExecutionEngine):
             reverse_side = "SELL" if order.side == "BUY" else "BUY"
             logger.warning(
                 f"Execution {execution_id}: Simulated rollback leg {idx} - "
-                f"{reverse_side} {order.filled_qty} {order.symbol} (no real orders to cancel)"
+                f"{reverse_side} {order.filled_qty} {order.symbol} "
+                "(no real orders to cancel)"
             )

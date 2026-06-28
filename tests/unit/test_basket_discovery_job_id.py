@@ -26,7 +26,12 @@ def test_job_id_is_namespaced_by_strategy_name():
 
 def test_job_ids_are_unique_across_instances():
     """No two distinct strategy names yield the same job_id."""
-    names = ["basket_strategy_3", "basket_strategy_5", "basket_strategy_7", "basket_strategy_10"]
+    names = [
+        "basket_strategy_3",
+        "basket_strategy_5",
+        "basket_strategy_7",
+        "basket_strategy_10",
+    ]
     ids = [BasketDiscoveryJob(strategy_name=n).job_id for n in names]
     assert len(ids) == len(set(ids))
 

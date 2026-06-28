@@ -41,7 +41,6 @@ from src.scheduler.scheduler import Scheduler
 from src.streams.listeners import StreamKey
 from src.streams.publisher import BasePublisher
 
-
 pytestmark = pytest.mark.integration
 
 

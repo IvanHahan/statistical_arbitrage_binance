@@ -8,10 +8,8 @@ from src.basket_discovery.engine import (
     _filter_and_rank_baskets,
     _pairwise_correlations,
     _passes_correlation_screen,
-    analyze_baskets_sync,
 )
 from src.basket_discovery.models import BasketDiscoveryConfig
-
 
 # ============================================================================
 # Helpers: synthetic data generation
@@ -78,9 +76,7 @@ def test_config_defaults():
 
 def test_pairwise_correlations():
     """Test pairwise correlation computation."""
-    log_returns = np.array(
-        [[1.0, 2.0, 3.0], [2.0, 4.0, 6.0], [3.0, 6.0, 9.0]]
-    )
+    log_returns = np.array([[1.0, 2.0, 3.0], [2.0, 4.0, 6.0], [3.0, 6.0, 9.0]])
     assets = ("A", "B", "C")
     corrs = _pairwise_correlations(log_returns, assets)
     assert corrs[("A", "B")] == pytest.approx(1.0, abs=1e-6)
@@ -113,9 +109,7 @@ def test_cointegrated_trio_detected():
     """Johansen detects cointegration in a synthetic cointegrated trio."""
     prices = _make_cointegrated_trio()
     config = BasketDiscoveryConfig(min_correlation=0.3, max_trace_pvalue=0.05)
-    stats = _compute_basket_stats(
-        prices, ("AUSDT", "BUSDT", "CUSDT"), config
-    )
+    stats = _compute_basket_stats(prices, ("AUSDT", "BUSDT", "CUSDT"), config)
 
     assert stats is not None, "Should detect cointegration"
     assert len(stats["cointegrating_vector"]) == 3
@@ -129,9 +123,7 @@ def test_non_cointegrated_trio_rejected():
     """Johansen rejects non-cointegrated independent random walks."""
     prices = _make_non_cointegrated_trio()
     config = BasketDiscoveryConfig(min_correlation=0.3)
-    stats = _compute_basket_stats(
-        prices, ("XUSDT", "YUSDT", "ZUSDT"), config
-    )
+    stats = _compute_basket_stats(prices, ("XUSDT", "YUSDT", "ZUSDT"), config)
 
     assert stats is None, "Should reject non-cointegrated trio"
 
@@ -241,8 +233,9 @@ def test_filter_rejects_out_of_range_half_life():
 
 def test_discovered_basket_to_dict_roundtrip():
     """DiscoveredBasket.to_dict / from_dict roundtrip."""
-    from src.basket_discovery.models import DiscoveredBasket
     from datetime import datetime, timezone
+
+    from src.basket_discovery.models import DiscoveredBasket
 
     now = datetime.now(timezone.utc)
     basket = DiscoveredBasket(
@@ -271,8 +264,9 @@ def test_discovered_basket_to_dict_roundtrip():
 
 def test_discovered_basket_score():
     """Composite score: correlation × (1 - pvalue) / half_life."""
-    from src.basket_discovery.models import DiscoveredBasket
     from datetime import datetime, timezone
+
+    from src.basket_discovery.models import DiscoveredBasket
 
     now = datetime.now(timezone.utc)
     basket = DiscoveredBasket(
@@ -290,9 +284,6 @@ def test_discovered_basket_score():
 
     expected = 0.9 * (1 - 0.02) / 5.0
     assert basket.score == pytest.approx(expected, rel=1e-6)
-
-
-
 
 
 def test_config_greedy_defaults():

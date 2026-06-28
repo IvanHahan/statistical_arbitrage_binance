@@ -20,7 +20,18 @@ Key differences from the old PCA-on-returns ``MultivariantStrategy``
 import asyncio
 import time
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    Dict,
+    List,
+    Literal,
+    Optional,
+    Set,
+    Tuple,
+    cast,
+)
 from uuid import uuid4
 
 import numpy as np
@@ -32,9 +43,9 @@ from src.domain import Position, Signal, TickData, TradeLeg
 from src.monitoring.metrics import trading_signal_count
 from src.position_manager import BasePositionManager
 from src.strategies.base_strategy import (
+    _PAUSE_LABELS,
     BaseStrategy,
     PauseLevel,
-    _PAUSE_LABELS,
 )
 from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig
 from src.streams.consumer import BaseConsumer
@@ -147,6 +158,9 @@ class BasketStrategy(
             f"max_positions={self.max_positions}"
         )
 
+    def validate_signal(self, signal: Signal) -> bool:
+        return True
+
     @property
     def symbols(self) -> Set[str]:
         """Return all symbols present in active baskets."""
@@ -244,7 +258,7 @@ class BasketStrategy(
         if self.consumer:
             self.consumer.register_callback(
                 StreamKey.market_data(symbol),
-                self.on_tick,
+                cast(Callable[[Any], Awaitable[None]], self.on_tick),
                 parser=parse_tick_data,
             )
         logger.info(f"Added new price tracker and tick callback for {symbol}")
@@ -262,7 +276,8 @@ class BasketStrategy(
             self.price_trackers.pop(symbol, None)
         if self.consumer:
             self.consumer.unregister_callback(
-                StreamKey.market_data(symbol), self.on_tick
+                StreamKey.market_data(symbol),
+                cast(Callable[[Any], Awaitable[None]], self.on_tick),
             )
         logger.info(f"Removed price tracker and tick callback for {symbol}")
 
@@ -551,6 +566,11 @@ class BasketStrategy(
 
         # Profitability check (commission + margin)
         if not self._is_profitable(z, basket):
+            self._log_throttled(
+                "entry_eval",
+                f"Entry eval: z={z:.4f}, "
+                f"expected profit below commission + margin — skipping",
+            )
             return
 
         await self._open_position(z, basket, prices)
@@ -597,11 +617,10 @@ class BasketStrategy(
             if weight < 1e-6:
                 continue
 
-            side = "BUY" if (direction * w[i] > 0) else "SELL"
             legs.append(
                 TradeLeg(
                     symbol=asset,
-                    side=side,  # type: ignore[arg-type]
+                    side="BUY" if (direction * w[i] > 0) else "SELL",
                     ratio=weight / total_abs_w,
                     price=float(prices[i]),
                 )
@@ -687,7 +706,7 @@ class BasketStrategy(
         legs = [
             TradeLeg(
                 symbol=leg.symbol,
-                side="SELL" if leg.side == "LONG" else "BUY",  # type: ignore[arg-type]
+                side="SELL" if leg.side == "LONG" else "BUY",
                 ratio=1.0,
                 price=0.0,
             )
@@ -769,8 +788,7 @@ class BasketStrategy(
             "active_baskets": len(self._baskets),
             "basket_assets": [list(b.assets) for b in self._baskets.values()],
             "buffer_sizes": {
-                asset: prog["accumulated"]
-                for asset, prog in buffer_progress.items()
+                asset: prog["accumulated"] for asset, prog in buffer_progress.items()
             },
             "buffer_progress": buffer_progress,
             "last_tick_per_symbol": last_tick_per_symbol,

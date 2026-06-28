@@ -2,7 +2,8 @@
 
 import asyncio
 from datetime import datetime, timezone
-from typing import Awaitable, Callable, Dict, List, Optional, Set
+from collections.abc import Awaitable
+from typing import Callable, Dict, List, Optional, Set
 
 from pydantic import BaseModel
 
@@ -44,7 +45,7 @@ class MarketDataCollector:
         self.publisher = publisher
         self.position_manager = position_manager
         self.strategies = strategies or {}
-        self._on_data_callbacks: List[Callable[[TickData], None]] = []
+        self._on_data_callbacks: List[Callable[[TickData], Awaitable[None]]] = []
         self.config = config
         self.rest_client = rest_client
 
@@ -112,9 +113,7 @@ class MarketDataCollector:
                     "Pre-fetch timed out after 5s; starting WS with empty cache"
                 )
             except Exception as e:
-                logger.warning(
-                    f"Pre-fetch failed: {e}; starting WS with empty cache"
-                )
+                logger.warning(f"Pre-fetch failed: {e}; starting WS with empty cache")
 
         logger.info(f"Starting data collection for {len(self.symbols)} symbols")
 
@@ -186,7 +185,7 @@ class MarketDataCollector:
 
         self._evict_stale_cache_symbols(set(new_symbols))
 
-    def _evict_stale_cache_symbols(self, active: set) -> None:
+    def _evict_stale_cache_symbols(self, active: Set[str]) -> None:
         """Drop cache entries whose symbol is no longer in *active*.
 
         Called from :meth:`restart` after rediscovery so that
@@ -273,8 +272,6 @@ class MarketDataCollector:
     def _parse_ticker(self, symbol: str, ticker: Dict) -> TickData:
         tick = TickData(
             symbol=ticker["s"],
-            best_bid=float(ticker["b"]),
-            best_ask=float(ticker["a"]),
             timestamp=int(ticker["E"] or datetime.now().timestamp()),
             bid_volume=float(ticker["B"]),
             ask_volume=float(ticker["A"]),
@@ -334,9 +331,7 @@ class MarketDataCollector:
             return 0
 
         by_symbol = {
-            str(e.get("symbol", "")).upper(): e
-            for e in entries
-            if e.get("symbol")
+            str(e.get("symbol", "")).upper(): e for e in entries if e.get("symbol")
         }
 
         cached = 0

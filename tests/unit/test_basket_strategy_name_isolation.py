@@ -94,8 +94,12 @@ async def test_on_discovered_baskets_ignores_other_strategy_name(strategy_3):
                 half_life_hours=5.0,
                 trace_pvalue=0.03,
                 correlation=0.85,
-                discovered_at=__import__("datetime").datetime.now(__import__("datetime").timezone.utc),
-                expires_at=__import__("datetime").datetime.now(__import__("datetime").timezone.utc),
+                discovered_at=__import__("datetime").datetime.now(
+                    __import__("datetime").timezone.utc
+                ),
+                expires_at=__import__("datetime").datetime.now(
+                    __import__("datetime").timezone.utc
+                ),
                 lookback_days=30,
             ).to_dict()
         ],
@@ -118,8 +122,12 @@ async def test_on_discovered_baskets_acts_on_matching_name(strategy_3):
                 half_life_hours=5.0,
                 trace_pvalue=0.03,
                 correlation=0.85,
-                discovered_at=__import__("datetime").datetime.now(__import__("datetime").timezone.utc),
-                expires_at=__import__("datetime").datetime.now(__import__("datetime").timezone.utc),
+                discovered_at=__import__("datetime").datetime.now(
+                    __import__("datetime").timezone.utc
+                ),
+                expires_at=__import__("datetime").datetime.now(
+                    __import__("datetime").timezone.utc
+                ),
                 lookback_days=30,
             ).to_dict()
         ],
@@ -149,7 +157,10 @@ async def test_on_baskets_invalidated_ignores_other_strategy_name(strategy_3):
     strategy_3._baskets[basket.assets] = basket
 
     await strategy_3.on_baskets_invalidated(
-        {"strategy_name": "basket_strategy_5", "invalidated_baskets": [["BTCUSDT", "ETHUSDT", "BNBUSDT"]]}
+        {
+            "strategy_name": "basket_strategy_5",
+            "invalidated_baskets": [["BTCUSDT", "ETHUSDT", "BNBUSDT"]],
+        }
     )
     assert basket.assets in strategy_3._baskets  # untouched
 
@@ -183,11 +194,16 @@ async def test_signals_publish_to_per_instance_stream(strategy_3, strategy_5):
     for strat in (strategy_3, strategy_5):
         strat._baskets[basket.assets] = basket
         # Drive an open via the internal path with a contrived extreme z.
-        await strat._open_position(z=3.0, basket=basket, prices=np.array([100.0, 50.0, 20.0]))
+        await strat._open_position(
+            z=3.0, basket=basket, prices=np.array([100.0, 50.0, 20.0])
+        )
 
     streams_published = {
         name: [c.args[0] for c in strat.publisher.publish.call_args_list]
-        for name, strat in (("basket_strategy_3", strategy_3), ("basket_strategy_5", strategy_5))
+        for name, strat in (
+            ("basket_strategy_3", strategy_3),
+            ("basket_strategy_5", strategy_5),
+        )
     }
     assert "signals:basket_strategy_3" in streams_published["basket_strategy_3"]
     assert "signals:basket_strategy_5" in streams_published["basket_strategy_5"]

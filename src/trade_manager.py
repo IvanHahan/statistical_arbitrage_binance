@@ -2,7 +2,7 @@ import asyncio
 import json
 import re
 import time
-from typing import Dict, List, Optional
+from typing import Dict, List, Literal, Optional
 
 from loguru import logger
 from pydantic import BaseModel
@@ -16,6 +16,17 @@ from src.streams.publisher import BasePublisher
 from src.utils.alerts import publish_alert
 
 TELEGRAM_MAX_MESSAGE_LENGTH = 4096
+
+
+def _invert_leg_side(side: str) -> Literal["BUY", "SELL"]:
+    """Invert a position leg side to the close order side.
+
+    LONG  -> SELL
+    SHORT -> BUY
+    """
+    if side == "LONG":
+        return "SELL"
+    return "BUY"
 
 _ERROR_CODE_PATTERN = re.compile(r"code=(-?\d+)")
 _BARE_CODE_PATTERN = re.compile(r"^\s*(-?\d+)\s*$")
@@ -48,7 +59,7 @@ def _extract_error_code(error: Optional[str]) -> Optional[str]:
 class CloseFailureRecord:
     """Tracks repeated close failures for a single position."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.count = 0
         self.last_failure_time = 0.0
 
@@ -109,8 +120,9 @@ class TradeManager(TradeSignalListener):
             logger.error("Consumer not configured; cannot register strategies.")
             return
 
-        def _parser(data):
+        def _parser(data: Any) -> Signal:
             return Signal(**json.loads(data["data"]))
+
         for strategy in strategies:
             self.consumer.register_callback(
                 f"signals:{strategy}", self.on_trade_signal, parser=_parser
@@ -147,7 +159,9 @@ class TradeManager(TradeSignalListener):
                 )
                 if not position:
                     logger.warning(
-                        f"Position {signal.id} not found for {signal.signal_type} signal. Skipping."
+                        "Position "
+                        f"{signal.id} not found for "
+                        f"{signal.signal_type} signal. Skipping."
                     )
                     return
 
@@ -161,10 +175,17 @@ class TradeManager(TradeSignalListener):
                         failure_record.count >= self.config.max_close_failures
                         and time_since_last < self.config.close_failure_cooldown_sec
                     ):
+                        cool_down_remaining = (
+                            self.config.close_failure_cooldown_sec - time_since_last
+                        )
                         logger.warning(
-                            f"Position {signal.id} close has failed {failure_record.count} times. "
-                            f"Cooling down for {self.config.close_failure_cooldown_sec - time_since_last:.0f}s. "
-                            f"Skipping {signal.signal_type} signal."
+                            "Position "
+                            f"{signal.id} close has failed "
+                            f"{failure_record.count} times. "
+                            "Cooling down for "
+                            f"{cool_down_remaining:.0f}s. "
+                            "Skipping "
+                            f"{signal.signal_type} signal."
                         )
                         return
 
@@ -232,7 +253,9 @@ class TradeManager(TradeSignalListener):
         self.is_listening = False
         self.consumer.stop()
 
-    async def sync_position(self, signal: Signal, execution_result: ExecutionResult):
+    async def sync_position(
+        self, signal: Signal, execution_result: ExecutionResult
+    ) -> Optional[Position]:
         """Sync position to database after successful execution.
 
         Also publishes lifecycle events to ``positions:opened`` and
@@ -247,6 +270,7 @@ class TradeManager(TradeSignalListener):
             logger.warning("PositionManager not provided; skipping position sync.")
             return
 
+        position: Optional[Position] = None
         if execution_result.success:
             if signal.signal_type == "OPEN":
                 position = await self.position_manager.create_position(
@@ -274,6 +298,7 @@ class TradeManager(TradeSignalListener):
                 expected_exit_prices = {
                     o.client_order_id: l.price
                     for o, l in zip(execution_result.orders, signal.legs)
+                    if l.price is not None
                 }
 
                 # close_position calculates and persists final PnL atomically
@@ -281,7 +306,6 @@ class TradeManager(TradeSignalListener):
                     signal.id,
                     exit_prices=exit_prices,
                     expected_exit_prices=expected_exit_prices,
-                    reason=signal.metadata.get("reason", None),
                 )
                 if position is None:
                     logger.error(
@@ -298,7 +322,8 @@ class TradeManager(TradeSignalListener):
                 )
                 # Generic lifecycle event for downstream consumers
                 await self.publisher.publish(POSITIONS_CLOSED_STREAM, payload)
-            logger.info(f"Synchronized position {position.id} to database.")
+            if position is not None:
+                logger.info(f"Synchronized position {position.id} to database.")
             return position
         else:
             logger.info("Execution failed; no position to sync.")
@@ -360,23 +385,23 @@ class TradeManager(TradeSignalListener):
             logger.warning(f"Position {position_id} not found among active positions.")
             return
 
-        signal = Signal(
-            id=position.id,
-            strategy=position.strategy_type,
-            signal_type="FORCE_CLOSE",
-            legs=[
-                TradeLeg(
-                    id=leg.id,
-                    symbol=leg.symbol,
-                    side="SELL" if leg.side == "LONG" else "BUY",
-                    price=leg.current_price or leg.entry_price,
-                    quantity=leg.quantity,
-                )
-                for leg in position.legs
-            ],
-            confidence=1.0,
-            metadata={"reason": "Manual close_position"},
-        )
+            signal = Signal(
+                id=position.id,
+                strategy=position.strategy_type,
+                signal_type="FORCE_CLOSE",
+                legs=[
+                    TradeLeg(
+                        id=leg.id,
+                        symbol=leg.symbol,
+                        side=_invert_leg_side(leg.side),
+                        price=leg.current_price or leg.entry_price,
+                        quantity=leg.quantity,
+                    )
+                    for leg in position.legs
+                ],
+                confidence=1.0,
+                metadata={"reason": "Manual close_position"},
+            )
         await self.publisher.publish(
             TRADE_MANAGER_STREAM, {"data": signal.model_dump_json()}
         )
@@ -454,10 +479,10 @@ class TradeManager(TradeSignalListener):
         await publish_alert(self.publisher, msg, level="error")
 
 
-_trade_manager: TradeManager = None
+_trade_manager: Optional[TradeManager] = None
 
 
-def get_trade_manager() -> TradeManager:
+def get_trade_manager() -> Optional[TradeManager]:
     """Get singleton TradeManager instance."""
     return _trade_manager
 
@@ -489,4 +514,5 @@ def init_trade_manager(
             publisher=publisher,
             execution_engine=execution_engine,
         )
+    assert _trade_manager is not None
     return _trade_manager

@@ -22,8 +22,15 @@ def test_exact_basket_strategy_name_resolves():
 
 def test_basket_strategy_prefix_names_resolve():
     """Each ``basket_strategy_<size>`` name resolves to ``BasketStrategy``."""
-    for name in ("basket_strategy_3", "basket_strategy_5", "basket_strategy_7", "basket_strategy_10"):
-        assert get_strategy_class(name) is BasketStrategy, f"{name} should resolve to BasketStrategy"
+    for name in (
+        "basket_strategy_3",
+        "basket_strategy_5",
+        "basket_strategy_7",
+        "basket_strategy_10",
+    ):
+        assert (
+            get_strategy_class(name) is BasketStrategy
+        ), f"{name} should resolve to BasketStrategy"
 
 
 def test_other_strategies_still_resolve():

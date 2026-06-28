@@ -541,9 +541,7 @@ async def test_close_failure_cooldown_is_per_position(
     )
 
     # Meanwhile, a different position should still execute.
-    await _publish_and_wait(
-        trade_manager, signal_publisher, make_close_signal(ok_id)
-    )
+    await _publish_and_wait(trade_manager, signal_publisher, make_close_signal(ok_id))
 
     # Stuck position: 1 failed execution + 1 skipped = 1 call.
     # OK position: 1 successful execution.

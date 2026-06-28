@@ -3,7 +3,8 @@
 Provides Prometheus metrics collection, health checks, and instrumentation.
 """
 
-from src.monitoring.metrics import (  # Trading Performance; Execution; API Health; Data Quality; Risk Management; Decorators; Utilities
+from src.monitoring.metrics import (  # noqa: E501
+    # Trading; Execution; API; Data; Risk; Decorators; Utilities
     binance_api_errors_total,
     binance_api_rate_limit_hits,
     binance_api_request_latency_seconds,

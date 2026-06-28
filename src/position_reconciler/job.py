@@ -26,6 +26,8 @@ from src.monitoring.metrics import (
     position_reconciliation_last_success_timestamp,
     position_reconciliation_runs_total,
 )
+from src.portfolio_manager import PortfolioManager
+from src.position_manager.base import BasePositionManager
 from src.position_reconciler.config import PositionReconcilerConfig
 from src.position_reconciler.engine import (
     Discrepancy,
@@ -33,13 +35,10 @@ from src.position_reconciler.engine import (
     reconcile,
 )
 from src.position_reconciler.models import ReconciliationReport
-from src.position_manager.base import BasePositionManager
-from src.portfolio_manager import PortfolioManager
 from src.scheduler.base import BaseJob
 from src.streams.publisher import BasePublisher
 from src.utils.alerts import publish_alert
 from src.utils.logging import logger
-
 
 _SENTINEL_TOLERANCE_PCT = 0.001
 _DISC_TYPE_LABEL = {
@@ -128,9 +127,7 @@ class PositionReconcilerJob(BaseJob):
               signature is outside the cooldown window.
         """
         if self._lock.locked():
-            logger.debug(
-                "PositionReconcilerJob.run: tick already in flight; skipping"
-            )
+            logger.debug("PositionReconcilerJob.run: tick already in flight; skipping")
             return None
 
         start = time.perf_counter()

@@ -27,9 +27,7 @@ class TestRedisConfigDefaults:
         assert cfg.url == "redis://redis.example.com:6379/2"
 
     def test_url_includes_password_when_set(self):
-        cfg = RedisConfig(
-            host="redis.example.com", port=6379, db=2, password="s3cret"
-        )
+        cfg = RedisConfig(host="redis.example.com", port=6379, db=2, password="s3cret")
         assert cfg.url == "redis://:s3cret@redis.example.com:6379/2"
 
 
@@ -83,6 +81,6 @@ class TestRedisConfigNoTestnetShim:
 
     def test_testnet_field_is_gone(self):
         cfg = RedisConfig()
-        assert not hasattr(cfg, "testnet"), (
-            "testnet: bool is gone after T-034c; use Settings.mode instead"
-        )
+        assert not hasattr(
+            cfg, "testnet"
+        ), "testnet: bool is gone after T-034c; use Settings.mode instead"

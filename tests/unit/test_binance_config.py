@@ -15,7 +15,6 @@ does not touch the real environment.
 from unittest.mock import patch
 
 import pytest
-from pydantic import ValidationError
 
 from src.infra.exchange.binance_client import (
     BinanceClient,
@@ -24,7 +23,6 @@ from src.infra.exchange.binance_client import (
     _is_placeholder_api_secret,
 )
 from src.infra.exchange.binance_ws_client import BinanceWebSocketClient
-
 
 # Field names that must be gone after T-034b step 2 — referenced by
 # the absence-assertion test below. Built via f-string interpolation
@@ -63,7 +61,9 @@ class TestIsPlaceholderApiSecret:
         assert _is_placeholder_api_secret("  your_key  ") is True
 
     def test_real_key_is_not_placeholder(self):
-        assert _is_placeholder_api_secret("zXr3sxeWTPnC2X7eedNvPVslUcclQ5GWlqx") is False
+        assert (
+            _is_placeholder_api_secret("zXr3sxeWTPnC2X7eedNvPVslUcclQ5GWlqx") is False
+        )
 
     def test_real_key_that_happens_to_contain_your_is_not_placeholder(self):
         # "your" appears mid-string, not as a prefix — must NOT be flagged
@@ -112,9 +112,9 @@ class TestUnifiedConfig:
         """
         cfg = BinanceClientConfig()
         for field in _PER_MODE_DOUBLE_CRED_FIELDS:
-            assert not hasattr(cfg, field), (
-                f"per-mode field {field!r} must be gone after T-034b step 2"
-            )
+            assert not hasattr(
+                cfg, field
+            ), f"per-mode field {field!r} must be gone after T-034b step 2"
 
 
 class TestSingleCredentialSet:
@@ -148,9 +148,9 @@ class TestModeField:
         See ADR-011 § D3.
         """
         cfg = BinanceClientConfig()
-        assert not hasattr(cfg, "testnet"), (
-            "testnet: bool is gone after T-034c; use cfg.mode instead"
-        )
+        assert not hasattr(
+            cfg, "testnet"
+        ), "testnet: bool is gone after T-034c; use cfg.mode instead"
 
     def test_BINANCE_MODE_env_var_still_binds(self, monkeypatch):
         """T-035 keeps ``mode`` on ``BinanceClientConfig`` (it carries

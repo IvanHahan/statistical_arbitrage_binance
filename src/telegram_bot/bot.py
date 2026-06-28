@@ -19,7 +19,6 @@ from src.utils.config import TelegramConfig
 from src.utils.logging import logger
 
 from .discovery_handlers import handle_discover_pairs, handle_discover_pairs_button
-from .utils import split_message
 from .handlers import (
     _is_dry_run_active,
     format_position_message,
@@ -76,6 +75,7 @@ from .keyboards import (
     BTN_STRATEGIES,
     get_main_keyboard,
 )
+from .utils import split_message
 
 
 class TelegramBot(TelegramNotificationListener):
@@ -195,17 +195,18 @@ class TelegramBot(TelegramNotificationListener):
         """
         try:
             for chunk in split_message(notification.text):
-                await self.bot.send_message(
-                    chat_id=self.config.chat_id, text=chunk
-                )
+                await self.bot.send_message(chat_id=self.config.chat_id, text=chunk)
         except Exception:  # noqa: BLE001
             logger.debug("Failed to send Telegram notification")
 
-    async def _handle_start(self, client: Client, message) -> None:
+    async def _handle_start(self, client: Client, message: Message) -> None:
         """Start the trading bot and all its components."""
         await message.reply_text("Starting bot...")
-        await get_runner().start()
-        self.consumer.start()
+        runner = get_runner()
+        if runner is not None:
+            await runner.start()
+        if self.consumer is not None:
+            self.consumer.start()
         from .handlers import _dry_run_badge
 
         await message.reply_text(
@@ -213,24 +214,31 @@ class TelegramBot(TelegramNotificationListener):
             reply_markup=get_main_keyboard(dry_run=_is_dry_run_active()),
         )
 
-    async def _handle_stop(self, client: Client, message) -> None:
+    async def _handle_stop(self, client: Client, message: Message) -> None:
         """Stop the trading bot and all its components."""
         await message.reply_text("Stopping bot...")
-        await get_runner().stop()
-        self.consumer.stop()
+        runner = get_runner()
+        if runner is not None:
+            await runner.stop()
+        if self.consumer is not None:
+            self.consumer.stop()
         await message.reply_text("Bot stopped.")
 
     def _setup_consumer(self) -> None:
         """Initialize and configure the Redis stream consumer."""
-        self.consumer = RedisStreamConsumer(redis_client=get_redis_client())
+        redis_client = get_redis_client()
+        if redis_client is None:
+            logger.error("Redis client not available for stream consumer")
+            return
+        self.consumer = RedisStreamConsumer(redis_client=redis_client)
         self.consumer.register_callback(
             TRADES_STREAM,
-            self.on_position_update,
+            lambda data: self.on_position_update(data),
             parser=lambda data: Position(**json.loads(data["data"])),
         )
         self.consumer.register_callback(
             StreamKey.TELEGRAM_NOTIFY,
-            self.on_telegram_notification,
+            lambda data: self.on_telegram_notification(data),
             parser=parse_telegram_notification,
         )
 
@@ -240,7 +248,8 @@ class TelegramBot(TelegramNotificationListener):
 
         if not self.bot.is_connected:
             await self.bot.start()
-        self.consumer.start()
+        if self.consumer is not None:
+            self.consumer.start()
 
     async def stop(self) -> None:
         """Stop the bot and its components."""

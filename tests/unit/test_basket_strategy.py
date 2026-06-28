@@ -31,7 +31,6 @@ from src.strategies.basket_strategy import BasketStrategy, BasketStrategyConfig
 from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig
 from src.streams.publisher import BasePublisher
 
-
 # ============================================================================
 # Helpers
 # ============================================================================
@@ -729,9 +728,7 @@ class TestPauseLevel:
             MagicMock(symbol="BNBUSDT", side="SHORT"),
         ]
         mock_pos.metadata = {"basket_assets": list(basket.assets)}
-        s.position_manager.get_active_positions = AsyncMock(
-            return_value=[mock_pos]
-        )
+        s.position_manager.get_active_positions = AsyncMock(return_value=[mock_pos])
 
         with patch("src.strategies.basket_strategy.trading_signal_count"):
             s.set_pause_level(PauseLevel.ENTRIES)

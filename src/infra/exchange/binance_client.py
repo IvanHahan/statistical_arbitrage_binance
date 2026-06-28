@@ -81,8 +81,8 @@ _NON_RETRYABLE_CLIENT_CODES: frozenset[int] = frozenset(
         -2014,  # API-key format invalid
         -2015,  # Rejected API key
         -4021,  # Invalid depth limit (e.g. limit=1; valid set is
-                # {5, 10, 20, 50, 100, 500, 1000}). Retrying never helps;
-                # each retry would re-fail and poison the circuit breaker.
+        # {5, 10, 20, 50, 100, 500, 1000}). Retrying never helps;
+        # each retry would re-fail and poison the circuit breaker.
         -4028,  # Leverage already set (no need to change)
         -4046,  # Margin type already set (no need to change)
     }
@@ -186,7 +186,10 @@ def _is_placeholder_api_secret(value: str) -> bool:
 def _precision_from_step(step: str) -> int:
     """Count decimal places in a step size string (e.g. '0.001' -> 3)."""
     d = Decimal(str(step))
-    return abs(d.as_tuple().exponent)
+    exponent = d.as_tuple().exponent
+    if isinstance(exponent, int):
+        return abs(exponent)
+    return 0
 
 
 def _parse_notional_filter(filters: List[Dict[str, Any]]) -> Optional[NotionalFilter]:
@@ -320,7 +323,8 @@ class BinanceClient:
                     logger.warning(f"Failed to record API metrics: {e}")
 
                 logger.debug(
-                    f"{endpoint_name} succeeded (latency: {latency_ms:.2f}ms, attempt {attempt + 1})"
+                    f"{endpoint_name} succeeded "
+                    f"(latency: {latency_ms:.2f}ms, attempt {attempt + 1})"
                 )
                 return data
 
@@ -372,7 +376,8 @@ class BinanceClient:
                     await asyncio.sleep(wait_time)
                 else:
                     raise BinanceClientError(
-                        f"{endpoint_name} failed after {self.config.retry_config.max_retries} attempts: {e}"
+                        f"{endpoint_name} failed after "
+                        f"{self.config.retry_config.max_retries} attempts: {e}"
                     )
 
             except Exception as e:
@@ -387,11 +392,13 @@ class BinanceClient:
                     await asyncio.sleep(wait_time)
                 else:
                     raise BinanceClientError(
-                        f"{endpoint_name} failed after {self.config.retry_config.max_retries} attempts: {e}"
+                        f"{endpoint_name} failed after "
+                        f"{self.config.retry_config.max_retries} attempts: {e}"
                     )
 
         raise BinanceClientError(
-            f"{endpoint_name} failed after {self.config.retry_config.max_retries} attempts"
+            f"{endpoint_name} failed after "
+            f"{self.config.retry_config.max_retries} attempts"
         )
 
     async def test_connection(self) -> bool:
@@ -683,10 +690,7 @@ class BinanceClient:
                 )
                 trades = []
 
-            matching = [
-                t for t in trades
-                if t.get("orderId") == numeric_order_id
-            ]
+            matching = [t for t in trades if t.get("orderId") == numeric_order_id]
             if matching:
                 total_qty = 0.0
                 total_notional = 0.0
@@ -714,6 +718,7 @@ class BinanceClient:
 
             if attempt < max_attempts - 1:
                 import asyncio as _asyncio
+
                 await _asyncio.sleep(retry_delay_seconds)
 
         logger.error(
@@ -1090,10 +1095,10 @@ class BinanceClient:
             "rate_limit_usage": self.rate_limiter.get_current_rate(),
         }
 
-    async def __aenter__(self):
+    async def __aenter__(self) -> "BinanceClient":
         return self
 
-    async def __aexit__(self, exc_type, exc_val, exc_tb):
+    async def __aexit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
         await self.close()
 
 
@@ -1113,7 +1118,7 @@ def _parse_position_info(data: Dict[str, Any]) -> PositionInfo:
         position_amt=float(data.get("position_amt", 0)),
         position_side=data.get("position_side", "BOTH"),
         un_realized_profit=float(
-            data.get("un_realized_profit")
+            data["un_realized_profit"]
             if "un_realized_profit" in data
             else data.get("unrealized_profit", 0)
         ),

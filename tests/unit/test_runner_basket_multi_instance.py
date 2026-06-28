@@ -19,6 +19,8 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
+from src.runner import Runner
+
 import pytest
 
 from src.basket_discovery.job import BasketDiscoveryJob
@@ -60,10 +62,8 @@ def _settings() -> Settings:
     return Settings.from_yaml(path)
 
 
-def _build_runner() -> "Runner":
-    with patch("src.runner.Runner.__init__", lambda self, config: None):
-        from src.runner import Runner
-
+def _build_runner() -> Runner:
+    with patch.object(Runner, "__init__", lambda self, config: None):
         runner = Runner(MagicMock())
     runner.config = _settings()
     runner._reset_components()
@@ -183,8 +183,12 @@ async def test_enable_basket_discovery_targets_named_instance():
 
     job = runner.basket_discovery_jobs["basket_strategy_5"]
     assert job.enabled is True
-    runner.scheduler.resume_job.assert_called_once_with("basket_discovery:basket_strategy_5")
-    runner.scheduler.run_job_now.assert_called_once_with("basket_discovery:basket_strategy_5")
+    runner.scheduler.resume_job.assert_called_once_with(
+        "basket_discovery:basket_strategy_5"
+    )
+    runner.scheduler.run_job_now.assert_called_once_with(
+        "basket_discovery:basket_strategy_5"
+    )
     for other_name in ("basket_strategy_3", "basket_strategy_7", "basket_strategy_10"):
         assert runner.basket_discovery_jobs[other_name].enabled is False
 
@@ -200,7 +204,9 @@ async def test_disable_basket_discovery_targets_named_instance():
     runner._disable_basket_discovery("basket_strategy_7")
 
     assert runner.basket_discovery_jobs["basket_strategy_7"].enabled is False
-    runner.scheduler.pause_job.assert_called_once_with("basket_discovery:basket_strategy_7")
+    runner.scheduler.pause_job.assert_called_once_with(
+        "basket_discovery:basket_strategy_7"
+    )
     for other_name in ("basket_strategy_3", "basket_strategy_5", "basket_strategy_10"):
         assert runner.basket_discovery_jobs[other_name].enabled is True
 

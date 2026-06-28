@@ -7,7 +7,20 @@ import pytest
 import pytest_asyncio
 from dotenv import load_dotenv
 
+from src.execution import ExecutionConfig, create_execution_engine
+from src.infra.exchange import BinanceClient
+from src.infra.exchange.binance_client import (
+    BinanceClientConfig,
+    BinanceRestClientConfig,
+)
+from src.infra.exchange.binance_ws_client import BinanceWebSocketClient
+from src.infra.exchange.utils import CircuitBreakerConfig, RateLimitConfig, RetryConfig
+from src.infra.redis_client import RedisClient
+from src.market_collector import MarketDataCollector
 from src.strategies.price_tracker import PriceTrackerConfig
+from src.streams.consumer import AsyncQueueConsumer
+from src.streams.publisher import AsyncQueuePublisher
+from src.trade_manager import TradeManager, TradeManagerConfig
 
 # Load .env from project root so credentials are available
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
@@ -23,20 +36,6 @@ load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 # entry for T-034d.
 TESTNET_API_KEY = os.getenv("BINANCE_API_KEY", "")
 TESTNET_API_SECRET = os.getenv("BINANCE_API_SECRET", "")
-
-from src.execution import ExecutionConfig, create_execution_engine
-from src.infra.exchange import BinanceClient
-from src.infra.exchange.binance_client import (
-    BinanceClientConfig,
-    BinanceRestClientConfig,
-)
-from src.infra.exchange.binance_ws_client import BinanceWebSocketClient
-from src.infra.exchange.utils import CircuitBreakerConfig, RateLimitConfig, RetryConfig
-from src.infra.redis_client import RedisClient
-from src.market_collector import MarketDataCollector
-from src.streams.consumer import AsyncQueueConsumer
-from src.streams.publisher import AsyncQueuePublisher
-from src.trade_manager import TradeManager, TradeManagerConfig
 
 
 @pytest_asyncio.fixture
@@ -94,7 +93,8 @@ async def _clean_db(pool):
     """Truncate test tables to ensure isolation."""
     async with pool.acquire() as conn:
         await conn.execute(
-            "TRUNCATE TABLE position_legs, positions, discovered_pairs RESTART IDENTITY CASCADE"
+            "TRUNCATE TABLE position_legs, positions, "
+            "discovered_pairs RESTART IDENTITY CASCADE"
         )
 
 
@@ -176,7 +176,7 @@ async def market_collector_with_asyncio_publisher(
 async def position_manager(
     db_pool,
 ):
-    """Create a HybridPositionManager instance for testing (used as persistent fallback)."""
+    """Create a HybridPositionManager for testing (persistent fallback)."""
     from src.position_manager import HybridPositionManager
 
     manager = HybridPositionManager(

@@ -2,7 +2,7 @@ import asyncio
 import os
 from typing import List, Set
 
-import tweepy
+import tweepy  # type: ignore[import]
 from pydantic import BaseModel
 
 
@@ -16,7 +16,7 @@ class TweetItem(BaseModel):
 
 
 class TweetFetcher:
-    def __init__(self, query: str, limit: int = 20, bearer_token: str = None):
+    def __init__(self, query: str, limit: int = 20, bearer_token: Optional[str] = None):
         """
         query: twitter search query, e.g. 'bitcoin OR btc OR eth lang:en'
         limit: max tweets per fetch
@@ -29,7 +29,8 @@ class TweetFetcher:
         token = bearer_token or os.getenv("TWITTER_BEARER_TOKEN")
         if not token:
             raise ValueError(
-                "Bearer token required. Pass bearer_token or set TWITTER_BEARER_TOKEN env var"
+                "Bearer token required. Pass bearer_token or set "
+                "TWITTER_BEARER_TOKEN env var"
             )
 
         self.client = tweepy.Client(bearer_token=token)
@@ -40,8 +41,8 @@ class TweetFetcher:
         """
         loop = asyncio.get_event_loop()
 
-        def fetch():
-            tweets = []
+        def fetch() -> list[TweetItem]:
+            tweets: list[TweetItem] = []
             try:
                 response = self.client.search_recent_tweets(
                     query=self.query,
@@ -91,19 +92,21 @@ class TweetFetcher:
 
 if __name__ == "__main__":
 
-    async def main():
+    async def main() -> None:
         # Set your Bearer Token via environment variable or pass directly
         # Get it from: https://developer.twitter.com/en/portal/dashboard
         fetcher = TweetFetcher(
             query="bitcoin OR btc lang:en",
             limit=10,
-            # bearer_token="your_bearer_token_here"  # or use TWITTER_BEARER_TOKEN env var
+            # bearer_token="your_bearer_token_here"
+            # or use TWITTER_BEARER_TOKEN env var
         )
 
         tweets = await fetcher.get_latest_tweets()
         for tweet in tweets:
             print(
-                f"{tweet.created_at} - {tweet.username}: {tweet.text}\nURL: {tweet.url}\n"
+                f"{tweet.created_at} - {tweet.username}: "
+                f"{tweet.text}\nURL: {tweet.url}\n"
             )
 
     asyncio.run(main())

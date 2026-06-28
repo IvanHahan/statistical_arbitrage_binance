@@ -3,7 +3,7 @@
 import asyncio
 import uuid
 from abc import ABC, abstractmethod
-from typing import List, Literal
+from typing import List, Literal, Optional
 
 from pydantic import BaseModel
 
@@ -19,7 +19,9 @@ class ExecutionConfig(BaseModel):
     - Spot clients MUST NOT provide leverage_ratio or margin_mode
 
     Attributes:
-        execution_mode: Execution engine type ('paper' for simulation, 'exchange' for real trading)
+        execution_mode: Execution engine type (
+            'paper' for simulation, 'exchange' for real trading
+        )
         dry_run: Dry-run mode flag. When True, the execution engine stubs order
             placement and the position manager stubs persistence. Composes with
             execution_mode. Binds from EXECUTION__DRY_RUN env var or
@@ -136,9 +138,9 @@ class BaseExecutionEngine(ABC):
         results = await asyncio.gather(*leg_tasks, return_exceptions=True)
 
         # Separate successful orders from exceptions
-        error = None
+        error: Optional[BaseException] = None
         for idx, result_item in enumerate(results):
-            if isinstance(result_item, Exception):
+            if isinstance(result_item, BaseException):
                 error = result_item
                 logger.error(
                     f"Execution {execution_id}: Leg {idx} FAILED - {str(result_item)}"
@@ -147,7 +149,8 @@ class BaseExecutionEngine(ABC):
                 filled_orders.append(result_item)
                 logger.info(
                     f"Execution {execution_id}: Leg {idx} filled - "
-                    f"{result_item.side} {result_item.filled_qty} {result_item.symbol} @ {result_item.avg_price}"
+                    f"{result_item.side} {result_item.filled_qty} "
+                    f"{result_item.symbol} @ {result_item.avg_price}"
                 )
 
         # If any leg failed, rollback all successful ones
@@ -161,7 +164,7 @@ class BaseExecutionEngine(ABC):
             failed_symbols = [
                 signal.legs[idx].symbol
                 for idx, result_item in enumerate(results)
-                if isinstance(result_item, Exception)
+                if isinstance(result_item, BaseException)
             ]
 
             result = ExecutionResult(

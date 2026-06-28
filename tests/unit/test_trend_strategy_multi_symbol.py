@@ -11,7 +11,6 @@ simultaneously, including:
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 
-import numpy as np
 import pytest
 
 from src.domain import Candlestick, Position, PositionLeg, TickData

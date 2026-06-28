@@ -4,6 +4,8 @@ Defines specific exception types for different error conditions
 in the statistical arbitrage trading system.
 """
 
+from typing import Optional
+
 
 class TradingSystemException(Exception):
     """Base exception for all trading system errors."""
@@ -44,7 +46,12 @@ class APIError(TradingSystemException):
 class BinanceAPIError(APIError):
     """Raised when Binance API calls fail."""
 
-    def __init__(self, message: str, status_code: int = None, response: dict = None):
+    def __init__(
+        self,
+        message: str,
+        status_code: Optional[int] = None,
+        response: Optional[dict] = None,
+    ):
         super().__init__(message)
         self.status_code = status_code
         self.response = response
@@ -65,7 +72,12 @@ class TradingError(TradingSystemException):
 class OrderError(TradingError):
     """Raised when order operations fail."""
 
-    def __init__(self, message: str, order_id: str = None, symbol: str = None):
+    def __init__(
+        self,
+        message: str,
+        order_id: Optional[str] = None,
+        symbol: Optional[str] = None,
+    ):
         super().__init__(message)
         self.order_id = order_id
         self.symbol = symbol
@@ -83,9 +95,9 @@ class RiskManagementError(TradingError):
     def __init__(
         self,
         message: str,
-        risk_type: str = None,
-        current_value: float = None,
-        limit: float = None,
+        risk_type: Optional[str] = None,
+        current_value: Optional[float] = None,
+        limit: Optional[float] = None,
     ):
         super().__init__(message)
         self.risk_type = risk_type

@@ -28,7 +28,6 @@ from src.streams.listeners import (
 )
 from src.telegram_bot.bot import TRADES_STREAM, TelegramBot
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -114,9 +113,7 @@ def test_setup_consumer_parser_round_trips_telegram_notification(
         ).model_dump_json()
     }
     notification = parser(raw)
-    assert notification == TelegramNotification(
-        text="hello operator", level="warning"
-    )
+    assert notification == TelegramNotification(text="hello operator", level="warning")
 
 
 # ---------------------------------------------------------------------------
@@ -160,9 +157,7 @@ async def test_on_telegram_notification_swallows_send_errors(
     bot.bot.send_message = _exploding_send_message  # type: ignore[assignment]
 
     # Should not raise.
-    await bot.on_telegram_notification(
-        TelegramNotification(text="x", level="info")
-    )
+    await bot.on_telegram_notification(TelegramNotification(text="x", level="info"))
 
 
 # ---------------------------------------------------------------------------
@@ -174,9 +169,7 @@ def test_parse_telegram_notification_data_shape() -> None:
     """The parser is the same one used by the consumer wiring test;
     double-check the JSON round-trip shape it consumes.
     """
-    raw: Dict[str, str] = {
-        "data": json.dumps({"text": "abc", "level": "error"})
-    }
+    raw: Dict[str, str] = {"data": json.dumps({"text": "abc", "level": "error"})}
     n = parse_telegram_notification(raw)
     assert n.text == "abc"
     assert n.level == "error"

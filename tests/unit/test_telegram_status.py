@@ -10,7 +10,6 @@ from src.telegram_bot.handlers import (
     _format_strategy_status,
     _time_ago,
     handle_status_pairs_button,
-    handle_status_strategy_button,
 )
 
 

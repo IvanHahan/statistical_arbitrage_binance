@@ -7,8 +7,6 @@ There is no mode flag and no active() helper — each image carries
 only the creds it needs.
 """
 
-import pytest
-
 from src.utils.config import TelegramConfig
 
 

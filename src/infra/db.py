@@ -5,7 +5,7 @@ Provides asyncpg connection pool with async context managers and health checks.
 
 import asyncio
 from contextlib import asynccontextmanager
-from typing import Any, AsyncGenerator, Dict, Optional
+from typing import Any, AsyncGenerator, Dict, Optional, cast
 
 import asyncpg
 from loguru import logger
@@ -55,9 +55,7 @@ class DatabaseConfig(PydanticBaseSettings):
     host: str = Field(
         default="localhost", description="TimescaleDB host (set at image build)"
     )
-    port: int = Field(
-        default=5432, description="TimescaleDB port (set at image build)"
-    )
+    port: int = Field(default=5432, description="TimescaleDB port (set at image build)")
     name: str = Field(
         default="trading_db",
         description="TimescaleDB database name (set at image build)",
@@ -79,12 +77,18 @@ class DatabaseConfig(PydanticBaseSettings):
     @property
     def url(self) -> str:
         """Get PostgreSQL connection URL for the active mode."""
-        return f"postgresql://{self.user}:{self.password}@{self.host}:{self.port}/{self.name}"
+        return (
+            f"postgresql://{self.user}:{self.password}"
+            f"@{self.host}:{self.port}/{self.name}"
+        )
 
     @property
     def async_url(self) -> str:
         """Get asyncpg connection URL for the active mode."""
-        return f"postgresql+asyncpg://{self.user}:{self.password}@{self.host}:{self.port}/{self.name}"
+        return (
+            f"postgresql+asyncpg://{self.user}:{self.password}"
+            f"@{self.host}:{self.port}/{self.name}"
+        )
 
     class Config:
         env_prefix = "database_"
@@ -123,7 +127,8 @@ class DatabasePool:
         """
         try:
             logger.info(
-                f"Initializing connection pool to {self.config.host}:{self.config.port}/{self.config.name}"
+                f"Initializing connection pool to "
+                f"{self.config.host}:{self.config.port}/{self.config.name}"
             )
             if not self._pool:
                 self._pool = await asyncpg.create_pool(
@@ -171,7 +176,7 @@ class DatabasePool:
         finally:
             await self._pool.release(connection)
 
-    async def health_check(self) -> dict[str, any]:
+    async def health_check(self) -> Dict[str, Any]:
         """Check database connectivity and health.
 
         Returns:
@@ -202,7 +207,7 @@ class DatabasePool:
             logger.error(f"Health check failed: {e}")
             return {"status": "error", "message": str(e)}
 
-    async def execute(self, query: str, *args, **kwargs) -> None:
+    async def execute(self, query: str, *args: Any, **kwargs: Any) -> None:
         """Execute a query without returning results.
 
         Args:
@@ -212,7 +217,7 @@ class DatabasePool:
         async with self.acquire() as conn:
             await conn.execute(query, *args, **kwargs)
 
-    async def fetch(self, query: str, *args, **kwargs) -> list:
+    async def fetch(self, query: str, *args: Any, **kwargs: Any) -> list:
         """Fetch all results from a query.
 
         Args:
@@ -223,9 +228,10 @@ class DatabasePool:
             List of records
         """
         async with self.acquire() as conn:
-            return await conn.fetch(query, *args, **kwargs)
+            result: list = await conn.fetch(query, *args, **kwargs)
+            return result
 
-    async def fetchval(self, query: str, *args, **kwargs) -> any:
+    async def fetchval(self, query: str, *args: Any, **kwargs: Any) -> Any:
         """Fetch a single scalar value.
 
         Args:
@@ -236,9 +242,10 @@ class DatabasePool:
             Scalar value
         """
         async with self.acquire() as conn:
-            return await conn.fetchval(query, *args, **kwargs)
+            result_val: Any = await conn.fetchval(query, *args, **kwargs)
+            return result_val
 
-    async def fetchrow(self, query: str, *args, **kwargs) -> Optional[dict]:
+    async def fetchrow(self, query: str, *args: Any, **kwargs: Any) -> Optional[dict]:
         """Fetch a single row.
 
         Args:
@@ -249,7 +256,8 @@ class DatabasePool:
             Single record or None
         """
         async with self.acquire() as conn:
-            return await conn.fetchrow(query, *args, **kwargs)
+            row: Any = await conn.fetchrow(query, *args, **kwargs)
+            return cast(Optional[dict], row)
 
 
 # Global pool instance

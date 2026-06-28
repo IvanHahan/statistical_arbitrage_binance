@@ -55,7 +55,10 @@ basket_discoveries:
     assert isinstance(s.strategies["basket_strategy_5"], BasketStrategyConfig)
 
     # basket_discoveries parsed into BasketDiscoveryConfig keyed by name
-    assert set(s.basket_discoveries.keys()) == {"basket_strategy_3", "basket_strategy_5"}
+    assert set(s.basket_discoveries.keys()) == {
+        "basket_strategy_3",
+        "basket_strategy_5",
+    }
     assert isinstance(s.basket_discoveries["basket_strategy_3"], BasketDiscoveryConfig)
     assert s.basket_discoveries["basket_strategy_3"].basket_size == 3
     assert s.basket_discoveries["basket_strategy_5"].basket_size == 5

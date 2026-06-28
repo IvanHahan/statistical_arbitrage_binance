@@ -15,10 +15,7 @@ class TestDrawPieChart:
         assert draw_pie_chart({}, title="Empty") is None
 
     def test_returns_none_when_all_values_zero(self):
-        assert (
-            draw_pie_chart({"Profit": 0.0, "Loss": 0.0}, title="Zero")
-            is None
-        )
+        assert draw_pie_chart({"Profit": 0.0, "Loss": 0.0}, title="Zero") is None
 
 
 class TestDrawBarChart:
@@ -34,10 +31,7 @@ class TestDrawBarChart:
 
     def test_returns_none_on_empty_data(self):
         assert (
-            draw_bar_chart(
-                {}, title="Empty", xlabel="PnL", ylabel="Strategy"
-            )
-            is None
+            draw_bar_chart({}, title="Empty", xlabel="PnL", ylabel="Strategy") is None
         )
 
     @pytest.mark.parametrize("xticklabels", [None, []])

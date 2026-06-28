@@ -16,7 +16,8 @@ class TestWebSocketStreams:
         async def callback(msg_symbol, data):
             received_updates.append(data)
             print(
-                f"\n✓ Received ticker update: {msg_symbol} @ bid={data.get('b', 'N/A')}, ask={data.get('a', 'N/A')}"
+                f"\n✓ Received ticker update: {msg_symbol} @ "
+                f"bid={data.get('b', 'N/A')}, ask={data.get('a', 'N/A')}"
             )
             event.set()
 
@@ -50,7 +51,8 @@ class TestWebSocketStreams:
             if msg_symbol in received_updates:
                 received_updates[msg_symbol].append(data)
                 print(
-                    f"\n✓ Received update: {msg_symbol} @ bid={data.get('b', 'N/A')}, ask={data.get('a', 'N/A')}"
+                    f"\n✓ Received update: {msg_symbol} @ "
+                    f"bid={data.get('b', 'N/A')}, ask={data.get('a', 'N/A')}"
                 )
             if all(len(updates) > 0 for updates in received_updates.values()):
                 event.set()

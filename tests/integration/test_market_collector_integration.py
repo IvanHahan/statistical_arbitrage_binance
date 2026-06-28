@@ -35,7 +35,7 @@ pytestmark = pytest.mark.integration
 
 
 class TestMarketDataCollectorWatchTicker:
-    """Test watch_ticker functionality with real Binance testnet WebSocket connection."""
+    """Test watch_ticker with real Binance testnet WebSocket connection."""
 
     @pytest.mark.asyncio
     async def test_watch_ticker_single_symbol_receives_data(

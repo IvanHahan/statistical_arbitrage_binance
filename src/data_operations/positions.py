@@ -5,7 +5,7 @@ Provides async database operations for managing trading positions and their legs
 
 import json
 from datetime import datetime, timezone
-from typing import List, Optional
+from typing import Any, List, Optional
 
 from loguru import logger
 
@@ -58,7 +58,8 @@ class PositionCRUD:
                     """
                     INSERT INTO positions (
                         position_id, strategy_type, entry_time,
-                        status, total_realized_pnl, total_unrealized_pnl, total_expected_pnl, metadata
+                        status, total_realized_pnl,
+                        total_unrealized_pnl, total_expected_pnl, metadata
                     )
                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
                     """,
@@ -77,10 +78,14 @@ class PositionCRUD:
                     await conn.execute(
                         """
                         INSERT INTO position_legs (
-                            leg_id, position_id, symbol, side, entry_price, expected_entry_price,
-                            quantity, current_price, exit_price, realized_pnl, unrealized_pnl, expected_pnl
+                            leg_id, position_id, symbol, side,
+                            entry_price, expected_entry_price, quantity,
+                            current_price, exit_price, realized_pnl,
+                            unrealized_pnl, expected_pnl
                         )
-                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                        VALUES (
+                            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
+                        )
                         """,
                         leg.id,
                         position_id,
@@ -99,7 +104,8 @@ class PositionCRUD:
                     leg.position_id = position_id
 
         logger.info(
-            f"Created position {position_id} for strategy {strategy_type} with {len(legs)} legs"
+            f"Created position {position_id} for strategy "
+            f"{strategy_type} with {len(legs)} legs"
         )
 
         return Position(
@@ -129,7 +135,8 @@ class PositionCRUD:
             row = await conn.fetchrow(
                 """
                 SELECT position_id, strategy_type, entry_time,
-                       close_time, status, total_realized_pnl, total_unrealized_pnl, total_expected_pnl,
+                       close_time, status, total_realized_pnl,
+                       total_unrealized_pnl, total_expected_pnl,
                        metadata
                 FROM positions
                 WHERE position_id = $1
@@ -144,8 +151,9 @@ class PositionCRUD:
             leg_rows = await conn.fetch(
                 """
                 SELECT leg_id, position_id, symbol, side, entry_price,
-                       quantity, current_price, exit_price, realized_pnl, unrealized_pnl,
-                       expected_pnl, expected_exit_price, expected_entry_price
+                       quantity, current_price, exit_price,
+                       realized_pnl, unrealized_pnl, expected_pnl,
+                       expected_exit_price, expected_entry_price
                 FROM position_legs
                 WHERE position_id = $1
                 ORDER BY leg_id
@@ -265,8 +273,8 @@ class PositionCRUD:
             FROM positions p
         """
 
-        conditions = []
-        params = []
+        conditions: list[str] = []
+        params: list[Any] = []
         param_counter = 1
 
         # Add symbol filter (requires JOIN with position_legs)
@@ -315,8 +323,9 @@ class PositionCRUD:
                 leg_rows = await conn.fetch(
                     """
                     SELECT leg_id, position_id, symbol, side, entry_price,
-                           quantity, current_price, exit_price, realized_pnl, unrealized_pnl,
-                           expected_pnl, expected_exit_price, expected_entry_price
+                            quantity, current_price, exit_price,
+                            realized_pnl, unrealized_pnl, expected_pnl,
+                            expected_exit_price, expected_entry_price
                     FROM position_legs
                     WHERE position_id = $1
                     ORDER BY leg_id
@@ -373,7 +382,9 @@ class PositionCRUD:
 
         Args:
             position_id: Unique identifier of the position
-            leg_updates: List of tuples (leg_id, unrealized_pnl, realized_pnl, expected_pnl, current_price)
+            leg_updates: List of tuples (
+                leg_id, unrealized_pnl, realized_pnl, expected_pnl, current_price
+            )
 
         Returns:
             Updated Position object if found, None otherwise
@@ -392,7 +403,8 @@ class PositionCRUD:
                         await conn.execute(
                             """
                             UPDATE position_legs
-                            SET unrealized_pnl = $1, realized_pnl = $2, expected_pnl = $3, current_price = $4
+                            SET unrealized_pnl = $1, realized_pnl = $2,
+                                expected_pnl = $3, current_price = $4
                             WHERE leg_id = $5 AND position_id = $6
                             """,
                             unrealized_pnl,
@@ -420,7 +432,8 @@ class PositionCRUD:
                 await conn.execute(
                     """
                     UPDATE positions
-                    SET total_unrealized_pnl = $1, total_realized_pnl = $2, total_expected_pnl = $3
+                    SET total_unrealized_pnl = $1, total_realized_pnl = $2,
+                        total_expected_pnl = $3
                     WHERE position_id = $4
                     """,
                     pnl_row["total_unrealized"],
@@ -545,7 +558,7 @@ class PositionCRUD:
                 )
 
                 # Check if any rows were deleted
-                deleted = result.split()[-1] != "0"
+                deleted = bool(result.split()[-1] != "0")
 
         if deleted:
             logger.info(f"Deleted position {position_id}")
@@ -570,7 +583,9 @@ class PositionCRUD:
                 COUNT(*) FILTER (WHERE status = 'FAILED') as failed_positions,
                 COALESCE(SUM(total_realized_pnl), 0) as total_realized_pnl,
                 COALESCE(SUM(total_unrealized_pnl), 0) as total_unrealized_pnl,
-                COALESCE(AVG(total_realized_pnl) FILTER (WHERE status = 'CLOSED'), 0) as avg_realized_pnl
+                COALESCE(
+                    AVG(total_realized_pnl) FILTER (WHERE status = 'CLOSED'), 0
+                ) as avg_realized_pnl
             FROM positions
         """
         params = []

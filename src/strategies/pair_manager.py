@@ -250,11 +250,13 @@ class PairManager:
                 )
             except Exception as e:
                 logger.warning(
-                    f"Failed to load discovered pairs from DB for {self.strategy_name}: {e}"
+                    f"Failed to load discovered pairs from DB for "
+                    f"{self.strategy_name}: {e}"
                 )
         else:
             logger.warning(
-                f"No db_pool available; skipping discovered pair load for {self.strategy_name}"
+                "No db_pool available; skipping discovered pair load "
+                f"for {self.strategy_name}"
             )
 
         try:
@@ -266,7 +268,8 @@ class PairManager:
                 )
         except Exception as e:
             logger.warning(
-                f"Failed to load pairs from active positions for {self.strategy_name}: {e}"
+                "Failed to load pairs from active positions for "
+                f"{self.strategy_name}: {e}"
             )
 
         for dp in discovered_pairs:

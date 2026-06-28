@@ -19,9 +19,9 @@ from src.domain import Position, PositionInfo, PositionLeg
 from src.position_reconciler.engine import (
     _aggregate_db_positions,
     _aggregate_exchange_positions,
+    _side_from_signed,
     _signed_exchange_qty,
     _signed_leg_qty,
-    _side_from_signed,
     reconcile,
 )
 from src.position_reconciler.models import (
@@ -30,15 +30,12 @@ from src.position_reconciler.models import (
     ReconciliationReport,
 )
 
-
 # ---------------------------------------------------------------------------
 # Fixtures / helpers
 # ---------------------------------------------------------------------------
 
 
-def _leg(
-    symbol: str, side: str, qty: float, status: str = "OPEN"
-) -> PositionLeg:
+def _leg(symbol: str, side: str, qty: float, status: str = "OPEN") -> PositionLeg:
     return PositionLeg(
         symbol=symbol,
         side=side,
@@ -125,7 +122,9 @@ def test_signed_exchange_qty_unknown_side_raises():
         position_amt: float
         position_side: str = "WEIRD"
 
-    bad = _MalformedInfo(symbol="BTCUSDT", position_amt=0.5, position_side="WEIRD")  # noqa: E501
+    bad = _MalformedInfo(
+        symbol="BTCUSDT", position_amt=0.5, position_side="WEIRD"
+    )  # noqa: E501
     with pytest.raises(ValueError, match="Unexpected position_side"):
         _signed_exchange_qty(bad)  # type: ignore[arg-type]
 
@@ -614,7 +613,9 @@ def test_unknown_exchange_position_side_raises():
         position_amt: float
         position_side: str = "WEIRD"
 
-    bad = _MalformedInfo(symbol="BTCUSDT", position_amt=0.5, position_side="WEIRD")  # noqa: E501
+    bad = _MalformedInfo(
+        symbol="BTCUSDT", position_amt=0.5, position_side="WEIRD"
+    )  # noqa: E501
     with pytest.raises(ValueError, match="Unexpected position_side"):
         reconcile([], [bad])
 

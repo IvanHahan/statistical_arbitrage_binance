@@ -163,7 +163,9 @@ class TestStart:
         exchange_client.watch_ticker.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_start_opens_ws_when_symbols_present(self, collector, exchange_client):
+    async def test_start_opens_ws_when_symbols_present(
+        self, collector, exchange_client
+    ):
         """start should open WebSocket when symbols list is non-empty."""
         collector.symbols = ["BTCUSDT"]
         exchange_client.watch_ticker = AsyncMock(return_value=None)

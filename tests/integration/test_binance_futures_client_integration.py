@@ -72,7 +72,8 @@ class TestMarketData:
             bid = book.bids[0]
             assert len(bid) == 2
             print(
-                f"\n✓ Order book {symbol}: Best bid ${bid[0]}, Best ask ${book.asks[0][0]}"
+                f"\n✓ Order book {symbol}: Best bid ${bid[0]}, "
+                f"Best ask ${book.asks[0][0]}"
             )
 
     @pytest.mark.asyncio
@@ -98,7 +99,8 @@ class TestMarketData:
             assert candle.close > 0
             assert candle.volume >= 0
             print(
-                f"\n✓ OHLCV {symbol} ({interval}): Latest close ${candle.close}, volume {candle.volume}"
+                f"\n✓ OHLCV {symbol} ({interval}): Latest close ${candle.close}, "
+                f"volume {candle.volume}"
             )
 
     @pytest.mark.asyncio
@@ -281,14 +283,15 @@ class TestRateLimitingAndRetry:
             responses.append(response)
 
         assert all(r for r in responses)
-        print(f"\n✓ Rate limiter allowed 5 rapid requests")
+        print("\n✓ Rate limiter allowed 5 rapid requests")
 
     @pytest.mark.asyncio
     async def test_circuit_breaker_state(self, testnet_binance_futures_client):
         """Test that circuit breaker starts in closed state."""
         assert testnet_binance_futures_client.circuit_breaker.state == "closed"
         print(
-            f"\n✓ Circuit breaker initial state: {testnet_binance_futures_client.circuit_breaker.state}"
+            "\n✓ Circuit breaker initial state: "
+            f"{testnet_binance_futures_client.circuit_breaker.state}"
         )
 
         response = await testnet_binance_futures_client.test_connection()
@@ -296,7 +299,8 @@ class TestRateLimitingAndRetry:
 
         assert testnet_binance_futures_client.circuit_breaker.state == "closed"
         print(
-            f"✓ Circuit breaker state after success: {testnet_binance_futures_client.circuit_breaker.state}"
+            "✓ Circuit breaker state after success: "
+            f"{testnet_binance_futures_client.circuit_breaker.state}"
         )
 
 
@@ -353,8 +357,7 @@ class TestLeverageAndMargin:
                 pytest.skip(f"Cannot change leverage with open positions: {e}")
             raise
 
-        ticker = await testnet_binance_futures_client.fetch_ticker(symbol)
-        current_price = ticker.last_price
+        await testnet_binance_futures_client.fetch_ticker(symbol)
 
         quantity = 0.01
 

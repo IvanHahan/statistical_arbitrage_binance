@@ -47,7 +47,9 @@ class DiscoveredPairCRUD:
                             adf_pvalue, half_life_hours, current_zscore,
                             hedge_ratio, avg_spread, discovered_at, expires_at,
                             lookback_days, auto_selected
-                        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+                        ) VALUES (
+                            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13
+                        )
                         """,
                         dp.pair[0],
                         dp.pair[1],

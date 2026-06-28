@@ -4,7 +4,7 @@ import asyncio
 import random
 import time
 import uuid
-from typing import TYPE_CHECKING, List, Optional
+from typing import TYPE_CHECKING, List, Literal, Optional, cast
 
 from src.domain import Order, TradeLeg
 from src.execution.base import BaseExecutionEngine, ConfigurationError, ExecutionConfig
@@ -64,8 +64,8 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
                 )
             if self.config.margin_mode not in ["ISOLATED", "CROSSED"]:
                 raise ConfigurationError(
-                    f"Futures client requires margin_mode to be 'ISOLATED' or 'CROSSED', "
-                    f"got {self.config.margin_mode}"
+                    "Futures client requires margin_mode to be "
+                    f"'ISOLATED' or 'CROSSED', got {self.config.margin_mode}"
                 )
         elif self.config.client_type == "spot":
             if self.config.leverage_ratio is not None:
@@ -278,7 +278,9 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
         for idx, order in enumerate(filled_orders):
             try:
                 # Reverse order: BUY becomes SELL, SELL becomes BUY
-                reverse_side = "SELL" if order.side == "BUY" else "BUY"
+                reverse_side: Literal["BUY", "SELL"] = (
+                    "SELL" if order.side == "BUY" else "BUY"
+                )
 
                 logger.warning(
                     f"Execution {execution_id}: Rolling back leg {idx} - "
@@ -294,6 +296,12 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
                 )
 
                 placed_order = await self.client.place_order(reverse_order)
+                if not placed_order.order_id:
+                    logger.error(
+                        f"Execution {execution_id}: Rollback leg {idx} FAILED - "
+                        f"place_order returned no order_id for {order.symbol}"
+                    )
+                    continue
                 filled_order = await self._poll_order_status(
                     placed_order.order_id, placed_order.symbol
                 )
@@ -301,14 +309,16 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
                 if filled_order.status not in ("FILLED", "PARTIALLY_FILLED"):
                     logger.error(
                         f"Execution {execution_id}: Rollback leg {idx} FAILED - "
-                        f"Order status={filled_order.status}, filled={filled_order.filled_qty}. "
-                        f"Manual intervention may be required."
+                        "Order status="
+                        f"{filled_order.status}, filled={filled_order.filled_qty}. "
+                        "Manual intervention may be required."
                     )
                 elif filled_order.filled_qty < order.filled_qty:
                     logger.warning(
                         f"Execution {execution_id}: Rollback leg {idx} PARTIAL - "
-                        f"Expected {order.filled_qty}, filled {filled_order.filled_qty}. "
-                        f"Residual position may remain on exchange."
+                        "Expected "
+                        f"{order.filled_qty}, filled {filled_order.filled_qty}. "
+                        "Residual position may remain on exchange."
                     )
                 else:
                     logger.info(f"Execution {execution_id}: Rollback leg {idx} SUCCESS")
@@ -386,7 +396,7 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
         from decimal import ROUND_DOWN, ROUND_UP, Decimal
 
         # Get symbol info
-        symbol_info: SymbolInfo = self._symbol_info_cache.get(order.symbol)
+        symbol_info = self._symbol_info_cache.get(order.symbol)
         if not symbol_info:
             await self._fetch_symbol_precision(order.symbol)
             symbol_info = self._symbol_info_cache.get(order.symbol)

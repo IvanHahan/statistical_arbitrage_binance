@@ -9,8 +9,8 @@ from itertools import combinations
 from typing import Any, Dict, List, Optional
 
 import numpy as np
-import pandas as pd
-from statsmodels.tsa.stattools import adfuller
+import pandas as pd  # type: ignore[import-untyped]
+from statsmodels.tsa.stattools import adfuller  # type: ignore[import-untyped]
 
 from src.infra.exchange.binance_client import BinanceClient
 from src.utils.logging import logger
@@ -139,7 +139,7 @@ def _compute_half_life(spread: np.ndarray, timeframe: str = "1h") -> float:
     if rho <= 0 or rho >= 1:
         return float("inf")
 
-    half_life = -np.log(2) / np.log(rho)
+    half_life = float(-np.log(2) / np.log(rho))
 
     if not np.isfinite(half_life) or half_life < 0:
         return float("inf")
@@ -238,7 +238,8 @@ def _filter_and_rank_sync(
 ) -> List[Dict[str, Any]]:
     """Apply thresholds and rank pairs by composite score.
 
-    Pure function version that returns dicts (picklable) instead of DiscoveredPair objects.
+    Pure function version that returns dicts (picklable)
+    instead of DiscoveredPair objects.
 
     Args:
         pair_stats: List of dicts with computed pair statistics
@@ -290,12 +291,13 @@ def _filter_and_rank_sync(
         }
         results.append(dp)
 
-    # Sort by composite score: higher correlation, lower p-value, shorter half-life = better
+    # Sort by composite score:
+    # higher correlation, lower p-value, shorter half-life = better
     def _score(dp: Dict[str, Any]) -> float:
         hl = dp["half_life_hours"]
         if hl <= 0:
             return 0.0
-        return dp["correlation"] * (1 - dp["adf_pvalue"]) / hl
+        return float(dp["correlation"] * (1 - dp["adf_pvalue"]) / hl)
 
     results.sort(key=_score, reverse=True)
 
@@ -498,8 +500,9 @@ class PairDiscoveryEngine:
 
         valid_series: List[pd.Series] = []
         for sym, s in zip(symbols, series_list):
-            if isinstance(s, Exception):
-                logger.warning(f"Exception fetching {sym}: {s}")
+            if isinstance(s, BaseException):
+                if isinstance(s, Exception):
+                    logger.warning(f"Exception fetching {sym}: {s}")
                 continue
             if s.empty:
                 logger.warning(f"Empty data for {sym}, skipping")

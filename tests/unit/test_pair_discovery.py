@@ -271,7 +271,7 @@ class TestComputePairStats:
         n = 500
         a, b = _cointegrated_prices(n)
         client = MagicMock(spec=BinanceClient)
-        engine = PairDiscoveryEngine(client, default_config)
+        _ = PairDiscoveryEngine(client, default_config)
 
         stats = _compute_pair_stats(a, b, default_config.timeframe)
         assert stats is not None
@@ -629,7 +629,6 @@ class TestDiscover:
         the original universe list, causing KeyError.
         """
         n = 500
-        rng = np.random.default_rng(42)
         idx = pd.date_range("2024-01-01", periods=n, freq="h", tz="UTC")
 
         a, b = _cointegrated_prices(n, seed=42)

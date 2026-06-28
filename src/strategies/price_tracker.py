@@ -121,7 +121,8 @@ class PriceTracker:
             # add to history (will compute EMAs inside add_candlestick)
             self.add_candlestick(completed)
 
-            # create new candle starting now (reset volume to 0 because future ticks will fill it)
+            # create new candle starting now
+            # (reset volume to 0 because future ticks will fill it)
             self.current_candle = Candlestick(
                 open=price,
                 high=price,
@@ -134,6 +135,8 @@ class PriceTracker:
                 close_time=current_time,
             )
             return completed
+
+        return None
 
     # -------------------------
     # EMA helpers
@@ -168,7 +171,8 @@ class PriceTracker:
     # -------------------------
     def add_candlestick(self, candle: Candlestick) -> None:
         """
-        Append completed candle and compute stateful fast/slow EMAs on a chosen price measure.
+        Append completed candle and compute stateful fast/slow EMAs
+        on a chosen price measure.
         We use OHLC average (O+H+L+C)/4 by default to smooth noise.
         """
         # compute representative price for the candle
@@ -215,7 +219,7 @@ class PriceTracker:
         return None if self.current_candle is None else self.current_candle.close
 
     def _calculate_recent_momentum(self) -> float:
-        candles = list(self.candles)[-self.momentum_lookback - 1:]
+        candles = list(self.candles)[-self.momentum_lookback - 1 :]
         if len(candles) < self.momentum_lookback + 1:
             return 0.0
 
@@ -249,7 +253,8 @@ class PriceTracker:
         if len(tr) == 0:
             return 0.0
 
-        # If we don't yet have a smoothed ATR state, compute initial ATR as mean of first n TRs (or mean of available)
+        # If we don't yet have a smoothed ATR state,
+        # compute initial ATR as mean of first n TRs (or mean of available)
         if self._last_atr_tr_smoothed is None:
             if len(tr) >= n:
                 init = float(np.mean(tr[-n:]))
@@ -267,7 +272,7 @@ class PriceTracker:
             self._last_atr_tr_smoothed = smoothed
             self._last_atr = smoothed
 
-        return float(self._last_atr)
+        return self._last_atr if self._last_atr is not None else 0.0
 
     # -------------------------
     # RSI (Wilder)
@@ -286,7 +291,8 @@ class PriceTracker:
         gains = np.where(deltas > 0, deltas, 0.0)
         losses = np.where(deltas < 0, -deltas, 0.0)
 
-        # For Wilder smoothing, compute initial avg_gain/loss as simple mean of first n values
+        # For Wilder smoothing, compute initial avg_gain/loss
+        # as simple mean of first n values
         if self._last_avg_gain is None or self._last_avg_loss is None:
             if len(gains) >= n:
                 init_avg_gain = float(np.mean(gains[-n:]))
@@ -338,7 +344,8 @@ class PriceTracker:
         minus_dm = np.where((down_move > up_move) & (down_move > 0), down_move, 0.0)
 
         # Smooth TR, +DM, -DM using Wilder smoothing.
-        # We'll perform incremental smoothing using stored states; if missing, initialize from last n values.
+        # We'll perform incremental smoothing using stored states;
+        # if missing, initialize from last n values.
         if (
             self._last_adx_tr_smoothed is None
             or self._last_plus_dm is None
@@ -349,7 +356,8 @@ class PriceTracker:
                 start_tr = float(np.sum(tr[-n:]))
                 start_plus = float(np.sum(plus_dm[-n:]))
                 start_minus = float(np.sum(minus_dm[-n:]))
-                # Wilder initial-smoothed values are usually simply the sum of first n TR/+DM/-DM (some implementations use mean)
+                # Wilder initial-smoothed values are usually simply the sum
+                # of first n TR/+DM/-DM (some implementations use mean)
                 self._last_adx_tr_smoothed = start_tr / n
                 self._last_plus_dm = start_plus / n
                 self._last_minus_dm = start_minus / n
@@ -378,7 +386,8 @@ class PriceTracker:
 
         # ADX smoothing: Wilder EMA of DX; initialize if missing
         if self._last_dx_ema is None:
-            # find recent DX values to initialize (use mean of last n dx values if possible)
+            # find recent DX values to initialize
+            # (use mean of last n dx values if possible)
             # For simplicity, initialize with current dx
             self._last_dx_ema = dx
         elif len(self.candles) > self._last_indicator_candle_count:

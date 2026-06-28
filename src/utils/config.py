@@ -5,26 +5,26 @@ YAML files, and default values.
 """
 
 from pathlib import Path
-from typing import Literal
+from typing import Any, Dict, Literal
 
 import yaml
 from pydantic import BaseModel, Field, model_validator
 from pydantic_settings import BaseSettings as PydanticBaseSettings
 
+from src.basket_discovery.models import BasketDiscoveryConfig
 from src.execution import ExecutionConfig
 from src.infra.db import DatabaseConfig
 from src.infra.exchange.binance_client import BinanceClientConfig
 from src.infra.redis_client import RedisConfig
 from src.market_collector import MarketCollectorConfig
+from src.pair_discovery.models import DiscoveryConfig
 from src.position_manager import PositionManagerConfig
 from src.position_reconciler.config import PositionReconcilerConfig
 from src.risk_manager import RiskManagerConfig
-from src.strategies.llm_strategy import LLMStrategyConfig
-from src.basket_discovery.models import BasketDiscoveryConfig
 from src.strategies.basket_strategy import BasketStrategyConfig
+from src.strategies.llm_strategy import LLMStrategyConfig
 from src.strategies.pair_strategy import PairsStrategyConfig
 from src.strategies.trend_strategy import TrendStrategyConfig
-from src.pair_discovery.models import DiscoveryConfig
 from src.trade_manager import TradeManagerConfig
 
 
@@ -39,7 +39,8 @@ class TelegramConfig(PydanticBaseSettings):
 
     Env-var binding (per field, prefix ``TELEGRAM_``):
 
-    - ``TELEGRAM_BOT_TOKEN`` / ``TELEGRAM_API_ID`` / ``TELEGRAM_API_HASH`` / ``TELEGRAM_CHAT_ID``
+    - ``TELEGRAM_BOT_TOKEN`` / ``TELEGRAM_API_ID`` /
+      ``TELEGRAM_API_HASH`` / ``TELEGRAM_CHAT_ID``
 
     Placeholders like ``your_*`` and empty strings are rejected at
     startup by ``BinanceClient.__init__`` (T-019 § D3) for the API
@@ -92,7 +93,7 @@ class Settings(PydanticBaseSettings):
     redis: RedisConfig = RedisConfig()
     market_collector: MarketCollectorConfig = MarketCollectorConfig()
     binance: BinanceClientConfig = BinanceClientConfig()
-    strategies: dict = {
+    strategies: Dict[str, Any] = {
         "pairs_strategy": PairsStrategyConfig(),
         "trend_strategy": TrendStrategyConfig(),
         "llm_strategy": LLMStrategyConfig(),
@@ -108,7 +109,7 @@ class Settings(PydanticBaseSettings):
     # ``basket_size`` + ``universe`` + thresholds (larger k needs a
     # smaller universe because ``combinations(universe, basket_size)``
     # explodes). Supersedes ADR-016 § D6's single-config assumption.
-    basket_discoveries: dict = {}
+    basket_discoveries: Dict[str, Any] = {}
     position_reconciler: PositionReconcilerConfig = Field(
         default_factory=PositionReconcilerConfig
     )
@@ -150,7 +151,7 @@ class Settings(PydanticBaseSettings):
             self.binance.mode = self.mode
         return self
 
-    def propagate_global_config(self):
+    def propagate_global_config(self) -> None:
         """Copy global_config fields into configs that don't have explicit values.
 
         Local config values take priority over global defaults. Only propagate
@@ -192,7 +193,7 @@ class Settings(PydanticBaseSettings):
                         setattr(cfg, field_name, global_value)
 
     @classmethod
-    def from_yaml(cls, path: Path | str):
+    def from_yaml(cls, path: Path | str) -> "Settings":
         path = Path(path)
         if not path.exists():
             return cls()  # just load from env / defaults
@@ -200,7 +201,7 @@ class Settings(PydanticBaseSettings):
 
         # Convert strategy dicts to proper config objects
         if "strategies" in data:
-            strategies = {}
+            strategies: Dict[str, Any] = {}
             for name, config in data["strategies"].items():
                 if name == "pairs_strategy":
                     strategies[name] = PairsStrategyConfig(**config)
@@ -220,7 +221,11 @@ class Settings(PydanticBaseSettings):
         if "basket_discoveries" in data:
             raw = data["basket_discoveries"] or {}
             data["basket_discoveries"] = {
-                name: (cfg if isinstance(cfg, BasketDiscoveryConfig) else BasketDiscoveryConfig(**cfg))
+                name: (
+                    cfg
+                    if isinstance(cfg, BasketDiscoveryConfig)
+                    else BasketDiscoveryConfig(**cfg)
+                )
                 for name, cfg in raw.items()
             }
 

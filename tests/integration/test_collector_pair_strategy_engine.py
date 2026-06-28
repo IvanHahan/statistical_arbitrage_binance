@@ -21,7 +21,7 @@ class TestCollectorStrategyEngine:
     ):
         """Test end-to-end data flow from collector to execution engine."""
         collector = market_collector_with_asyncio_publisher
-        engine = execution_engine
+        _ = execution_engine
 
         # Start the market data collector
         await collector.start()

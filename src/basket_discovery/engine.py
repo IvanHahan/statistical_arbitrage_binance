@@ -20,8 +20,10 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 import numpy as np
-import pandas as pd
-from statsmodels.tsa.vector_ar.vecm import coint_johansen
+import pandas as pd  # type: ignore[import-untyped]
+from statsmodels.tsa.vector_ar.vecm import (
+    coint_johansen  # type: ignore[import-untyped]
+)
 
 from src.infra.exchange.binance_client import BinanceClient
 from src.pair_discovery.engine import (
@@ -31,7 +33,6 @@ from src.pair_discovery.engine import (
 from src.utils.logging import logger
 
 from .models import BasketDiscoveryConfig, DiscoveredBasket
-
 
 # ============================================================================
 # Module-level pure functions for ProcessPoolExecutor
@@ -260,7 +261,7 @@ def _filter_and_rank_baskets(
         hl = dp["half_life_hours"]
         if hl <= 0:
             return 0.0
-        return dp["correlation"] * (1 - dp["trace_pvalue"]) / hl
+        return float(dp["correlation"] * (1 - dp["trace_pvalue"]) / hl)
 
     results.sort(key=_score, reverse=True)
 
@@ -278,7 +279,7 @@ def _basket_composite_score(stats: Dict[str, Any]) -> float:
     hl = stats["half_life_hours"]
     if hl <= 0:
         return 0.0
-    return stats["correlation"] * (1 - stats["trace_pvalue"]) / hl
+    return float(stats["correlation"] * (1 - stats["trace_pvalue"]) / hl)
 
 
 def _greedy_basket_search(
@@ -300,9 +301,7 @@ def _greedy_basket_search(
     seed_count = config.greedy_seed_pairs
 
     # 1. Pairwise log-return correlation matrix (one-pass, cheap O(n²)).
-    log_returns = np.diff(
-        np.log(np.maximum(prices_df.to_numpy(), 1e-10)), axis=0
-    )
+    log_returns = np.diff(np.log(np.maximum(prices_df.to_numpy(), 1e-10)), axis=0)
     corr_matrix = np.corrcoef(log_returns.T)
 
     all_pairs: List[Tuple[float, str, str]] = []
@@ -444,12 +443,8 @@ class BasketDiscoveryEngine:
             f"seeds={self.config.greedy_seed_pairs}"
         )
         basket_stats = _greedy_basket_search(prices_df, self.config)
-        raw_results = _filter_and_rank_baskets(
-            basket_stats, lookback_days, self.config
-        )
-        logger.info(
-            f"Discovered {len(raw_results)} baskets after filtering/ranking"
-        )
+        raw_results = _filter_and_rank_baskets(basket_stats, lookback_days, self.config)
+        logger.info(f"Discovered {len(raw_results)} baskets after filtering/ranking")
 
         return [DiscoveredBasket(**dp) for dp in raw_results]
 
@@ -528,8 +523,9 @@ class BasketDiscoveryEngine:
 
         valid_series: List[pd.Series] = []
         for sym, s in zip(symbols, series_list):
-            if isinstance(s, Exception):
-                logger.warning(f"Exception fetching {sym}: {s}")
+            if isinstance(s, BaseException):
+                if isinstance(s, Exception):
+                    logger.warning(f"Exception fetching {sym}: {s}")
                 continue
             if s.empty:
                 logger.warning(f"Empty data for {sym}, skipping")

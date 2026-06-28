@@ -99,7 +99,8 @@ class BasePositionManager(ABC):
     ) -> Position:
         if not execution_result.success:
             raise ValueError(
-                f"Cannot create position from failed execution: {execution_result.error}"
+                "Cannot create position from failed execution: "
+                f"{execution_result.error}"
             )
 
         # Convert orders to position legs
@@ -150,12 +151,12 @@ class BasePositionManager(ABC):
         symbol: Optional[str] = None,
         lookback_days: Optional[int] = None,
     ) -> List[Position]:
-        pass
+        raise NotImplementedError
 
     async def get_all_active_positions(self) -> List[Position]:
         return await self.get_positions(status="OPEN")
 
-    async def get_all_closed_positions(self, lookback_days=3) -> List[Position]:
+    async def get_all_closed_positions(self, lookback_days: int = 3) -> List[Position]:
         return await self.get_positions(status="CLOSED", lookback_days=lookback_days)
 
     async def get_active_positions(
@@ -172,10 +173,10 @@ class BasePositionManager(ABC):
         )
 
     async def get_strategies(self) -> List[str]:
-        pass
+        raise NotImplementedError
 
     async def get_traded_symbols(self) -> List[str]:
-        pass
+        raise NotImplementedError
 
     async def get_active_symbols(self) -> List[str]:
         """Retrieve unique symbols from all OPEN position legs.
@@ -216,22 +217,22 @@ class BasePositionManager(ABC):
         self,
         symbol: str,
         current_price: float,
-    ) -> int:
+    ) -> None:
         positions = await self.get_positions(symbol=symbol, status="OPEN")
         for position in positions:
-            current_prices = dict()
+            current_prices: dict[str, float] = {}
             if position.status == "OPEN":
                 for leg in position.legs:
                     if leg.symbol == symbol and leg.status == "OPEN":
                         current_prices[leg.id] = current_price
 
-            position = await self.update_position_pnl(
+            await self.update_position_pnl(
                 position,
                 current_prices=current_prices,
             )
 
-    async def get_position_by_id(self, position_id: str) -> Position:
-        pass
+    async def get_position_by_id(self, position_id: str) -> Optional[Position]:
+        raise NotImplementedError
 
     async def update_position_pnl(
         self,
@@ -240,11 +241,14 @@ class BasePositionManager(ABC):
         exit_prices: Dict[str, float] = {},
         expected_exit_prices: Dict[str, float] = {},
     ) -> Optional[Position]:
-        position = (
+        resolved = (
             await self.get_position_by_id(position)
             if isinstance(position, str)
             else position
         )
+        if resolved is None:
+            return None
+        position = resolved
         for leg in position.legs:
             price = current_prices.get(leg.id)
             if price is None:

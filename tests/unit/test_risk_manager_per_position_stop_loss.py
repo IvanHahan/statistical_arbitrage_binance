@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from src.domain import Position, PositionLeg, TradeLeg
+from src.domain import Position, PositionLeg
 from src.position_manager.base import BasePositionManager
 from src.risk_manager.manager import RiskManager, RiskManagerConfig
 
@@ -45,7 +45,7 @@ def make_position(
         legs=pos_legs,
         status="OPEN",
         entry_time=entry_time,
-        total_unrealized_pnl=sum(l.get("unrealized_pnl", -0.5) for l in legs),
+        total_unrealized_pnl=sum(leg.get("unrealized_pnl", -0.5) for leg in legs),
         metadata=metadata or {},
     )
 
@@ -100,11 +100,12 @@ async def test_stop_loss_pct_from_metadata_used(risk_manager: RiskManager) -> No
     # -4% = -400/10000
     pos.total_unrealized_pnl = -400.0
     pos.metadata["position_budget_usd"] = 10000.0
-    risk_manager._position_risk_state[pos.id] = {"is_closing": False, "best_combined_pnl_pct": 0.0}
+    risk_manager._position_risk_state[pos.id] = {
+        "is_closing": False,
+        "best_combined_pnl_pct": 0.0,
+    }
 
-    risk_manager.position_manager.get_active_positions = AsyncMock(
-        return_value=[pos]
-    )
+    risk_manager.position_manager.get_active_positions = AsyncMock(return_value=[pos])
 
     with patch.object(risk_manager, "_trigger_close", AsyncMock()) as mock_close:
         await risk_manager._check_positions_for_symbol("BTCUSDT", 50000.0)
@@ -125,11 +126,12 @@ async def test_stop_loss_pct_from_metadata_triggers(risk_manager: RiskManager) -
     # -6% = -600/10000 -> HIT at -5%
     pos.total_unrealized_pnl = -600.0
     pos.metadata["position_budget_usd"] = 10000.0
-    risk_manager._position_risk_state[pos.id] = {"is_closing": False, "best_combined_pnl_pct": 0.0}
+    risk_manager._position_risk_state[pos.id] = {
+        "is_closing": False,
+        "best_combined_pnl_pct": 0.0,
+    }
 
-    risk_manager.position_manager.get_active_positions = AsyncMock(
-        return_value=[pos]
-    )
+    risk_manager.position_manager.get_active_positions = AsyncMock(return_value=[pos])
 
     with patch.object(risk_manager, "_trigger_close", AsyncMock()) as mock_close:
         await risk_manager._check_positions_for_symbol("BTCUSDT", 50000.0)
@@ -150,11 +152,12 @@ async def test_stop_loss_pct_fallback_to_global(risk_manager: RiskManager) -> No
     # -2.5% = -250/10000 -> exceeds global -2% -> HIT
     pos.total_unrealized_pnl = -250.0
     pos.metadata["position_budget_usd"] = 10000.0
-    risk_manager._position_risk_state[pos.id] = {"is_closing": False, "best_combined_pnl_pct": 0.0}
+    risk_manager._position_risk_state[pos.id] = {
+        "is_closing": False,
+        "best_combined_pnl_pct": 0.0,
+    }
 
-    risk_manager.position_manager.get_active_positions = AsyncMock(
-        return_value=[pos]
-    )
+    risk_manager.position_manager.get_active_positions = AsyncMock(return_value=[pos])
 
     with patch.object(risk_manager, "_trigger_close", AsyncMock()) as mock_close:
         await risk_manager._check_positions_for_symbol("BTCUSDT", 50000.0)
@@ -183,11 +186,12 @@ async def test_max_holding_period_from_metadata_used(
     # Positive PnL + exceeded holding period -> HOLDING trigger
     pos.total_unrealized_pnl = 100.0
     pos.metadata["position_budget_usd"] = 10000.0
-    risk_manager._position_risk_state[pos.id] = {"is_closing": False, "best_combined_pnl_pct": 0.0}
+    risk_manager._position_risk_state[pos.id] = {
+        "is_closing": False,
+        "best_combined_pnl_pct": 0.0,
+    }
 
-    risk_manager.position_manager.get_active_positions = AsyncMock(
-        return_value=[pos]
-    )
+    risk_manager.position_manager.get_active_positions = AsyncMock(return_value=[pos])
 
     with patch.object(risk_manager, "_trigger_close", AsyncMock()) as mock_close:
         await risk_manager._check_positions_for_symbol("BTCUSDT", 50000.0)
@@ -204,16 +208,18 @@ async def test_max_holding_period_fallback(risk_manager: RiskManager) -> None:
             {"symbol": "ETHUSDT", "side": "SHORT", "entry_price": 3000.0},
         ],
         metadata={},  # no max_holding_period
-        entry_time=datetime.now(timezone.utc) - timedelta(seconds=86401),  # > global 86400
+        entry_time=datetime.now(timezone.utc)
+        - timedelta(seconds=86401),  # > global 86400
     )
     # Positive PnL + exceeded global holding period -> HOLDING trigger
     pos.total_unrealized_pnl = 100.0
     pos.metadata["position_budget_usd"] = 10000.0
-    risk_manager._position_risk_state[pos.id] = {"is_closing": False, "best_combined_pnl_pct": 0.0}
+    risk_manager._position_risk_state[pos.id] = {
+        "is_closing": False,
+        "best_combined_pnl_pct": 0.0,
+    }
 
-    risk_manager.position_manager.get_active_positions = AsyncMock(
-        return_value=[pos]
-    )
+    risk_manager.position_manager.get_active_positions = AsyncMock(return_value=[pos])
 
     with patch.object(risk_manager, "_trigger_close", AsyncMock()) as mock_close:
         await risk_manager._check_positions_for_symbol("BTCUSDT", 50000.0)
@@ -235,11 +241,12 @@ async def test_max_holding_period_not_exceeded(risk_manager: RiskManager) -> Non
     # Positive PnL + under per-position holding period -> NOT triggered
     pos.total_unrealized_pnl = 100.0
     pos.metadata["position_budget_usd"] = 10000.0
-    risk_manager._position_risk_state[pos.id] = {"is_closing": False, "best_combined_pnl_pct": 0.0}
+    risk_manager._position_risk_state[pos.id] = {
+        "is_closing": False,
+        "best_combined_pnl_pct": 0.0,
+    }
 
-    risk_manager.position_manager.get_active_positions = AsyncMock(
-        return_value=[pos]
-    )
+    risk_manager.position_manager.get_active_positions = AsyncMock(return_value=[pos])
 
     with patch.object(risk_manager, "_trigger_close", AsyncMock()) as mock_close:
         await risk_manager._check_positions_for_symbol("BTCUSDT", 50000.0)
@@ -269,11 +276,12 @@ async def test_both_fields_independent(risk_manager: RiskManager) -> None:
     # -3% PnL + exceeded 1h holding period -> HOLDING trigger (not SL)
     pos.total_unrealized_pnl = -300.0
     pos.metadata["position_budget_usd"] = 10000.0
-    risk_manager._position_risk_state[pos.id] = {"is_closing": False, "best_combined_pnl_pct": 0.0}
+    risk_manager._position_risk_state[pos.id] = {
+        "is_closing": False,
+        "best_combined_pnl_pct": 0.0,
+    }
 
-    risk_manager.position_manager.get_active_positions = AsyncMock(
-        return_value=[pos]
-    )
+    risk_manager.position_manager.get_active_positions = AsyncMock(return_value=[pos])
 
     with patch.object(risk_manager, "_trigger_close", AsyncMock()) as mock_close:
         await risk_manager._check_positions_for_symbol("BTCUSDT", 50000.0)
@@ -315,9 +323,7 @@ async def test_trailing_stop_uses_global_not_metadata(
         "best_combined_pnl_pct": 0.06,  # +6% best -> drawdown = 3% > 2% trail
     }
 
-    risk_manager.position_manager.get_active_positions = AsyncMock(
-        return_value=[pos]
-    )
+    risk_manager.position_manager.get_active_positions = AsyncMock(return_value=[pos])
 
     with patch.object(risk_manager, "_trigger_close", AsyncMock()) as mock_close:
         await risk_manager._check_positions_for_symbol("BTCUSDT", 50000.0)

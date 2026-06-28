@@ -24,7 +24,9 @@ class TestBaseConsumerCallbackManagement:
         """Test callback with parser is stored correctly."""
         consumer = BaseConsumer()
         callback = AsyncMock()
-        parser = lambda x: x
+
+        def parser(x):
+            return x
 
         consumer.register_callback("stream:1", callback, parser=parser)
 

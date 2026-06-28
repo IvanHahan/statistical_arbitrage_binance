@@ -5,19 +5,17 @@ on Signal metadata when opening a position.
 """
 
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Optional
-from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import numpy as np
 import pytest
 
-from src.domain import Position, PositionLeg, TradeLeg
+from src.position_manager import BasePositionManager
 from src.strategies.pair_strategy import (
     PairsStrategy,
     PairsStrategyConfig,
     SpreadAnalysis,
 )
-from src.position_manager import BasePositionManager
 
 
 @pytest.fixture
@@ -73,8 +71,14 @@ async def test_stop_loss_pct_computed(
     pair = ("BTCUSDT", "ETHUSDT")
 
     # Inject a pair into the pair manager so it's tracked
-    strategy.pair_manager.add_pair(pair, discovered=None, expires_at=datetime.now(timezone.utc) + timedelta(hours=48))
-    strategy.pair_manager.record_entry(pair)  # Reset backoff so _manage_entries doesn't skip
+    strategy.pair_manager.add_pair(
+        pair,
+        discovered=None,
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=48),
+    )
+    strategy.pair_manager.record_entry(
+        pair
+    )  # Reset backoff so _manage_entries doesn't skip
 
     price1 = 100.0
     price2 = 50.0
@@ -111,7 +115,11 @@ async def test_stop_loss_pct_zero_avg_price(
         correlation=0.85,
     )
     pair = ("BTCUSDT", "ZERO")
-    strategy.pair_manager.add_pair(pair, discovered=None, expires_at=datetime.now(timezone.utc) + timedelta(hours=48))
+    strategy.pair_manager.add_pair(
+        pair,
+        discovered=None,
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=48),
+    )
     strategy.pair_manager.record_entry(pair)
 
     with patch.object(strategy, "_should_open_position", return_value="SHORT_PAIR"):
@@ -165,7 +173,9 @@ async def test_max_holding_period_from_half_life(
 
     mock_open.assert_awaited_once()
     metadata = mock_open.await_args.kwargs["metadata"]
-    expected_hp = int(4.0 * strategy.config.half_life_multiplier * 3600)  # 4*5*3600 = 72000
+    expected_hp = int(
+        4.0 * strategy.config.half_life_multiplier * 3600
+    )  # 4*5*3600 = 72000
     assert metadata["max_holding_period"] == expected_hp
 
 
@@ -173,7 +183,7 @@ async def test_max_holding_period_from_half_life(
 async def test_max_holding_period_fallback_no_discovery(
     strategy: PairsStrategy, analysis: SpreadAnalysis
 ) -> None:
-    """When pair has no discovered metadata, max_holding_period is None (fallback to global)."""
+    """When pair has no discovered metadata, max_holding_period is None (fallback)."""
     pair = ("BTCUSDT", "ETHUSDT")
     strategy.pair_manager.add_pair(
         pair,

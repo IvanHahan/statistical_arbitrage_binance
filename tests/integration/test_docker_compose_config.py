@@ -8,6 +8,7 @@ dropped from app compose block".
 The compose blocks are parsed statically — no Docker daemon needed —
 so the tests are fast, deterministic, and run in any environment.
 """
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -86,9 +87,7 @@ def _parse_env_file(env_file: str) -> dict[str, str]:
     return parsed
 
 
-def _service_env(
-    svc: dict[str, Any], compose_path: Path
-) -> dict[str, str]:
+def _service_env(svc: dict[str, Any], compose_path: Path) -> dict[str, str]:
     """Build the full effective env for a service: `environment:`
     block merged with each `env_file:` (in compose order, later wins).
     """
@@ -161,25 +160,21 @@ class TestAppServiceEnvironment:
     bind to ${DATABASE_PASSWORD} (no hardcoded prod secret).
     """
 
-    def test_database_user_is_exposed(
-        self, compose_path: Path
-    ) -> None:
+    def test_database_user_is_exposed(self, compose_path: Path) -> None:
         compose = _load_compose(compose_path)
         for name, svc in _app_services(compose):
             env = _service_env(svc, compose_path)
             assert "DATABASE_USER" in env, (
                 f"{compose_path.name}::{name} is missing DATABASE_USER. "
                 "Without it, asyncpg sends an empty user and Postgres "
-                'rejects every connection with `password authentication '
+                "rejects every connection with `password authentication "
                 'failed for user "postgres"`. See T-020a regression.'
             )
-            assert env["DATABASE_USER"], (
-                f"{compose_path.name}::{name} has empty DATABASE_USER"
-            )
+            assert env[
+                "DATABASE_USER"
+            ], f"{compose_path.name}::{name} has empty DATABASE_USER"
 
-    def test_database_password_is_exposed(
-        self, compose_path: Path
-    ) -> None:
+    def test_database_password_is_exposed(self, compose_path: Path) -> None:
         compose = _load_compose(compose_path)
         for name, svc in _app_services(compose):
             env = _service_env(svc, compose_path)
@@ -187,13 +182,11 @@ class TestAppServiceEnvironment:
                 f"{compose_path.name}::{name} is missing DATABASE_PASSWORD. "
                 "Without it, asyncpg sends an empty password to Postgres."
             )
-            assert env["DATABASE_PASSWORD"], (
-                f"{compose_path.name}::{name} has empty DATABASE_PASSWORD"
-            )
+            assert env[
+                "DATABASE_PASSWORD"
+            ], f"{compose_path.name}::{name} has empty DATABASE_PASSWORD"
 
-    def test_per_mode_infra_binding_via_env_file(
-        self, compose_path: Path
-    ) -> None:
+    def test_per_mode_infra_binding_via_env_file(self, compose_path: Path) -> None:
         """Each `app-*` / `trading-engine-*` service must point at the
         correct per-mode infra (per ADR-012 § D1).
 
@@ -216,9 +209,7 @@ class TestAppServiceEnvironment:
                 "REDIS_HOST. See ADR-012 § D1."
             )
 
-    def test_per_service_db_host_present(
-        self, compose_path: Path
-    ) -> None:
+    def test_per_service_db_host_present(self, compose_path: Path) -> None:
         """Each `app-*` / `trading-engine-*` service must define
         `DATABASE_HOST` + `DATABASE_PORT` (single set per service,
         per ADR-012 § D1 + ADR-011 § D4).
@@ -243,9 +234,7 @@ class TestAppServiceEnvironment:
                     f"`{key}`."
                 )
 
-    def test_no_hardcoded_password_in_prod(
-        self, compose_path: Path
-    ) -> None:
+    def test_no_hardcoded_password_in_prod(self, compose_path: Path) -> None:
         """The prod compose must not contain a literal DATABASE_PASSWORD.
 
         Per ADR-012 (T-034d), the per-service DATABASE_PASSWORD lives
@@ -297,9 +286,7 @@ class TestTimescaleServicesCredentials:
     connection — even though both sides look correct in isolation.
     """
 
-    @pytest.mark.parametrize(
-        "compose_path", COMPOSE_FILES, ids=lambda p: p.name
-    )
+    @pytest.mark.parametrize("compose_path", COMPOSE_FILES, ids=lambda p: p.name)
     def test_all_timescaledb_services_set_postgres_user_and_password(
         self, compose_path: Path
     ) -> None:
@@ -309,14 +296,12 @@ class TestTimescaleServicesCredentials:
             for name, svc in compose["services"].items()
             if name.startswith("timescaledb")
         }
-        assert timescale_services, (
-            f"{compose_path.name} has no timescaledb-* services"
-        )
+        assert timescale_services, f"{compose_path.name} has no timescaledb-* services"
         for name, svc in timescale_services.items():
             env = _parse_env_block(svc.get("environment", {}))
-            assert "POSTGRES_USER" in env, (
-                f"{compose_path.name}::{name} missing POSTGRES_USER"
-            )
-            assert "POSTGRES_PASSWORD" in env, (
-                f"{compose_path.name}::{name} missing POSTGRES_PASSWORD"
-            )
+            assert (
+                "POSTGRES_USER" in env
+            ), f"{compose_path.name}::{name} missing POSTGRES_USER"
+            assert (
+                "POSTGRES_PASSWORD" in env
+            ), f"{compose_path.name}::{name} missing POSTGRES_PASSWORD"

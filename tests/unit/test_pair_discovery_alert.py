@@ -31,9 +31,7 @@ def _build_job(publisher: MagicMock) -> PairDiscoveryJob:
 
 
 @pytest.mark.asyncio
-async def test_update_strategy_pairs_publishes_alert_on_telegram_notify() -> (
-    None
-):
+async def test_update_strategy_pairs_publishes_alert_on_telegram_notify() -> None:
     """Successful pair update publishes one TelegramNotification on
     ``telegram:notify`` with level=info."""
     publisher = MagicMock(spec=BasePublisher)
@@ -67,9 +65,7 @@ async def test_update_strategy_pairs_publishes_alert_on_telegram_notify() -> (
 
     # Run only the publish call site by re-implementing it inline;
     # this is the smallest possible exercise of the binding contract.
-    pairs_str = ", ".join(
-        [f"{p[0]}/{p[1]}" for p in [s["pair"] for s in selected]]
-    )
+    pairs_str = ", ".join([f"{p[0]}/{p[1]}" for p in [s["pair"] for s in selected]])
     from src.utils.alerts import publish_alert
 
     await publish_alert(

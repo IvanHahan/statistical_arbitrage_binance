@@ -23,7 +23,6 @@ from src.position_manager import BasePositionManager
 from src.strategies.pair_strategy import PairsStrategy, PairsStrategyConfig
 from src.streams.publisher import AsyncQueuePublisher
 
-
 # ============================================================================
 # Fixtures
 # ============================================================================
@@ -427,7 +426,10 @@ async def test_strategy_discovery_adds_pairs_without_expiring_existing(
         ),
     ]
     await pair_strategy_with_discovery.on_discovered_pairs(_event_for_pairs(first))
-    assert ("BTCUSDT", "ETHUSDT") in pair_strategy_with_discovery.pair_manager._last_entry_time
+    assert (
+        "BTCUSDT",
+        "ETHUSDT",
+    ) in pair_strategy_with_discovery.pair_manager._last_entry_time
 
     # Second discovery replaces the first
     second = [
@@ -453,7 +455,10 @@ async def test_strategy_discovery_adds_pairs_without_expiring_existing(
     assert ("BTCUSDT", "ETHUSDT") in pair_strategy_with_discovery.pairs
     assert pair_strategy_with_discovery.pair_manager.is_active(("BTCUSDT", "ETHUSDT"))
     # Timing state preserved for existing pairs
-    assert ("BTCUSDT", "ETHUSDT") in pair_strategy_with_discovery.pair_manager._last_entry_time
+    assert (
+        "BTCUSDT",
+        "ETHUSDT",
+    ) in pair_strategy_with_discovery.pair_manager._last_entry_time
 
 
 # ============================================================================
@@ -473,6 +478,7 @@ async def test_pair_discovery_job_should_run_when_db_empty(
     return ``[]`` and assert the job would run.
     """
     from concurrent.futures import ProcessPoolExecutor
+
     from src.pair_discovery.job import PairDiscoveryJob
 
     fake_crud = MagicMock()
@@ -502,6 +508,7 @@ async def test_pair_discovery_job_should_not_run_when_active_in_db(
     non-empty list and assert the job skips.
     """
     from concurrent.futures import ProcessPoolExecutor
+
     from src.pair_discovery.job import PairDiscoveryJob
 
     fake_crud = MagicMock()
@@ -536,6 +543,7 @@ async def test_pair_discovery_job_should_run_when_db_empty_after_expired(
     does not gate the job.
     """
     from concurrent.futures import ProcessPoolExecutor
+
     from src.pair_discovery.job import PairDiscoveryJob
 
     now = datetime.now(timezone.utc)
@@ -738,6 +746,7 @@ async def test_pair_discovery_job_get_universe_with_top_prefix(
     not from the strategy's ``PairSourceConfig.universe``.
     """
     from concurrent.futures import ProcessPoolExecutor
+
     from src.pair_discovery.job import PairDiscoveryJob
     from src.pair_discovery.models import DiscoveryConfig
 
@@ -776,6 +785,7 @@ async def test_pair_discovery_job_get_universe_fallback_on_volume_failure(
     T-026: the universe is read from ``DiscoveryConfig.universe``.
     """
     from concurrent.futures import ProcessPoolExecutor
+
     from src.pair_discovery.job import PairDiscoveryJob
     from src.pair_discovery.models import DiscoveryConfig
 

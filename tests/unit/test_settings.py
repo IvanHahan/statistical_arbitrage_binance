@@ -61,9 +61,7 @@ class TestBinanceModeUnification:
     See ADR-012 § D1 for the binding decision.
     """
 
-    def test_BINANCE_MODE_env_var_is_overridden_by_MODE_env_var(
-        self, monkeypatch
-    ):
+    def test_BINANCE_MODE_env_var_is_overridden_by_MODE_env_var(self, monkeypatch):
         """A stray ``BINANCE_MODE=live`` env var must NOT override
         the per-image ``MODE=testnet`` env var.
         """
@@ -79,9 +77,7 @@ class TestBinanceModeUnification:
             "broken or removed."
         )
 
-    def test_YAML_binance_mode_is_overridden_by_MODE_env_var(
-        self, monkeypatch
-    ):
+    def test_YAML_binance_mode_is_overridden_by_MODE_env_var(self, monkeypatch):
         """A stray ``binance.mode: live`` field in the simulation YAML
         must NOT override the per-image ``MODE=testnet`` env var.
 

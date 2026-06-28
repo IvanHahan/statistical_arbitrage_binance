@@ -45,7 +45,9 @@ from apscheduler.events import (  # type: ignore[import-untyped]
     JobExecutionEvent,
 )
 from apscheduler.jobstores.base import JobLookupError  # type: ignore[import-untyped]
-from apscheduler.schedulers.asyncio import AsyncIOScheduler  # type: ignore[import-untyped]
+from apscheduler.schedulers.asyncio import (
+    AsyncIOScheduler,  # type: ignore[import-untyped]
+)
 
 from src.scheduler.base import BaseJob
 
@@ -124,9 +126,7 @@ class Scheduler:
             return
         for job in self._jobs:
             if job.job_id in self._paused or not job.enabled:
-                logger.info(
-                    "Scheduler: skipping paused/disabled job '%s'", job.job_id
-                )
+                logger.info("Scheduler: skipping paused/disabled job '%s'", job.job_id)
                 continue
             self._register_job_with_aps(job)
         self._aps.add_listener(self._on_job_executed, EVENT_JOB_EXECUTED)
@@ -149,9 +149,7 @@ class Scheduler:
             id=job.job_id,
             replace_existing=True,
         )
-        logger.info(
-            "Scheduler: registered job '%s' every %ss", job.job_id, interval
-        )
+        logger.info("Scheduler: registered job '%s' every %ss", job.job_id, interval)
 
     def stop(self) -> None:
         """Shut down the inner ``AsyncIOScheduler`` (one-shot).
@@ -257,9 +255,7 @@ class Scheduler:
                             next_run = datetime.now(timezone.utc) + timedelta(
                                 seconds=float(job.interval_sec)
                             )
-                            self._aps.modify_job(
-                                job_id, next_run_time=next_run
-                            )
+                            self._aps.modify_job(job_id, next_run_time=next_run)
                             logger.debug(
                                 "Scheduler: reset next_run for '%s' to %s",
                                 job_id,

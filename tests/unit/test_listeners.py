@@ -118,7 +118,7 @@ class TestParseDiscoveredPairsEvent:
 
         assert hash(pair) is not None
         assert {pair} == {("BTCUSDT", "ETHUSDT")}
-        assert {(pair): 1}[pair] == 1
+        assert {pair: 1}[pair] == 1
 
     def test_iso_string_expires_at_is_rehydrated_to_datetime(self):
         """ISO strings in ``expires_at`` are parsed back to ``datetime``.
@@ -170,7 +170,7 @@ class TestParseDiscoveredPairsEvent:
         assert discovered_at == datetime(2026, 6, 1, 8, 30, 0, tzinfo=timezone.utc)
 
     def test_datetime_value_is_left_alone(self):
-        """If a datetime is already a datetime (e.g. synthetic test payload), pass through."""
+        """If a datetime is already a datetime (e.g. synthetic data), pass through."""
         dt = datetime(2026, 6, 15, 12, 0, 0, tzinfo=timezone.utc)
         raw = {
             "data": json.dumps(

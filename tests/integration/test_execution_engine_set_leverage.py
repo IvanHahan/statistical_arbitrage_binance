@@ -13,15 +13,15 @@ convention for ``test_binance_client_errors.py`` and
 ``test_binance_client_circuit_breaker.py``.
 """
 
-import pytest
 from unittest.mock import AsyncMock
+
+import pytest
 
 from src.infra.exchange.binance_client import (
     BinanceClient,
     BinanceClientError,
     BinanceRestClientConfig,
 )
-
 
 pytestmark = pytest.mark.integration
 

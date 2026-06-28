@@ -64,9 +64,7 @@ class MarketCollectorRestartJob(BaseJob):
             # storm). Log and let the next tick retry. The collector
             # itself handles its own reconnect loop on the WS side;
             # we just want the scheduled discovery to keep going.
-            logger.warning(
-                "MarketCollectorRestartJob.run: restart failed: %s", exc
-            )
+            logger.warning("MarketCollectorRestartJob.run: restart failed: %s", exc)
 
 
 class TickerHeartbeatJob(BaseJob):
@@ -118,9 +116,7 @@ class TickerHeartbeatJob(BaseJob):
         try:
             cache = self._collector.get_all_last_known_ticks()
         except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                "TickerHeartbeatJob.run: cache read failed: %s", exc
-            )
+            logger.warning("TickerHeartbeatJob.run: cache read failed: %s", exc)
             return
 
         if not cache:
@@ -132,9 +128,7 @@ class TickerHeartbeatJob(BaseJob):
                 await self._publisher.publish(
                     f"{self._stream_prefix}:{tick.symbol}", payload
                 )
-                await self._publisher.publish(
-                    f"{self._stream_prefix}:all", payload
-                )
+                await self._publisher.publish(f"{self._stream_prefix}:all", payload)
             except Exception as exc:  # noqa: BLE001
                 # One bad symbol must not stop the rest of the
                 # heartbeat. Log and continue.
@@ -149,8 +143,7 @@ class TickerHeartbeatJob(BaseJob):
                 market_data_ticks_received.labels(symbol=symbol).inc()
             except Exception as exc:  # noqa: BLE001
                 logger.warning(
-                    "TickerHeartbeatJob.run: metric increment failed "
-                    "for %s: %s",
+                    "TickerHeartbeatJob.run: metric increment failed " "for %s: %s",
                     symbol,
                     exc,
                 )

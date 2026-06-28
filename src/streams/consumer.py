@@ -7,15 +7,19 @@ import asyncio
 import uuid
 from abc import ABC
 from collections import defaultdict
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from collections.abc import Awaitable
+from typing import Any, Callable, Dict, List, Optional, Tuple, TypeVar, cast
 
 from loguru import logger
 
 from src.infra.redis_client import RedisClient
 
-
 # Each callback entry is (callback, optional_parser)
-CallbackEntry = Tuple[Callable[[Any], None], Optional[Callable[[Any], Any]]]
+# Callbacks are async (return Awaitable[None]),
+# matching the await callback(...) pattern.
+CallbackEntry = Tuple[
+    Callable[[Any], Awaitable[None]], Optional[Callable[[Any], Any]]
+]
 
 
 class BaseConsumer(ABC):
@@ -34,7 +38,7 @@ class BaseConsumer(ABC):
     def register_callback(
         self,
         stream_key: str,
-        callback: Callable[[Any], None],
+        callback: Callable[[Any], Awaitable[Any]],
         parser: Optional[Callable[[Any], Any]] = None,
     ) -> None:
         """Register a callback to be invoked on each consumed event.
@@ -49,7 +53,7 @@ class BaseConsumer(ABC):
         logger.debug(f"Registered callback: {callback.__name__}")
 
     def unregister_callback(
-        self, stream_key: str, callback: Callable[[Any], None]
+        self, stream_key: str, callback: Callable[[Any], Awaitable[Any]]
     ) -> None:
         """Remove a previously registered callback for a stream.
 
@@ -103,11 +107,12 @@ class RedisStreamConsumer(BaseConsumer):
             redis_client: RedisClient instance
             consumer_group: Optional consumer group name for load balancing
             consumer_name: Optional consumer name within group
-            process_latest_only: If True, only process latest message per batch (default: True)
+            process_latest_only: If True, only process latest
+                message per batch (default: True)
         """
         super().__init__(process_latest_only=process_latest_only)
         self.redis_client = redis_client
-        self.stream_keys = dict()
+        self.stream_keys: dict[str, str] = {}
         self.consumer_group = consumer_group or f"group-{uuid.uuid4().hex}"
         self.consumer_name = consumer_name or f"consumer-{uuid.uuid4().hex}"
 
@@ -119,7 +124,7 @@ class RedisStreamConsumer(BaseConsumer):
     def register_callback(
         self,
         stream_key: str,
-        callback: Callable[[Any], None],
+        callback: Callable[[Any], Awaitable[None]],
         parser: Optional[Callable[[Any], Any]] = None,
     ) -> None:
         """Register a callback to be invoked on each consumed event.
@@ -134,7 +139,7 @@ class RedisStreamConsumer(BaseConsumer):
         super().register_callback(stream_key, callback, parser=parser)
 
     def unregister_callback(
-        self, stream_key: str, callback: Callable[[Any], None]
+        self, stream_key: str, callback: Callable[[Any], Awaitable[None]]
     ) -> None:
         """Remove a previously registered callback and clean up stream key if empty."""
         super().unregister_callback(stream_key, callback)
@@ -163,7 +168,7 @@ class RedisStreamConsumer(BaseConsumer):
         self._consume_task = asyncio.create_task(self._run_with_restart())
         logger.info("Started stream consumer with auto-restart")
 
-    async def _run_with_restart(self):
+    async def _run_with_restart(self) -> None:
         """Run the consume loop, restarting on failure with backoff."""
         backoff = 1
         max_backoff = 30
@@ -185,8 +190,12 @@ class RedisStreamConsumer(BaseConsumer):
     async def _create_consumer_groups(self) -> None:
         """Create consumer groups for all streams.
 
-        Sets consumer group to start from the latest message ($), ignoring all previous messages.
+        Sets consumer group to start from the latest message ($),
+        ignoring all previous messages.
         """
+        if self.redis_client.client is None:
+            logger.warning("Redis client not connected; cannot create consumer groups")
+            return
         for stream_key in list(self.stream_keys):
             try:
                 # Try to create group starting from latest message ($)
@@ -198,12 +207,16 @@ class RedisStreamConsumer(BaseConsumer):
                     mkstream=True,
                 )
                 logger.info(
-                    f"Created consumer group '{self.consumer_group}' for stream '{stream_key}' (starting from latest message)"
+                    "Created consumer group "
+                    f"'{self.consumer_group}' for stream '{stream_key}' "
+                    "(starting from latest message)"
                 )
             except Exception as e:
                 # Group likely already exists, which is fine
                 logger.debug(
-                    f"Consumer group '{self.consumer_group}' already exists for '{stream_key}': {e}"
+                    "Consumer group "
+                    f"'{self.consumer_group}' already exists for "
+                    f"'{stream_key}': {e}"
                 )
 
     async def _consume_loop(self) -> None:
@@ -242,6 +255,9 @@ class RedisStreamConsumer(BaseConsumer):
         Returns:
             List of stream messages or None
         """
+        if self.redis_client.client is None:
+            logger.error("Redis client not connected for group read")
+            return None
         try:
             # Read messages for this consumer in the group
             result = await self.redis_client.client.xreadgroup(
@@ -251,7 +267,7 @@ class RedisStreamConsumer(BaseConsumer):
                 count=100,
                 block=1000,
             )
-            return result
+            return cast(Optional[list], result)
         except Exception as e:
             error_msg = str(e)
             if "NOGROUP" in error_msg:
@@ -267,7 +283,7 @@ class RedisStreamConsumer(BaseConsumer):
                         count=100,
                         block=1000,
                     )
-                    return result
+                    return cast(Optional[list], result)
                 except Exception as e2:
                     logger.error(f"Still failed after recreating groups: {str(e2)}")
                     return None
@@ -310,7 +326,7 @@ class RedisStreamConsumer(BaseConsumer):
                     )
 
             # Acknowledge ALL messages including stale ones if using consumer group
-            if self.consumer_group:
+            if self.consumer_group and self.redis_client.client is not None:
                 for entry_id, _ in entries:
                     try:
                         await self.redis_client.client.xack(
@@ -318,7 +334,8 @@ class RedisStreamConsumer(BaseConsumer):
                         )
                     except Exception as e:
                         logger.error(
-                            f"Error acking message {entry_id} on {stream_key}: {str(e)}",
+                            "Error acking message "
+                            f"{entry_id} on {stream_key}: {str(e)}",
                             exc_info=True,
                         )
 
@@ -342,7 +359,7 @@ class RedisStreamConsumer(BaseConsumer):
                         )
 
                 # Acknowledge message if using consumer group
-                if self.consumer_group:
+                if self.consumer_group and self.redis_client.client is not None:
                     await self.redis_client.client.xack(
                         stream_key, self.consumer_group, entry_id
                     )
@@ -364,7 +381,8 @@ class AsyncQueueConsumer(BaseConsumer):
 
         Args:
             queues: Dict of {stream_key: asyncio.Queue} to consume from
-            process_latest_only: If True, only process latest message per batch (default: True)
+            process_latest_only: If True, only process latest
+                message per batch (default: True)
         """
         super().__init__(process_latest_only=process_latest_only)
         self.queues = queues
@@ -381,7 +399,7 @@ class AsyncQueueConsumer(BaseConsumer):
         # Start one consumer task per stream
         self._stream_tasks["main_loop"] = asyncio.create_task(self.start_async())
 
-    async def start_async(self):
+    async def start_async(self) -> None:
         while self.is_running:
             for stream_key, queue in self.queues.items():
                 if stream_key not in self._stream_tasks:
@@ -422,8 +440,9 @@ class AsyncQueueConsumer(BaseConsumer):
 
                         if stale_count > 0:
                             logger.debug(
-                                f"Discarded {stale_count} stale message(s) from {stream_key}, "
-                                f"processing only latest"
+                                "Discarded "
+                                f"{stale_count} stale message(s) from "
+                                f"{stream_key}, processing only latest"
                             )
 
                     try:
@@ -440,7 +459,9 @@ class AsyncQueueConsumer(BaseConsumer):
                                 await callback(parsed_data)
                             except Exception as e:
                                 logger.error(
-                                    f"Error in callback {callback.__name__} for stream {stream_key}: {e}",
+                                    "Error in callback "
+                                    f"{callback.__name__} for stream "
+                                    f"{stream_key}: {e}",
                                     exc_info=True,
                                 )
 

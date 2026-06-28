@@ -8,7 +8,7 @@ import sys
 from datetime import datetime
 from enum import IntEnum
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional, cast
 
 from loguru import logger
 
@@ -33,10 +33,12 @@ def configure_logging(
     """Configure loguru logging with flexible verbosity and output options.
 
     Args:
-        verbosity: Log level as string. Valid values: "TRACE", "DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL".
+        verbosity: Log level as string. Valid values:
+            "TRACE", "DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL".
             Defaults to "INFO".
         debug: Enable debug mode (adds extra context, longer format).
-        log_dir: Optional directory path to write logs to file. If provided, logs are written to
+        log_dir: Optional directory path to write logs to file. If
+            provided, logs are written to
             'app_{YYYY-MM-DD_HH-MM-SS}.log' in this directory.
         format_string: Custom format string. If None, uses sensible default.
 
@@ -104,12 +106,13 @@ def get_log_level() -> str:
     # Try to get the level from the current handler
     # loguru stores handlers as a dict-like structure
     try:
-        handlers = logger._core.handlers
+        core = cast(Any, logger)._core
+        handlers = core.handlers
         if handlers:
             # Get first handler's record (handlers is dict-like with handler_id as key)
             for handler_id, handler_record in handlers.items():
                 if handler_record:
-                    return handler_record.levelname
+                    return str(handler_record.levelname)
     except (AttributeError, KeyError, StopIteration):
         pass
     return "UNKNOWN"

@@ -6,13 +6,13 @@ from time import time
 import numpy as np
 import pytest
 
+from src.domain import Candlestick, TickData
+from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig
+
 # Set minimal environment variables before imports
 os.environ.setdefault("FUTURES_API_KEY", "test_key")
 os.environ.setdefault("FUTURES_SECRET_KEY", "test_secret")
 os.environ.setdefault("DATABASE_URL", "postgresql://test:test@localhost/test")
-
-from src.domain import Candlestick, TickData
-from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig
 
 
 class TestPriceTrackerBasics:
@@ -453,9 +453,9 @@ class TestADXCalculation:
         tracker = self.setup_tracker_with_strong_trend()
 
         # Calculate both
-        atr = tracker.calculate_atr()
+        tracker.calculate_atr()
         tracker._last_indicator_candle_count = len(tracker.candles)
-        adx = tracker.calculate_adx()
+        tracker.calculate_adx()
 
         # Verify they have separate TR smoothing states
         assert tracker._last_atr_tr_smoothed is not None

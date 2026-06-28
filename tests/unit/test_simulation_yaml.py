@@ -18,6 +18,7 @@ defence.
 The test is parametrized over the two YAML files so a regression in
 either is caught.
 """
+
 from __future__ import annotations
 
 from pathlib import Path

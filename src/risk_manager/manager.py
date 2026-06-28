@@ -6,6 +6,8 @@ from typing import Dict, List, Literal, Optional, Set
 
 from pydantic import BaseModel
 
+from typing import cast
+
 from src.domain import Position, PositionLeg, Signal, TickData, TradeLeg
 from src.monitoring.metrics import risk_force_close_signals
 from src.position_manager.base import BasePositionManager
@@ -214,7 +216,8 @@ class RiskManager(TickListener):
                 await self._trigger_close(position, reason="TRAILING_STOP_HIT")
                 continue
 
-            # ADR-018 D1: per-position thresholds from metadata (fallback to global config)
+            # ADR-018 D1: per-position thresholds from metadata
+            # (fallback to global config)
             per_position_sl = position.metadata.get(
                 "stop_loss_pct", self.config.stop_loss_pct
             )
@@ -315,7 +318,7 @@ class RiskManager(TickListener):
         legs = []
         for leg in position.legs:
             current_price = self._current_prices.get(leg.symbol, leg.entry_price)
-            close_side = "SELL" if leg.side == "LONG" else "BUY"
+            close_side: Literal["BUY", "SELL"] = "SELL" if leg.side == "LONG" else "BUY"
             close_leg = TradeLeg(
                 id=leg.id,
                 symbol=leg.symbol,

@@ -116,6 +116,6 @@ class TestDatabaseConfigNoTestnetShim:
 
     def test_testnet_field_is_gone(self):
         cfg = DatabaseConfig()
-        assert not hasattr(cfg, "testnet"), (
-            "testnet: bool is gone after T-034c; use Settings.mode instead"
-        )
+        assert not hasattr(
+            cfg, "testnet"
+        ), "testnet: bool is gone after T-034c; use Settings.mode instead"

@@ -172,9 +172,7 @@ class HybridPositionManager(BasePositionManager):
         # should not happen if _execute_leg's positionRisk recovery worked.
         # See T-032. We mark the execution as failed and let the caller
         # (TradeManager.sync_position) handle the failure path.
-        corrupt_legs = [
-            leg.symbol for leg in position.legs if leg.entry_price == 0
-        ]
+        corrupt_legs = [leg.symbol for leg in position.legs if leg.entry_price == 0]
         if corrupt_legs:
             logger.error(
                 f"Refusing to persist position {position.id}: legs with "
@@ -314,25 +312,27 @@ class HybridPositionManager(BasePositionManager):
             self._positions_cache.pop(position_id, None)
 
             logger.info(
-                f"Closed position {position_id} with realized PnL: {position.total_realized_pnl:.4f}, "
+                f"Closed position {position_id} with realized PnL: "
+                f"{position.total_realized_pnl:.4f}, "
                 f"expected PnL: {position.total_expected_pnl:.4f}. "
-                f"Reason: {position.metadata.get('reason', 'N/A')} (PnL persisted to DB)"
+                f"Reason: {position.metadata.get('reason', 'N/A')} "
+                "(PnL persisted to DB)"
             )
 
         return position
 
     async def get_position_by_id(self, position_id: str) -> Optional[Position]:
         if position_id in self._positions_cache:
-            position = self._positions_cache[position_id]
-            return await self._load_pnl_from_redis(position)
+            cached = self._positions_cache[position_id]
+            return await self._load_pnl_from_redis(cached)
 
         # Load from database
-        position = await self.position_crud.get_by_id(position_id)
-        if position and position.status == "OPEN":
-            position = await self._load_pnl_from_redis(position)
-            self._positions_cache[position_id] = position
+        db_position = await self.position_crud.get_by_id(position_id)
+        if db_position and db_position.status == "OPEN":
+            db_position = await self._load_pnl_from_redis(db_position)
+            self._positions_cache[position_id] = db_position
 
-        return position
+        return db_position
 
     async def get_position_summary(self, position_id: Optional[str] = None) -> Dict:
         return await self.position_crud.get_position_summary(position_id)

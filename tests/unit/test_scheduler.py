@@ -35,7 +35,6 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from src.scheduler.base import BaseJob
 from src.scheduler.scheduler import Scheduler
 
-
 # ----------------------------------------------------------------------
 # Test doubles
 # ----------------------------------------------------------------------
@@ -499,16 +498,13 @@ async def test_run_job_now_runs_job_and_resets_next_run_time():
     call_args = aps.modify_job.call_args
     assert call_args[0][0] == "immediate"
     next_run = call_args[1]["next_run_time"]
-    assert (
-        before + timedelta(seconds=59)
-        < next_run
-        < after + timedelta(seconds=61)
-    )
+    assert before + timedelta(seconds=59) < next_run < after + timedelta(seconds=61)
 
 
 @pytest.mark.asyncio
 async def test_run_job_now_does_not_reset_when_job_not_registered():
     """Counter reset is a no-op when the job is absent from APScheduler."""
+
     class _ImmediateJob(BaseJob):
         def __init__(self) -> None:
             self._job_id = "immediate"

@@ -17,8 +17,6 @@ Covers:
 
 from __future__ import annotations
 
-import asyncio
-from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -30,10 +28,10 @@ from src.market_collector.jobs import (
 )
 from src.pair_discovery.job import PairDiscoveryJob
 from src.pair_discovery.models import DiscoveryConfig
+from src.position_manager.base import BasePositionManager
 from src.position_reconciler.config import PositionReconcilerConfig
 from src.position_reconciler.job import PositionReconcilerJob
 from src.position_reconciler.models import ReconciliationReport
-from src.position_manager.base import BasePositionManager
 from src.scheduler.base import BaseJob
 from src.streams.publisher import BasePublisher
 
@@ -76,7 +74,10 @@ class TestPositionReconcilerJobConforms:
         ec = MagicMock()
         cfg = PositionReconcilerConfig()
         job = PositionReconcilerJob(
-            position_manager=pm, exchange_client=ec, config=cfg, publisher=_fake_publisher()
+            position_manager=pm,
+            exchange_client=ec,
+            config=cfg,
+            publisher=_fake_publisher(),
         )
         assert job.job_id == "position_reconciler"
 
@@ -86,7 +87,10 @@ class TestPositionReconcilerJobConforms:
         ec = MagicMock()
         cfg = PositionReconcilerConfig(interval_sec=120)
         job = PositionReconcilerJob(
-            position_manager=pm, exchange_client=ec, config=cfg, publisher=_fake_publisher()
+            position_manager=pm,
+            exchange_client=ec,
+            config=cfg,
+            publisher=_fake_publisher(),
         )
         assert job.interval_sec == 120
 
@@ -96,12 +100,18 @@ class TestPositionReconcilerJobConforms:
         ec = MagicMock()
         cfg = PositionReconcilerConfig(enabled=False)
         job = PositionReconcilerJob(
-            position_manager=pm, exchange_client=ec, config=cfg, publisher=_fake_publisher()
+            position_manager=pm,
+            exchange_client=ec,
+            config=cfg,
+            publisher=_fake_publisher(),
         )
         assert job.enabled is False
         cfg2 = PositionReconcilerConfig(enabled=True)
         job2 = PositionReconcilerJob(
-            position_manager=pm, exchange_client=ec, config=cfg2, publisher=_fake_publisher()
+            position_manager=pm,
+            exchange_client=ec,
+            config=cfg2,
+            publisher=_fake_publisher(),
         )
         assert job2.enabled is True
 
@@ -128,7 +138,10 @@ class TestPositionReconcilerJobRun:
         pm.get_all_active_positions = AsyncMock(return_value=[])
         cfg = PositionReconcilerConfig()
         job = PositionReconcilerJob(
-            position_manager=pm, exchange_client=ec, config=cfg, publisher=_fake_publisher()
+            position_manager=pm,
+            exchange_client=ec,
+            config=cfg,
+            publisher=_fake_publisher(),
         )
         # Stub the engine by patching the reconcile engine return.
         with pytest.MonkeyPatch.context() as mp:
@@ -199,6 +212,7 @@ class TestPairDiscoveryJobDecoupled:
     def test_no_base_strategy_import_in_module(self):
         """``src/pair_discovery/job.py`` does not import ``BaseStrategy``."""
         import ast
+
         import src.pair_discovery.job as job_module
 
         # Parse the source and check imports (not docstring content).
@@ -214,9 +228,7 @@ class TestPairDiscoveryJobDecoupled:
                     imported_names.add(alias.asname or alias.name.split(".")[0])
         assert "BaseStrategy" not in imported_names
         assert "base_strategy" not in {
-            node.module
-            for node in tree.body
-            if isinstance(node, ast.ImportFrom)
+            node.module for node in tree.body if isinstance(node, ast.ImportFrom)
         }
 
     def test_enabled_is_false_by_default(self):
@@ -259,9 +271,7 @@ class TestPairDiscoveryJobShouldRun:
         crud = _fake_crud(active_pairs=[])
         job = PairDiscoveryJob(crud=crud)
         assert await job._should_run() is True
-        crud.get_active_pairs.assert_awaited_once_with(
-            strategy_type="pairs_strategy"
-        )
+        crud.get_active_pairs.assert_awaited_once_with(strategy_type="pairs_strategy")
 
     @pytest.mark.asyncio
     async def test_returns_false_when_db_has_active_pairs(self):

@@ -61,9 +61,7 @@ class RedisStreamBackend(StreamTestBackend):
     async def setup(self) -> None:
         """Setup Redis backend."""
         self.redis_client = RedisClient(
-            RedisConfig(
-                host="localhost", port=6379, db=0, decode_responses=True
-            )
+            RedisConfig(host="localhost", port=6379, db=0, decode_responses=True)
         )
         connected = await self.redis_client.connect()
         if not connected:
@@ -191,7 +189,7 @@ class TestStreamPublisherConsumer:
         """Test publishing and consuming a single message."""
         received_events: List[Dict[str, Any]] = []
         stop_event = asyncio.Event()
-        stream_name = f"test_stream"
+        stream_name = "test_stream"
 
         async def callback(data: Dict[str, Any]) -> None:
             received_events.append(data)
@@ -235,7 +233,7 @@ class TestStreamPublisherConsumer:
         """
         received_events: List[Dict[str, Any]] = []
         stop_event = asyncio.Event()
-        stream_name = f"test_stream"
+        stream_name = "test_stream"
 
         async def callback(data: Dict[str, Any]) -> None:
             received_events.append(data)
@@ -266,8 +264,9 @@ class TestStreamPublisherConsumer:
         finally:
             stream_backend.stop()
 
-        # With process_latest_only=True, only the latest message in a batch is processed.
-        # For AsyncQueue all messages are in the queue when consumption starts, so the
+        # With process_latest_only=True, only the latest message in a batch is
+        # processed. For AsyncQueue all messages are in the queue when consumption
+        # starts, so the
         # last published message is received. For Redis, messages arrive asynchronously
         # and the consumer reads whatever is present in each xreadgroup batch.
         assert len(received_events) >= 1
@@ -312,7 +311,7 @@ class TestStreamPublisherConsumer:
     async def test_consumer_error_handling(self, stream_backend):
         """Test that consumer handles callback errors gracefully."""
         call_count = 0
-        stream_name = f"test_stream"
+        stream_name = "test_stream"
 
         async def failing_callback(data: Dict[str, Any]) -> None:
             nonlocal call_count
@@ -397,6 +396,7 @@ class TestRedisStreamBackendSpecific:
     async def test_consumer_group_isolation(self):
         """Test that different consumer groups receive all messages."""
         import uuid
+
         from src.infra.redis_client import RedisClient, RedisConfig
         from src.streams.publisher import RedisPublisher
 
@@ -419,9 +419,7 @@ class TestRedisStreamBackendSpecific:
             stop_event2.set()
 
         redis_client = RedisClient(
-            RedisConfig(
-                host="localhost", port=6379, db=0, decode_responses=True
-            )
+            RedisConfig(host="localhost", port=6379, db=0, decode_responses=True)
         )
         await redis_client.connect()
         await redis_client.client.delete(stream_name)

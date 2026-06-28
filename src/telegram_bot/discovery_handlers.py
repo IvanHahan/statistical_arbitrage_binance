@@ -16,7 +16,6 @@ from pyrogram.types import Message
 from src.runner import get_runner
 from src.utils.logging import logger
 
-
 JOB_ID = "pair_discovery"
 
 

@@ -19,10 +19,9 @@ Example::
 import json
 from abc import ABC, abstractmethod
 from datetime import datetime
-from typing import Set, cast
+from typing import Any, Set, cast
 
 from src.domain import Position, Signal, TelegramNotification, TickData
-
 
 # ---------------------------------------------------------------------------
 # Shared parsers
@@ -51,13 +50,13 @@ def parse_telegram_notification(raw: dict) -> TelegramNotification:
 
 def parse_json_data(raw: dict) -> dict:
     """Parse raw stream payload as plain JSON dict."""
-    return json.loads(raw["data"])
+    return cast(dict, json.loads(raw["data"]))
 
 
 _DATETIME_FIELDS = ("discovered_at", "expires_at")
 
 
-def _parse_iso_datetime(value):
+def _parse_iso_datetime(value: Any) -> Any:
     """Rehydrate a datetime from its JSON-serialized ISO string form.
 
     Returns the value unchanged if it is not a string (already-parsed
@@ -100,7 +99,7 @@ def parse_discovered_pairs_event(raw: dict) -> dict:
 
 def parse_pairs_deleted(raw: dict) -> dict:
     """Parse ``pairs:deleted`` payload."""
-    return json.loads(raw["data"])
+    return cast(dict, json.loads(raw["data"]))
 
 
 def parse_pairs_invalidate(raw: dict) -> dict:

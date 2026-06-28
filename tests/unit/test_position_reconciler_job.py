@@ -55,7 +55,6 @@ from src.position_reconciler.models import (
 from src.streams.listeners import StreamKey
 from src.streams.publisher import BasePublisher
 
-
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
@@ -171,13 +170,15 @@ def _metric_value(metric, **labels) -> float:
         return 0.0
 
 
-def _published_notification(publisher: MagicMock, call_index: int = 0) -> TelegramNotification:
+def _published_notification(
+    publisher: MagicMock, call_index: int = 0
+) -> TelegramNotification:
     """Decode the ``data`` JSON on the i'th ``publisher.publish`` call."""
     call = publisher.publish.await_args_list[call_index]
     payload = call.args[1]
-    assert payload.get("data"), (
-        f"expected 'data' key in publish payload, got {payload!r}"
-    )
+    assert payload.get(
+        "data"
+    ), f"expected 'data' key in publish payload, got {payload!r}"
     return TelegramNotification(**json.loads(payload["data"]))
 
 

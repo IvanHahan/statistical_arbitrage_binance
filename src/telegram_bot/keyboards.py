@@ -188,11 +188,9 @@ def get_strategies_keyboard(
         if not is_listening:
             # Fully shut: only useful action is "Start".
             rows.append(
-                [
-                    InlineKeyboardButton(
-                        f"▶️ Start {name}", callback_data=f"start:{name}"
-                    )
-                ]
+                [InlineKeyboardButton(
+                    f"▶️ Start {name}", callback_data=f"start:{name}"
+                )]
             )
         elif state.pause_level == PAUSE_LEVEL_NONE:
             # Consumer running, full operation: "Pause…" opens the submenu.
@@ -361,7 +359,11 @@ def get_positions_keyboard(
 
     if show_back:
         rows.append(
-            [InlineKeyboardButton("🔙 Back to strategies", callback_data="pos_strategy_back")]
+            [
+                InlineKeyboardButton(
+                    "🔙 Back to strategies", callback_data="pos_strategy_back"
+                )
+            ]
         )
 
     return InlineKeyboardMarkup(rows)
@@ -502,7 +504,7 @@ def get_shutdown_confirm_keyboard(strategy_name: str) -> InlineKeyboardMarkup:
 def get_strategy_status_keyboard(
     strategies: dict,
 ) -> InlineKeyboardMarkup:
-    """Build inline keyboard for the Status → Strategy submenu (per-strategy drill-down).
+    """Build inline keyboard for Status > Strategy submenu.
 
     One button per strategy with a green/red emoji prefix. Tapping a
     strategy shows its detailed status via ``stat_status:<name>``
@@ -517,7 +519,11 @@ def get_strategy_status_keyboard(
         is_listening = bool(getattr(strat, "is_listening", False))
         emoji = "🟢" if is_listening else "🔴"
         rows.append(
-            [InlineKeyboardButton(f"{emoji} {name}", callback_data=f"stat_status:{name}")]
+            [
+                InlineKeyboardButton(
+                    f"{emoji} {name}", callback_data=f"stat_status:{name}"
+                )
+            ]
         )
     return InlineKeyboardMarkup(rows)
 
@@ -525,5 +531,11 @@ def get_strategy_status_keyboard(
 def get_strategy_status_back_keyboard() -> InlineKeyboardMarkup:
     """Inline keyboard with a single 'Back to strategies' button."""
     return InlineKeyboardMarkup(
-        [[InlineKeyboardButton("🔙 Back to strategies", callback_data="stat_status_back")]]
+        [
+            [
+                InlineKeyboardButton(
+                    "🔙 Back to strategies", callback_data="stat_status_back"
+                )
+            ]
+        ]
     )

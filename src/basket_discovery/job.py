@@ -259,9 +259,7 @@ class BasketDiscoveryJob(BaseJob):
             },
         )
 
-        baskets_str = ", ".join(
-            [" / ".join(b["assets"]) for b in selected]
-        )
+        baskets_str = ", ".join([" / ".join(b["assets"]) for b in selected])
         logger.info(
             f"Strategy '{self.strategy_name}' updated with baskets: {baskets_str}"
         )

@@ -178,7 +178,7 @@ class TestExecutionConfigValidation:
             ExecutionEngine(client=AsyncMock(), config=config)
 
     def test_futures_config_invalid_margin_mode(self):
-        """Futures config with invalid margin_mode should raise error at Pydantic validation."""
+        """Invalid margin_mode should raise error at Pydantic validation."""
         from pydantic import ValidationError
 
         with pytest.raises(ValidationError, match="margin_mode"):
@@ -394,7 +394,7 @@ class TestExecutionEngineMultiLeg:
         mock_client.place_order.fetch_order = order1
 
         engine = ExecutionEngine(client=mock_client, config=futures_config)
-        result = await engine.execute(sample_signal)
+        await engine.execute(sample_signal)
 
         # Check the rollback call (3rd call)
         calls = mock_client.place_order.call_args_list

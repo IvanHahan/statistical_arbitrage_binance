@@ -1,6 +1,7 @@
 """Pairs trading strategy implementation using correlation and z-score analysis.
 
-This module implements a statistical arbitrage strategy that trades pairs of correlated assets.
+This module implements a statistical arbitrage strategy that trades
+pairs of correlated assets.
 The strategy:
 1. Monitors the spread between two assets using EMA-smoothed prices
 2. Opens positions when the spread deviates significantly (high z-score)
@@ -14,13 +15,13 @@ import time
 import warnings
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Literal, Optional, Set
+from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional, Set, cast
 from uuid import uuid4
 
 import numpy as np
 from pydantic import BaseModel
 
-from src.domain import Position, Signal, TickData, TradeLeg
+from src.domain import Candlestick, Position, Signal, TickData, TradeLeg
 from src.monitoring.metrics import trading_signal_count
 from src.position_manager import BasePositionManager
 from src.strategies.base_strategy import BaseStrategy
@@ -102,7 +103,8 @@ class PairsStrategyConfig(BaseModel):
     # Position management
     max_positions_per_pair: int = 1  # Maximum concurrent positions per pair
     min_spread_pct: float = (
-        0.003  # Min spread profit % of position value (0.3%); must exceed 4× commission_rate (0.2%) + safety margin
+        0.003  # Min spread profit % of position value (0.3%);
+        # must exceed 4x commission_rate (0.2%) + safety margin
     )
 
     # Data processing
@@ -127,10 +129,9 @@ class PairsStrategyConfig(BaseModel):
 # strategies). Re-exported here for backward compatibility with
 # existing imports (`from src.strategies.pair_strategy import PauseLevel`).
 from src.strategies.base_strategy import (  # noqa: E402
-    PauseLevel,
     _PAUSE_LABELS,
+    PauseLevel,
 )
-
 
 # ============================================================================
 # Main Strategy Class
@@ -209,7 +210,8 @@ class PairsStrategy(
 
         logger.info(
             f"PairsStrategy initialized (discovery mode), "
-            f"lookback={self.config.price_tracker.lookback_period}, z_entry={self.zscore_entry}, "
+            f"lookback={self.config.price_tracker.lookback_period}, "
+            f"z_entry={self.zscore_entry}, "
             f"z_exit={self.zscore_exit}, min_corr={self.min_correlation}, "
             f"tick_accum={config.price_tracker.tick_accumulation_sec}s"
         )
@@ -252,6 +254,9 @@ class PairsStrategy(
     def _pairs(self, value: Dict[tuple[str, str], PairState]) -> None:
         """Allow tests to inject pair state directly."""
         self.pair_manager._pairs = value
+
+    def validate_signal(self, signal: Signal) -> bool:
+        return True
 
     # ========================================================================
     # Public API
@@ -343,7 +348,7 @@ class PairsStrategy(
         if self.consumer:
             self.consumer.register_callback(
                 StreamKey.market_data(symbol),
-                self.on_tick,
+                cast(Callable[[Any], Awaitable[None]], self.on_tick),
                 parser=parse_tick_data,
             )
         logger.info(f"Added new price tracker and tick callback for {symbol}")
@@ -354,7 +359,8 @@ class PairsStrategy(
             self.price_trackers.pop(symbol, None)
         if self.consumer:
             self.consumer.unregister_callback(
-                StreamKey.market_data(symbol), self.on_tick
+                StreamKey.market_data(symbol),
+                cast(Callable[[Any], Awaitable[None]], self.on_tick),
             )
         logger.info(f"Removed price tracker and tick callback for {symbol}")
 
@@ -495,14 +501,15 @@ class PairsStrategy(
                             "insufficient_data",
                             f"Insufficient data for {pair[0]}/{pair[1]}: "
                             f"{c0}/{self.config.price_tracker.lookback_period} "
-                            f"for {pair[0]}, {c1}/{self.config.price_tracker.lookback_period} "
+                            f"for {pair[0]}, "
+                            f"{c1}/{self.config.price_tracker.lookback_period} "
                             f"for {pair[1]}",
                         )
         except (ValueError, KeyError) as e:
             logger.error(f"Error processing tick for {tick.symbol}: {e}")
 
     async def process(self) -> None:
-        """Main strategy processing: analyze spread and manage positions for all pairs."""
+        """Analyze spread and manage positions for all pairs."""
         for pair in self.pairs:
             if self._has_sufficient_data(pair):
                 await self.process_pair(pair)
@@ -583,8 +590,8 @@ class PairsStrategy(
             )
             raise
 
-    def load_historical_data(  # type: ignore[override]
-        self, ticks_histories: Dict[str, list[Any]]
+    def load_historical_data(
+        self, ticks_histories: Dict[str, List[Candlestick]]
     ) -> None:
         """Load historical tick data into the price tracker.
 
@@ -740,7 +747,11 @@ class PairsStrategy(
             )
             # Half-life from discovered pair metadata (if available)
             pair_state = self.pair_manager._pairs.get(pair)
-            if pair_state and pair_state.metadata and hasattr(pair_state.metadata, "half_life_hours"):
+            if (
+                pair_state
+                and pair_state.metadata
+                and hasattr(pair_state.metadata, "half_life_hours")
+            ):
                 hh = pair_state.metadata.half_life_hours
                 max_holding_period = int(hh * self.config.half_life_multiplier * 3600)
             else:
@@ -812,7 +823,8 @@ class PairsStrategy(
         if n_active_positions >= self.max_positions_per_pair:
             return None
 
-        # Criterion 5: Check expected spread profit is meaningful relative to position value
+            # Criterion 5: Check expected spread profit is meaningful
+            # relative to position value
         z_change = abs(analysis.z_score) - self.zscore_exit
         expected_spread_profit = z_change * analysis.std_spread
         position_value = price1 + analysis.ratio * price2
@@ -825,7 +837,8 @@ class PairsStrategy(
                 pair,
                 "entry_eval",
                 f"Entry eval for {pair[0]}/{pair[1]}: z={analysis.z_score:.4f}, "
-                f"exp_profit={expected_profit_pct*100:.4f}% < min={self.min_spread_pct*100:.4f}%, "
+                f"exp_profit={expected_profit_pct*100:.4f}% < "
+                f"min={self.min_spread_pct*100:.4f}%, "
                 f"spread too small — skipping",
             )
             return None
@@ -835,7 +848,8 @@ class PairsStrategy(
             pair,
             "entry_eval",
             f"Entry eval for {pair[0]}/{pair[1]}: z={analysis.z_score:.4f}, "
-            f"corr={analysis.correlation:.4f}, exp_profit={expected_profit_pct*100:.4f}%, "
+            f"corr={analysis.correlation:.4f}, "
+            f"exp_profit={expected_profit_pct*100:.4f}%, "
             f"signal={signal}",
         )
 
@@ -892,7 +906,8 @@ class PairsStrategy(
     ) -> Optional[str]:
         """Determine if position should be exited.
 
-        If symmetric_exit is True, exit only when z-score crosses to the opposite extreme.
+        If symmetric_exit is True, exit only when z-score crosses
+        to the opposite extreme.
         Otherwise, exit on mean reversion (|z_score| < zscore_exit).
         Note: timeouts are enforced by the RiskManager and not returned by the strategy.
 
@@ -925,7 +940,8 @@ class PairsStrategy(
         self._log_throttled(
             pair,
             "exit_eval",
-            f"Exit eval for {pair[0]}/{pair[1]} {position.id}: z={z_score:.4f}, holding={holding_period:.0f}s",
+            f"Exit eval for {pair[0]}/{pair[1]} {position.id}: "
+            f"z={z_score:.4f}, holding={holding_period:.0f}s",
         )
 
         # Symmetric exit logic
@@ -963,9 +979,6 @@ class PairsStrategy(
         LONG_PAIR: Buy symbol1, Sell symbol2 (expect spread to increase)
         SHORT_PAIR: Sell symbol1, Buy symbol2 (expect spread to decrease)
         """
-        leg1_side = "BUY" if signal_type == "LONG_PAIR" else "SELL"
-        leg2_side = "SELL" if signal_type == "LONG_PAIR" else "BUY"
-
         # Uniform sizing contract: ratio = budget fraction (sums to 1).
         # Convert the OLS hedge ratio β (a quantity ratio: q2 = β·q1)
         # into budget fractions so the resulting quantities preserve the
@@ -977,8 +990,18 @@ class PairsStrategy(
         ratio_1 = price1 / denom
         ratio_2 = ratio * price2 / denom
 
-        leg1 = TradeLeg(symbol=pair[0], side=leg1_side, ratio=ratio_1, price=price1)  # type: ignore[arg-type]
-        leg2 = TradeLeg(symbol=pair[1], side=leg2_side, ratio=ratio_2, price=price2)  # type: ignore[arg-type]
+        leg1 = TradeLeg(
+            symbol=pair[0],
+            side="BUY" if signal_type == "LONG_PAIR" else "SELL",
+            ratio=ratio_1,
+            price=price1,
+        )
+        leg2 = TradeLeg(
+            symbol=pair[1],
+            side="SELL" if signal_type == "LONG_PAIR" else "BUY",
+            ratio=ratio_2,
+            price=price2,
+        )
 
         signal = Signal(
             id=str(uuid4()),
@@ -1006,11 +1029,10 @@ class PairsStrategy(
         """Close existing pairs trading position."""
         legs = []
         for leg in position.legs:
-            closing_side = "SELL" if leg.side == "LONG" else "BUY"
             closing_leg = TradeLeg(
                 id=leg.id,
                 symbol=leg.symbol,
-                side=closing_side,  # type: ignore[arg-type]
+                side="SELL" if leg.side == "LONG" else "BUY",
                 quantity=leg.quantity,
                 price=price1 if leg.symbol == pair[0] else price2,
             )

@@ -10,7 +10,9 @@ surface). The correct read path is the ``BasePositionManager`` — see
 from unittest.mock import AsyncMock, MagicMock, patch
 
 
-def _build_runner_with_mocks(position_manager=None, portfolio_manager=None, dry_run=False):
+def _build_runner_with_mocks(
+    position_manager=None, portfolio_manager=None, dry_run=False
+):
     """Build a Runner-shaped object with all heavy deps stubbed.
 
     The reconciler wiring is what we are testing, so we let the real

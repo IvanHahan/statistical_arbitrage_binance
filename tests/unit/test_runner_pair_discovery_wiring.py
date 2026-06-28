@@ -137,9 +137,7 @@ async def test_start_strategy_enables_and_runs_discovery_immediately():
     runner._preload_ohlcv = AsyncMock(return_value={})
     runner.config.strategies = {
         "pairs_strategy": MagicMock(
-            price_tracker=MagicMock(
-                tick_accumulation_sec=60, lookback_period=100
-            )
+            price_tracker=MagicMock(tick_accumulation_sec=60, lookback_period=100)
         )
     }
 
@@ -171,9 +169,7 @@ async def test_start_strategy_does_not_touch_discovery_for_other_strategies():
     runner._preload_ohlcv = AsyncMock(return_value={})
     runner.config.strategies = {
         "trend_strategy": MagicMock(
-            price_tracker=MagicMock(
-                tick_accumulation_sec=60, lookback_period=100
-            )
+            price_tracker=MagicMock(tick_accumulation_sec=60, lookback_period=100)
         )
     }
 
@@ -251,9 +247,7 @@ async def test_start_all_strategies_enables_discovery_for_pairs():
     runner._preload_ohlcv = AsyncMock(return_value={})
     runner.config.strategies = {
         "pairs_strategy": MagicMock(
-            price_tracker=MagicMock(
-                tick_accumulation_sec=60, lookback_period=100
-            )
+            price_tracker=MagicMock(tick_accumulation_sec=60, lookback_period=100)
         )
     }
 
@@ -310,9 +304,7 @@ class TestRunnerDoesNotBindStrategy:
         runner._preload_ohlcv = AsyncMock(return_value={})
         runner.config.strategies = {
             "pairs_strategy": MagicMock(
-                price_tracker=MagicMock(
-                tick_accumulation_sec=60, lookback_period=100
-            )
+                price_tracker=MagicMock(tick_accumulation_sec=60, lookback_period=100)
             )
         }
 
@@ -355,6 +347,4 @@ class TestRunnerDoesNotBindStrategy:
         runner = _build_runner_with_mocks()
         _setup_runner(runner)
 
-        assert any(
-            isinstance(j, PairDiscoveryJob) for j in runner.scheduler.jobs
-        )
+        assert any(isinstance(j, PairDiscoveryJob) for j in runner.scheduler.jobs)

@@ -25,7 +25,7 @@ Example usage:
     pm = create_position_manager(config, db_pool=pool, redis_client=redis)
 """
 
-from typing import Optional
+from typing import Optional, cast
 
 from src.infra.db import DatabasePool, get_db_pool
 from src.infra.redis_client import RedisClient, get_redis_client
@@ -85,20 +85,23 @@ def create_position_manager(
         )
 
 
-_position_manager: BasePositionManager = None
+_position_manager: Optional[BasePositionManager] = None
 
 
 def init_position_manager(
     config: PositionManagerConfig = PositionManagerConfig(),
     db_pool: Optional["DatabasePool"] = None,
     redis_client: Optional["RedisClient"] = None,
-) -> None:
-    """Initialize the global position manager instance.
+) -> BasePositionManager:
+    """Initialize and return the global position manager instance.
 
     Args:
         config: PositionManagerConfig with mode field
         db_pool: DatabasePool instance (optional, will use global if not provided)
         redis_client: RedisClient instance (required for 'hybrid' mode)
+
+    Returns:
+        Initialized BasePositionManager instance
     """
     global _position_manager
     db_pool = db_pool or get_db_pool()
@@ -106,7 +109,10 @@ def init_position_manager(
     if config.mode in ("persistent", "hybrid"):
         assert (
             db_pool is not None
-        ), "Database pool must be initialized before creating a persistent or hybrid position manager"
+        ), (
+            "Database pool must be initialized before creating "
+            "a persistent or hybrid position manager"
+        )
 
     if config.mode == "hybrid":
         redis_client = redis_client or get_redis_client()
@@ -120,11 +126,11 @@ def init_position_manager(
     return _position_manager
 
 
-def get_position_manager() -> BasePositionManager:
+def get_position_manager() -> Optional[BasePositionManager]:
     """Get the global position manager instance.
 
     Returns:
-        BasePositionManager: The initialized position manager
+        BasePositionManager or None if not initialized
     """
     return _position_manager
 

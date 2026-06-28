@@ -5,14 +5,12 @@ on Signal metadata when opening a position.
 """
 
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import numpy as np
 import pytest
 
 from src.basket_discovery.models import DiscoveredBasket
-from src.domain import Position, PositionLeg, TradeLeg
 from src.position_manager import BasePositionManager
 from src.strategies.basket_strategy import BasketStrategy, BasketStrategyConfig
 
@@ -72,7 +70,7 @@ def strategy(config: BasketStrategyConfig) -> BasketStrategy:
 async def test_stop_loss_pct_from_discovery_std(
     strategy: BasketStrategy, basket: DiscoveredBasket
 ) -> None:
-    """stop_loss_pct is computed from discovery spread_std, avg_basket_price, and multiplier."""
+    """stop_loss_pct from discovery spread_std, avg_basket_price, multiplier."""
     # Set up the basket in-memory
     strategy._baskets[basket.assets] = basket
 
@@ -114,7 +112,7 @@ async def test_stop_loss_pct_zero_avg_price(
     with patch.object(strategy, "_manage_exits", AsyncMock()):
         await strategy._manage_entries(z, basket, prices, 0)
 
-    mock_publish = strategy.publisher.publish
+    _ = strategy.publisher.publish
     # With zero prices, spread will be None/zero, and profitable check will fail
     # so the position may not open. Let's check the metadata was computed anyway
     # by looking at the code path before _is_profitable
@@ -149,7 +147,9 @@ async def test_max_holding_period_from_half_life(
     data = json.loads(mock_publish.await_args.args[1]["data"])
     metadata = data.get("metadata", {})
 
-    expected_hp = int(basket.half_life_hours * strategy.config.half_life_multiplier * 3600)  # 3*5*3600 = 54000
+    expected_hp = int(
+        basket.half_life_hours * strategy.config.half_life_multiplier * 3600
+    )  # 3*5*3600 = 54000
     assert metadata.get("max_holding_period") == expected_hp
 
 

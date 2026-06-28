@@ -24,6 +24,7 @@ behaviour:
 ``scripts/migrate.py`` is loaded via :mod:`importlib.util` because
 ``scripts/`` has no ``__init__.py`` and is not on ``sys.path``.
 """
+
 from __future__ import annotations
 
 import importlib.util
@@ -64,8 +65,9 @@ MIGRATE = _load_migrate()
 
 def _fake_completed(returncode: int, stdout: str = "", stderr: str = "") -> Any:
     """Build a fake ``subprocess.CompletedProcess`` with the given fields."""
-    return subprocess.CompletedProcess(args=[], returncode=returncode,
-                                       stdout=stdout, stderr=stderr)
+    return subprocess.CompletedProcess(
+        args=[], returncode=returncode, stdout=stdout, stderr=stderr
+    )
 
 
 class TestIsTransientError:
@@ -80,7 +82,7 @@ class TestIsTransientError:
             "the database system is shutting down",
             "Connection refused",
             "could not connect to server: Connection refused",
-            "could not translate host name \"timescaledb-testnet\" "
+            'could not translate host name "timescaledb-testnet" '
             "to address: Name or service not known",
             "server closed the connection unexpectedly",
             "Connection reset by peer",
@@ -96,7 +98,7 @@ class TestIsTransientError:
         [
             "Can't locate revision identified by 'abc123'",
             "alembic_version table is missing",
-            "psycopg2.errors.UndefinedTable: relation \"foo\" does not exist",
+            'psycopg2.errors.UndefinedTable: relation "foo" does not exist',
             "TypeError: expected str, bytes or os.PathLike object",
             "",
         ],
@@ -110,8 +112,10 @@ class TestRunAlembicWithRetry:
 
     def test_first_attempt_success_no_retry(self) -> None:
         ok = _fake_completed(0, stdout="abc123 (head)")
-        with patch.object(MIGRATE, "run_alembic", return_value=ok) as ra, \
-             patch.object(MIGRATE.time, "sleep") as sleep:
+        with (
+            patch.object(MIGRATE, "run_alembic", return_value=ok) as ra,
+            patch.object(MIGRATE.time, "sleep") as sleep,
+        ):
             result = MIGRATE.run_alembic_with_retry("postgres://x", "current")
         assert result is ok
         ra.assert_called_once_with("postgres://x", "current")
@@ -122,9 +126,10 @@ class TestRunAlembicWithRetry:
             1, stderr="FATAL: the database system is starting up"
         )
         ok = _fake_completed(0, stdout="abc123 (head)")
-        with patch.object(
-            MIGRATE, "run_alembic", side_effect=[transient, ok]
-        ) as ra, patch.object(MIGRATE.time, "sleep") as sleep:
+        with (
+            patch.object(MIGRATE, "run_alembic", side_effect=[transient, ok]) as ra,
+            patch.object(MIGRATE.time, "sleep") as sleep,
+        ):
             result = MIGRATE.run_alembic_with_retry("postgres://x", "current")
         assert result is ok
         assert ra.call_count == 2
@@ -134,12 +139,11 @@ class TestRunAlembicWithRetry:
     def test_non_transient_error_fails_fast(self) -> None:
         # "Can't locate revision" is the LEGACY hint, not a transient
         # error — must not retry, must return the failure result.
-        legacy = _fake_completed(
-            1, stderr="Can't locate revision identified by 'xyz'"
-        )
-        with patch.object(
-            MIGRATE, "run_alembic", return_value=legacy
-        ) as ra, patch.object(MIGRATE.time, "sleep") as sleep:
+        legacy = _fake_completed(1, stderr="Can't locate revision identified by 'xyz'")
+        with (
+            patch.object(MIGRATE, "run_alembic", return_value=legacy) as ra,
+            patch.object(MIGRATE.time, "sleep") as sleep,
+        ):
             result = MIGRATE.run_alembic_with_retry("postgres://x", "current")
         assert result is legacy
         ra.assert_called_once()
@@ -152,9 +156,10 @@ class TestRunAlembicWithRetry:
         transient = _fake_completed(
             1, stderr="FATAL: the database system is starting up"
         )
-        with patch.object(
-            MIGRATE, "run_alembic", return_value=transient
-        ) as ra, patch.object(MIGRATE.time, "sleep") as sleep:
+        with (
+            patch.object(MIGRATE, "run_alembic", return_value=transient) as ra,
+            patch.object(MIGRATE.time, "sleep") as sleep,
+        ):
             result = MIGRATE.run_alembic_with_retry("postgres://x", "current")
         assert result is transient
         assert ra.call_count == MIGRATE.MAX_RETRIES
@@ -171,9 +176,11 @@ class TestRunAlembicWithRetry:
         def fake_sleep(seconds: float) -> None:
             sleeps.append(seconds)
 
-        with patch.object(MIGRATE, "MAX_RETRIES", 5), \
-             patch.object(MIGRATE, "run_alembic", return_value=transient), \
-             patch.object(MIGRATE.time, "sleep", side_effect=fake_sleep):
+        with (
+            patch.object(MIGRATE, "MAX_RETRIES", 5),
+            patch.object(MIGRATE, "run_alembic", return_value=transient),
+            patch.object(MIGRATE.time, "sleep", side_effect=fake_sleep),
+        ):
             MIGRATE.run_alembic_with_retry("postgres://x", "current")
         # 1, 2, 4, 8 (capped at MAX_BACKOFF_S=10) for 5 attempts / 4 sleeps.
         assert sleeps == [1.0, 2.0, 4.0, 8.0]
@@ -189,9 +196,11 @@ class TestRunAlembicWithRetry:
         def fake_sleep(seconds: float) -> None:
             sleeps.append(seconds)
 
-        with patch.object(MIGRATE, "MAX_RETRIES", 6), \
-             patch.object(MIGRATE, "run_alembic", return_value=transient), \
-             patch.object(MIGRATE.time, "sleep", side_effect=fake_sleep):
+        with (
+            patch.object(MIGRATE, "MAX_RETRIES", 6),
+            patch.object(MIGRATE, "run_alembic", return_value=transient),
+            patch.object(MIGRATE.time, "sleep", side_effect=fake_sleep),
+        ):
             MIGRATE.run_alembic_with_retry("postgres://x", "current")
         # 1, 2, 4, 8, 10 (capped) for 6 attempts / 5 sleeps.
         assert sleeps == [1.0, 2.0, 4.0, 8.0, MIGRATE.MAX_BACKOFF_S]
@@ -200,8 +209,10 @@ class TestRunAlembicWithRetry:
         # The retry wrapper must forward extra alembic args (e.g.
         # ("upgrade", "head")) unchanged.
         ok = _fake_completed(0)
-        with patch.object(MIGRATE, "run_alembic", return_value=ok) as ra, \
-             patch.object(MIGRATE.time, "sleep"):
+        with (
+            patch.object(MIGRATE, "run_alembic", return_value=ok) as ra,
+            patch.object(MIGRATE.time, "sleep"),
+        ):
             MIGRATE.run_alembic_with_retry("postgres://x", "upgrade", "head")
         ra.assert_called_once_with("postgres://x", "upgrade", "head")
 
@@ -214,12 +225,8 @@ class TestDetectStateRetries:
         # returning non-zero with the legacy hint. The retry must NOT
         # swallow that — it must surface the failure so detect_state
         # can route it to ``"legacy"``.
-        legacy = _fake_completed(
-            1, stderr="Can't locate revision identified by 'old'"
-        )
-        with patch.object(
-            MIGRATE, "run_alembic", return_value=legacy
-        ) as ra:
+        legacy = _fake_completed(1, stderr="Can't locate revision identified by 'old'")
+        with patch.object(MIGRATE, "run_alembic", return_value=legacy) as ra:
             state = MIGRATE.detect_state("postgres://x")
         assert state == "legacy"
         ra.assert_called_once_with("postgres://x", "current")
@@ -229,17 +236,19 @@ class TestDetectStateRetries:
             1, stderr="FATAL: the database system is starting up"
         )
         fresh = _fake_completed(0, stdout="")
-        with patch.object(
-            MIGRATE, "run_alembic", side_effect=[transient, fresh]
-        ), patch.object(MIGRATE.time, "sleep"):
+        with (
+            patch.object(MIGRATE, "run_alembic", side_effect=[transient, fresh]),
+            patch.object(MIGRATE.time, "sleep"),
+        ):
             state = MIGRATE.detect_state("postgres://x")
         assert state == "fresh"
 
     def test_tracked_state(self) -> None:
         tracked = _fake_completed(0, stdout="abc123 (head)")
-        with patch.object(
-            MIGRATE, "run_alembic", return_value=tracked
-        ), patch.object(MIGRATE.time, "sleep"):
+        with (
+            patch.object(MIGRATE, "run_alembic", return_value=tracked),
+            patch.object(MIGRATE.time, "sleep"),
+        ):
             state = MIGRATE.detect_state("postgres://x")
         assert state == "tracked"
 
@@ -261,24 +270,26 @@ class TestMigrateOneRetries:
         )
         tracked = _fake_completed(0, stdout="abc123 (head)")
         ok = _fake_completed(0)
-        with patch.object(
-            MIGRATE,
-            "run_alembic",
-            side_effect=[transient, tracked, transient, ok],
-        ), patch.object(MIGRATE.time, "sleep"):
+        with (
+            patch.object(
+                MIGRATE,
+                "run_alembic",
+                side_effect=[transient, tracked, transient, ok],
+            ),
+            patch.object(MIGRATE.time, "sleep"),
+        ):
             rc = MIGRATE.migrate_one("testnet", "postgres://x")
         assert rc == 0
 
     def test_legacy_schema_takes_stamp_path(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        legacy = _fake_completed(
-            1, stderr="Can't locate revision identified by 'old'"
-        )
+        legacy = _fake_completed(1, stderr="Can't locate revision identified by 'old'")
         stamp_ok = _fake_completed(0)
-        with patch.object(
-            MIGRATE, "run_alembic", side_effect=[legacy, stamp_ok]
-        ) as ra, patch.object(MIGRATE.time, "sleep"):
+        with (
+            patch.object(MIGRATE, "run_alembic", side_effect=[legacy, stamp_ok]) as ra,
+            patch.object(MIGRATE.time, "sleep"),
+        ):
             rc = MIGRATE.migrate_one("testnet", "postgres://x")
         assert rc == 0
         # Detect -> "current" (legacy), then stamp -> ("stamp", "head")
@@ -290,11 +301,14 @@ class TestMigrateOneRetries:
     def test_non_transient_on_upgrade_fails_fast(self) -> None:
         tracked = _fake_completed(0, stdout="abc123 (head)")
         schema_err = _fake_completed(
-            1, stderr="psycopg2.errors.UndefinedColumn: column \"foo\" does not exist"
+            1, stderr='psycopg2.errors.UndefinedColumn: column "foo" does not exist'
         )
-        with patch.object(
-            MIGRATE, "run_alembic", side_effect=[tracked, schema_err]
-        ) as ra, patch.object(MIGRATE.time, "sleep") as sleep:
+        with (
+            patch.object(
+                MIGRATE, "run_alembic", side_effect=[tracked, schema_err]
+            ) as ra,
+            patch.object(MIGRATE.time, "sleep") as sleep,
+        ):
             rc = MIGRATE.migrate_one("testnet", "postgres://x")
         # Non-transient error on upgrade is returned, not retried.
         assert rc == 1

@@ -59,7 +59,7 @@ class RedisPublisher(BasePublisher):
         Returns:
             Stream entry ID if successful, None otherwise
         """
-        client = self.redis_client or await get_redis_client()
+        client = self.redis_client or get_redis_client()
         if not client:
             logger.error(f"Redis client not available for stream {stream}")
             return None
@@ -72,7 +72,7 @@ class RedisPublisher(BasePublisher):
 class AsyncQueuePublisher(BasePublisher):
     """Publisher for asyncio queues."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Initialize queue publisher.
 
         Creates a dictionary of queues indexed by stream name.

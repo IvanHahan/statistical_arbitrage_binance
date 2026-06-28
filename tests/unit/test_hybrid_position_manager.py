@@ -290,7 +290,7 @@ class TestHybridPositionManager:
         mock_position_crud.create = AsyncMock(return_value=created_position)
 
         # Act
-        result = await hybrid_manager.create_position(signal, execution_result)
+        await hybrid_manager.create_position(signal, execution_result)
 
         # Assert: DB create was called
         mock_position_crud.create.assert_called_once()
@@ -320,11 +320,7 @@ class TestHybridPositionManager:
             id="sig-bad",
             strategy="test",
             signal_type="OPEN",
-            legs=[
-                TradeLeg(
-                    id="leg-bad-1", symbol="ILVUSDT", side="BUY", price=3.26
-                )
-            ],
+            legs=[TradeLeg(id="leg-bad-1", symbol="ILVUSDT", side="BUY", price=3.26)],
             confidence=0.9,
         )
 
@@ -358,11 +354,7 @@ class TestHybridPositionManager:
             id="sig-good",
             strategy="test",
             signal_type="OPEN",
-            legs=[
-                TradeLeg(
-                    id="leg-good", symbol="BTCUSDT", side="BUY", price=50000.0
-                )
-            ],
+            legs=[TradeLeg(id="leg-good", symbol="BTCUSDT", side="BUY", price=50000.0)],
             confidence=0.9,
         )
         execution_result = ExecutionResult(

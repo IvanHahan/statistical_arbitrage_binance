@@ -10,8 +10,8 @@ from pyrogram.types import CallbackQuery, Message
 from src.domain import Position
 from src.position_manager import get_position_manager
 from src.runner import get_runner
-from src.telegram_bot.utils import split_message, TELEGRAM_MAX_MESSAGE_LENGTH
 from src.strategies.basket_strategy import BasketStrategy
+from src.telegram_bot.utils import TELEGRAM_MAX_MESSAGE_LENGTH, split_message
 from src.trade_manager import get_trade_manager
 from src.utils.visualization import draw_bar_chart, draw_pie_chart
 
@@ -36,7 +36,10 @@ from .keyboards import (
 
 
 async def _safe_edit_or_send(
-    callback_query: CallbackQuery, text: str, reply_markup=None
+    client: Client,
+    callback_query: CallbackQuery,
+    text: str,
+    reply_markup: Any = None,
 ) -> None:
     """Edit callback message, or send chunked if text exceeds the limit."""
     if len(text) <= TELEGRAM_MAX_MESSAGE_LENGTH:
@@ -46,7 +49,7 @@ async def _safe_edit_or_send(
         chat_id = callback_query.message.chat.id
         await callback_query.message.delete()
         for chunk in split_message(text):
-            await callback_query.message.bot.send_message(
+            await client.send_message(
                 chat_id=chat_id,
                 text=chunk,
                 reply_markup=reply_markup,
@@ -54,7 +57,7 @@ async def _safe_edit_or_send(
             reply_markup = None
 
 
-async def _safe_reply(message: Message, text: str, reply_markup=None) -> None:
+async def _safe_reply(message: Message, text: str, reply_markup: Any = None) -> None:
     """Reply with *text*, splitting into multiple messages if too long."""
     chunks = split_message(text)
     for i, chunk in enumerate(chunks):
@@ -62,7 +65,7 @@ async def _safe_reply(message: Message, text: str, reply_markup=None) -> None:
         await message.reply_text(chunk, **kwargs)
 
 
-def _strategy_states(runner) -> dict[str, StrategyState]:
+def _strategy_states(runner: Any) -> dict[str, StrategyState]:
     """Build the ``{strategy_name: StrategyState}`` mapping for the
     strategies keyboard.
 
@@ -130,7 +133,7 @@ def _dry_run_badge() -> str:
     return "🧪 DRY-RUN\n" if _is_dry_run_active() else ""
 
 
-def _read_pause_level(runner, strategy_name: str) -> str:
+def _read_pause_level(runner: Any, strategy_name: str) -> str:
     """Read the current ``pause_level`` value for a strategy, with a
     safe default of ``PAUSE_LEVEL_NONE`` if the strategy is missing
     or does not implement pause levels.
@@ -149,7 +152,7 @@ def _read_pause_level(runner, strategy_name: str) -> str:
 
 
 def format_position_message(position: Position) -> str:
-    """Format a position update as a readable message, with different info for open/closed."""
+    """Format a position as a readable message, open or closed."""
     is_open = position.status.lower() == "open"
     status_emoji = "🟢" if is_open else "🔴"
 
@@ -167,7 +170,8 @@ def format_position_message(position: Position) -> str:
         profit_emoji = "⚪️"
 
     legs_info = "\n".join(
-        f"  {leg.symbol}: {leg.side} ({leg.status}), qty={leg.quantity}, entry={leg.entry_price}"
+        f"  {leg.symbol}: {leg.side} ({leg.status}), "
+        f"qty={leg.quantity}, entry={leg.entry_price}"
         for leg in position.legs
     )
 
@@ -272,7 +276,9 @@ def format_position_concise(position: Position) -> str:
     pnl = position.total_unrealized_pnl if is_open else position.total_realized_pnl
     pnl_str = f"{pnl:+.2f}"
     legs = ", ".join(f"{leg.symbol} {leg.side}" for leg in position.legs)
-    return f"{emoji} [{position.strategy_type}] {position.id[:8]} PnL {pnl_str} | {legs}"
+    return (
+        f"{emoji} [{position.strategy_type}] {position.id[:8]} PnL {pnl_str} | {legs}"
+    )
 
 
 def _format_strategy_status(name: str, strategy: Any) -> str:
@@ -338,7 +344,8 @@ def _format_strategy_status(name: str, strategy: Any) -> str:
                                 if remaining.total_seconds() > 0:
                                     hours = remaining.total_seconds() / 3600
                                     lines.append(
-                                        f"    • {pair_str} — active (expires in {hours:.1f}h)"
+                                        f"    • {pair_str} — active "
+                                        f"(expires in {hours:.1f}h)"
                                     )
                                 else:
                                     lines.append(
@@ -458,7 +465,9 @@ async def handle_close_all(client: Client, message: Message) -> None:
 async def handle_pause_all(client: Client, message: Message) -> None:
     """Pause all trading strategies."""
     await message.reply_text("Pausing trading...")
-    await get_runner().pause_all_strategies()
+    runner = get_runner()
+    if runner is not None:
+        await runner.pause_all_strategies()
     await message.reply_text("Trading paused.")
 
 
@@ -470,7 +479,9 @@ async def handle_start_strategy(client: Client, message: Message) -> None:
 
     strategy_name = message.command[1]
     await message.reply_text(f"Starting strategy '{strategy_name}'...")
-    await get_runner().start_strategy(strategy_name)
+    runner = get_runner()
+    if runner is not None:
+        await runner.start_strategy(strategy_name)
     await message.reply_text(f"Strategy '{strategy_name}' started.")
 
 
@@ -482,7 +493,9 @@ async def handle_pause_strategy(client: Client, message: Message) -> None:
 
     strategy_name = message.command[1]
     await message.reply_text(f"Pausing strategy '{strategy_name}'...")
-    await get_runner().pause_strategy(strategy_name)
+    runner = get_runner()
+    if runner is not None:
+        await runner.pause_strategy(strategy_name)
     await message.reply_text(f"Strategy '{strategy_name}' paused.")
 
 
@@ -567,14 +580,18 @@ async def handle_pause_level(client: Client, message: Message) -> None:
 async def handle_start_all(client: Client, message: Message) -> None:
     """Start all trading strategies."""
     await message.reply_text("Starting trading...")
-    await get_runner().start_all_strategies()
+    runner = get_runner()
+    if runner is not None:
+        await runner.start_all_strategies()
     await message.reply_text("Trading started.")
 
 
 async def handle_stop(client: Client, message: Message) -> None:
     """Stop the trading bot and all its components."""
     await message.reply_text("Stopping bot...")
-    await get_runner().stop()
+    runner = get_runner()
+    if runner is not None:
+        await runner.stop()
     await message.reply_text("Bot stopped.")
 
 
@@ -651,7 +668,9 @@ async def handle_get_positions(client: Client, message: Message) -> None:
         count = sum(1 for p in positions if p.strategy_type == name)
         lines.append(f"• {name} ({count})")
     lines.append("")
-    lines.append(f"Total: {len(positions)} positions across {len(strategies)} strategies")
+    lines.append(
+        f"Total: {len(positions)} positions across {len(strategies)} strategies"
+    )
 
     await _safe_reply(
         message,
@@ -709,7 +728,9 @@ async def handle_start_all_button(client: Client, message: Message) -> None:
     """Handle Start All button from persistent keyboard."""
     await message.reply_text("Starting all strategies...")
     try:
-        await get_runner().start_all_strategies()
+        runner = get_runner()
+        if runner is not None:
+            await runner.start_all_strategies()
         await message.reply_text("✅ All strategies started.")
     except Exception as e:
         logger.error(f"Failed to start all strategies: {e}")
@@ -720,7 +741,9 @@ async def handle_pause_all_button(client: Client, message: Message) -> None:
     """Handle Pause All button from persistent keyboard."""
     await message.reply_text("Pausing all strategies...")
     try:
-        await get_runner().pause_all_strategies()
+        runner = get_runner()
+        if runner is not None:
+            await runner.pause_all_strategies()
         await message.reply_text("🛑 All strategies paused.")
     except Exception as e:
         logger.error(f"Failed to pause all strategies: {e}")
@@ -769,7 +792,7 @@ async def handle_status_button(client: Client, message: Message) -> None:
 async def handle_status_collector_button(client: Client, message: Message) -> None:
     """Handle Collector status button — show market collector metrics."""
     runner = get_runner()
-    if not runner or not getattr(runner, "market_collector", None):
+    if runner is None or runner.market_collector is None:
         await message.reply_text(
             "⚠️ Market collector not available.",
             reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
@@ -789,7 +812,8 @@ async def handle_status_collector_button(client: Client, message: Message) -> No
 
     lines = [
         "📡 Market Collector Status",
-        f"{status_emoji} {'Running' if running else 'Stopped'} | {conn_emoji} {connection.title()}",
+        f"{status_emoji} {'Running' if running else 'Stopped'} | "
+        f"{conn_emoji} {connection.title()}",
         f"Symbols: {len(metrics.get('symbols', []))}",
     ]
 
@@ -838,15 +862,14 @@ async def handle_status_strategy_button(client: Client, message: Message) -> Non
 async def handle_status_risk_button(client: Client, message: Message) -> None:
     """Handle Risk Manager status button — show risk manager metrics."""
     runner = get_runner()
-    if not runner or not getattr(runner, "risk_manager", None):
+    if runner is None or runner.risk_manager is None:
         await message.reply_text(
             "⚠️ Risk manager not available.",
             reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
         )
         return
 
-    risk_mgr = runner.risk_manager
-    metrics = risk_mgr.get_metrics()
+    metrics = runner.risk_manager.get_metrics()
 
     is_listening = metrics.get("is_listening", False)
     enabled = metrics.get("enabled", False)
@@ -995,8 +1018,12 @@ async def handle_main_stats_button(client: Client, message: Message) -> None:
     """Handle Main Statistics button."""
     from .keyboards import get_statistics_keyboard
 
-    portfolio_manager = get_runner().portfolio_manager
+    runner = get_runner()
+    if runner is None or runner.portfolio_manager is None:
+        await message.reply_text("⚠️ Portfolio manager not available.")
+        return
 
+    portfolio_manager = runner.portfolio_manager
     stats = await portfolio_manager.get_statistics()
 
     # Format and display main statistics
@@ -1032,8 +1059,12 @@ async def handler_per_strategy_stats_button(client: Client, message: Message) ->
     """Handle Per Strategy Statistics button."""
     from .keyboards import get_statistics_keyboard
 
-    portfolio_manager = get_runner().portfolio_manager
+    runner = get_runner()
+    if runner is None or runner.portfolio_manager is None:
+        await message.reply_text("⚠️ Portfolio manager not available.")
+        return
 
+    portfolio_manager = runner.portfolio_manager
     stats = await portfolio_manager.get_statistics()
 
     # Format and display per-strategy statistics
@@ -1080,8 +1111,12 @@ async def handler_per_symbol_stats_button(client: Client, message: Message) -> N
     """Handle Per Symbol Statistics button."""
     from .keyboards import get_statistics_keyboard
 
-    portfolio_manager = get_runner().portfolio_manager
+    runner = get_runner()
+    if runner is None or runner.portfolio_manager is None:
+        await message.reply_text("⚠️ Portfolio manager not available.")
+        return
 
+    portfolio_manager = runner.portfolio_manager
     stats = await portfolio_manager.get_statistics()
 
     # Format and display per-symbol statistics
@@ -1190,7 +1225,7 @@ async def handle_callback(client: Client, callback_query: CallbackQuery) -> None
     elif data == "get_positions_menu":
         await _handle_get_positions_callback(callback_query)
     elif data.startswith("pos_strategy:"):
-        await _handle_positions_strategy_callback(callback_query, data)
+        await _handle_positions_strategy_callback(client, callback_query, data)
     elif data == "pos_strategy_back":
         await _handle_positions_back_callback(callback_query)
     elif data.startswith("close_pos:"):
@@ -1217,7 +1252,7 @@ async def handle_callback(client: Client, callback_query: CallbackQuery) -> None
         await _handle_pairs_refresh_callback(callback_query, runner)
     elif data.startswith("stat_status:"):
         # Status → Strategy drill-down — show per-strategy detail.
-        await _handle_stat_status_detail_callback(callback_query, data, runner)
+        await _handle_stat_status_detail_callback(client, callback_query, data, runner)
     elif data == "stat_status_back":
         # Status → Strategy back — re-render the strategy list.
         await _handle_stat_status_back_callback(callback_query, runner)
@@ -1241,7 +1276,9 @@ async def _handle_close_position_callback(
         await _render_positions_strategy_list(callback_query, positions)
     except Exception as e:
         logger.error(f"Failed to close position '{position_id}': {e}")
-        await callback_query.answer(f"⚠️ Failed to close position: {e}", show_alert=True)
+        await callback_query.answer(
+            f"⚠️ Failed to close position: {e}", show_alert=True
+        )
 
 
 async def _handle_close_all_positions_callback(
@@ -1309,7 +1346,9 @@ async def _handle_get_positions_callback(callback_query: CallbackQuery) -> None:
         count = sum(1 for p in positions if p.strategy_type == name)
         lines.append(f"• {name} ({count})")
     lines.append("")
-    lines.append(f"Total: {len(positions)} positions across {len(strategies)} strategies")
+    lines.append(
+        f"Total: {len(positions)} positions across {len(strategies)} strategies"
+    )
 
     try:
         await callback_query.edit_message_text(
@@ -1340,7 +1379,9 @@ async def _render_positions_strategy_list(
         count = sum(1 for p in positions if p.strategy_type == name)
         lines.append(f"• {name} ({count})")
     lines.append("")
-    lines.append(f"Total: {len(positions)} positions across {len(strategies)} strategies")
+    lines.append(
+        f"Total: {len(positions)} positions across {len(strategies)} strategies"
+    )
 
     try:
         await callback_query.edit_message_text(
@@ -1352,7 +1393,7 @@ async def _render_positions_strategy_list(
 
 
 async def _handle_positions_strategy_callback(
-    callback_query: CallbackQuery, data: str
+    client: Client, callback_query: CallbackQuery, data: str
 ) -> None:
     """Show positions for a single strategy (verbose) or all (concise)."""
     positions = await get_position_manager().get_all_active_positions()
@@ -1368,6 +1409,7 @@ async def _handle_positions_strategy_callback(
         lines = ["📋 All Positions:", ""]
         lines.extend(format_position_concise(p) for p in positions)
         await _safe_edit_or_send(
+            client,
             callback_query,
             "\n".join(lines),
             reply_markup=get_positions_keyboard(positions, show_back=True),
@@ -1380,6 +1422,7 @@ async def _handle_positions_strategy_callback(
         lines = [f"📊 {strategy} — {len(filtered)} position(s):", ""]
         lines.extend(format_position_message(p) for p in filtered)
         await _safe_edit_or_send(
+            client,
             callback_query,
             "\n".join(lines),
             reply_markup=get_positions_keyboard(filtered, show_back=True),
@@ -1394,7 +1437,7 @@ async def _handle_positions_back_callback(callback_query: CallbackQuery) -> None
 
 
 async def _handle_start_strategy_callback(
-    callback_query: CallbackQuery, data: str, runner
+    callback_query: CallbackQuery, data: str, runner: Any
 ) -> None:
     """Handle callback to start a single strategy."""
     name = data.split(":", 1)[1]
@@ -1415,7 +1458,7 @@ async def _handle_start_strategy_callback(
 
 
 async def _handle_pause_strategy_callback(
-    callback_query: CallbackQuery, data: str, runner
+    callback_query: CallbackQuery, data: str, runner: Any
 ) -> None:
     """Handle callback to pause a single strategy."""
     name = data.split(":", 1)[1]
@@ -1435,7 +1478,7 @@ async def _handle_pause_strategy_callback(
         )
 
 
-async def _handle_start_all_callback(callback_query: CallbackQuery, runner) -> None:
+async def _handle_start_all_callback(callback_query: CallbackQuery, runner: Any) -> None:
     """Handle callback to start all strategies."""
     await callback_query.answer("Starting all strategies...")
 
@@ -1453,7 +1496,7 @@ async def _handle_start_all_callback(callback_query: CallbackQuery, runner) -> N
         )
 
 
-async def _handle_pause_all_callback(callback_query: CallbackQuery, runner) -> None:
+async def _handle_pause_all_callback(callback_query: CallbackQuery, runner: Any) -> None:
     """Handle callback to pause all strategies."""
     await callback_query.answer("Pausing all strategies...")
 
@@ -1485,7 +1528,7 @@ def _parse_strategy_from_callback(data: str, prefix: str) -> Optional[str]:
     """
     if not data.startswith(prefix + ":"):
         return None
-    rest = data[len(prefix) + 1:]
+    rest = data[len(prefix) + 1 :]
     if not rest:
         return None
     return rest
@@ -1508,7 +1551,7 @@ def _parse_pause_level_callback(
 
 
 async def _edit_message_with_strategies_keyboard(
-    callback_query: CallbackQuery, runner, text: str
+    callback_query: CallbackQuery, runner: Any, text: str
 ) -> None:
     """Edit the callback message to ``text`` + the live strategies
     keyboard. Centralizes the "edit + show strategies" pattern for
@@ -1526,7 +1569,7 @@ async def _edit_message_with_strategies_keyboard(
 
 
 async def _handle_pause_menu_callback(
-    callback_query: CallbackQuery, data: str, runner
+    callback_query: CallbackQuery, data: str, runner: Any
 ) -> None:
     """Open the per-strategy pause submenu (ADR-014 D4).
 
@@ -1895,7 +1938,7 @@ async def _handle_pairs_refresh_callback(
 
 
 async def _handle_stat_status_detail_callback(
-    callback_query: CallbackQuery, data: str, runner: Any
+    client: Client, callback_query: CallbackQuery, data: str, runner: Any
 ) -> None:
     """Show per-strategy status detail (Status → Strategy drill-down).
 
@@ -1912,6 +1955,7 @@ async def _handle_stat_status_detail_callback(
     await callback_query.answer()
     text = _format_strategy_status(name, strategy)
     await _safe_edit_or_send(
+        client,
         callback_query,
         text,
         reply_markup=get_strategy_status_back_keyboard(),
