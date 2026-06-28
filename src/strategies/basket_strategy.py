@@ -26,7 +26,6 @@ from typing import (
     Callable,
     Dict,
     List,
-    Literal,
     Optional,
     Set,
     Tuple,
@@ -437,6 +436,10 @@ class BasketStrategy(
         # spread analysis + position-manager DB call + both decision
         # paths. on_tick still feeds the price trackers.
         if self.pause_level == PauseLevel.ENTRIES_AND_EXITS:
+            self._log_throttled(
+                "entry_eval",
+                f"Skipping basket {basket.assets} due to pause_level={self.pause_level}",
+            )
             return
 
         try:
@@ -450,6 +453,10 @@ class BasketStrategy(
 
             # Step 3: Z-score against discovery-time mean/std
             if basket.spread_std <= 0:
+                self._log_throttled(
+                    "entry_eval",
+                    f"Skipping basket {basket.assets} due to non-positive spread_std={basket.spread_std}",
+                )
                 return
             z = (spread - basket.spread_mean) / basket.spread_std
 
