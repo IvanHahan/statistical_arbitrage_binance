@@ -32,7 +32,6 @@ _PAUSE_LABELS: Dict[PauseLevel, str] = {
 
 
 class BaseStrategy(TickListener):
-
     strategy_name: str
     is_listening: bool = False
 
@@ -116,7 +115,5 @@ class BaseStrategy(TickListener):
         """Convenience wrapper: ``set_pause_level(PauseLevel.NONE)`` (back to full)."""
         self.set_pause_level(PauseLevel.NONE)
 
-    def load_historical_data(
-        self, ticks_histories: Dict[str, Any]
-    ) -> None:
+    def load_historical_data(self, ticks_histories: Dict[str, Any]) -> None:
         pass

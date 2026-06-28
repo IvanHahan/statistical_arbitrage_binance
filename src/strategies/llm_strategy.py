@@ -83,9 +83,8 @@ class LLMStrategy(TrendStrategy):
 
         if entry_signal is not None and confidence is not None:
             reasoning_str = ", ".join(reasoning) if reasoning else ""
-            reason_text = (
-                f"TREND_FOLLOWING_ENTRY {entry_signal}"
-                + (f": {reasoning_str[:100]}" if reasoning_str else "")
+            reason_text = f"TREND_FOLLOWING_ENTRY {entry_signal}" + (
+                f": {reasoning_str[:100]}" if reasoning_str else ""
             )
             await self.open_position(
                 symbol,
@@ -120,7 +119,9 @@ class LLMStrategy(TrendStrategy):
                     "trend_direction": (
                         "UP"
                         if analysis.trend_direction == 1
-                        else "DOWN" if analysis.trend_direction == -1 else "NEUTRAL"
+                        else "DOWN"
+                        if analysis.trend_direction == -1
+                        else "NEUTRAL"
                     ),
                 },
                 avg_prices=avg_prices,
@@ -222,19 +223,19 @@ if __name__ == "__main__":
         openai_client=OpenAIClient(),
     )
     response = llm_strategy._llm_should_open_position(
-            symbol="BTCUSDT",
-            analysis=TrendAnalysis(
-                rsi=55.0,
-                ema_diff=1.08,
-                adx=30.0,
-                ema_diff_pct=1.07,
-                trend_strength=12,
-                trend_direction=1,
-                atr=0.001,
-                ema_slope=0.001,
-                momentum=0.002,
-            ),
-            avg_prices=[93100, 93200, 93300, 93400, 93500],
-            n_active_positions=0,
-        )
+        symbol="BTCUSDT",
+        analysis=TrendAnalysis(
+            rsi=55.0,
+            ema_diff=1.08,
+            adx=30.0,
+            ema_diff_pct=1.07,
+            trend_strength=12,
+            trend_direction=1,
+            atr=0.001,
+            ema_slope=0.001,
+            momentum=0.002,
+        ),
+        avg_prices=[93100, 93200, 93300, 93400, 93500],
+        n_active_positions=0,
+    )
     print(response)

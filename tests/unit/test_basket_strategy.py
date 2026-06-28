@@ -443,6 +443,9 @@ async def test_get_metrics(strategy, basket):
     assert metrics["active_baskets"] == 1
     assert len(metrics["basket_assets"]) == 1
     assert metrics["basket_assets"][0] == list(basket.assets)
+    # Per-basket expiry keyed by the display label (A/B/C), ISO-formatted.
+    label = "/".join(basket.assets)
+    assert metrics["basket_expiry"][label] == basket.expires_at.isoformat()
     # Pause-level state (read by _format_strategy_status for both strategies)
     assert metrics["pause_level"] == PauseLevel.NONE.value
     assert metrics["pause_label"] == "Full"

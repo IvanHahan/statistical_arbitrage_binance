@@ -837,8 +837,8 @@ class PairsStrategy(
                 pair,
                 "entry_eval",
                 f"Entry eval for {pair[0]}/{pair[1]}: z={analysis.z_score:.4f}, "
-                f"exp_profit={expected_profit_pct*100:.4f}% < "
-                f"min={self.min_spread_pct*100:.4f}%, "
+                f"exp_profit={expected_profit_pct * 100:.4f}% < "
+                f"min={self.min_spread_pct * 100:.4f}%, "
                 f"spread too small — skipping",
             )
             return None
@@ -849,7 +849,7 @@ class PairsStrategy(
             "entry_eval",
             f"Entry eval for {pair[0]}/{pair[1]}: z={analysis.z_score:.4f}, "
             f"corr={analysis.correlation:.4f}, "
-            f"exp_profit={expected_profit_pct*100:.4f}%, "
+            f"exp_profit={expected_profit_pct * 100:.4f}%, "
             f"signal={signal}",
         )
 

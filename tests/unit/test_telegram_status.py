@@ -312,3 +312,48 @@ class TestFormatStrategyStatus:
         assert "BTC" in text
         assert "ETH" in text
         assert "SOL — never" in text
+
+    def test_format_strategy_status_basket_shows_expiry_remaining(self):
+        """Basket branch renders remaining time until expiry per basket.
+
+        Mirrors the pairs expiry rendering (``expires in X.Xh`` /
+        ``expired (exit only)``) but keyed off ``basket_expiry``, which
+        the ``BasketStrategy.get_metrics`` exposes keyed by the
+        ``A/B/C`` display label.
+        """
+        now = datetime.now(timezone.utc)
+        future = now + timedelta(hours=2, minutes=24)  # ~2.4h
+        past = now - timedelta(hours=1)
+        fake_strategy = MagicMock(spec=BasketStrategy)
+        fake_strategy.get_metrics.return_value = {
+            "active_baskets": 2,
+            "basket_assets": [["BTC", "ETH", "SOL"], ["DOGE", "XRP", "ADA"]],
+            "basket_expiry": {
+                "BTC/ETH/SOL": future.isoformat(),
+                "DOGE/XRP/ADA": past.isoformat(),
+            },
+            "pause_label": "Full",
+            "entries_paused": False,
+            "exits_paused": False,
+        }
+        fake_strategy.is_listening = True
+
+        text = _format_strategy_status("basket_strategy", fake_strategy)
+        assert "BTC/ETH/SOL — active (expires in 2.4h)" in text
+        assert "DOGE/XRP/ADA — expired (exit only)" in text
+
+    def test_format_strategy_status_basket_no_expiry_falls_back(self):
+        """A basket missing from ``basket_expiry`` renders the safe fallback."""
+        fake_strategy = MagicMock(spec=BasketStrategy)
+        fake_strategy.get_metrics.return_value = {
+            "active_baskets": 1,
+            "basket_assets": [["BTC", "ETH", "SOL"]],
+            "basket_expiry": {},
+            "pause_label": "Full",
+            "entries_paused": False,
+            "exits_paused": False,
+        }
+        fake_strategy.is_listening = True
+
+        text = _format_strategy_status("basket_strategy", fake_strategy)
+        assert "BTC/ETH/SOL — active (no expiry)" in text

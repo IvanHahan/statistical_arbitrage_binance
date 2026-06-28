@@ -308,12 +308,34 @@ def _format_strategy_status(name: str, strategy: Any) -> str:
         if is_basket:
             total = metrics.get("active_baskets", 0)
             basket_assets = metrics.get("basket_assets", [])
+            basket_expiry = metrics.get("basket_expiry", {})
             lines.append(f"  Baskets: {total}")
             if basket_assets:
                 lines.append("")
                 lines.append("  Baskets:")
                 for assets in basket_assets:
-                    lines.append(f"    • {'/'.join(assets)}")
+                    label = "/".join(assets)
+                    expiry_str = basket_expiry.get(label, "")
+                    if expiry_str:
+                        try:
+                            expiry_dt = datetime.fromisoformat(
+                                expiry_str.replace("Z", "+00:00")
+                            )
+                            remaining = expiry_dt - datetime.now(timezone.utc)
+                            if remaining.total_seconds() > 0:
+                                hours = remaining.total_seconds() / 3600
+                                lines.append(
+                                    f"    • {label} — active "
+                                    f"(expires in {hours:.1f}h)"
+                                )
+                            else:
+                                lines.append(
+                                    f"    • {label} — expired (exit only)"
+                                )
+                        except Exception:
+                            lines.append(f"    • {label} — active")
+                    else:
+                        lines.append(f"    • {label} — active (no expiry)")
 
             last_ticks = metrics.get("last_tick_per_symbol", {})
             if last_ticks:

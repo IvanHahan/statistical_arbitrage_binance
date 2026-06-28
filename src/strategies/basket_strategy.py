@@ -797,6 +797,18 @@ class BasketStrategy(
             "exits_paused": self._exits_paused,
             "active_baskets": len(self._baskets),
             "basket_assets": [list(b.assets) for b in self._baskets.values()],
+            # Per-basket expiry keyed by the display string ("A/B/C"),
+            # mirroring ``pair_expiry`` in ``pair_manager.get_metrics``
+            # so the shared status view can render remaining time.
+            "basket_expiry": {
+                "/".join(assets): (
+                    b.expires_at.isoformat()
+                    if hasattr(b.expires_at, "isoformat")
+                    else str(b.expires_at)
+                )
+                for assets, b in self._baskets.items()
+                if b.expires_at is not None
+            },
             "last_tick_per_symbol": last_tick_per_symbol,
         }
 

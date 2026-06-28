@@ -211,7 +211,6 @@ class TrendStrategy(BaseStrategy):
     def load_historical_data(
         self, ticks_histories: Dict[str, List[Candlestick]]
     ) -> None:
-
         for symbol in self._configured_symbols:
             if symbol not in ticks_histories:
                 logger.warning(
@@ -223,9 +222,7 @@ class TrendStrategy(BaseStrategy):
             for candle in candles:
                 self.price_trackers[symbol].add_candlestick(candle)
 
-            logger.info(
-                f"Loaded {len(candles)} historical data points for {symbol}"
-            )
+            logger.info(f"Loaded {len(candles)} historical data points for {symbol}")
 
     async def on_tick(self, tick: TickData) -> None:
         """Handle incoming tick data and react immediately."""
@@ -438,7 +435,7 @@ class TrendStrategy(BaseStrategy):
                     "entry_eval",
                     f"[{symbol}] LONG signal confirmed "
                     f"({self._entry_signals[symbol][self.SIGNAL_LONG]} consecutive): "
-                    f"ema_diff={analysis.ema_diff_pct*100:.4f}%, "
+                    f"ema_diff={analysis.ema_diff_pct * 100:.4f}%, "
                     f"ema_slope={analysis.ema_slope:.6f}, "
                     f"momentum={analysis.momentum:.4f}%, "
                     f"rsi={analysis.rsi:.2f}, adx={analysis.trend_strength:.2f}, "
@@ -467,7 +464,7 @@ class TrendStrategy(BaseStrategy):
                     "entry_eval",
                     f"[{symbol}] SHORT signal confirmed "
                     f"({self._entry_signals[symbol][self.SIGNAL_SHORT]} consecutive): "
-                    f"ema_diff={analysis.ema_diff_pct*100:.4f}%, "
+                    f"ema_diff={analysis.ema_diff_pct * 100:.4f}%, "
                     f"ema_slope={analysis.ema_slope:.6f}, "
                     f"momentum={analysis.momentum:.4f}%, "
                     f"rsi={analysis.rsi:.2f}, adx={analysis.trend_strength:.2f}, "
@@ -488,7 +485,6 @@ class TrendStrategy(BaseStrategy):
         return None
 
     def _calculate_confidence(self, analysis: TrendAnalysis) -> float:
-
         adx_confidence = min(1.0, analysis.adx / 50.0)
         ema_confidence = min(1.0, abs(analysis.ema_diff_pct) / 0.005)
 
@@ -513,7 +509,6 @@ class TrendStrategy(BaseStrategy):
         active_positions: List[Position],
     ) -> None:
         for position in active_positions:
-
             exit_reason = await self._should_exit_position(
                 symbol, current_price, analysis, position
             )
