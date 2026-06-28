@@ -401,6 +401,11 @@ class BasketStrategy(
                 if tick.symbol in assets:
                     if self._has_sufficient_data(assets):
                         await self.process_basket(basket)
+                    else:
+                        self._log_throttled(
+                            "market",
+                            f"Skipping basket {assets} due to insufficient data",
+                        )
         except Exception as e:
             logger.error(
                 f"Error processing tick for {tick.symbol}: {e}",
