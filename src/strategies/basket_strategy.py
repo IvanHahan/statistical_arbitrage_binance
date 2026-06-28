@@ -181,7 +181,7 @@ class BasketStrategy(
         # Bootstrap baskets from DB before starting
         async def _bootstrap() -> None:
             await self._load_baskets_from_db()
-            await self._sync_symbol_callbacks()
+            self._sync_symbol_callbacks()
 
         try:
             loop = asyncio.get_running_loop()

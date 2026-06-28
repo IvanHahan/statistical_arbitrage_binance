@@ -187,7 +187,7 @@ class RedisStreamConsumer(BaseConsumer):
 
         Sets consumer group to start from the latest message ($), ignoring all previous messages.
         """
-        for stream_key in self.stream_keys.keys():
+        for stream_key in list(self.stream_keys):
             try:
                 # Try to create group starting from latest message ($)
                 # This ensures we only consume new messages from this point forward
