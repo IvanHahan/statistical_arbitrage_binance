@@ -56,6 +56,12 @@ def _build_bot(monkeypatch) -> TelegramBot:
     fake_client_cls.return_value = fake_client
 
     monkeypatch.setattr("src.telegram_bot.bot.Client", fake_client_cls)
+    # ``_setup_consumer`` bails out when the global redis client is unset; feed
+    # it a dummy so the callback wiring under test is exercised without a
+    # real redis connection.
+    monkeypatch.setattr(
+        "src.telegram_bot.bot.get_redis_client", lambda: MagicMock()
+    )
     return TelegramBot(cfg)
 
 

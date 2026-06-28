@@ -438,7 +438,8 @@ class BasketStrategy(
         if self.pause_level == PauseLevel.ENTRIES_AND_EXITS:
             self._log_throttled(
                 "entry_eval",
-                f"Skipping basket {basket.assets} due to pause_level={self.pause_level}",
+                f"Skipping basket {basket.assets} due to "
+                f"pause_level={self.pause_level}",
             )
             return
 
@@ -455,7 +456,8 @@ class BasketStrategy(
             if basket.spread_std <= 0:
                 self._log_throttled(
                     "entry_eval",
-                    f"Skipping basket {basket.assets} due to non-positive spread_std={basket.spread_std}",
+                    f"Skipping basket {basket.assets} due to non-positive "
+                    f"spread_std={basket.spread_std}",
                 )
                 return
             z = (spread - basket.spread_mean) / basket.spread_std

@@ -2,12 +2,12 @@ import asyncio
 import json
 import re
 import time
-from typing import Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from loguru import logger
 from pydantic import BaseModel
 
-from src.domain import ExecutionResult, Signal, TradeLeg
+from src.domain import ExecutionResult, Position, Signal, TradeLeg
 from src.execution import BaseExecutionEngine
 from src.position_manager import BasePositionManager
 from src.streams.consumer import BaseConsumer
@@ -27,6 +27,7 @@ def _invert_leg_side(side: str) -> Literal["BUY", "SELL"]:
     if side == "LONG":
         return "SELL"
     return "BUY"
+
 
 _ERROR_CODE_PATTERN = re.compile(r"code=(-?\d+)")
 _BARE_CODE_PATTERN = re.compile(r"^\s*(-?\d+)\s*$")

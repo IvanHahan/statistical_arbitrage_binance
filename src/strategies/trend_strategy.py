@@ -11,7 +11,7 @@ This module implements a trend-following strategy that:
 import asyncio
 import time
 import warnings
-from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional, Set, cast
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, cast
 from uuid import uuid4
 
 import numpy as np

@@ -4,7 +4,7 @@ import asyncio
 import random
 import time
 import uuid
-from typing import TYPE_CHECKING, List, Literal, Optional, cast
+from typing import TYPE_CHECKING, List, Literal, Optional
 
 from src.domain import Order, TradeLeg
 from src.execution.base import BaseExecutionEngine, ConfigurationError, ExecutionConfig

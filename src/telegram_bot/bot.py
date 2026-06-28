@@ -4,6 +4,7 @@ import json
 from typing import Any, Optional
 
 from pyrogram import Client, filters
+from pyrogram.types import Message
 
 from src.domain import Position, TelegramNotification
 from src.infra.redis_client import get_redis_client
@@ -233,12 +234,12 @@ class TelegramBot(TelegramNotificationListener):
         self.consumer = RedisStreamConsumer(redis_client=redis_client)
         self.consumer.register_callback(
             TRADES_STREAM,
-            lambda data: self.on_position_update(data),
+            self.on_position_update,
             parser=lambda data: Position(**json.loads(data["data"])),
         )
         self.consumer.register_callback(
             StreamKey.TELEGRAM_NOTIFY,
-            lambda data: self.on_telegram_notification(data),
+            self.on_telegram_notification,
             parser=parse_telegram_notification,
         )
 

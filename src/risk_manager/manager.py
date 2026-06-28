@@ -6,8 +6,6 @@ from typing import Dict, List, Literal, Optional, Set
 
 from pydantic import BaseModel
 
-from typing import cast
-
 from src.domain import Position, PositionLeg, Signal, TickData, TradeLeg
 from src.monitoring.metrics import risk_force_close_signals
 from src.position_manager.base import BasePositionManager

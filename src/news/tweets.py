@@ -1,6 +1,6 @@
 import asyncio
 import os
-from typing import List, Set
+from typing import List, Optional, Set
 
 import tweepy  # type: ignore[import]
 from pydantic import BaseModel

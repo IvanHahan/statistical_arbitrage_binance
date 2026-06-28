@@ -25,7 +25,7 @@ Example usage:
     pm = create_position_manager(config, db_pool=pool, redis_client=redis)
 """
 
-from typing import Optional, cast
+from typing import Optional
 
 from src.infra.db import DatabasePool, get_db_pool
 from src.infra.redis_client import RedisClient, get_redis_client

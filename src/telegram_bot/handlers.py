@@ -1478,7 +1478,9 @@ async def _handle_pause_strategy_callback(
         )
 
 
-async def _handle_start_all_callback(callback_query: CallbackQuery, runner: Any) -> None:
+async def _handle_start_all_callback(
+    callback_query: CallbackQuery, runner: Any
+) -> None:
     """Handle callback to start all strategies."""
     await callback_query.answer("Starting all strategies...")
 
@@ -1496,7 +1498,9 @@ async def _handle_start_all_callback(callback_query: CallbackQuery, runner: Any)
         )
 
 
-async def _handle_pause_all_callback(callback_query: CallbackQuery, runner: Any) -> None:
+async def _handle_pause_all_callback(
+    callback_query: CallbackQuery, runner: Any
+) -> None:
     """Handle callback to pause all strategies."""
     await callback_query.answer("Pausing all strategies...")
 

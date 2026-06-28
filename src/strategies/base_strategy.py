@@ -2,9 +2,9 @@
 
 from abc import abstractmethod
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
-from src.domain import Candlestick, Signal, TickData
+from src.domain import Signal, TickData
 from src.streams.listeners import TickListener
 from src.utils.logging import logger
 
