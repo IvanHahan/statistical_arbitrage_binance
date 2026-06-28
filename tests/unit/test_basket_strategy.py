@@ -2,7 +2,7 @@
 
 Tests cover:
 - Configuration validation
-- Hot-path end-to-end (on_tick → process_basket with real PriceTracker)
+- Hot-path end-to-end (on_tick → process_basket with a real price feed)
   — the binding acceptance criterion that prevents the old
   "tests pass, prod crashes" class (the AttributeError bug)
 - Z-score computation (price-level spread, not returns)
@@ -24,11 +24,10 @@ import pytest
 import pytest_asyncio
 
 from src.basket_discovery.models import DiscoveredBasket
-from src.domain import Candlestick, Position, TickData
+from src.domain import Position, TickData
 from src.position_manager import BasePositionManager
 from src.strategies.base_strategy import PauseLevel
 from src.strategies.basket_strategy import BasketStrategy, BasketStrategyConfig
-from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig
 from src.streams.publisher import BasePublisher
 
 # ============================================================================
@@ -60,31 +59,6 @@ def create_discovered_basket(
     )
 
 
-def _fill_price_tracker(tracker: PriceTracker, base_price: float, n: int = 200):
-    """Fill a price tracker with enough candles to satisfy lookback.
-
-    Also sends a final tick so ``current_candle`` is populated (the
-    strategy reads ``tracker.current_price`` which comes from the
-    in-progress candle, not the completed ones).
-    """
-    for i in range(n):
-        tracker.add_candlestick(
-            Candlestick(
-                open=float(base_price + i * 0.01),
-                high=float(base_price + i * 0.01 + 0.5),
-                low=float(base_price + i * 0.01 - 0.5),
-                close=float(base_price + i * 0.01),
-                volume=100.0,
-                slow_ema=float(base_price + i * 0.01),
-                fast_ema=float(base_price + i * 0.01),
-                open_time=float(i),
-                close_time=float(i),
-            )
-        )
-    # Send a tick so current_candle is non-None
-    tracker.add_tick(_make_tick("TEST", base_price))
-
-
 def _make_tick(symbol: str, price: float) -> TickData:
     """Create a TickData with all required fields."""
     return TickData(
@@ -113,12 +87,6 @@ def config() -> BasketStrategyConfig:
         commission_rate=0.0005,
         min_profit_margin_pct=0.003,
         log_interval=5.0,
-        price_tracker=PriceTrackerConfig(
-            lookback_period=10,
-            tick_accumulation_sec=0.5,
-            slow_ema_period=1,
-            fast_ema_period=1,
-        ),
     )
 
 
@@ -129,7 +97,7 @@ def basket() -> DiscoveredBasket:
 
 @pytest_asyncio.fixture
 async def strategy(config, basket) -> BasketStrategy:
-    """Create a strategy with one basket loaded and price trackers filled."""
+    """Create a strategy with one basket loaded and price slots registered."""
     pm = AsyncMock(spec=BasePositionManager)
     pm.get_active_positions.return_value = []
 
@@ -141,7 +109,7 @@ async def strategy(config, basket) -> BasketStrategy:
         publisher=publisher,
     )
 
-    # Manually inject the basket + price trackers
+    # Manually inject the basket + price slots
     strat._baskets[basket.assets] = basket
     for asset in basket.assets:
         strat._register_symbol(asset)
@@ -178,17 +146,16 @@ def test_strategy_name():
 
 @pytest.mark.asyncio
 async def test_on_tick_to_process_end_to_end(strategy, basket):
-    """THE binding test: on_tick → process_basket with a real PriceTracker.
+    """THE binding test: on_tick → process_basket with a real price feed.
 
     This is the test that would have caught the old AttributeError bugs
     (get_current_price / get_prices did not exist on PriceTracker).
     The strategy must run the full hot path without crashing.
     """
-    # Fill price trackers with enough data
+    # Seed the latest price per asset
     prices_map = {"BTCUSDT": 40000.0, "ETHUSDT": 2500.0, "BNBUSDT": 300.0}
     for asset, price in prices_map.items():
-        tracker = strategy.price_trackers[asset]
-        _fill_price_tracker(tracker, price, n=15)
+        strategy.prices[asset] = price
 
     # Create a tick that triggers processing
     tick = _make_tick("BTCUSDT", 40000.0)
@@ -204,7 +171,7 @@ async def test_on_tick_to_process_end_to_end(strategy, basket):
 async def test_on_tick_unknown_symbol_no_crash(strategy):
     """Tick for a symbol not in any basket is a no-op, not a crash."""
     tick = _make_tick("UNKNOWNUSDT", 1.0)
-    # Should not raise (the symbol is not in price_trackers)
+    # Should not raise (the symbol is not in prices)
     await strategy.on_tick(tick)
 
 
@@ -215,9 +182,9 @@ async def test_on_tick_raises_on_error_not_swallowed(strategy, basket):
     The old MultivariantStrategy swallowed AttributeErrors with a bare
     logger.error — this test ensures the new strategy re-raises.
     """
-    # Fill trackers so _has_sufficient_data returns True
+    # Seed prices so _has_sufficient_data returns True
     for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("BNBUSDT", 300.0)]:
-        _fill_price_tracker(strategy.price_trackers[asset], price, n=15)
+        strategy.prices[asset] = price
 
     # Make position_manager raise to simulate a hot-path error
     strategy.position_manager.get_active_positions = AsyncMock(
@@ -240,7 +207,7 @@ async def test_on_tick_raises_on_error_not_swallowed(strategy, basket):
 async def test_process_basket_computes_spread(strategy, basket):
     """process_basket computes spread = w · log(prices) and z-scores it."""
     for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("BNBUSDT", 300.0)]:
-        _fill_price_tracker(strategy.price_trackers[asset], price, n=15)
+        strategy.prices[asset] = price
 
     # Should run without error and compute the spread
     await strategy.process_basket(basket)
@@ -264,10 +231,10 @@ async def test_entry_opens_position_on_high_zscore(strategy, basket):
     strategy._baskets[basket.assets].spread_mean = 0.0
 
     for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("BNBUSDT", 300.0)]:
-        _fill_price_tracker(strategy.price_trackers[asset], price, n=15)
+        strategy.prices[asset] = price
 
     # Push BTC price up to create a spread deviation
-    strategy.price_trackers["BTCUSDT"].current_candle.close = 42000.0
+    strategy.prices["BTCUSDT"] = 42000.0
 
     with patch("src.strategies.basket_strategy.trading_signal_count"):
         await strategy.process_basket(basket)
@@ -288,7 +255,7 @@ async def test_entry_skipped_when_capacity_full(strategy, basket):
     strategy.max_positions = 0  # No capacity
 
     for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("BNBUSDT", 300.0)]:
-        _fill_price_tracker(strategy.price_trackers[asset], price, n=15)
+        strategy.prices[asset] = price
 
     await strategy.process_basket(basket)
 
@@ -306,7 +273,7 @@ async def test_entry_skipped_when_zscore_below_threshold(strategy, basket):
     strategy._baskets[basket.assets].spread_std = 0.01
 
     for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("BNBUSDT", 300.0)]:
-        _fill_price_tracker(strategy.price_trackers[asset], price, n=15)
+        strategy.prices[asset] = price
 
     await strategy.process_basket(basket)
 
@@ -341,7 +308,7 @@ async def test_exit_closes_position_on_mean_reversion(strategy, basket):
     strategy._baskets[basket.assets].spread_std = 0.01
 
     for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("BNBUSDT", 300.0)]:
-        _fill_price_tracker(strategy.price_trackers[asset], price, n=15)
+        strategy.prices[asset] = price
 
     with patch("src.strategies.basket_strategy.trading_signal_count"):
         await strategy.process_basket(basket)
@@ -385,7 +352,7 @@ async def test_exit_uses_entry_basket_z_not_global(strategy, basket):
     strategy._baskets[basket_a.assets].spread_std = 0.01
 
     for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("BNBUSDT", 300.0)]:
-        _fill_price_tracker(strategy.price_trackers[asset], price, n=15)
+        strategy.prices[asset] = price
 
     with patch("src.strategies.basket_strategy.trading_signal_count"):
         await strategy.process_basket(basket_a)
@@ -411,9 +378,9 @@ async def test_open_position_legs_use_cointegrating_vector(strategy, basket):
     strategy._baskets[basket.assets].spread_mean = 0.0
 
     for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("BNBUSDT", 300.0)]:
-        _fill_price_tracker(strategy.price_trackers[asset], price, n=15)
+        strategy.prices[asset] = price
 
-    strategy.price_trackers["BTCUSDT"].current_candle.close = 42000.0
+    strategy.prices["BTCUSDT"] = 42000.0
 
     with patch("src.strategies.basket_strategy.trading_signal_count"):
         await strategy.process_basket(basket)
@@ -510,7 +477,7 @@ def test_unregister_symbol_passes_callback(strategy):
     """
     consumer = MagicMock()
     strategy.consumer = consumer
-    symbol = next(iter(strategy.price_trackers))
+    symbol = next(iter(strategy.prices))
 
     strategy._unregister_symbol(symbol)
 
@@ -518,7 +485,7 @@ def test_unregister_symbol_passes_callback(strategy):
     args, _ = consumer.unregister_callback.call_args
     assert args[0] == f"market_data:{symbol}"
     assert args[1] == strategy.on_tick
-    assert symbol not in strategy.price_trackers
+    assert symbol not in strategy.prices
 
 
 # ============================================================================
@@ -574,8 +541,8 @@ async def test_on_baskets_invalidated_removes_basket(strategy, basket):
 
 @pytest.mark.asyncio
 async def test_insufficient_data_skips_processing(strategy, basket):
-    """Processing skipped when price trackers lack data."""
-    # Don't fill trackers → has_sufficient_data returns False
+    """Processing skipped when a tracked asset has no price yet."""
+    # Don't seed prices → _has_sufficient_data returns False
     tick = _make_tick("BTCUSDT", 40000.0)
     await strategy.on_tick(tick)
     # get_active_positions NOT called (processing skipped)
@@ -662,10 +629,10 @@ class TestPauseLevel:
         must NOT be called.
         """
         s = strategy
-        # Fill trackers so _has_sufficient_data would return True
+        # Seed prices so _has_sufficient_data would return True
         prices_map = {"BTCUSDT": 40000.0, "ETHUSDT": 2500.0, "BNBUSDT": 300.0}
         for asset, price in prices_map.items():
-            _fill_price_tracker(s.price_trackers[asset], price)
+            s.prices[asset] = price
 
         s.position_manager.get_active_positions = AsyncMock(return_value=[])
 
@@ -685,11 +652,11 @@ class TestPauseLevel:
         exceeds the entry threshold. The mock publisher must NOT
         receive an ``OPEN`` signal."""
         s = strategy
-        # Fill trackers with prices that produce an extreme z-score
+        # Seed prices that produce an extreme z-score
         # (spread_mean=0, spread_std=0.01, so z = spread / 0.01)
         prices_map = {"BTCUSDT": 42000.0, "ETHUSDT": 2500.0, "BNBUSDT": 300.0}
         for asset, price in prices_map.items():
-            _fill_price_tracker(s.price_trackers[asset], price)
+            s.prices[asset] = price
 
         s.position_manager.get_active_positions = AsyncMock(return_value=[])
 
@@ -708,10 +675,10 @@ class TestPauseLevel:
         an existing position is closed. Verify a CLOSE signal is
         published."""
         s = strategy
-        # Fill trackers with prices at the mean → z ≈ 0 < zscore_exit
+        # Seed prices at the mean → z ≈ 0 < zscore_exit
         prices_map = {"BTCUSDT": 40000.0, "ETHUSDT": 2500.0, "BNBUSDT": 300.0}
         for asset, price in prices_map.items():
-            _fill_price_tracker(s.price_trackers[asset], price, n=15)
+            s.prices[asset] = price
 
         # Set spread_mean to match current prices → z ≈ 0
         w = np.array(basket.cointegrating_vector)

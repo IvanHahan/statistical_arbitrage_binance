@@ -21,7 +21,6 @@ import pytest_asyncio
 from src.basket_discovery.models import DiscoveredBasket
 from src.position_manager import BasePositionManager
 from src.strategies.basket_strategy import BasketStrategy, BasketStrategyConfig
-from src.strategies.price_tracker import PriceTrackerConfig
 
 
 def _config() -> BasketStrategyConfig:
@@ -32,12 +31,6 @@ def _config() -> BasketStrategyConfig:
         max_positions=1,
         commission_rate=0.0005,
         min_profit_margin_pct=0.003,
-        price_tracker=PriceTrackerConfig(
-            lookback_period=10,
-            tick_accumulation_sec=0.5,
-            slow_ema_period=1,
-            fast_ema_period=1,
-        ),
     )
 
 

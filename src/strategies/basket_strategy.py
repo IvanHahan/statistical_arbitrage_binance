@@ -46,7 +46,6 @@ from src.strategies.base_strategy import (
     BaseStrategy,
     PauseLevel,
 )
-from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig
 from src.streams.consumer import BaseConsumer
 from src.streams.listeners import (
     BasketDiscoveryListener,
@@ -72,7 +71,6 @@ class BasketStrategyConfig(BaseModel):
     min_profit_margin_pct: float = 0.003
     min_spread_pct: float = 0.003  # Min expected profit % of position value (0.3%)
     log_interval: float = 5.0
-    price_tracker: PriceTrackerConfig = PriceTrackerConfig(lookback_period=1)
 
     # Backoff to prevent rapid re-entries after closing a position
     backoff_entry_sec: float = 60.0
@@ -132,8 +130,12 @@ class BasketStrategy(
         # CRUD (lazy-init on first DB access)
         self._crud: Optional[DiscoveredBasketCRUD] = None
 
-        # Price trackers per symbol
-        self.price_trackers: Dict[str, PriceTracker] = {}
+        # Latest price per symbol (the most recent tick). The basket
+        # spread reads ``w · log(current_prices)`` directly (ADR-016);
+        # no candle aggregation, EMA, or lookback window is needed on
+        # this path (those live on the trend / pair strategies'
+        # ``PriceTracker``). ``None`` until the first tick lands.
+        self.prices: Dict[str, Optional[float]] = {}
 
         # Per-symbol last tick tracking for status queries (mirrors
         # PairsStrategy._last_tick_per_symbol).
@@ -232,7 +234,7 @@ class BasketStrategy(
     def _sync_symbol_callbacks(self) -> None:
         """Sync price trackers and tick callbacks with current symbols."""
         target = self.symbols
-        current = set(self.price_trackers.keys())
+        current = set(self.prices.keys())
 
         for symbol in target - current:
             self._register_symbol(symbol)
@@ -241,44 +243,39 @@ class BasketStrategy(
             self._unregister_symbol(symbol)
 
     def _register_symbol(self, symbol: str) -> None:
-        """Register a price tracker + tick callback for a symbol.
+        """Register a tick callback for a symbol.
 
-        Mirrors ``PairsStrategy._register_symbol``: the tracker reads
-        the full nested ``price_tracker`` config (candle window, EMA
-        periods, lookback) instead of reconstructing a partial
-        ``PriceTrackerConfig`` from redundant top-level knobs. The
-        live candle window is therefore ``price_tracker.tick_accumulation_sec``
-        — the same field ``Runner._preload_ohlcv`` reads, so the seeded
-        history and the live accumulation never disagree.
+        The price itself is stored in ``self.prices`` on the first tick;
+        nothing to preload (no candle history). ``Runner.start_strategy``
+        skips the OHLCV fetch for ``BasketStrategy`` accordingly.
         """
-        if symbol in self.price_trackers:
+        if symbol in self.prices:
             return
-        self.price_trackers[symbol] = PriceTracker(self.config.price_tracker)
+        self.prices[symbol] = None
         if self.consumer:
             self.consumer.register_callback(
                 StreamKey.market_data(symbol),
                 cast(Callable[[Any], Awaitable[None]], self.on_tick),
                 parser=parse_tick_data,
             )
-        logger.info(f"Added new price tracker and tick callback for {symbol}")
+        logger.info(f"Added tick callback for {symbol}")
 
     def _unregister_symbol(self, symbol: str) -> None:
-        """Remove PriceTracker and unregister tick callback for a symbol.
+        """Drop the stored price and unregister the tick callback.
 
-        Mirrors ``PairsStrategy._unregister_symbol``: passes the
-        callback to ``unregister_callback`` so ``BaseConsumer`` can
-        match and remove the exact ``on_tick`` entry (the callback is
-        a required positional arg; omitting it raised ``TypeError``
-        on every symbol drop).
+        Passes the callback to ``unregister_callback`` so
+        ``BaseConsumer`` can match and remove the exact ``on_tick``
+        entry (the callback is a required positional arg; omitting it
+        raised ``TypeError`` on every symbol drop).
         """
-        if symbol in self.price_trackers:
-            self.price_trackers.pop(symbol, None)
+        if symbol in self.prices:
+            self.prices.pop(symbol, None)
         if self.consumer:
             self.consumer.unregister_callback(
                 StreamKey.market_data(symbol),
                 cast(Callable[[Any], Awaitable[None]], self.on_tick),
             )
-        logger.info(f"Removed price tracker and tick callback for {symbol}")
+        logger.info(f"Removed tick callback for {symbol}")
 
     # ========================================================================
     # Event handlers (listener mixins)
@@ -387,14 +384,13 @@ class BasketStrategy(
         exceptions broadly in execution without logging and re-raising").
         """
         try:
-            if tick.symbol not in self.price_trackers:
+            if tick.symbol not in self.prices:
                 return
 
             # Track last tick time per symbol for status queries
             self._last_tick_per_symbol[tick.symbol] = datetime.now(timezone.utc)
 
-            tracker = self.price_trackers[tick.symbol]
-            tracker.add_tick(tick)
+            self.prices[tick.symbol] = float(tick.price)
 
             # Process all baskets that contain this symbol
             for assets, basket in list(self._baskets.items()):
@@ -427,8 +423,8 @@ class BasketStrategy(
 
         - ``PauseLevel.ENTRIES_AND_EXITS`` → short-circuit at the top;
           the spread analysis, position-manager DB query, and both
-          decision paths are skipped. ``on_tick`` keeps adding to the
-          price trackers so the next resume is warm.
+          decision paths are skipped. ``on_tick`` keeps updating
+          ``self.prices`` so the next resume is warm.
         - ``PauseLevel.ENTRIES`` → run exits (close existing
           positions), skip entries.
         - ``PauseLevel.NONE`` → run both (default).
@@ -439,7 +435,7 @@ class BasketStrategy(
         """
         # ADR-014 D2: passive mode short-circuit. Skip the expensive
         # spread analysis + position-manager DB call + both decision
-        # paths. on_tick still feeds the price trackers.
+        # paths. on_tick still feeds self.prices.
         if self.pause_level == PauseLevel.ENTRIES_AND_EXITS:
             self._log_throttled(
                 "entry_eval",
@@ -507,10 +503,17 @@ class BasketStrategy(
     # ========================================================================
 
     def _has_sufficient_data(self, assets: Tuple[str, ...]) -> bool:
-        """Check if all assets in the basket have enough price data."""
+        """Check that every asset has a current price.
+
+        The spread reads the last tick per asset, so "sufficient" is
+        simply "we've seen at least one tick for each leg" — no candle
+        lookback window is required (ADR-016 spread uses
+        ``w · log(current_prices)``, z-scored against discovery-time
+        ``spread_mean`` / ``spread_std``).
+        """
         for asset in assets:
-            tracker = self.price_trackers.get(asset)
-            if tracker is None or not tracker.has_sufficient_data:
+            price = self.prices.get(asset)
+            if price is None:
                 return False
         return True
 
@@ -518,8 +521,7 @@ class BasketStrategy(
         """Get current prices for all assets in basket order."""
         prices = []
         for asset in assets:
-            tracker = self.price_trackers[asset]
-            price = tracker.current_price
+            price = self.prices[asset]
             if price is None or price <= 0:
                 raise ValueError(f"Invalid price for {asset}: {price}")
             prices.append(price)
@@ -776,21 +778,7 @@ class BasketStrategy(
                 if asset in self._last_tick_per_symbol
                 else None
             )
-            for asset in self.price_trackers
-        }
-
-        # Per-asset price-tracker progress (accumulated candles vs
-        # lookback). One tracker per symbol; an asset may belong to
-        # multiple baskets but shares a single tracker. Mirrors the
-        # pair strategy's ``pair_history_progress`` so the operator
-        # status view can render the same ``accumulated/needed``
-        # breakdown per basket.
-        buffer_progress: Dict[str, Dict[str, int]] = {
-            asset: {
-                "accumulated": tracker.get_buffer_size(),
-                "needed": tracker.lookback_period,
-            }
-            for asset, tracker in self.price_trackers.items()
+            for asset in self.prices
         }
         return {
             "strategy": self.strategy_name,
@@ -801,10 +789,6 @@ class BasketStrategy(
             "exits_paused": self._exits_paused,
             "active_baskets": len(self._baskets),
             "basket_assets": [list(b.assets) for b in self._baskets.values()],
-            "buffer_sizes": {
-                asset: prog["accumulated"] for asset, prog in buffer_progress.items()
-            },
-            "buffer_progress": buffer_progress,
             "last_tick_per_symbol": last_tick_per_symbol,
         }
 

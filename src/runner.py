@@ -611,12 +611,17 @@ class Runner:
             logger.error(f"Strategy '{name}' not found.")
             return
 
-        ticks = await self._preload_ohlcv(
-            list(strategy.symbols),
-            self.config.strategies[name].price_tracker.tick_accumulation_sec,
-            self.config.strategies[name].price_tracker.lookback_period,
-        )
-        strategy.load_historical_data(ticks)
+        # BasketStrategy reads the latest tick per asset, not a candle
+        # history, so it neither needs nor exposes a ``price_tracker``
+        # config (ADR-016) and has no ``load_historical_data``. Skip the
+        # OHLCV preload + load for it.
+        if not isinstance(strategy, BasketStrategy):
+            ticks = await self._preload_ohlcv(
+                list(strategy.symbols),
+                self.config.strategies[name].price_tracker.tick_accumulation_sec,
+                self.config.strategies[name].price_tracker.lookback_period,
+            )
+            strategy.load_historical_data(ticks)
         strategy.start_listening()
 
         # T-027: enable and resume the pair-discovery job when the
@@ -640,12 +645,16 @@ class Runner:
         for name, strategy in self.strategies.items():
             if strategy.is_listening:
                 continue
-            ticks = await self._preload_ohlcv(
-                list(strategy.symbols),
-                self.config.strategies[name].price_tracker.tick_accumulation_sec,
-                self.config.strategies[name].price_tracker.lookback_period,
-            )
-            strategy.load_historical_data(ticks)
+            # BasketStrategy reads the latest tick per asset, not a
+            # candle history — skip the OHLCV preload + load for it
+            # (ADR-016).
+            if not isinstance(strategy, BasketStrategy):
+                ticks = await self._preload_ohlcv(
+                    list(strategy.symbols),
+                    self.config.strategies[name].price_tracker.tick_accumulation_sec,
+                    self.config.strategies[name].price_tracker.lookback_period,
+                )
+                strategy.load_historical_data(ticks)
             strategy.start_listening()
 
             if name == "pairs_strategy" and self.pair_discovery_job is not None:
