@@ -309,24 +309,12 @@ def _format_strategy_status(name: str, strategy: Any) -> str:
                 for assets in basket_assets:
                     lines.append(f"    • {'/'.join(assets)}")
 
-            # Per-basket history accumulation progress (completed
-            # candles vs lookback). Mirrors the pair strategy's
-            # "History progress" section so the operator can see how
-            # many ticks each basket asset has accumulated.
-            buffer_progress = metrics.get("buffer_progress", {})
-            if basket_assets and buffer_progress:
+            last_ticks = metrics.get("last_tick_per_symbol", {})
+            if last_ticks:
                 lines.append("")
-                lines.append("  History progress:")
-                for assets in basket_assets:
-                    parts = []
-                    for asset in assets:
-                        prog = buffer_progress.get(asset, {})
-                        acc = prog.get("accumulated", 0)
-                        need = prog.get("needed", 0)
-                        parts.append(f"{asset} {acc}/{need}")
-                    lines.append(
-                        f"    • {'/'.join(assets)}: {', '.join(parts)}"
-                    )
+                lines.append("  Per-symbol last tick:")
+                for sym, ts in sorted(last_ticks.items()):
+                    lines.append(f"    • {sym} — {_time_ago(ts)}")
         else:
             total_pairs = metrics.get("total_pairs", 0)
             pairs = metrics.get("pairs", [])

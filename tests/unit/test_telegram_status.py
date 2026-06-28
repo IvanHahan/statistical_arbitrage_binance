@@ -290,18 +290,17 @@ class TestFormatStrategyStatus:
         assert "BTCUSDT 150/200" in text
         assert "ETHUSDT 200/200" in text
 
-    def test_format_strategy_status_basket_shows_history_progress(self):
-        """The basket branch surfaces per-basket tick accumulation
-        (``accumulated/needed``) under a ``History progress`` header,
-        mirroring the pair strategy."""
+    def test_format_strategy_status_basket_shows_last_tick(self):
+        """The basket branch surfaces per-symbol last tick time
+        instead of history progress."""
         fake_strategy = MagicMock(spec=BasketStrategy)
         fake_strategy.get_metrics.return_value = {
             "active_baskets": 1,
             "basket_assets": [["BTC", "ETH", "SOL"]],
-            "buffer_progress": {
-                "BTC": {"accumulated": 150, "needed": 200},
-                "ETH": {"accumulated": 200, "needed": 200},
-                "SOL": {"accumulated": 80, "needed": 200},
+            "last_tick_per_symbol": {
+                "BTC": "2026-06-28T12:00:00+00:00",
+                "ETH": "2026-06-28T12:00:05+00:00",
+                "SOL": None,
             },
             "pause_label": "Full",
             "entries_paused": False,
@@ -310,8 +309,7 @@ class TestFormatStrategyStatus:
         fake_strategy.is_listening = True
 
         text = _format_strategy_status("basket_strategy", fake_strategy)
-        assert "History progress:" in text
-        assert "BTC/ETH/SOL:" in text
-        assert "BTC 150/200" in text
-        assert "ETH 200/200" in text
-        assert "SOL 80/200" in text
+        assert "Per-symbol last tick:" in text
+        assert "BTC" in text
+        assert "ETH" in text
+        assert "SOL — never" in text
