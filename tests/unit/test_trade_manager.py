@@ -32,6 +32,7 @@ from src.streams.listeners import StreamKey
 from src.streams.publisher import BasePublisher
 from src.trade_manager import (
     TELEGRAM_MAX_MESSAGE_LENGTH,
+    TRADE_MANAGER_STREAM,
     TRADES_STREAM,
     CloseFailureRecord,
     TradeManager,
@@ -1136,3 +1137,68 @@ async def test_create_position_refused_does_not_publish(
         if POSITIONS_OPENED_STREAM in c[0][0]
     ]
     assert len(opened_calls) == 0
+
+
+@pytest.mark.asyncio
+async def test_close_position_publishes_force_close_signal(
+    trade_manager, mock_position_manager, mock_publisher
+):
+    """close_position must publish a FORCE_CLOSE signal when the position exists.
+
+    Regression for the UnboundLocalError where the `signal` assignment was
+    wrongly nested inside the `if not position:` branch (dead code after a
+    `return`), so the happy path referenced an unbound `signal`.
+    """
+    position = Position(
+        id="pos-close-1",
+        strategy_type="pairs_strategy",
+        status="OPEN",
+        legs=[
+            PositionLeg(
+                id="leg1",
+                symbol="BTCUSDT",
+                side="LONG",
+                quantity=0.2,
+                entry_price=50000.0,
+                expected_entry_price=50000.0,
+                current_price=51000.0,
+            ),
+            PositionLeg(
+                id="leg2",
+                symbol="ETHUSDT",
+                side="SHORT",
+                quantity=1.0,
+                entry_price=3000.0,
+                expected_entry_price=3000.0,
+                current_price=2950.0,
+            ),
+        ],
+    )
+    mock_position_manager.get_position_by_id = AsyncMock(return_value=position)
+
+    await trade_manager.close_position("pos-close-1")
+
+    mock_publisher.publish.assert_awaited_once()
+    stream_key, payload = mock_publisher.publish.await_args.args
+    assert stream_key == TRADE_MANAGER_STREAM
+    signal = Signal.model_validate_json(payload["data"])
+    assert signal.signal_type == "FORCE_CLOSE"
+    assert signal.id == position.id
+    assert signal.strategy == position.strategy_type
+    assert signal.metadata["reason"] == "Manual close_position"
+    # Legs are inverted for the closing side and use current_price when present.
+    # LONG -> SELL, SHORT -> BUY (TradeLeg.side is BUY/SELL, not LONG/SHORT).
+    assert [leg.side for leg in signal.legs] == ["SELL", "BUY"]
+    assert [leg.price for leg in signal.legs] == [51000.0, 2950.0]
+
+
+@pytest.mark.asyncio
+async def test_close_position_missing_does_not_publish(
+    trade_manager, mock_position_manager, mock_publisher
+):
+    """close_position is a no-op (no publish) when the position is not found."""
+    mock_position_manager.get_position_by_id = AsyncMock(return_value=None)
+
+    await trade_manager.close_position("does-not-exist")
+
+    mock_publisher.publish.assert_not_awaited()

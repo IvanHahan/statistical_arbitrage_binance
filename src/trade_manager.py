@@ -386,23 +386,23 @@ class TradeManager(TradeSignalListener):
             logger.warning(f"Position {position_id} not found among active positions.")
             return
 
-            signal = Signal(
-                id=position.id,
-                strategy=position.strategy_type,
-                signal_type="FORCE_CLOSE",
-                legs=[
-                    TradeLeg(
-                        id=leg.id,
-                        symbol=leg.symbol,
-                        side=_invert_leg_side(leg.side),
-                        price=leg.current_price or leg.entry_price,
-                        quantity=leg.quantity,
-                    )
-                    for leg in position.legs
-                ],
-                confidence=1.0,
-                metadata={"reason": "Manual close_position"},
-            )
+        signal = Signal(
+            id=position.id,
+            strategy=position.strategy_type,
+            signal_type="FORCE_CLOSE",
+            legs=[
+                TradeLeg(
+                    id=leg.id,
+                    symbol=leg.symbol,
+                    side=_invert_leg_side(leg.side),
+                    price=leg.current_price or leg.entry_price,
+                    quantity=leg.quantity,
+                )
+                for leg in position.legs
+            ],
+            confidence=1.0,
+            metadata={"reason": "Manual close_position"},
+        )
         await self.publisher.publish(
             TRADE_MANAGER_STREAM, {"data": signal.model_dump_json()}
         )
