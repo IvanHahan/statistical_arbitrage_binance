@@ -215,7 +215,7 @@ class PriceTracker:
         return None if self.current_candle is None else self.current_candle.close
 
     def _calculate_recent_momentum(self) -> float:
-        candles = list(self.candles)[-self.momentum_lookback - 1 :]
+        candles = list(self.candles)[-self.momentum_lookback - 1:]
         if len(candles) < self.momentum_lookback + 1:
             return 0.0
 

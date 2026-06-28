@@ -488,7 +488,6 @@ class TrendStrategy(BaseStrategy):
         analysis: TrendAnalysis,
         position: Position,
     ) -> Optional[str]:
-        entry_price = position.legs[0].entry_price
         is_long = position.legs[0].side == "LONG"
 
         if position.unrealized_pnl_pct >= self.config.take_profit_pct:

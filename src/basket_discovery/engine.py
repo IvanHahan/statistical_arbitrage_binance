@@ -335,9 +335,6 @@ def _greedy_basket_search(
         while len(basket) < basket_size and remaining:
             best_score = -1.0
             best_sym: Optional[str] = None
-            best_trial = None
-            best_stats: Optional[Dict[str, Any]] = None
-
             for cand in remaining:
                 trial = tuple(basket + [cand])
                 mat = prices_df[list(trial)].dropna().to_numpy()
@@ -348,8 +345,6 @@ def _greedy_basket_search(
                 if score > best_score:
                     best_score = score
                     best_sym = cand
-                    best_trial = trial
-                    best_stats = stats
 
             if best_sym is None:
                 break

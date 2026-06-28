@@ -175,7 +175,7 @@ class InMemoryPositionManager(BasePositionManager):
         position.close_time = datetime.now(timezone.utc)
 
         logger.info(
-            f"Closed position {position_id} with profit: {position.total_realized_pnl} and expected profit: {position.total_expected_pnl}. Reason {position.metadata.get('reason', 'N/A') }"
+            f"Closed position {position_id} with profit: {position.total_realized_pnl} and expected profit: {position.total_expected_pnl}. Reason {position.metadata.get('reason', 'N/A')}"
         )
 
         return position

@@ -84,7 +84,7 @@ class DiscoveryConfig(BaseModel):
     min_half_life_hours: float = 2.0
     max_half_life_hours: float = 30.0
     default_expiry_hours: float = Field(
-        default=100.0,
+        default=48.0,
         gt=0,
         description=(
             "Absolute expiry window in hours for each discovered pair. "

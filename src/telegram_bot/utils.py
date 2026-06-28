@@ -35,4 +35,4 @@ def split_message(text: str, max_length: int = TELEGRAM_MAX_MESSAGE_LENGTH) -> l
 def _chunk_long_line(line: str, max_length: int, chunks: list[str]) -> None:
     """Split a single line that exceeds *max_length* into multiple chunks."""
     for i in range(0, len(line), max_length):
-        chunks.append(line[i : i + max_length])
+        chunks.append(line[i: i + max_length])

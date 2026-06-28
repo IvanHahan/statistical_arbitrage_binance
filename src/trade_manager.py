@@ -109,7 +109,8 @@ class TradeManager(TradeSignalListener):
             logger.error("Consumer not configured; cannot register strategies.")
             return
 
-        _parser = lambda data: Signal(**json.loads(data["data"]))
+        def _parser(data):
+            return Signal(**json.loads(data["data"]))
         for strategy in strategies:
             self.consumer.register_callback(
                 f"signals:{strategy}", self.on_trade_signal, parser=_parser
@@ -217,7 +218,7 @@ class TradeManager(TradeSignalListener):
             logger.error("Consumer not configured; cannot start listening.")
             return
 
-        logger.info(f"TradeManager starting to listen for signals")
+        logger.info("TradeManager starting to listen for signals")
         self.is_listening = True
         self.consumer.start()
 

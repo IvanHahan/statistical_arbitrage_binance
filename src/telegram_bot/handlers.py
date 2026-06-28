@@ -1485,7 +1485,7 @@ def _parse_strategy_from_callback(data: str, prefix: str) -> Optional[str]:
     """
     if not data.startswith(prefix + ":"):
         return None
-    rest = data[len(prefix) + 1 :]
+    rest = data[len(prefix) + 1:]
     if not rest:
         return None
     return rest
