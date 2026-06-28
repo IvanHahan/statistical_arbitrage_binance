@@ -385,6 +385,9 @@ class BasketStrategy(
         """
         try:
             if tick.symbol not in self.prices:
+                self._log_throttled(
+                    "market", f"Skipping tick for {tick.symbol}: not in prices"
+                )
                 return
 
             # Track last tick time per symbol for status queries
