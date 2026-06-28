@@ -543,6 +543,11 @@ class BasketStrategy(
     ) -> None:
         """Evaluate and potentially open a new basket position."""
         if abs(z) <= self.zscore_entry:
+            self._log_throttled(
+                "entry_eval",
+                f"Entry skip: z={z:.4f} within entry threshold "
+                f"[-{self.zscore_entry}, {self.zscore_entry}]",
+            )
             return
 
         if n_active >= self.max_positions_per_basket:
