@@ -118,10 +118,7 @@ async def test_stop_loss_pct_zero_avg_price(
 
     _ = strategy.publisher.publish
     # With zero prices, spread will be None/zero, and profitable check will fail
-    # so the position may not open. Let's check the metadata was computed anyway
-    # by looking at the code path before _is_profitable
-    # Actually, with zero prices, everything will be zero and the min_spread check fails
-    # Let's just verify nothing crashes
+    # so the position may not open. Let's just verify nothing crashes
     pass
 
 

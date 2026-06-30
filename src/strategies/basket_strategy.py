@@ -68,8 +68,7 @@ class BasketStrategyConfig(BaseModel):
     max_positions: int = 1
     max_positions_per_basket: int = 1
     commission_rate: float = 0.0005
-    min_profit_margin_pct: float = 0.003
-    min_spread_pct: float = 0.003  # Min expected profit % of position value (0.3%)
+    min_profit_margin_pct: float = 0.001
     log_interval: float = 5.0
 
     # Backoff to prevent rapid re-entries after closing a position
@@ -115,7 +114,6 @@ class BasketStrategy(
         self.max_positions_per_basket = config.max_positions_per_basket
         self.commission_rate = config.commission_rate
         self.min_profit_margin_pct = config.min_profit_margin_pct
-        self.min_spread_pct = config.min_spread_pct
 
         self.position_manager = position_manager
         self.publisher = publisher
@@ -551,25 +549,6 @@ class BasketStrategy(
             )
             return
 
-        # Min spread profit % check (position-value-based)
-        z_change = abs(z) - self.zscore_exit
-        expected_spread_profit = z_change * basket.spread_std
-        w = np.array(basket.cointegrating_vector)
-        position_value = float(np.sum(np.abs(w) * prices))
-        expected_profit_pct = (
-            expected_spread_profit / position_value if position_value > 0 else 0.0
-        )
-
-        if expected_profit_pct < self.min_spread_pct:
-            self._log_throttled(
-                "entry_eval",
-                f"Entry eval: z={z:.4f}, "
-                f"exp_profit={expected_profit_pct * 100:.4f}% "
-                f"< min_spread={self.min_spread_pct * 100:.4f}%, "
-                f"spread too small — skipping",
-            )
-            return
-
         # Profitability check (commission + margin)
         if not self._is_profitable(z, basket):
             self._log_throttled(
@@ -584,10 +563,15 @@ class BasketStrategy(
     def _is_profitable(self, z: float, basket: DiscoveredBasket) -> bool:
         """Check if expected profit exceeds commission + margin."""
         z_change = abs(z) - self.zscore_exit
-        expected_profit_pct = z_change * basket.spread_std
+        expected_spread_change = z_change * basket.spread_std
 
         w = np.array(basket.cointegrating_vector)
-        total_commission_pct = 2 * self.commission_rate * float(np.sum(np.abs(w)))
+        total_abs_w = float(np.sum(np.abs(w)))
+        expected_profit_pct = (
+            expected_spread_change / total_abs_w if total_abs_w > 0 else 0.0
+        )
+
+        total_commission_pct = 2 * self.commission_rate
         min_required = total_commission_pct + self.min_profit_margin_pct
 
         profitable = expected_profit_pct > min_required

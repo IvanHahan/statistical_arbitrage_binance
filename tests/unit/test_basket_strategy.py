@@ -131,7 +131,6 @@ def test_config_defaults():
     assert cfg.zscore_exit == 0.5
     assert cfg.basket_capital_usd == 1000.0
     assert cfg.commission_rate == 0.0005
-    assert cfg.min_spread_pct == 0.003
 
 
 def test_strategy_name():
@@ -226,7 +225,6 @@ async def test_process_basket_computes_spread(strategy, basket):
 @pytest.mark.asyncio
 async def test_entry_opens_position_on_high_zscore(strategy, basket):
     """Entry when |z| > zscore_entry + profitability."""
-    strategy.min_spread_pct = 0.0  # Disable min spread % check for this test
 
     # Set spread_std small so a small price deviation → large z
     state = strategy._baskets[basket.assets]
@@ -380,7 +378,6 @@ async def test_exit_uses_entry_basket_z_not_global(strategy, basket):
 @pytest.mark.asyncio
 async def test_open_position_legs_use_cointegrating_vector(strategy, basket):
     """Legs are sized by |w_i| (cointegrating vector weights)."""
-    strategy.min_spread_pct = 0.0  # Disable min spread % check for this test
 
     state = strategy._baskets[basket.assets]
     state.metadata.spread_std = 0.001  # type: ignore[union-attr]
@@ -415,22 +412,158 @@ async def test_open_position_legs_use_cointegrating_vector(strategy, basket):
 
 
 def test_commission_formula(strategy, basket):
-    """Commission = 2 × rate × Σ|w_i| (correct from the start)."""
+    """Expected profit % vs commission + margin."""
     w = np.array(basket.cointegrating_vector)
-    expected_commission = 2 * strategy.commission_rate * float(np.sum(np.abs(w)))
+    total_abs_w = float(np.sum(np.abs(w)))
+    total_commission_pct = 2 * strategy.commission_rate
+    min_required = total_commission_pct + strategy.min_profit_margin_pct
 
-    # The profitability check uses this formula
     z = 3.0
     z_change = abs(z) - strategy.zscore_exit
-    expected_profit = z_change * basket.spread_std
-    min_required = expected_commission + strategy.min_profit_margin_pct
+    expected_spread_change = z_change * basket.spread_std
+    expected_profit_pct = expected_spread_change / total_abs_w
 
-    # With a large z, it should be profitable
     result = strategy._is_profitable(z, basket)
-    if expected_profit > min_required:
+    if expected_profit_pct > min_required:
         assert result is True
     else:
         assert result is False
+
+
+# ============================================================================
+# Tests: _is_profitable verification
+# ============================================================================
+
+
+def test_is_profitable_clearly_profitable(strategy, basket):
+    """High z + high spread_std → comfortably above commission + margin."""
+    w = np.array(basket.cointegrating_vector)
+    total_abs_w = float(np.sum(np.abs(w)))
+    min_required = 2 * strategy.commission_rate + strategy.min_profit_margin_pct
+
+    z = 4.0   # large deviation
+    z_change = abs(z) - strategy.zscore_exit  # 3.5
+    basket.spread_std = 0.05  # high volatility spread
+
+    expected_profit_pct = z_change * basket.spread_std / total_abs_w
+    assert expected_profit_pct > min_required * 5  # comfortably above
+
+    assert strategy._is_profitable(z, basket) is True
+
+
+def test_is_profitable_clearly_unprofitable(strategy, basket):
+    """Low z + low spread_std → below commission + margin."""
+    total_abs_w = float(np.sum(np.abs(w := np.array(basket.cointegrating_vector))))
+    min_required = 2 * strategy.commission_rate + strategy.min_profit_margin_pct
+
+    # At entry threshold, with tiny spread std
+    z = 2.0
+    z_change = abs(z) - strategy.zscore_exit  # 1.5
+    basket.spread_std = 0.0005
+
+    expected_profit_pct = z_change * basket.spread_std / total_abs_w
+    assert expected_profit_pct < min_required * 0.5  # well below
+
+    assert strategy._is_profitable(z, basket) is False
+
+
+def test_is_profitable_negative_z(strategy, basket):
+    """Negative z behaves identically to positive z (uses abs(z))."""
+    total_abs_w = float(np.sum(np.abs(w := np.array(basket.cointegrating_vector))))
+    min_required = 2 * strategy.commission_rate + strategy.min_profit_margin_pct
+
+    z_neg = -3.0
+    z_pos = 3.0
+    basket.spread_std = 0.02
+
+    expected_profit_pct = (abs(z_neg) - strategy.zscore_exit) * basket.spread_std / total_abs_w
+    assert expected_profit_pct > min_required
+
+    assert strategy._is_profitable(z_neg, basket) is True
+    assert strategy._is_profitable(z_pos, basket) is True
+
+
+def test_is_profitable_at_entry_threshold(strategy, basket):
+    """At exactly zscore_entry, profitability depends on spread_std."""
+    total_abs_w = float(np.sum(np.abs(w := np.array(basket.cointegrating_vector))))
+    min_required = 2 * strategy.commission_rate + strategy.min_profit_margin_pct
+    z_change = strategy.zscore_entry - strategy.zscore_exit  # 1.5
+
+    # With spread_std large enough to be profitable
+    basket.spread_std = 0.01
+    pct_high = z_change * basket.spread_std / total_abs_w
+    assert pct_high > min_required
+    assert strategy._is_profitable(strategy.zscore_entry, basket) is True
+
+    # With spread_std too small
+    basket.spread_std = 0.001
+    pct_low = z_change * basket.spread_std / total_abs_w
+    assert pct_low < min_required
+    assert strategy._is_profitable(strategy.zscore_entry, basket) is False
+
+
+def test_is_profitable_different_basket_sizes():
+    """Baskets with more legs have larger Σ|w|, diluting the expected profit %."""
+    config = BasketStrategyConfig(
+        commission_rate=0.0005,
+        min_profit_margin_pct=0.001,
+    )
+    pm = AsyncMock(spec=BasePositionManager)
+    pm.get_active_positions.return_value = []
+    strat = BasketStrategy(config=config, position_manager=pm)
+
+    z = 3.0
+    z_change = abs(z) - config.zscore_exit  # 2.5
+
+    # 2-asset basket: w = (1, -1) → Σ|w| = 2.0
+    basket2 = create_discovered_basket(
+        assets=("A", "B"),
+        cointegrating_vector=(1.0, -1.0),
+        spread_std=0.0025,
+    )
+    # expected_profit_pct = 2.5 * 0.0025 / 2.0 = 0.003125 (0.3125%)
+    # min_required = 2 * 0.0005 + 0.001 = 0.002 (0.2%)
+    # 0.3125% > 0.2% → profitable
+    assert strat._is_profitable(z, basket2) is True
+
+    # 4-asset basket: w = (1, -1, 1, -1) → Σ|w| = 4.0
+    basket4 = create_discovered_basket(
+        assets=("A", "B", "C", "D"),
+        cointegrating_vector=(1.0, -1.0, 1.0, -1.0),
+        spread_std=0.0025,
+    )
+    # expected_profit_pct = 2.5 * 0.0025 / 4.0 = 0.0015625 (0.15625%)
+    # min_required = 0.002 (0.2%)
+    # 0.15625% < 0.2% → not profitable
+    assert strat._is_profitable(z, basket4) is False
+
+
+def test_is_profitable_zero_abs_w(strategy, basket):
+    """Basket with all-zero cointegrating vector → not profitable."""
+    basket.cointegrating_vector = (0.0, 0.0, 0.0)
+    assert strategy._is_profitable(3.0, basket) is False
+
+
+def test_is_profitable_commission_edge(strategy, basket):
+    """Commission alone (without margin) can eat all expected profit."""
+    w = np.array(basket.cointegrating_vector)
+    total_abs_w = float(np.sum(np.abs(w)))
+    min_required = 2 * strategy.commission_rate + strategy.min_profit_margin_pct
+
+    # Set spread_std so expected_profit_pct is between
+    # 2 * commission_rate and (2 * commission_rate + margin)
+    z_change = 3.0 - strategy.zscore_exit  # 2.5
+
+    # expected_profit_pct = 2.5 * spread_std / 2.0
+    # We want: 2 * cr < expected < 2 * cr + margin
+    # 2 * 0.0005 = 0.001 < 2.5 * ss / 2.0 < 0.001 + 0.003 = 0.004
+    # 0.001 < 1.25 * ss < 0.004
+    # 0.0008 < ss < 0.0032
+    basket.spread_std = 0.002  # 1.25 * 0.002 = 0.0025 → between 0.001 and 0.004
+    expected_pct = z_change * basket.spread_std / total_abs_w
+
+    assert 2 * strategy.commission_rate < expected_pct < min_required
+    assert strategy._is_profitable(3.0, basket) is False  # covers commission but not margin
 
 
 # ============================================================================
