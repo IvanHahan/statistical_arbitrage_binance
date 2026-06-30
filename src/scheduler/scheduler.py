@@ -249,6 +249,7 @@ class Scheduler:
                 await job.run()
             finally:
                 if self._started:
+                    self._last_run_at[job_id] = datetime.now(timezone.utc)
                     try:
                         aps_job = self._aps.get_job(job_id)
                         if aps_job is not None:
