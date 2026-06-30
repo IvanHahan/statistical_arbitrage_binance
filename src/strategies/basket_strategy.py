@@ -37,7 +37,6 @@ import numpy as np
 from pydantic import BaseModel
 
 from src.basket_discovery.models import DiscoveredBasket
-from src.data_operations.discovered_baskets import DiscoveredBasketCRUD
 from src.domain import Position, Signal, TickData, TradeLeg
 from src.monitoring.metrics import trading_signal_count
 from src.position_manager import BasePositionManager
@@ -46,6 +45,7 @@ from src.strategies.base_strategy import (
     BaseStrategy,
     PauseLevel,
 )
+from src.strategies.basket_manager import BasketManager, BasketState
 from src.streams.consumer import BaseConsumer
 from src.streams.listeners import (
     BasketDiscoveryListener,
@@ -124,11 +124,13 @@ class BasketStrategy(
 
         # Pause level state is inherited from BaseStrategy (ADR-014 D1).
 
-        # Active baskets: assets tuple → DiscoveredBasket
-        self._baskets: Dict[Tuple[str, ...], DiscoveredBasket] = {}
-
-        # CRUD (lazy-init on first DB access)
-        self._crud: Optional[DiscoveredBasketCRUD] = None
+        # Basket lifecycle is delegated to BasketManager.
+        self.basket_manager = BasketManager(
+            strategy_name=self.strategy_name,
+            position_manager=position_manager,
+            db_pool=db_pool,
+            log_interval=config.log_interval,
+        )
 
         # Latest price per symbol (the most recent tick). The basket
         # spread reads ``w · log(current_prices)`` directly (ADR-016);
@@ -141,16 +143,9 @@ class BasketStrategy(
         # PairsStrategy._last_tick_per_symbol).
         self._last_tick_per_symbol: Dict[str, datetime] = {}
 
-        # Backoff: prevent rapid re-entries per basket
-        self._last_entry_time: Dict[Tuple[str, ...], float] = {}
-
-        # Logging timers
-        self.log_interval = config.log_interval
-        self.last_log_time: Dict[str, float] = {
-            "market": 0,
-            "entry_eval": 0,
-            "exit_eval": 0,
-        }
+        # Periodic expired-basket cleanup (avoids DB query on every tick).
+        self._cleanup_interval_sec: float = 60.0
+        self._last_cleanup_time: float = 0.0
 
         logger.info(
             f"BasketStrategy initialized: "
@@ -165,15 +160,26 @@ class BasketStrategy(
     @property
     def symbols(self) -> Set[str]:
         """Return all symbols present in active baskets."""
-        symbols: Set[str] = set()
-        for basket in self._baskets.values():
-            symbols.update(basket.assets)
-        return symbols
+        return self.basket_manager.symbols
 
     @property
     def baskets(self) -> List[DiscoveredBasket]:
         """Return current active baskets."""
-        return list(self._baskets.values())
+        return self.basket_manager.baskets
+
+    @property
+    def _baskets(self) -> Dict[Tuple[str, ...], BasketState]:
+        """Backward-compat access to the internal basket map.
+
+        Prefer using :meth:`basket_manager` methods over reaching into this
+        dict; exposed primarily for tests and legacy callers.
+        """
+        return self.basket_manager._baskets
+
+    @_baskets.setter
+    def _baskets(self, value: Dict[Tuple[str, ...], BasketState]) -> None:
+        """Allow tests to inject basket state directly."""
+        self.basket_manager._baskets = value
 
     # ========================================================================
     # Lifecycle
@@ -193,9 +199,11 @@ class BasketStrategy(
             logger.error("Consumer not configured; cannot start listening.")
             return
 
-        # Bootstrap baskets from DB before starting
+        # Bootstrap baskets from DB + active positions before starting.
+        # Only run when the in-memory set is empty so that baskets added
+        # via events before start_listening() are not cleared.
         async def _bootstrap() -> None:
-            await self._load_baskets_from_db()
+            await self.basket_manager.bootstrap()
             self._sync_symbol_callbacks()
 
         try:
@@ -215,21 +223,16 @@ class BasketStrategy(
             self.consumer.stop()
             logger.info("BasketStrategy stopped listening for tick data")
 
-    async def _load_baskets_from_db(self) -> None:
-        """Load active baskets from the DB on startup."""
-        if self._db_pool is None:
-            return
-        if self._crud is None:
-            self._crud = DiscoveredBasketCRUD(self._db_pool)
-        try:
-            active = await self._crud.get_active_baskets(
-                strategy_type=self.strategy_name
-            )
-            for basket in active:
-                self._baskets[basket.assets] = basket
-            logger.info(f"Loaded {len(active)} baskets from DB")
-        except Exception as e:
-            logger.error(f"Failed to load baskets from DB: {e}")
+    @property
+    def db_pool(self) -> Optional[Any]:
+        """Return the DB pool and keep the basket manager in sync."""
+        return self._db_pool
+
+    @db_pool.setter
+    def db_pool(self, value: Optional[Any]) -> None:
+        """Update both the strategy and the basket manager DB pool references."""
+        self._db_pool = value
+        self.basket_manager.db_pool = value
 
     def _sync_symbol_callbacks(self) -> None:
         """Sync price trackers and tick callbacks with current symbols."""
@@ -297,22 +300,8 @@ class BasketStrategy(
         if not discovered:
             return
 
-        # Persist to DB (strategy is the sole writer)
-        if self._db_pool is not None:
-            if self._crud is None:
-                self._crud = DiscoveredBasketCRUD(self._db_pool)
-            try:
-                await self._crud.save_baskets(self.strategy_name, discovered)
-            except Exception as e:
-                logger.error(f"Failed to save baskets to DB: {e}")
-
-        # Update in-memory state
-        self._baskets.clear()
-        for basket in discovered:
-            self._baskets[basket.assets] = basket
-
+        await self.basket_manager.register_discovered_baskets(discovered)
         self._sync_symbol_callbacks()
-        logger.info(f"BasketStrategy updated with {len(discovered)} baskets")
 
     async def on_baskets_invalidated(self, event: dict) -> None:
         """Handle operator-driven basket invalidations (ADR-013 D3 mirrored)."""
@@ -324,53 +313,43 @@ class BasketStrategy(
         if not invalidated:
             return
 
-        for assets_list in invalidated:
-            assets = tuple(assets_list)
-            if self._db_pool is not None and self._crud is not None:
-                try:
-                    await self._crud.invalidate_basket(self.strategy_name, assets)
-                except Exception as e:
-                    logger.error(f"Failed to invalidate basket {assets}: {e}")
-            # Remove from in-memory (existing positions exit normally)
-            if assets in self._baskets:
-                del self._baskets[assets]
-
+        await self.basket_manager.invalidate_baskets(
+            [tuple(a) for a in invalidated]
+        )
         self._sync_symbol_callbacks()
 
     async def on_position_closed(self, position: Position) -> None:
-        """Cleanup after a position closes — drop baskets with no open positions."""
-        # The position's metadata carries the basket assets
-        basket_assets = position.metadata.get("basket_assets")
-        if basket_assets:
-            assets = tuple(basket_assets)
-            active_positions = await self.position_manager.get_active_positions(
-                strategy_type=self.strategy_name
-            )
-            has_open = any(
-                p.metadata.get("basket_assets") == list(assets)
-                for p in active_positions
-            )
-            if not has_open and assets in self._baskets:
-                del self._baskets[assets]
-                self._sync_symbol_callbacks()
+        """Cleanup after a position closes — drop baskets with no open positions.
+
+        Delegated to :meth:`BasketManager.cleanup` which checks each expired
+        basket for active positions before dropping.
+        """
+        await self.basket_manager.cleanup()
+        self._sync_symbol_callbacks()
 
     async def on_symbols_untradeable(self, symbols: Set[str]) -> None:
         """Handle symbols that failed to open a position."""
-        # Invalidate any baskets containing the untradeable symbols
-        to_invalidate = [
-            assets
-            for assets, basket in self._baskets.items()
-            if any(s in symbols for s in basket.assets)
-        ]
-        for assets in to_invalidate:
-            if self._db_pool is not None and self._crud is not None:
-                try:
-                    await self._crud.invalidate_basket(self.strategy_name, assets)
-                except Exception as e:
-                    logger.error(f"Failed to invalidate basket {assets}: {e}")
-            self._baskets.pop(assets, None)
-
+        await self.basket_manager.invalidate_baskets_for_symbols(symbols)
         self._sync_symbol_callbacks()
+
+    # ------------------------------------------------------------------
+    # Periodic cleanup (throttled, fire-and-forget when possible)
+    # ------------------------------------------------------------------
+
+    async def _maybe_cleanup(self) -> None:
+        """Run expired-basket cleanup if enough time has elapsed."""
+        now = time.time()
+        if now - self._last_cleanup_time < self._cleanup_interval_sec:
+            return
+        self._last_cleanup_time = now
+
+        async def _cleanup_baskets() -> None:
+            await self.basket_manager.cleanup()
+
+        try:
+            asyncio.create_task(_cleanup_baskets())
+        except RuntimeError:
+            await _cleanup_baskets()
 
     # ========================================================================
     # Tick Processing (hot path)
@@ -393,17 +372,20 @@ class BasketStrategy(
             # Track last tick time per symbol for status queries
             self._last_tick_per_symbol[tick.symbol] = datetime.now(timezone.utc)
 
+            # Periodic background cleanup of expired baskets (throttled).
+            await self._maybe_cleanup()
+
             self.prices[tick.symbol] = float(tick.price)
 
             # Process all baskets that contain this symbol
-            for assets, basket in list(self._baskets.items()):
-                if tick.symbol in assets:
-                    if self._has_sufficient_data(assets):
+            for basket in self.basket_manager.baskets:
+                if tick.symbol in basket.assets:
+                    if self._has_sufficient_data(basket.assets):
                         await self.process_basket(basket)
                     else:
                         self._log_throttled(
                             "market",
-                            f"Skipping basket {assets} due to insufficient data",
+                            f"Skipping basket {basket.assets} due to insufficient data",
                         )
         except Exception as e:
             logger.error(
@@ -414,7 +396,7 @@ class BasketStrategy(
 
     async def process(self) -> Optional[Signal]:
         """Process all active baskets (used by the simulation runner)."""
-        for basket in list(self._baskets.values()):
+        for basket in self.basket_manager.baskets:
             if self._has_sufficient_data(basket.assets):
                 await self.process_basket(basket)
         return None
@@ -559,12 +541,11 @@ class BasketStrategy(
             return
 
         # Backoff: avoid re-entering the same basket too soon after closing
-        now = time.time()
-        last = self._last_entry_time.get(basket.assets, 0.0)
-        if now - last < self.config.backoff_entry_sec:
+        since_entry = self.basket_manager.seconds_since_entry(basket.assets)
+        if since_entry < self.config.backoff_entry_sec:
             self._log_throttled(
                 "entry_eval",
-                f"Entry skip: {now - last:.0f}s since last entry on "
+                f"Entry skip: {since_entry:.0f}s since last entry on "
                 f"{basket.assets} < backoff_entry_sec={self.config.backoff_entry_sec}",
             )
             return
@@ -694,7 +675,7 @@ class BasketStrategy(
             )
 
         trading_signal_count.labels(symbol=self.strategy_name, signal_type="OPEN").inc()
-        self._last_entry_time[basket.assets] = time.time()
+        self.basket_manager.record_entry(basket.assets)
 
         logger.info(
             f"Opened basket position {signal.id}: {len(legs)} legs, "
@@ -788,33 +769,29 @@ class BasketStrategy(
             )
             for asset in self.prices
         }
-        return {
-            "strategy": self.strategy_name,
-            "is_listening": self.is_listening,
-            "pause_level": self.pause_level.value,
-            "pause_label": _PAUSE_LABELS[self.pause_level],
-            "entries_paused": self._entries_paused,
-            "exits_paused": self._exits_paused,
-            "active_baskets": len(self._baskets),
-            "basket_assets": [list(b.assets) for b in self._baskets.values()],
-            # Per-basket expiry keyed by the display string ("A/B/C"),
-            # mirroring ``pair_expiry`` in ``pair_manager.get_metrics``
-            # so the shared status view can render remaining time.
-            "basket_expiry": {
-                "/".join(assets): (
-                    b.expires_at.isoformat()
-                    if hasattr(b.expires_at, "isoformat")
-                    else str(b.expires_at)
-                )
-                for assets, b in self._baskets.items()
-                if b.expires_at is not None
-            },
-            "last_tick_per_symbol": last_tick_per_symbol,
-        }
+
+        metrics = self.basket_manager.get_metrics()
+        metrics.update(
+            {
+                "strategy": self.strategy_name,
+                "is_listening": self.is_listening,
+                "pause_level": self.pause_level.value,
+                "pause_label": _PAUSE_LABELS[self.pause_level],
+                "entries_paused": self._entries_paused,
+                "exits_paused": self._exits_paused,
+                # Override manager's list-form metrics with the scalar/format
+                # that downstream callers (Telegram status view) expect.
+                "active_baskets": len(self.basket_manager._baskets),
+                "basket_assets": [
+                    list(a) for a in self.basket_manager._baskets
+                ],
+                "last_tick_per_symbol": last_tick_per_symbol,
+            }
+        )
+        return metrics
 
     def _log_throttled(self, key: str, message: str) -> None:
         """Log message if enough time has passed."""
-        now = time.time()
-        if now - self.last_log_time.get(key, 0) >= self.log_interval:
+        if self.basket_manager.should_log(key):
             logger.info(message)
-            self.last_log_time[key] = now
+            self.basket_manager.record_log(key)

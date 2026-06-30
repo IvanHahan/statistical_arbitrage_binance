@@ -72,7 +72,9 @@ async def test_stop_loss_pct_from_discovery_std(
 ) -> None:
     """stop_loss_pct from discovery spread_std, avg_basket_price, multiplier."""
     # Set up the basket in-memory
-    strategy._baskets[basket.assets] = basket
+    strategy.basket_manager.add_basket(
+        basket.assets, discovered=basket, expires_at=basket.expires_at
+    )
 
     z = -2.5  # Extreme z-score
     prices = np.array([100.0, 50.0, 30.0])
@@ -104,7 +106,9 @@ async def test_stop_loss_pct_zero_avg_price(
     strategy: BasketStrategy, basket: DiscoveredBasket
 ) -> None:
     """When avg_basket_price is 0, stop_loss_pct is None (safe fallback)."""
-    strategy._baskets[basket.assets] = basket
+    strategy.basket_manager.add_basket(
+        basket.assets, discovered=basket, expires_at=basket.expires_at
+    )
 
     z = -2.5
     prices = np.array([0.0, 0.0, 0.0])  # zero prices
@@ -131,7 +135,9 @@ async def test_max_holding_period_from_half_life(
     strategy: BasketStrategy, basket: DiscoveredBasket
 ) -> None:
     """max_holding_period is computed from discovery half_life_hours."""
-    strategy._baskets[basket.assets] = basket
+    strategy.basket_manager.add_basket(
+        basket.assets, discovered=basket, expires_at=basket.expires_at
+    )
 
     z = -2.5
     prices = np.array([100.0, 50.0, 30.0])

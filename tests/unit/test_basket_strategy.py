@@ -110,7 +110,9 @@ async def strategy(config, basket) -> BasketStrategy:
     )
 
     # Manually inject the basket + price slots
-    strat._baskets[basket.assets] = basket
+    strat.basket_manager.add_basket(
+        basket.assets, discovered=basket, expires_at=basket.expires_at
+    )
     for asset in basket.assets:
         strat._register_symbol(asset)
 
@@ -227,8 +229,9 @@ async def test_entry_opens_position_on_high_zscore(strategy, basket):
     strategy.min_spread_pct = 0.0  # Disable min spread % check for this test
 
     # Set spread_std small so a small price deviation → large z
-    strategy._baskets[basket.assets].spread_std = 0.001
-    strategy._baskets[basket.assets].spread_mean = 0.0
+    state = strategy._baskets[basket.assets]
+    state.metadata.spread_std = 0.001  # type: ignore[union-attr]
+    state.metadata.spread_mean = 0.0  # type: ignore[union-attr]
 
     for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("BNBUSDT", 300.0)]:
         strategy.prices[asset] = price
@@ -269,8 +272,9 @@ async def test_entry_skipped_when_zscore_below_threshold(strategy, basket):
     # Set spread_mean to match current prices → z ≈ 0
     w = np.array(basket.cointegrating_vector)
     log_prices = np.log([40000.0, 2500.0, 300.0])
-    strategy._baskets[basket.assets].spread_mean = float(w @ log_prices)
-    strategy._baskets[basket.assets].spread_std = 0.01
+    state = strategy._baskets[basket.assets]
+    state.metadata.spread_mean = float(w @ log_prices)  # type: ignore[union-attr]
+    state.metadata.spread_std = 0.01  # type: ignore[union-attr]
 
     for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("BNBUSDT", 300.0)]:
         strategy.prices[asset] = price
@@ -304,8 +308,9 @@ async def test_exit_closes_position_on_mean_reversion(strategy, basket):
     # Set spread_mean to match current prices → z ≈ 0 < zscore_exit
     w = np.array(basket.cointegrating_vector)
     log_prices = np.log([40000.0, 2500.0, 300.0])
-    strategy._baskets[basket.assets].spread_mean = float(w @ log_prices)
-    strategy._baskets[basket.assets].spread_std = 0.01
+    state = strategy._baskets[basket.assets]
+    state.metadata.spread_mean = float(w @ log_prices)  # type: ignore[union-attr]
+    state.metadata.spread_std = 0.01  # type: ignore[union-attr]
 
     for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("BNBUSDT", 300.0)]:
         strategy.prices[asset] = price
@@ -333,7 +338,9 @@ async def test_exit_uses_entry_basket_z_not_global(strategy, basket):
         assets=("SOLUSDT", "ADAUSDT", "DOGEUSDT"),
         cointegrating_vector=(1.0, -0.5, -0.5),
     )
-    strategy._baskets[basket_b.assets] = basket_b
+    strategy.basket_manager.add_basket(
+        basket_b.assets, discovered=basket_b, expires_at=basket_b.expires_at
+    )
     for asset in basket_b.assets:
         strategy._register_symbol(asset)
 
@@ -348,8 +355,9 @@ async def test_exit_uses_entry_basket_z_not_global(strategy, basket):
     # Basket A: z reverted (mean matches prices) → should exit
     w_a = np.array(basket_a.cointegrating_vector)
     log_prices_a = np.log([40000.0, 2500.0, 300.0])
-    strategy._baskets[basket_a.assets].spread_mean = float(w_a @ log_prices_a)
-    strategy._baskets[basket_a.assets].spread_std = 0.01
+    state = strategy._baskets[basket_a.assets]
+    state.metadata.spread_mean = float(w_a @ log_prices_a)  # type: ignore[union-attr]
+    state.metadata.spread_std = 0.01  # type: ignore[union-attr]
 
     for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("BNBUSDT", 300.0)]:
         strategy.prices[asset] = price
@@ -374,8 +382,9 @@ async def test_open_position_legs_use_cointegrating_vector(strategy, basket):
     """Legs are sized by |w_i| (cointegrating vector weights)."""
     strategy.min_spread_pct = 0.0  # Disable min spread % check for this test
 
-    strategy._baskets[basket.assets].spread_std = 0.001
-    strategy._baskets[basket.assets].spread_mean = 0.0
+    state = strategy._baskets[basket.assets]
+    state.metadata.spread_std = 0.001  # type: ignore[union-attr]
+    state.metadata.spread_mean = 0.0  # type: ignore[union-attr]
 
     for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("BNBUSDT", 300.0)]:
         strategy.prices[asset] = price
@@ -686,8 +695,9 @@ class TestPauseLevel:
         # Set spread_mean to match current prices → z ≈ 0
         w = np.array(basket.cointegrating_vector)
         log_prices = np.log([40000.0, 2500.0, 300.0])
-        s._baskets[basket.assets].spread_mean = float(w @ log_prices)
-        s._baskets[basket.assets].spread_std = 0.01
+        state = s._baskets[basket.assets]
+        state.metadata.spread_mean = float(w @ log_prices)  # type: ignore[union-attr]
+        state.metadata.spread_std = 0.01  # type: ignore[union-attr]
 
         # Mock an existing open position for this basket
         mock_pos = MagicMock(spec=Position)

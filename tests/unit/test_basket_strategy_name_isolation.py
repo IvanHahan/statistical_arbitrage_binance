@@ -147,7 +147,9 @@ async def test_on_baskets_invalidated_ignores_other_strategy_name(strategy_3):
         expires_at=datetime.now(timezone.utc) + timedelta(hours=48),
         lookback_days=30,
     )
-    strategy_3._baskets[basket.assets] = basket
+    strategy_3.basket_manager.add_basket(
+        basket.assets, discovered=basket, expires_at=basket.expires_at
+    )
 
     await strategy_3.on_baskets_invalidated(
         {
@@ -185,7 +187,9 @@ async def test_signals_publish_to_per_instance_stream(strategy_3, strategy_5):
     import numpy as np
 
     for strat in (strategy_3, strategy_5):
-        strat._baskets[basket.assets] = basket
+        strat.basket_manager.add_basket(
+            basket.assets, discovered=basket, expires_at=basket.expires_at
+        )
         # Drive an open via the internal path with a contrived extreme z.
         await strat._open_position(
             z=3.0, basket=basket, prices=np.array([100.0, 50.0, 20.0])
