@@ -11,6 +11,7 @@ publishes ``baskets:updated``.  The strategy owns persistence
 import asyncio
 import json
 from concurrent.futures import ProcessPoolExecutor
+from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
 
 from src.basket_discovery.engine import (
@@ -22,6 +23,7 @@ from src.data_operations.discovered_baskets import DiscoveredBasketCRUD
 from src.infra.db import DatabasePool
 from src.infra.exchange import BinanceClient
 from src.pair_discovery.engine import get_top_symbols_by_volume
+from src.position_manager.base import BasePositionManager
 from src.scheduler.base import BaseJob
 from src.streams.publisher import BasePublisher
 from src.utils.alerts import publish_alert
@@ -57,6 +59,7 @@ class BasketDiscoveryJob(BaseJob):
         crud: Optional[DiscoveredBasketCRUD] = None,
         fallback_symbols: Optional[List[str]] = None,
         discovery_config: Optional[BasketDiscoveryConfig] = None,
+        position_manager: Optional[BasePositionManager] = None,
     ):
         super().__init__()
         self.strategy_name = strategy_name
@@ -67,6 +70,7 @@ class BasketDiscoveryJob(BaseJob):
         self.crud = crud
         self.fallback_symbols = fallback_symbols or []
         self.discovery_config = discovery_config or BasketDiscoveryConfig()
+        self.position_manager = position_manager
 
         self._interval_sec = float(self.discovery_config.check_interval_sec)
         self._enabled = False
@@ -177,30 +181,81 @@ class BasketDiscoveryJob(BaseJob):
     # Policy
     # ------------------------------------------------------------------
 
+    async def _ensure_crud(self) -> bool:
+        """Lazy-init the CRUD; return False if unavailable."""
+        if self.crud is not None:
+            return True
+        if self.db_pool is None:
+            logger.warning(
+                f"BasketDiscoveryJob for '{self.strategy_name}': "
+                f"no CRUD/db_pool; cannot gate"
+            )
+            return False
+        self.crud = DiscoveredBasketCRUD(self.db_pool)
+        return True
+
+    async def _get_active_and_total_counts(
+        self,
+    ) -> tuple[list, int]:
+        """Return (active baskets list, total basket count)."""
+        assert self.crud is not None  # guarded by _ensure_crud
+        active = await self.crud.get_active_baskets(
+            strategy_type=self.strategy_name
+        )
+        total = await self.crud.get_basket_count(
+            strategy_type=self.strategy_name,
+        )
+        return active, total
+
+    async def _recent_positions_exist(self) -> bool:
+        """Return True if a position was opened in the last 5 hours."""
+        if self.position_manager is None:
+            return False
+        try:
+            positions = await self.position_manager.get_positions(
+                strategy_type=self.strategy_name,
+                lookback_days=1,
+            )
+        except Exception as exc:
+            logger.warning(
+                f"BasketDiscoveryJob for '{self.strategy_name}': "
+                f"position query failed: {exc}"
+            )
+            return False
+
+        last_entry = max(
+            (p.entry_time for p in positions), default=None
+        )
+        if last_entry is None:
+            return False
+        return (datetime.now(timezone.utc) - last_entry) < timedelta(hours=5)
+
     async def _should_run(self) -> bool:
         """Decide whether the discovery loop should run.
 
-        DB gate (ADR-009 D1 mirrored for baskets).
+        Runs when fewer than a third of baskets are non-expired AND
+        no new positions have been opened in the last 5 hours.
         """
-        if self.crud is None:
-            if self.db_pool is None:
-                logger.warning(
-                    f"BasketDiscoveryJob for '{self.strategy_name}': "
-                    f"no CRUD/db_pool; cannot gate"
-                )
-                return False
-            self.crud = DiscoveredBasketCRUD(self.db_pool)
+        if not await self._ensure_crud():
+            return False
+
         try:
-            active = await self.crud.get_active_baskets(
-                strategy_type=self.strategy_name
-            )
+            active, total = await self._get_active_and_total_counts()
         except Exception as exc:
             logger.warning(
                 f"BasketDiscoveryJob for '{self.strategy_name}': "
                 f"DB gate failed: {exc}"
             )
             return False
-        return not active
+
+        if total == 0:
+            return True
+        if len(active) >= total / 3:
+            return False
+        if await self._recent_positions_exist():
+            return False
+
+        return True
 
     # ------------------------------------------------------------------
     # Universe resolution

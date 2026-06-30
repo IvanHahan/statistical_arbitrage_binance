@@ -69,6 +69,26 @@ class DiscoveredBasketCRUD:
             f"Saved {len(baskets)} discovered basket(s) for strategy '{strategy_type}'"
         )
 
+    async def get_basket_count(
+        self,
+        strategy_type: str,
+    ) -> int:
+        """Return total number of discovered baskets for a strategy (incl. expired).
+
+        Args:
+            strategy_type: Strategy identifier
+
+        Returns:
+            Total row count for the strategy.
+        """
+        async with self.db_pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT COUNT(*) as cnt FROM discovered_baskets "
+                "WHERE strategy_type = $1",
+                strategy_type,
+            )
+        return row["cnt"] if row else 0
+
     async def get_active_baskets(
         self,
         strategy_type: Optional[str] = None,

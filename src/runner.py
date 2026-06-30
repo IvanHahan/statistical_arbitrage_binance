@@ -348,6 +348,7 @@ class Runner:
                     "DOTUSDT",
                 ],
                 discovery_config=discovery_config,
+                position_manager=self.position_manager,
             )
             self.basket_discovery_jobs[name] = job
             self.scheduler.add_job(job)

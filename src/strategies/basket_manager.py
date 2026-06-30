@@ -369,10 +369,9 @@ class BasketManager:
             except Exception as e:
                 logger.warning(f"Failed to save discovered baskets to DB: {e}")
 
+        await self.cleanup()
         for db in discovered:
             self.add_basket(db.assets, discovered=db, expires_at=db.expires_at)
-
-        await self.cleanup()
 
         logger.info(
             f"Discovered {len(discovered)} basket(s) for {self.strategy_name}"

@@ -520,7 +520,8 @@ async def test_on_discovered_baskets_updates_state(strategy):
     await strategy.on_discovered_baskets(event)
 
     assert new_basket.assets in strategy._baskets
-    assert len(strategy.baskets) == 1
+    # Non-expired baskets are preserved; new one is added alongside
+    assert len(strategy.baskets) == 2
 
 
 @pytest.mark.asyncio
