@@ -127,9 +127,10 @@ class MarketDataCollector:
         """Stop collecting market data."""
         logger.info("Stopping data collector")
         self.is_running = False
-        self.metrics.connection_state = "disconnected"
-
+        # Close the WS first so no late tick can flip connection_state
+        # back to "connected" after we set it.
         await self.exchange_client.close()
+        self.metrics.connection_state = "disconnected"
 
         if self._ws_task:
             self._ws_task.cancel()
@@ -239,8 +240,7 @@ class MarketDataCollector:
             now = datetime.now(timezone.utc)
             self.metrics.last_update_timestamp = now
             self._last_tick_per_symbol[symbol] = now
-            if self.is_running:
-                self.metrics.connection_state = "connected"
+            self.metrics.connection_state = "connected"
 
             try:
                 market_data_ticks_received.labels(symbol=symbol).inc()
