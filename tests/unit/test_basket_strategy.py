@@ -453,10 +453,10 @@ def test_is_profitable_clearly_profitable(strategy, basket):
 
 def test_is_profitable_clearly_unprofitable(strategy, basket):
     """Low z + low spread_std → below commission + margin."""
-    total_abs_w = float(np.sum(np.abs(w := np.array(basket.cointegrating_vector))))
+    w = np.array(basket.cointegrating_vector)
+    total_abs_w = float(np.sum(np.abs(w)))
     min_required = 2 * strategy.commission_rate + strategy.min_profit_margin_pct
 
-    # At entry threshold, with tiny spread std
     z = 2.0
     z_change = abs(z) - strategy.zscore_exit  # 1.5
     basket.spread_std = 0.0005
@@ -469,14 +469,16 @@ def test_is_profitable_clearly_unprofitable(strategy, basket):
 
 def test_is_profitable_negative_z(strategy, basket):
     """Negative z behaves identically to positive z (uses abs(z))."""
-    total_abs_w = float(np.sum(np.abs(w := np.array(basket.cointegrating_vector))))
+    w = np.array(basket.cointegrating_vector)
+    total_abs_w = float(np.sum(np.abs(w)))
     min_required = 2 * strategy.commission_rate + strategy.min_profit_margin_pct
 
     z_neg = -3.0
     z_pos = 3.0
     basket.spread_std = 0.02
 
-    expected_profit_pct = (abs(z_neg) - strategy.zscore_exit) * basket.spread_std / total_abs_w
+    z_change = abs(z_neg) - strategy.zscore_exit
+    expected_profit_pct = z_change * basket.spread_std / total_abs_w
     assert expected_profit_pct > min_required
 
     assert strategy._is_profitable(z_neg, basket) is True
@@ -485,7 +487,8 @@ def test_is_profitable_negative_z(strategy, basket):
 
 def test_is_profitable_at_entry_threshold(strategy, basket):
     """At exactly zscore_entry, profitability depends on spread_std."""
-    total_abs_w = float(np.sum(np.abs(w := np.array(basket.cointegrating_vector))))
+    w = np.array(basket.cointegrating_vector)
+    total_abs_w = float(np.sum(np.abs(w)))
     min_required = 2 * strategy.commission_rate + strategy.min_profit_margin_pct
     z_change = strategy.zscore_entry - strategy.zscore_exit  # 1.5
 
@@ -513,7 +516,6 @@ def test_is_profitable_different_basket_sizes():
     strat = BasketStrategy(config=config, position_manager=pm)
 
     z = 3.0
-    z_change = abs(z) - config.zscore_exit  # 2.5
 
     # 2-asset basket: w = (1, -1) → Σ|w| = 2.0
     basket2 = create_discovered_basket(
@@ -563,7 +565,8 @@ def test_is_profitable_commission_edge(strategy, basket):
     expected_pct = z_change * basket.spread_std / total_abs_w
 
     assert 2 * strategy.commission_rate < expected_pct < min_required
-    assert strategy._is_profitable(3.0, basket) is False  # covers commission but not margin
+    # Covers commission but not margin
+    assert strategy._is_profitable(3.0, basket) is False
 
 
 # ============================================================================

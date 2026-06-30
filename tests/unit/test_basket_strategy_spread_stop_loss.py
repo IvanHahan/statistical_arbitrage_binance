@@ -4,6 +4,7 @@ Tests that BasketStrategy stamps stop_loss_pct and max_holding_period
 on Signal metadata when opening a position.
 """
 
+import asyncio
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -70,35 +71,111 @@ def strategy(config: BasketStrategyConfig) -> BasketStrategy:
 async def test_stop_loss_pct_from_discovery_std(
     strategy: BasketStrategy, basket: DiscoveredBasket
 ) -> None:
-    """stop_loss_pct from discovery spread_std, avg_basket_price, multiplier."""
-    # Set up the basket in-memory
+    """stop_loss_pct = multiplier * spread_std / Σ|w| (PnL-based formula)."""
     strategy.basket_manager.add_basket(
         basket.assets, discovered=basket, expires_at=basket.expires_at
     )
 
-    z = -2.5  # Extreme z-score
+    z = -2.5
     prices = np.array([100.0, 50.0, 30.0])
-    avg_price = float(np.mean(prices))  # (100+50+30)/3 = 60.0
+    w = np.array(basket.cointegrating_vector)
+    total_abs_w = float(np.sum(np.abs(w)))  # 0.6 + 0.3 + 0.1 = 1.0
 
     with patch.object(strategy, "_manage_exits", AsyncMock()):
         strategy.zscore_entry = 2.0
-        n_active = 0
+        await strategy._manage_entries(z, basket, prices, 0)
 
-        # Directly invoke _manage_entries (real, not mocked)
-        await strategy._manage_entries(z, basket, prices, n_active)
-
-    # Verify the entry was opened
     mock_publish = strategy.publisher.publish
     mock_publish.assert_awaited_once()
-    call_args = mock_publish.await_args
     import json
 
-    # publish(stream_name, dict) — args are positional
-    data = json.loads(call_args.args[1]["data"])
+    data = json.loads(mock_publish.await_args.args[1]["data"])
     metadata = data.get("metadata", {})
 
-    expected_sl = 3.0 * basket.spread_std / avg_price  # 3*0.5/60 = 0.025
+    expected_sl = 3.0 * basket.spread_std / total_abs_w  # 3*0.5/1.0 = 1.5
     assert metadata.get("stop_loss_pct") == pytest.approx(expected_sl)
+    # Also verify it's NOT using avg_price (the old broken formula)
+    avg_price = float(np.mean(prices))
+    old_broken_sl = 3.0 * basket.spread_std / avg_price
+    assert metadata.get("stop_loss_pct") != pytest.approx(old_broken_sl)
+
+
+@pytest.mark.asyncio
+async def test_stop_loss_pct_realistic_basket(
+    strategy: BasketStrategy, basket: DiscoveredBasket
+) -> None:
+    """Realistic values produce sensible stop-loss percentages."""
+    # w = (0.6, 0.3, 0.1), Σ|w| = 1.0
+    w = np.array(basket.cointegrating_vector)
+    total_abs_w = float(np.sum(np.abs(w)))
+    basket.spread_std = 0.02  # realistic 2% spread std
+
+    strategy.basket_manager.add_basket(
+        basket.assets, discovered=basket, expires_at=basket.expires_at
+    )
+
+    prices = np.array([40000.0, 2500.0, 120.0])
+
+    with patch.object(strategy, "_manage_exits", AsyncMock()):
+        await strategy._manage_entries(-2.5, basket, prices, 0)
+
+    import json
+    data = json.loads(strategy.publisher.publish.await_args.args[1]["data"])
+    sl = data["metadata"]["stop_loss_pct"]
+
+    expected = 3.0 * 0.02 / total_abs_w  # 0.06 / 1.0 = 0.06 (6%)
+    assert sl == pytest.approx(expected)
+    assert 0.01 < sl < 0.50  # sensible range: 1%-50%
+
+
+def test_stop_loss_pct_formula_matches_pnl_derivation():
+    """Verify the formula: an N-std adverse spread move costs N*std/Σ|w| of capital."""
+    config = BasketStrategyConfig(
+        commission_rate=0.0005,
+        min_profit_margin_pct=0.001,
+        stop_loss_spread_multiplier=3.0,
+    )
+    pm = AsyncMock(spec=BasePositionManager)
+    pm.get_active_positions.return_value = []
+    publisher = AsyncMock()
+    strat = BasketStrategy(config=config, position_manager=pm, publisher=publisher)
+
+    now = datetime.now(timezone.utc)
+
+    # 2-asset basket with equal weights
+    basket2 = DiscoveredBasket(
+        assets=("A", "B"),
+        cointegrating_vector=(1.0, -1.0),
+        spread_mean=0.0,
+        spread_std=0.02,
+        half_life_hours=5.0,
+        trace_pvalue=0.01,
+        correlation=0.85,
+        discovered_at=now,
+        expires_at=now.replace(year=2099),
+        lookback_days=30,
+    )
+    w2 = np.array(basket2.cointegrating_vector)
+    total_abs_w2 = float(np.sum(np.abs(w2)))  # 2.0
+
+    strat.basket_manager.add_basket(
+        basket2.assets, discovered=basket2, expires_at=basket2.expires_at
+    )
+    for a in basket2.assets:
+        strat._register_symbol(a)
+
+    import json
+    with patch.object(strat, "_manage_exits", AsyncMock()):
+        asyncio.run(strat._manage_entries(2.5, basket2, np.array([100.0, 100.0]), 0))
+
+    data = json.loads(publisher.publish.await_args.args[1]["data"])
+    sl_pct = data["metadata"]["stop_loss_pct"]
+
+    expected = 3.0 * basket2.spread_std / total_abs_w2  # 0.03 (3%)
+    assert sl_pct == pytest.approx(expected)
+
+    # Cross-check: PnL% for a 3-sigma adverse move = -Δ / Σ|w| = -(3*0.02)/2.0 = -0.03
+    assert sl_pct == pytest.approx(3.0 * 0.02 / 2.0)
 
 
 @pytest.mark.asyncio

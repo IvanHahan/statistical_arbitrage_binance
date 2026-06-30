@@ -621,12 +621,11 @@ class BasketStrategy(
             return
 
         # ADR-018 D4: compute per-position risk thresholds from discovery spread_std
-        avg_basket_price = float(np.mean(prices))
         stop_loss_pct = (
             self.config.stop_loss_spread_multiplier
             * basket.spread_std
-            / avg_basket_price
-            if avg_basket_price > 0
+            / total_abs_w
+            if total_abs_w > 0
             else None
         )
         max_holding_period = int(
