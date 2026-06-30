@@ -197,26 +197,19 @@ class Runner:
         )
 
         # Strategies (created before collector so collector can reference them)
-        self.strategies = {
-            name: get_strategy_class(name)(
+        self.strategies = {}
+        for name, str_cfg in self.config.strategies.items():
+            cls = get_strategy_class(name)
+            if cls is None:
+                raise ValueError(f"Unknown strategy class for {name}")
+            self.strategies[name] = cls(
                 config=str_cfg,
                 consumer=RedisStreamConsumer(self.redis),
                 publisher=RedisPublisher(self.redis),
                 position_manager=self.position_manager,
                 db_pool=self.db,
+                strategy_name=name,
             )
-            for name, str_cfg in self.config.strategies.items()
-        }
-
-        # ADR-017 D2: the ``strategies`` dict key is the single source
-        # of the strategy name. The class-level ``strategy_name`` attr is
-        # a default; the instance attr set here wins, so the dict key and
-        # the strategy's self-reported name can never drift. This is what
-        # makes multi-instance basket strategies isolate end to end
-        # (signals ``signals:{strategy}``, positions ``strategy_type``,
-        # discovered baskets ``strategy_type``, Telegram keyboard).
-        for _name, _strategy in self.strategies.items():
-            _strategy.strategy_name = _name
 
         # Market data collection
         self.market_collector = MarketDataCollector(

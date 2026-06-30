@@ -35,7 +35,13 @@ class BaseStrategy(TickListener):
     strategy_name: str
     is_listening: bool = False
 
-    def __init__(self, **kwargs: Any) -> None:
+    def __init__(
+        self,
+        strategy_name: Optional[str] = None,
+        **kwargs: Any,
+    ) -> None:
+        if strategy_name is not None:
+            self.strategy_name = strategy_name
         # Pause level (ADR-014 D1): orthogonal to is_listening; gates
         # the decision paths in the strategy's process method. The
         # consumer keeps running in all non-NONE values so the price

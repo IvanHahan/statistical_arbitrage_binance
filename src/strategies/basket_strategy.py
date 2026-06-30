@@ -103,8 +103,9 @@ class BasketStrategy(
         publisher: Optional[BasePublisher] = None,
         consumer: Optional[BaseConsumer] = None,
         db_pool: Optional[Any] = None,
+        strategy_name: Optional[str] = None,
     ):
-        super().__init__()
+        super().__init__(strategy_name=strategy_name)
 
         self.config = config
         self.zscore_entry = config.zscore_entry

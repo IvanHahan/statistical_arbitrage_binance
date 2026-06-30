@@ -47,8 +47,12 @@ class LLMStrategy(TrendStrategy):
         publisher: Optional[BasePublisher] = None,
         consumer: Optional[BaseConsumer] = None,
         db_pool: Optional[Any] = None,
+        strategy_name: Optional[str] = None,
     ) -> None:
-        super().__init__(config, position_manager, publisher, consumer, db_pool)
+        super().__init__(
+            config, position_manager, publisher, consumer, db_pool,
+            strategy_name=strategy_name,
+        )
         self.openai_client = openai_client or OpenAIClient()
 
     def validate_signal(self, signal: Any) -> bool:
