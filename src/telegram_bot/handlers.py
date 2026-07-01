@@ -188,9 +188,13 @@ def format_position_message(position: Position) -> str:
             f"Legs:\n{legs_info}"
         )
     else:
+        partial_warning = ""
+        if position.metadata.get("partial_close"):
+            partial_warning = "\n⚠️ PARTIALLY CLOSED — some legs did not fill\n"
         return (
-            f"{status_emoji} Closed Position {profit_emoji}\n"
-            f"ID: {position.id}\n"
+            f"{status_emoji} Closed Position {profit_emoji}"
+            f"{partial_warning}"
+            f"\nID: {position.id}\n"
             f"Strategy: {position.strategy_type}\n"
             f"Status: {position.status}\n"
             f"Realized PnL: {position.total_realized_pnl:.2f}\n"

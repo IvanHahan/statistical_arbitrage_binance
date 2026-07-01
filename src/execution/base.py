@@ -153,29 +153,46 @@ class BaseExecutionEngine(ABC):
                     f"{result_item.symbol} @ {result_item.avg_price}"
                 )
 
-        # If any leg failed, rollback all successful ones
+        # If any leg failed, rollback all successful ones (only for OPEN)
         if error:
-            logger.error(
-                f"Execution {execution_id}: FAILED - {str(error)}. "
-                f"Rolling back {len(filled_orders)} filled orders."
-            )
-            await self._rollback(filled_orders, execution_id)
-
             failed_symbols = [
                 signal.legs[idx].symbol
                 for idx, result_item in enumerate(results)
                 if isinstance(result_item, BaseException)
             ]
 
-            result = ExecutionResult(
-                id=execution_id,
-                signal_id=signal.id,
-                success=False,
-                orders=filled_orders,
-                total_latency_ms=sum(order.latency_ms for order in filled_orders),
-                error=str(error),
-                failed_symbols=failed_symbols,
-            )
+            if signal.signal_type == "OPEN":
+                logger.error(
+                    f"Execution {execution_id}: FAILED - {str(error)}. "
+                    f"Rolling back {len(filled_orders)} filled orders."
+                )
+                await self._rollback(filled_orders, execution_id)
+
+                result = ExecutionResult(
+                    id=execution_id,
+                    signal_id=signal.id,
+                    success=False,
+                    orders=filled_orders,
+                    total_latency_ms=sum(order.latency_ms for order in filled_orders),
+                    error=str(error),
+                    failed_symbols=failed_symbols,
+                )
+            else:
+                # CLOSE / FORCE_CLOSE: partial fill is acceptable — close what we can
+                logger.warning(
+                    f"Execution {execution_id}: CLOSE partially failed — "
+                    f"{len(filled_orders)}/{len(signal.legs)} legs filled. "
+                    f"Skipping rollback."
+                )
+                result = ExecutionResult(
+                    id=execution_id,
+                    signal_id=signal.id,
+                    success=bool(filled_orders),
+                    orders=filled_orders,
+                    total_latency_ms=sum(order.latency_ms for order in filled_orders),
+                    error=str(error),
+                    failed_symbols=failed_symbols,
+                )
         else:
             # All legs successful
             total_latency_ms = sum(order.latency_ms for order in filled_orders)

@@ -253,6 +253,7 @@ class HybridPositionManager(BasePositionManager):
         expected_exit_prices: Optional[Dict[str, float]] = None,
         status: str = "CLOSED",
         reason: Optional[str] = None,
+        metadata: Optional[dict] = None,
     ) -> Optional[Position]:
         position = await self.position_crud.get_by_id(position_id)
         if not position:
@@ -295,13 +296,18 @@ class HybridPositionManager(BasePositionManager):
         # Persist calculated PnL to database
         await self.position_crud.update_pnl(position_id, leg_updates)
 
+        # Build final metadata: reason plus any extra keys (e.g. partial_close)
+        close_metadata: dict = {"reason": reason or "N/A"}
+        if metadata:
+            close_metadata.update(metadata)
+
         # Now close the position in database
         position = await self.position_crud.close_position(
             position_id=position_id,
             exit_prices=exit_prices,
             expected_exit_prices=expected_exit_prices,
             status=status,
-            metadata={"reason": reason or "N/A"},
+            metadata=close_metadata,
         )
 
         if position:

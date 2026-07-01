@@ -1202,3 +1202,274 @@ async def test_close_position_missing_does_not_publish(
     await trade_manager.close_position("does-not-exist")
 
     mock_publisher.publish.assert_not_awaited()
+
+
+# ============================================================================
+# Test: Partial close (T-NNN)
+# ============================================================================
+
+
+@pytest.fixture
+def partial_close_execution_result():
+    """CLOSE execution with partial fill (1 of 2 legs succeeded)."""
+    return ExecutionResult(
+        id=str(uuid4()),
+        signal_id="test-signal",
+        success=True,
+        orders=[
+            Order(
+                symbol="BTCUSDT",
+                side="SELL",
+                qty=0.2,
+                order_type="market",
+                status="FILLED",
+                order_id="111",
+                filled_qty=0.2,
+                avg_price=50100.0,
+                client_order_id="leg1",
+                latency_ms=100,
+                market="futures",
+            ),
+        ],
+        total_latency_ms=100,
+        error="APIError(code=-2027): ETH leg failed",
+        failed_symbols=["ETHUSDT"],
+    )
+
+
+@pytest.fixture
+def partial_close_closed_position():
+    """Position returned by close_position after a partial close."""
+    return Position(
+        id="test-position-id",
+        strategy_type="pairs_strategy",
+        status="CLOSED",
+        legs=[
+            PositionLeg(
+                id="leg1",
+                symbol="BTCUSDT",
+                side="LONG",
+                quantity=0.2,
+                entry_price=50000.0,
+                expected_entry_price=50000.0,
+                exit_price=50100.0,
+                realized_pnl=20.0,
+            ),
+            PositionLeg(
+                id="leg2",
+                symbol="ETHUSDT",
+                side="SHORT",
+                quantity=3.33,
+                entry_price=3000.0,
+                expected_entry_price=3000.0,
+                realized_pnl=0.0,
+            ),
+        ],
+        total_realized_pnl=20.0,
+        total_unrealized_pnl=0.0,
+        metadata={"partial_close": True, "reason": "MEAN_REVERSION"},
+    )
+
+
+async def _setup_partial_close(
+    trade_manager,
+    sample_close_signal,
+    partial_close_execution_result,
+    mock_execution_engine,
+    mock_position_manager,
+):
+    """Helper: configure mocks for a partial close scenario."""
+    mock_position_manager.get_all_active_positions = AsyncMock(
+        return_value=[
+            Position(
+                id="test-position-id",
+                strategy_type="pairs_strategy",
+                status="OPEN",
+                legs=[
+                    PositionLeg(
+                        id="leg1",
+                        symbol="BTCUSDT",
+                        side="LONG",
+                        quantity=0.2,
+                        entry_price=50000.0,
+                        expected_entry_price=50000.0,
+                    ),
+                    PositionLeg(
+                        id="leg2",
+                        symbol="ETHUSDT",
+                        side="SHORT",
+                        quantity=3.33,
+                        entry_price=3000.0,
+                        expected_entry_price=3000.0,
+                    ),
+                ],
+            )
+        ]
+    )
+    mock_execution_engine.execute = AsyncMock(
+        return_value=partial_close_execution_result
+    )
+
+
+@pytest.mark.asyncio
+async def test_partial_close_publishes_warning_alert(
+    trade_manager,
+    sample_close_signal,
+    partial_close_execution_result,
+    partial_close_closed_position,
+    mock_execution_engine,
+    mock_position_manager,
+    mock_publisher,
+):
+    """Partial close should publish a warning-level Telegram alert."""
+    await _setup_partial_close(
+        trade_manager,
+        sample_close_signal,
+        partial_close_execution_result,
+        mock_execution_engine,
+        mock_position_manager,
+    )
+    mock_position_manager.close_position = AsyncMock(
+        return_value=partial_close_closed_position
+    )
+
+    await trade_manager.on_trade_signal(sample_close_signal)
+
+    calls = _alert_calls(mock_publisher)
+    assert len(calls) == 1
+    n = TelegramNotification(**json.loads(calls[0].args[1]["data"]))
+    assert n.level == "warning"
+    assert "Partially Closed" in n.text
+    assert "BTCUSDT" in n.text
+    assert "ETHUSDT" in n.text
+    assert "1/2" in n.text  # 1 of 2 legs filled
+    assert "20.00" in n.text  # realized PnL
+
+
+@pytest.mark.asyncio
+async def test_partial_close_passes_metadata_to_close_position(
+    trade_manager,
+    sample_close_signal,
+    partial_close_execution_result,
+    partial_close_closed_position,
+    mock_execution_engine,
+    mock_position_manager,
+):
+    """Partial close should pass metadata={'partial_close': True} to close_position."""
+    await _setup_partial_close(
+        trade_manager,
+        sample_close_signal,
+        partial_close_execution_result,
+        mock_execution_engine,
+        mock_position_manager,
+    )
+    mock_position_manager.close_position = AsyncMock(
+        return_value=partial_close_closed_position
+    )
+
+    await trade_manager.on_trade_signal(sample_close_signal)
+
+    # close_position should have been called with metadata containing partial_close
+    mock_position_manager.close_position.assert_awaited_once()
+    call_kwargs = mock_position_manager.close_position.await_args.kwargs
+    assert call_kwargs.get("metadata") == {"partial_close": True}
+
+
+@pytest.mark.asyncio
+async def test_partial_close_clears_failure_record(
+    trade_manager,
+    sample_close_signal,
+    partial_close_execution_result,
+    partial_close_closed_position,
+    mock_execution_engine,
+    mock_position_manager,
+):
+    """Partial close (success=True) should clear the close failure record."""
+    # Pre-populate a failure record
+    trade_manager._close_failures["test-position-id"] = CloseFailureRecord()
+
+    await _setup_partial_close(
+        trade_manager,
+        sample_close_signal,
+        partial_close_execution_result,
+        mock_execution_engine,
+        mock_position_manager,
+    )
+    mock_position_manager.close_position = AsyncMock(
+        return_value=partial_close_closed_position
+    )
+
+    await trade_manager.on_trade_signal(sample_close_signal)
+
+    assert "test-position-id" not in trade_manager._close_failures
+
+
+@pytest.mark.asyncio
+async def test_partial_close_publishes_lifecycle_events(
+    trade_manager,
+    sample_close_signal,
+    partial_close_execution_result,
+    partial_close_closed_position,
+    mock_execution_engine,
+    mock_position_manager,
+    mock_publisher,
+):
+    """Partial close should publish positions:closed lifecycle events."""
+    await _setup_partial_close(
+        trade_manager,
+        sample_close_signal,
+        partial_close_execution_result,
+        mock_execution_engine,
+        mock_position_manager,
+    )
+    mock_position_manager.close_position = AsyncMock(
+        return_value=partial_close_closed_position
+    )
+
+    await trade_manager.on_trade_signal(sample_close_signal)
+
+    # Should publish positions:closed + positions:closed:pairs_strategy
+    closed_calls = [
+        c
+        for c in mock_publisher.publish.call_args_list
+        if c[0][0] == "positions:closed"
+    ]
+    assert len(closed_calls) == 1
+
+    strategy_closed_calls = [
+        c
+        for c in mock_publisher.publish.call_args_list
+        if c[0][0] == "positions:closed:pairs_strategy"
+    ]
+    assert len(strategy_closed_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_partial_close_does_not_publish_error_alert(
+    trade_manager,
+    sample_close_signal,
+    partial_close_execution_result,
+    partial_close_closed_position,
+    mock_execution_engine,
+    mock_position_manager,
+    mock_publisher,
+):
+    """Partial close should NOT publish the error-level failure alert."""
+    await _setup_partial_close(
+        trade_manager,
+        sample_close_signal,
+        partial_close_execution_result,
+        mock_execution_engine,
+        mock_position_manager,
+    )
+    mock_position_manager.close_position = AsyncMock(
+        return_value=partial_close_closed_position
+    )
+
+    await trade_manager.on_trade_signal(sample_close_signal)
+
+    # Only warning-level alert, no error-level alert
+    calls = _alert_calls(mock_publisher)
+    assert len(calls) == 1
+    n = TelegramNotification(**json.loads(calls[0].args[1]["data"]))
+    assert n.level == "warning"

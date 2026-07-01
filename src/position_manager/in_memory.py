@@ -144,6 +144,7 @@ class InMemoryPositionManager(BasePositionManager):
         expected_exit_prices: Optional[Dict[str, float]] = None,
         status: str = "CLOSED",
         reason: Optional[str] = None,
+        metadata: Optional[dict] = None,
         # status narrowed to Literal["CLOSED", "FAILED"] at runtime via close_position
     ) -> Optional[Position]:
         """Close a position in memory and calculate final P&L.
@@ -161,6 +162,8 @@ class InMemoryPositionManager(BasePositionManager):
         if not position:
             return None
         position.metadata["reason"] = reason or "N/A"
+        if metadata:
+            position.metadata.update(metadata)
 
         # Update leg P&L
         for leg in position.legs:

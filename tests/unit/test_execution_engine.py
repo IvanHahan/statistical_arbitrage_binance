@@ -1597,3 +1597,177 @@ class TestZeroFillPriceDetection:
 
         assert result.success is True
         mock_client.recover_avg_price.assert_not_called()
+
+
+class TestClosePartialFillSkipsRollback:
+    """T-NNN: CLOSE/FORCE_CLOSE signals skip rollback on partial fill.
+
+    OPEN signals still roll back (unchanged).  CLOSE signals treat
+    partial fills as a successful close (``success=True``) so the
+    position gets closed in the DB with whatever legs filled.
+    """
+
+    @pytest.mark.asyncio
+    async def test_close_partial_fill_skips_rollback(
+        self, mock_client, futures_config
+    ):
+        """CLOSE with leg1 success, leg2 failure — no rollback, success=True."""
+        order1 = Order(
+            symbol="BTCUSDT",
+            side="SELL",
+            qty=0.2,
+            order_type="market",
+            status="FILLED",
+            order_id="111",
+            filled_qty=0.2,
+            avg_price=50100,
+            latency_ms=100,
+            market="futures",
+        )
+
+        mock_client.place_order.side_effect = [
+            order1,
+            Exception("ETH leg failed"),
+        ]
+        mock_client.fetch_order.return_value = order1
+
+        engine = ExecutionEngine(client=mock_client, config=futures_config)
+
+        signal = Signal(
+            id=str(uuid4()),
+            strategy="test",
+            signal_type="CLOSE",
+            legs=[
+                TradeLeg(symbol="BTCUSDT", side="SELL", quantity=0.2, price=50100),
+                TradeLeg(symbol="ETHUSDT", side="BUY", quantity=3.33, price=3005),
+            ],
+            confidence=0.95,
+        )
+
+        result = await engine.execute(signal)
+
+        # At least one leg filled → success, no rollback
+        assert result.success is True
+        assert "ETH leg failed" in result.error
+        assert len(result.orders) == 1
+        assert result.orders[0].symbol == "BTCUSDT"
+        assert result.failed_symbols == ["ETHUSDT"]
+        # place_order called once per leg, no rollback call
+        assert mock_client.place_order.call_count == 2
+
+    @pytest.mark.asyncio
+    async def test_force_close_partial_fill_skips_rollback(
+        self, mock_client, futures_config
+    ):
+        """FORCE_CLOSE with leg1 success, leg2 failure — no rollback, success=True."""
+        order1 = Order(
+            symbol="BTCUSDT",
+            side="SELL",
+            qty=0.2,
+            order_type="market",
+            status="FILLED",
+            order_id="111",
+            filled_qty=0.2,
+            avg_price=50100,
+            latency_ms=100,
+            market="futures",
+        )
+
+        mock_client.place_order.side_effect = [
+            order1,
+            Exception("ETH leg failed"),
+        ]
+        mock_client.fetch_order.return_value = order1
+
+        engine = ExecutionEngine(client=mock_client, config=futures_config)
+
+        signal = Signal(
+            id=str(uuid4()),
+            strategy="test",
+            signal_type="FORCE_CLOSE",
+            legs=[
+                TradeLeg(symbol="BTCUSDT", side="SELL", quantity=0.2, price=50100),
+                TradeLeg(symbol="ETHUSDT", side="BUY", quantity=3.33, price=3005),
+            ],
+            confidence=0.95,
+        )
+
+        result = await engine.execute(signal)
+
+        assert result.success is True
+        assert "ETH leg failed" in result.error
+        assert len(result.orders) == 1
+        assert mock_client.place_order.call_count == 2
+
+    @pytest.mark.asyncio
+    async def test_close_total_failure_returns_failure(
+        self, mock_client, futures_config
+    ):
+        """CLOSE with zero legs filled → success=False (nothing to close)."""
+        mock_client.place_order.side_effect = Exception("All legs failed")
+        mock_client.fetch_order.return_value = None
+
+        engine = ExecutionEngine(client=mock_client, config=futures_config)
+
+        signal = Signal(
+            id=str(uuid4()),
+            strategy="test",
+            signal_type="CLOSE",
+            legs=[
+                TradeLeg(symbol="BTCUSDT", side="SELL", quantity=0.2, price=50100),
+            ],
+            confidence=0.95,
+        )
+
+        result = await engine.execute(signal)
+
+        assert result.success is False
+        assert result.orders == []
+
+    @pytest.mark.asyncio
+    async def test_open_partial_fill_still_rolls_back(
+        self, mock_client, futures_config
+    ):
+        """OPEN with leg1 success, leg2 failure — rollback still happens.
+
+        Regression guard: OPEN signals must NOT be affected by the
+        close-only no-rollback change.
+        """
+        order1 = Order(
+            symbol="BTCUSDT",
+            side="BUY",
+            qty=0.2,
+            order_type="market",
+            status="FILLED",
+            order_id="111",
+            filled_qty=0.2,
+            avg_price=50000,
+            latency_ms=100,
+            market="futures",
+        )
+
+        mock_client.place_order.side_effect = [
+            order1,
+            Exception("ETH leg failed"),
+        ]
+        mock_client.fetch_order.return_value = order1
+
+        engine = ExecutionEngine(client=mock_client, config=futures_config)
+
+        signal = Signal(
+            id=str(uuid4()),
+            strategy="test",
+            signal_type="OPEN",
+            legs=[
+                TradeLeg(symbol="BTCUSDT", side="BUY", quantity=0.2, price=50000),
+                TradeLeg(symbol="ETHUSDT", side="SELL", quantity=3.33, price=3000),
+            ],
+            confidence=0.95,
+        )
+
+        result = await engine.execute(signal)
+
+        assert result.success is False
+        assert len(result.orders) == 1
+        # place_order: leg1, leg2 (fails), rollback of leg1 = 3 calls
+        assert mock_client.place_order.call_count == 3

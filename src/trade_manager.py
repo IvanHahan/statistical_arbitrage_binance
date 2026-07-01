@@ -219,6 +219,15 @@ class TradeManager(TradeSignalListener):
                         {"data": json.dumps({"symbols": failed_symbols})},
                     )
 
+            # Annotate partial close in metadata so it persists through
+            # close_position and renders in the Telegram UI
+            if (
+                signal.signal_type in ("CLOSE", "FORCE_CLOSE")
+                and result.success
+                and result.error
+            ):
+                signal.metadata["partial_close"] = True
+
             # Sync position if position_manager is available
             position = await self.sync_position(signal, result)
             if position:
@@ -226,6 +235,10 @@ class TradeManager(TradeSignalListener):
                 await self.publisher.publish(
                     TRADES_STREAM, {"data": position.model_dump_json()}
                 )
+
+                # Notify operator about partial close
+                if signal.signal_type in ("CLOSE", "FORCE_CLOSE") and result.error:
+                    await self._notify_partial_close(signal, result, position)
 
         except Exception as e:
             logger.error(f"Error processing signal from stream: {e}")
@@ -303,10 +316,14 @@ class TradeManager(TradeSignalListener):
                 }
 
                 # close_position calculates and persists final PnL atomically
+                close_metadata = {}
+                if execution_result.error:
+                    close_metadata["partial_close"] = True
                 position = await self.position_manager.close_position(
                     signal.id,
                     exit_prices=exit_prices,
                     expected_exit_prices=expected_exit_prices,
+                    metadata=close_metadata or None,
                 )
                 if position is None:
                     logger.error(
@@ -478,6 +495,36 @@ class TradeManager(TradeSignalListener):
             msg = msg[: TELEGRAM_MAX_MESSAGE_LENGTH - 1] + "…"
 
         await publish_alert(self.publisher, msg, level="error")
+
+    async def _notify_partial_close(
+        self, signal: Signal, result: ExecutionResult, position: Position
+    ) -> None:
+        """Send a warning-level alert when a position was only partially closed.
+
+        Fires when a CLOSE/FORCE_CLOSE signal partially fills (some legs
+        succeed, some fail).  The position is already marked CLOSED in the
+        DB with whatever legs did fill; the operator needs to know that
+        the residual position may still be open on the exchange.
+        """
+        filled = len(result.orders)
+        total = len(signal.legs)
+        symbols = ", ".join(leg.symbol for leg in signal.legs)
+        error = result.error or "Unknown error"
+
+        msg = (
+            f"⚠️ Position Partially Closed\n\n"
+            f"Strategy: {signal.strategy}\n"
+            f"Symbols: {symbols}\n"
+            f"Filled: {filled}/{total} legs\n"
+            f"Realized PnL: {position.total_realized_pnl:.2f}\n"
+            f"Signal ID: {signal.id}\n"
+            f"Error: {error}"
+        )
+
+        if len(msg) > TELEGRAM_MAX_MESSAGE_LENGTH:
+            msg = msg[: TELEGRAM_MAX_MESSAGE_LENGTH - 1] + "…"
+
+        await publish_alert(self.publisher, msg, level="warning")
 
 
 _trade_manager: Optional[TradeManager] = None

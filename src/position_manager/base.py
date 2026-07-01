@@ -198,6 +198,8 @@ class BasePositionManager(ABC):
         exit_prices: Optional[Dict[str, float]] = None,
         expected_exit_prices: Optional[Dict[str, float]] = None,
         status: str = "CLOSED",
+        reason: Optional[str] = None,
+        metadata: Optional[dict] = None,
     ) -> Optional[Position]:
         pass
 
