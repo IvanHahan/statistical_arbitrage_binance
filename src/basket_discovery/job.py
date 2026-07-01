@@ -199,9 +199,7 @@ class BasketDiscoveryJob(BaseJob):
     ) -> tuple[list, int]:
         """Return (active baskets list, total basket count)."""
         assert self.crud is not None  # guarded by _ensure_crud
-        active = await self.crud.get_active_baskets(
-            strategy_type=self.strategy_name
-        )
+        active = await self.crud.get_active_baskets(strategy_type=self.strategy_name)
         total = await self.crud.get_basket_count(
             strategy_type=self.strategy_name,
         )
@@ -223,9 +221,7 @@ class BasketDiscoveryJob(BaseJob):
             )
             return False
 
-        last_entry = max(
-            (p.entry_time for p in positions), default=None
-        )
+        last_entry = max((p.entry_time for p in positions), default=None)
         if last_entry is None:
             return False
         return (datetime.now(timezone.utc) - last_entry) < timedelta(hours=5)
@@ -243,14 +239,13 @@ class BasketDiscoveryJob(BaseJob):
             active, total = await self._get_active_and_total_counts()
         except Exception as exc:
             logger.warning(
-                f"BasketDiscoveryJob for '{self.strategy_name}': "
-                f"DB gate failed: {exc}"
+                f"BasketDiscoveryJob for '{self.strategy_name}': DB gate failed: {exc}"
             )
             return False
 
         if total == 0:
             return True
-        if len(active) >= total / 3:
+        if len(active) >= 4:
             return False
         if await self._recent_positions_exist():
             return False
