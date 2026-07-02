@@ -694,22 +694,22 @@ class BasketStrategy(
         """Close an existing basket position."""
         legs = [
             TradeLeg(
+                id=leg.id,
                 symbol=leg.symbol,
                 side="SELL" if leg.side == "LONG" else "BUY",
-                ratio=1.0,
-                price=0.0,
+                quantity=leg.quantity,
+                price=leg.current_price or leg.entry_price,
             )
             for leg in position.legs
         ]
 
         signal = Signal(
-            id=str(uuid4()),
+            id=position.id,
             strategy=self.strategy_name,
             signal_type="CLOSE",
             legs=legs,
             confidence=1.0,
             metadata={
-                "position_id": position.id,
                 "close_reason": reason,
             },
         )

@@ -292,12 +292,20 @@ async def test_entry_skipped_when_zscore_below_threshold(strategy, basket):
 async def test_exit_closes_position_on_mean_reversion(strategy, basket):
     """Exit when |z| < zscore_exit (mean reversion)."""
     # Create a mock open position for this basket
+    def _mock_leg(symbol, side):
+        leg = MagicMock(symbol=symbol, side=side)
+        leg.id = f"leg_{symbol}"
+        leg.quantity = 0.01
+        leg.current_price = 40000.0 if symbol == "BTCUSDT" else 2500.0
+        leg.entry_price = leg.current_price
+        return leg
+
     position = MagicMock(spec=Position)
     position.id = "test_pos_1"
     position.legs = [
-        MagicMock(symbol="BTCUSDT", side="LONG"),
-        MagicMock(symbol="ETHUSDT", side="SHORT"),
-        MagicMock(symbol="BNBUSDT", side="SHORT"),
+        _mock_leg("BTCUSDT", "LONG"),
+        _mock_leg("ETHUSDT", "SHORT"),
+        _mock_leg("BNBUSDT", "SHORT"),
     ]
     position.metadata = {"basket_assets": list(basket.assets)}
 
@@ -343,9 +351,17 @@ async def test_exit_uses_entry_basket_z_not_global(strategy, basket):
         strategy._register_symbol(asset)
 
     # Position open on basket_a only
+    def _mock_leg(symbol, side):
+        leg = MagicMock(symbol=symbol, side=side)
+        leg.id = f"leg_{symbol}"
+        leg.quantity = 0.01
+        leg.current_price = 40000.0 if symbol == "BTCUSDT" else 2500.0
+        leg.entry_price = leg.current_price
+        return leg
+
     position = MagicMock(spec=Position)
     position.id = "pos_a"
-    position.legs = [MagicMock(symbol="BTCUSDT", side="LONG")]
+    position.legs = [_mock_leg("BTCUSDT", "LONG")]
     position.metadata = {"basket_assets": list(basket_a.assets)}
 
     strategy.position_manager.get_active_positions.return_value = [position]
@@ -837,12 +853,20 @@ class TestPauseLevel:
         state.metadata.spread_std = 0.01  # type: ignore[union-attr]
 
         # Mock an existing open position for this basket
+        def _mock_leg(symbol, side):
+            leg = MagicMock(symbol=symbol, side=side)
+            leg.id = f"leg_{symbol}"
+            leg.quantity = 0.01
+            leg.current_price = 40000.0 if symbol == "BTCUSDT" else 2500.0
+            leg.entry_price = leg.current_price
+            return leg
+
         mock_pos = MagicMock(spec=Position)
         mock_pos.id = "test-pos"
         mock_pos.legs = [
-            MagicMock(symbol="BTCUSDT", side="LONG"),
-            MagicMock(symbol="ETHUSDT", side="SHORT"),
-            MagicMock(symbol="BNBUSDT", side="SHORT"),
+            _mock_leg("BTCUSDT", "LONG"),
+            _mock_leg("ETHUSDT", "SHORT"),
+            _mock_leg("BNBUSDT", "SHORT"),
         ]
         mock_pos.metadata = {"basket_assets": list(basket.assets)}
         s.position_manager.get_active_positions = AsyncMock(return_value=[mock_pos])
