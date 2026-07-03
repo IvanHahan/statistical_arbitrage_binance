@@ -119,6 +119,14 @@ class PairManager:
         position_symbols = {leg.symbol for leg in position.legs}
         return position_symbols == set(pair)
 
+    def find_pair_for_position(self, position: Position) -> Optional[tuple[str, str]]:
+        """Return the tracked pair whose symbols match the position's legs."""
+        position_symbols = {leg.symbol for leg in position.legs}
+        for pair in self._pairs:
+            if set(pair) == position_symbols:
+                return pair
+        return None
+
     # ------------------------------------------------------------------
     # Timing helpers
     # ------------------------------------------------------------------

@@ -1058,6 +1058,190 @@ async def test_on_position_closed_triggers_cleanup(
 
 
 @pytest.mark.asyncio
+async def test_on_position_closed_expires_pair_on_stop_loss(
+    single_pair_config, mock_position_manager, mock_publisher
+):
+    """Risk-manager STOP_LOSS_HIT soft-expires the pair."""
+    strategy = PairsStrategy(
+        config=single_pair_config,
+        position_manager=mock_position_manager,
+        publisher=mock_publisher,
+    )
+    pair = ("BTCUSDT", "ETHUSDT")
+    strategy._add_pair(pair, expires_at=datetime.now(timezone.utc) + timedelta(days=1))
+    mock_position_manager.get_active_positions = AsyncMock(return_value=[])
+
+    closed_position = create_test_position("pairs_strategy", pair, 2.5)
+    closed_position.metadata = {
+        **closed_position.metadata,
+        "triggered_by": "risk_manager",
+        "reason": "STOP_LOSS_HIT",
+    }
+
+    expire_spy = AsyncMock(wraps=strategy.pair_manager.expire_pair)
+    strategy.pair_manager.expire_pair = expire_spy  # type: ignore[method-assign]
+
+    await strategy.on_position_closed(closed_position)
+
+    expire_spy.assert_awaited_once_with(pair)
+    assert not strategy.pair_manager.is_active(pair)
+
+
+@pytest.mark.asyncio
+async def test_on_position_closed_expires_pair_on_holding_period(
+    single_pair_config, mock_position_manager, mock_publisher
+):
+    """Risk-manager HOLDING_PERIOD_EXCEEDED soft-expires the pair."""
+    strategy = PairsStrategy(
+        config=single_pair_config,
+        position_manager=mock_position_manager,
+        publisher=mock_publisher,
+    )
+    pair = ("BTCUSDT", "ETHUSDT")
+    strategy._add_pair(pair, expires_at=datetime.now(timezone.utc) + timedelta(days=1))
+    mock_position_manager.get_active_positions = AsyncMock(return_value=[])
+
+    closed_position = create_test_position("pairs_strategy", pair, 2.5)
+    closed_position.metadata = {
+        **closed_position.metadata,
+        "triggered_by": "risk_manager",
+        "reason": "HOLDING_PERIOD_EXCEEDED",
+    }
+
+    expire_spy = AsyncMock(wraps=strategy.pair_manager.expire_pair)
+    strategy.pair_manager.expire_pair = expire_spy  # type: ignore[method-assign]
+
+    await strategy.on_position_closed(closed_position)
+
+    expire_spy.assert_awaited_once_with(pair)
+    assert not strategy.pair_manager.is_active(pair)
+
+
+@pytest.mark.asyncio
+async def test_on_position_closed_keeps_pair_on_trailing_stop(
+    single_pair_config, mock_position_manager, mock_publisher
+):
+    """TRAILING_STOP_HIT does not expire the pair."""
+    strategy = PairsStrategy(
+        config=single_pair_config,
+        position_manager=mock_position_manager,
+        publisher=mock_publisher,
+    )
+    pair = ("BTCUSDT", "ETHUSDT")
+    strategy._add_pair(pair, expires_at=datetime.now(timezone.utc) + timedelta(days=1))
+    mock_position_manager.get_active_positions = AsyncMock(return_value=[])
+
+    closed_position = create_test_position("pairs_strategy", pair, 2.5)
+    closed_position.metadata = {
+        **closed_position.metadata,
+        "triggered_by": "risk_manager",
+        "reason": "TRAILING_STOP_HIT",
+    }
+
+    expire_spy = AsyncMock(wraps=strategy.pair_manager.expire_pair)
+    strategy.pair_manager.expire_pair = expire_spy  # type: ignore[method-assign]
+
+    await strategy.on_position_closed(closed_position)
+
+    expire_spy.assert_not_awaited()
+    assert strategy.pair_manager.is_active(pair)
+
+
+@pytest.mark.asyncio
+async def test_on_position_closed_keeps_pair_on_take_profit(
+    single_pair_config, mock_position_manager, mock_publisher
+):
+    """TAKE_PROFIT_HIT does not expire the pair."""
+    strategy = PairsStrategy(
+        config=single_pair_config,
+        position_manager=mock_position_manager,
+        publisher=mock_publisher,
+    )
+    pair = ("BTCUSDT", "ETHUSDT")
+    strategy._add_pair(pair, expires_at=datetime.now(timezone.utc) + timedelta(days=1))
+    mock_position_manager.get_active_positions = AsyncMock(return_value=[])
+
+    closed_position = create_test_position("pairs_strategy", pair, 2.5)
+    closed_position.metadata = {
+        **closed_position.metadata,
+        "triggered_by": "risk_manager",
+        "reason": "TAKE_PROFIT_HIT",
+    }
+
+    expire_spy = AsyncMock(wraps=strategy.pair_manager.expire_pair)
+    strategy.pair_manager.expire_pair = expire_spy  # type: ignore[method-assign]
+
+    await strategy.on_position_closed(closed_position)
+
+    expire_spy.assert_not_awaited()
+    assert strategy.pair_manager.is_active(pair)
+
+
+@pytest.mark.asyncio
+async def test_on_position_closed_keeps_pair_on_mean_reversion(
+    single_pair_config, mock_position_manager, mock_publisher
+):
+    """Strategy's own MEAN_REVERSION close does not expire the pair."""
+    strategy = PairsStrategy(
+        config=single_pair_config,
+        position_manager=mock_position_manager,
+        publisher=mock_publisher,
+    )
+    pair = ("BTCUSDT", "ETHUSDT")
+    strategy._add_pair(pair, expires_at=datetime.now(timezone.utc) + timedelta(days=1))
+    mock_position_manager.get_active_positions = AsyncMock(return_value=[])
+
+    closed_position = create_test_position("pairs_strategy", pair, 2.5)
+    closed_position.metadata = {
+        **closed_position.metadata,
+        "reason": "MEAN_REVERSION",
+    }
+
+    expire_spy = AsyncMock(wraps=strategy.pair_manager.expire_pair)
+    strategy.pair_manager.expire_pair = expire_spy  # type: ignore[method-assign]
+
+    await strategy.on_position_closed(closed_position)
+
+    expire_spy.assert_not_awaited()
+    assert strategy.pair_manager.is_active(pair)
+
+
+@pytest.mark.asyncio
+async def test_on_position_closed_ignores_untracked_pair(
+    single_pair_config, mock_position_manager, mock_publisher
+):
+    """A position whose symbols are not tracked is ignored."""
+    strategy = PairsStrategy(
+        config=single_pair_config,
+        position_manager=mock_position_manager,
+        publisher=mock_publisher,
+    )
+    # Only track one pair; the position belongs to a different one.
+    tracked_pair = ("BTCUSDT", "ETHUSDT")
+    strategy._add_pair(
+        tracked_pair, expires_at=datetime.now(timezone.utc) + timedelta(days=1)
+    )
+    mock_position_manager.get_active_positions = AsyncMock(return_value=[])
+
+    closed_position = create_test_position(
+        "pairs_strategy", ("SOLUSDT", "ADAUSDT"), 2.5
+    )
+    closed_position.metadata = {
+        **closed_position.metadata,
+        "triggered_by": "risk_manager",
+        "reason": "STOP_LOSS_HIT",
+    }
+
+    expire_spy = AsyncMock(wraps=strategy.pair_manager.expire_pair)
+    strategy.pair_manager.expire_pair = expire_spy  # type: ignore[method-assign]
+
+    await strategy.on_position_closed(closed_position)
+
+    expire_spy.assert_not_awaited()
+    assert strategy.pair_manager.is_active(tracked_pair)
+
+
+@pytest.mark.asyncio
 async def test_on_symbols_untradeable_expires_and_drops_pair(
     single_pair_strategy, mock_position_manager, mock_publisher
 ):

@@ -455,9 +455,21 @@ class PairsStrategy(
         """Callback for ``positions:closed:<strategy_name>`` events.
 
         Cleans up any pairs that became safe to drop after the position closed.
-        Cleanup is safe to run regardless of which position closed because it
-        always re-checks active positions before dropping.
+        If the Risk Manager closed the position because the stop-loss or
+        max-holding-period was breached, the pair is soft-expired so no new
+        positions can be opened on it while existing positions continue to
+        close normally.
         """
+        reason = position.metadata.get("reason")
+        triggered_by = position.metadata.get("triggered_by")
+        if (
+            triggered_by == "risk_manager"
+            and reason in {"STOP_LOSS_HIT", "HOLDING_PERIOD_EXCEEDED"}
+        ):
+            pair = self.pair_manager.find_pair_for_position(position)
+            if pair is not None:
+                await self.pair_manager.expire_pair(pair)
+
         await self.pair_manager.cleanup()
         await self._sync_symbol_callbacks()
 
