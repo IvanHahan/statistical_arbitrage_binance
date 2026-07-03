@@ -1,11 +1,12 @@
 """Unit tests for RiskManager."""
 
+import json
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from src.domain import Position, PositionLeg, TickData
+from src.domain import Position, PositionCloseReason, PositionLeg, TickData
 from src.risk_manager.manager import RiskManager, RiskManagerConfig
 from src.strategies.price_tracker import PriceTracker
 
@@ -493,7 +494,12 @@ class TestHoldingPeriodCheck:
 
         # Verify signal was published for force close
         mock_position_manager.get_active_positions.assert_called_once()
-        risk_manager.publisher.publish.assert_called_once()
+
+        lock_calls = [
+            c for c in risk_manager.publisher.publish.call_args_list
+            if "signals:" in c.args[0]
+        ]
+        assert len(lock_calls) == 1
 
         # Verify published signal
         call_args = risk_manager.publisher.publish.call_args
@@ -529,14 +535,20 @@ class TestForceCloseSignal:
         """Test _trigger_close creates and publishes proper signal."""
         risk_manager._current_prices = {"BTCUSDT": 50100.0, "ETHUSDT": 3010.0}
 
-        await risk_manager._trigger_close(sample_position, reason="STOP_LOSS_HIT")
+        await risk_manager._trigger_close(
+            sample_position, reason=PositionCloseReason.STOP_LOSS_HIT
+        )
 
         # Verify signal was published
-        risk_manager.publisher.publish.assert_called_once()
+        risk_manager.publisher.publish.assert_called()
 
         # Extract and verify signal
-        call_args = risk_manager.publisher.publish.call_args
-        stream_name, signal_data = call_args[0]
+        close_calls = [
+            c for c in risk_manager.publisher.publish.call_args_list
+            if "signals:" in c.args[0]
+        ]
+        assert len(close_calls) == 1
+        stream_name, signal_data = close_calls[0][0]
         signal_json = signal_data["data"]
 
         assert "signals:" in stream_name
@@ -544,15 +556,81 @@ class TestForceCloseSignal:
         assert "STOP_LOSS_HIT" in signal_json
 
     @pytest.mark.asyncio
+    async def test_trigger_close_publishes_trading_lock_for_stop_loss(
+        self, risk_manager, sample_position
+    ):
+        """STOP_LOSS_HIT must publish a trading:lock before the close signal."""
+        risk_manager._current_prices = {"BTCUSDT": 50100.0, "ETHUSDT": 3010.0}
+
+        await risk_manager._trigger_close(
+            sample_position, reason=PositionCloseReason.STOP_LOSS_HIT
+        )
+
+        lock_calls = [
+            c for c in risk_manager.publisher.publish.call_args_list if c.args[0] == "trading:lock"
+        ]
+        assert len(lock_calls) == 1
+        payload = json.loads(lock_calls[0].args[1]["data"])
+        assert payload["strategy"] == sample_position.strategy_type
+
+    @pytest.mark.asyncio
+    async def test_trigger_close_publishes_trading_lock_for_holding_period(
+        self, risk_manager, sample_position
+    ):
+        """HOLDING_PERIOD_EXCEEDED must publish a trading:lock."""
+        risk_manager._current_prices = {"BTCUSDT": 50100.0, "ETHUSDT": 3010.0}
+
+        await risk_manager._trigger_close(
+            sample_position, reason=PositionCloseReason.HOLDING_PERIOD_EXCEEDED
+        )
+
+        lock_calls = [
+            c for c in risk_manager.publisher.publish.call_args_list if c.args[0] == "trading:lock"
+        ]
+        assert len(lock_calls) == 1
+
+    @pytest.mark.asyncio
+    async def test_trigger_close_does_not_lock_for_take_profit(
+        self, risk_manager, sample_position
+    ):
+        """TAKE_PROFIT_HIT must not publish a trading:lock."""
+        risk_manager._current_prices = {"BTCUSDT": 50100.0, "ETHUSDT": 3010.0}
+
+        await risk_manager._trigger_close(
+            sample_position, reason=PositionCloseReason.TAKE_PROFIT_HIT
+        )
+
+        lock_calls = [
+            c for c in risk_manager.publisher.publish.call_args_list if c.args[0] == "trading:lock"
+        ]
+        assert len(lock_calls) == 0
+
+    @pytest.mark.asyncio
+    async def test_trigger_close_does_not_lock_for_trailing_stop(
+        self, risk_manager, sample_position
+    ):
+        """TRAILING_STOP_HIT must not publish a trading:lock."""
+        risk_manager._current_prices = {"BTCUSDT": 50100.0, "ETHUSDT": 3010.0}
+
+        await risk_manager._trigger_close(
+            sample_position, reason=PositionCloseReason.TRAILING_STOP_HIT
+        )
+
+        lock_calls = [
+            c for c in risk_manager.publisher.publish.call_args_list if c.args[0] == "trading:lock"
+        ]
+        assert len(lock_calls) == 0
+
+    @pytest.mark.asyncio
     async def test_trigger_close_opposite_sides(self, risk_manager, sample_position):
         """Test closing legs have opposite sides."""
         risk_manager._current_prices = {"BTCUSDT": 50100.0, "ETHUSDT": 3010.0}
 
-        await risk_manager._trigger_close(sample_position, reason="TEST")
+        await risk_manager._trigger_close(
+            sample_position, reason=PositionCloseReason.MANUAL
+        )
 
         # Verify signal creation
-        import json
-
         call_args = risk_manager.publisher.publish.call_args
         signal_json = call_args[0][1]["data"]
         signal_data = json.loads(signal_json)
