@@ -135,7 +135,7 @@ basket_discoveries:
     max_half_life_hours: 30.0
     expiry_multiplier: 4.0
     max_expiry_hours: 200.0
-    max_baskets: 10
+    max_baskets: 30
     timeframe: "1h"
     batch_size: 1000
     semaphore_limit: 5
