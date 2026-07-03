@@ -312,9 +312,7 @@ class BasketStrategy(
         if not invalidated:
             return
 
-        await self.basket_manager.invalidate_baskets(
-            [tuple(a) for a in invalidated]
-        )
+        await self.basket_manager.invalidate_baskets([tuple(a) for a in invalidated])
         self._sync_symbol_callbacks()
 
     async def on_position_closed(self, position: Position) -> None:
@@ -622,9 +620,7 @@ class BasketStrategy(
 
         # ADR-018 D4: compute per-position risk thresholds from discovery spread_std
         stop_loss_pct = (
-            self.config.stop_loss_spread_multiplier
-            * basket.spread_std
-            / total_abs_w
+            self.config.stop_loss_spread_multiplier * basket.spread_std / total_abs_w
             if total_abs_w > 0
             else None
         )
@@ -710,7 +706,7 @@ class BasketStrategy(
             legs=legs,
             confidence=1.0,
             metadata={
-                "close_reason": reason,
+                "reason": reason,
             },
         )
 
@@ -766,9 +762,7 @@ class BasketStrategy(
                 # Override manager's list-form metrics with the scalar/format
                 # that downstream callers (Telegram status view) expect.
                 "active_baskets": len(self.basket_manager._baskets),
-                "basket_assets": [
-                    list(a) for a in self.basket_manager._baskets
-                ],
+                "basket_assets": [list(a) for a in self.basket_manager._baskets],
                 "last_tick_per_symbol": last_tick_per_symbol,
             }
         )

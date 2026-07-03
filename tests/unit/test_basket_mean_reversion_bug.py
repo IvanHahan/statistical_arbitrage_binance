@@ -28,10 +28,10 @@ from src.position_manager import BasePositionManager
 from src.strategies.basket_strategy import BasketStrategy, BasketStrategyConfig
 from src.trade_manager import TradeManager, TradeManagerConfig
 
-
 # ============================================================================
 # Helpers
 # ============================================================================
+
 
 def create_discovered_basket(
     assets=("BTCUSDT", "ETHUSDT", "SOLUSDT"),
@@ -63,17 +63,19 @@ def make_active_position(
     """Create a realistic open Position as returned by position_manager."""
     pos_legs = []
     for leg in legs:
-        pos_legs.append(PositionLeg(
-            id=leg.get("id", f"{position_id}:{leg['symbol']}"),
-            position_id=position_id,
-            symbol=leg["symbol"],
-            side=leg["side"],
-            entry_price=leg["entry_price"],
-            expected_entry_price=leg["entry_price"],
-            quantity=leg["quantity"],
-            current_price=leg["current_price"],
-            unrealized_pnl=leg.get("unrealized_pnl", 0.0),
-        ))
+        pos_legs.append(
+            PositionLeg(
+                id=leg.get("id", f"{position_id}:{leg['symbol']}"),
+                position_id=position_id,
+                symbol=leg["symbol"],
+                side=leg["side"],
+                entry_price=leg["entry_price"],
+                expected_entry_price=leg["entry_price"],
+                quantity=leg["quantity"],
+                current_price=leg["current_price"],
+                unrealized_pnl=leg.get("unrealized_pnl", 0.0),
+            )
+        )
     return Position(
         id=position_id,
         strategy_type="basket_strategy",
@@ -89,6 +91,7 @@ def make_active_position(
 # ============================================================================
 # Fixtures
 # ============================================================================
+
 
 @pytest.fixture
 def config() -> BasketStrategyConfig:
@@ -142,12 +145,27 @@ async def test_close_signal_id_matches_position(strategy, basket):
     position = make_active_position(
         position_id="pos_mean_revert_001",
         legs=[
-            {"symbol": "BTCUSDT", "side": "LONG", "entry_price": 40000.0,
-             "quantity": 0.01, "current_price": 40000.0},
-            {"symbol": "ETHUSDT", "side": "SHORT", "entry_price": 2500.0,
-             "quantity": 0.20, "current_price": 2500.0},
-            {"symbol": "SOLUSDT", "side": "SHORT", "entry_price": 150.0,
-             "quantity": 3.0, "current_price": 150.0},
+            {
+                "symbol": "BTCUSDT",
+                "side": "LONG",
+                "entry_price": 40000.0,
+                "quantity": 0.01,
+                "current_price": 40000.0,
+            },
+            {
+                "symbol": "ETHUSDT",
+                "side": "SHORT",
+                "entry_price": 2500.0,
+                "quantity": 0.20,
+                "current_price": 2500.0,
+            },
+            {
+                "symbol": "SOLUSDT",
+                "side": "SHORT",
+                "entry_price": 150.0,
+                "quantity": 3.0,
+                "current_price": 150.0,
+            },
         ],
         metadata={"basket_assets": list(basket.assets)},
     )
@@ -179,12 +197,27 @@ async def test_trademanager_executes_close_signal(strategy, basket):
     position = make_active_position(
         position_id="pos_executed_002",
         legs=[
-            {"symbol": "BTCUSDT", "side": "LONG", "entry_price": 40000.0,
-             "quantity": 0.01, "current_price": 40000.0},
-            {"symbol": "ETHUSDT", "side": "SHORT", "entry_price": 2500.0,
-             "quantity": 0.20, "current_price": 2500.0},
-            {"symbol": "SOLUSDT", "side": "SHORT", "entry_price": 150.0,
-             "quantity": 3.0, "current_price": 150.0},
+            {
+                "symbol": "BTCUSDT",
+                "side": "LONG",
+                "entry_price": 40000.0,
+                "quantity": 0.01,
+                "current_price": 40000.0,
+            },
+            {
+                "symbol": "ETHUSDT",
+                "side": "SHORT",
+                "entry_price": 2500.0,
+                "quantity": 0.20,
+                "current_price": 2500.0,
+            },
+            {
+                "symbol": "SOLUSDT",
+                "side": "SHORT",
+                "entry_price": 150.0,
+                "quantity": 3.0,
+                "current_price": 150.0,
+            },
         ],
         metadata={"basket_assets": list(basket.assets)},
     )
@@ -200,7 +233,10 @@ async def test_trademanager_executes_close_signal(strategy, basket):
     mock_execution = AsyncMock()
     mock_execution.execute = AsyncMock(
         return_value=MagicMock(
-            success=True, orders=[], total_latency_ms=0, error=None,
+            success=True,
+            orders=[],
+            total_latency_ms=0,
+            error=None,
         )
     )
     mock_pm = MagicMock(spec=BasePositionManager)
@@ -245,12 +281,27 @@ async def test_close_signal_with_correct_id(strategy, basket):
     position = make_active_position(
         position_id="pos_correct_003",
         legs=[
-            {"symbol": "BTCUSDT", "side": "LONG", "entry_price": 40000.0,
-             "quantity": 0.01, "current_price": 40000.0},
-            {"symbol": "ETHUSDT", "side": "SHORT", "entry_price": 2500.0,
-             "quantity": 0.20, "current_price": 2500.0},
-            {"symbol": "SOLUSDT", "side": "SHORT", "entry_price": 150.0,
-             "quantity": 3.0, "current_price": 150.0},
+            {
+                "symbol": "BTCUSDT",
+                "side": "LONG",
+                "entry_price": 40000.0,
+                "quantity": 0.01,
+                "current_price": 40000.0,
+            },
+            {
+                "symbol": "ETHUSDT",
+                "side": "SHORT",
+                "entry_price": 2500.0,
+                "quantity": 0.20,
+                "current_price": 2500.0,
+            },
+            {
+                "symbol": "SOLUSDT",
+                "side": "SHORT",
+                "entry_price": 150.0,
+                "quantity": 3.0,
+                "current_price": 150.0,
+            },
         ],
         metadata={"basket_assets": list(basket.assets)},
     )
@@ -271,7 +322,7 @@ async def test_close_signal_with_correct_id(strategy, basket):
             for leg in position.legs
         ],
         confidence=1.0,
-        metadata={"close_reason": "MEAN_REVERSION"},
+        metadata={"reason": "MEAN_REVERSION"},
     )
 
     # Route through TradeManager
@@ -380,13 +431,13 @@ def test_mean_reversion_profit_math():
     print(f"Spread entry:         {spread_entry:.4f}")
     print(f"Spread exit:          {spread_exit:.4f}")
     print(f"Spread change:        {spread_change:.4f}")
-    print(f"\nGross PnL %:          {pnl_pct*100:.2f}%")
+    print(f"\nGross PnL %:          {pnl_pct * 100:.2f}%")
     print(f"Gross PnL USD:        ${pnl_usd:.2f}")
     print(f"Commission (2× sides): ${commission_usd:.2f}")
     print(f"Net PnL USD:          ${net_pnl_usd:.2f}")
     print("\nEntry profit check:")
-    print(f"  Expected profit %:  {expected_profit_pct*100:.4f}%")
-    print(f"  Min required %:     {min_required*100:.4f}%")
+    print(f"  Expected profit %:  {expected_profit_pct * 100:.4f}%")
+    print(f"  Min required %:     {min_required * 100:.4f}%")
     print(f"  Profitable:         {expected_profit_pct > min_required}")
     print("=" * 60)
 
@@ -449,6 +500,7 @@ def test_mean_reversion_profit_realistic():
 async def test_process_basket_mean_reversion_publishes_signal(strategy, basket):
     """The existing test_exit_closes_position_on_mean_reversion now passes
     correctly — the fix means signal.id == position.id."""
+
     def _mock_leg(symbol, side):
         leg = MagicMock(symbol=symbol, side=side)
         leg.id = f"leg_{symbol}"
