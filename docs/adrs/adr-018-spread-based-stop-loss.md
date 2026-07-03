@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| **Status** | Proposed |
+| **Status** | Accepted |
 | **Date** | 2026-06-26 |
 | **Author** | Dev |
 | **Supersedes** | — |
@@ -126,9 +126,39 @@ the discovery `spread_std` is used (the basket strategy z-scores against
 discovery stats, so the stop should be consistent with that same
 distribution).
 
----
+### D7 — Stop-loss and max-holding-period hits invalidate the basket/pair
 
-## Alternatives
+When the Risk Manager closes a position via `FORCE_CLOSE` because the
+stop-loss (`STOP_LOSS_HIT`) or max-holding-period
+(`HOLDING_PERIOD_EXCEEDED`) threshold was breached, the mean-reversion
+edge is considered broken for that basket/pair. The strategy's
+`on_position_closed` handler reads the close reason from
+`position.metadata` and soft-expires the corresponding basket/pair by
+calling `basket_manager.expire_basket` / `pair_manager.expire_pair`
+(`expires_at = now()`). This blocks new entries while allowing any
+existing positions to exit normally. The subsequent `cleanup()` pass
+hard-deletes the row once the last position is gone.
+
+**Close reasons that do NOT invalidate:**
+
+- `TRAILING_STOP_HIT` — the position was profitable and was closed on a
+drawdown; this is a profit-protection exit, not a breakdown of the
+cointegration signal.
+- `TAKE_PROFIT_HIT` — the trade succeeded; the basket/pair remains valid.
+- `MEAN_REVERSION` / `FULL_REVERSION` — the strategy's own normal exit;
+  the basket/pair remains valid.
+- Manual or any other close whose `triggered_by` is not `risk_manager`.
+
+**Reasoning:** A stop-loss hit means the spread moved roughly
+`3 × spread_std` against the position, and a max-holding-period hit means
+the spread did not revert within `5 × half_life`. Both are strong
+evidence that the statistical relationship has weakened or shifted. The
+operator can still re-discover the basket/pair on the next discovery
+cycle if it cointegrates again; the expiry is a soft-delete, not a
+permanent ban. A trailing stop, by contrast, is triggered after the
+position has unrealized profit, so it does not indicate a broken
+basket/pair.
+
 
 - **Z-score stop in the risk manager itself**: The risk manager could
   compute the current z-score from price trackers and check it, avoiding
@@ -165,8 +195,15 @@ distribution).
   natural volatility — tighter for stable pairs, looser for volatile ones.
 - The max holding period is proportional to each pair's mean-reversion
   speed — faster pairs get tighter timeouts, slower pairs get more room.
-- Minimal code changes: ~2 lines in the risk manager, ~15 lines across two
-  strategies, ~6 lines of new config fields.
+- Stop-loss and max-holding-period hits automatically invalidate the
+  underlying basket/pair (soft-delete), preventing immediate re-entry into
+  a broken statistical relationship while allowing existing positions to
+  exit normally.
+- Trailing-stop and take-profit exits are correctly treated as
+  profit-protection or successful exits, so the basket/pair remains
+  active and can be re-entered.
+- Minimal code changes: ~2 lines in the risk manager, ~20 lines across two
+  strategies and two managers, ~6 lines of new config fields.
 - No DB migration, no new streams, no new modules. Fully backward-compatible
   (defaults preserve existing behaviour).
 - The infrastructure (metadata flow Signal → Position → RiskManager) is
@@ -213,18 +250,39 @@ distribution).
     position-open; values match formula with config defaults.
   - New `tests/unit/test_basket_strategy_spread_stop_loss.py`: basket strategy
     stamps `stop_loss_pct` on Signal metadata at position-open.
+  - New `tests/unit/test_pair_strategy.py` cases (T-045): `on_position_closed`
+    expires the pair on `STOP_LOSS_HIT` and `HOLDING_PERIOD_EXCEEDED`, and
+    keeps it on `TRAILING_STOP_HIT`, `TAKE_PROFIT_HIT`, and
+    `MEAN_REVERSION`.
+  - New `tests/unit/test_basket_strategy.py` cases (T-045): `on_position_closed`
+    expires the basket on `STOP_LOSS_HIT` and `HOLDING_PERIOD_EXCEEDED`, and
+    keeps it on other close reasons.
+  - New `tests/unit/test_pair_manager.py` cases (T-045): `find_pair_for_position`
+    returns the tracked pair matching a position's leg symbols.
 
 ---
 
 ## References
 
 - `src/risk_manager/manager.py` — current global `stop_loss_pct` check at
-  `_is_combined_stop_loss_hit` (line 282).
+  `_is_combined_stop_loss_hit` (line 282); publishes `FORCE_CLOSE` with
+  `metadata.reason` in `{"STOP_LOSS_HIT", "HOLDING_PERIOD_EXCEEDED",
+  "TRAILING_STOP_HIT", "TAKE_PROFIT_HIT"}` and `triggered_by="risk_manager"`.
 - `src/strategies/pair_strategy.py` — `_manage_entries` → `open_position`
   stamps metadata dict (lines 727–741); `_analyze_spread` computes
-  `std_spread` (line 656).
-- `src/strategies/basket_strategy.py` — `DiscoveredBasket.spread_std` is
-  already stored at discovery time.
+  `std_spread` (line 656). `on_position_closed` now reads
+  `position.metadata["triggered_by"]` / `"reason"` and calls
+  `pair_manager.expire_pair` for `STOP_LOSS_HIT` /
+  `HOLDING_PERIOD_EXCEEDED` (T-045).
+- `src/strategies/pair_manager.py` — `expire_pair` soft-deletes a pair
+  (`expires_at = now()`); `find_pair_for_position` maps a closed position
+  back to its tracked pair (T-045).
+- `src/strategies/basket_strategy.py` — `on_position_closed` reads
+  `position.metadata["basket_assets"]` and calls
+  `basket_manager.expire_basket` for `STOP_LOSS_HIT` /
+  `HOLDING_PERIOD_EXCEEDED` (T-045).
+- `src/strategies/basket_manager.py` — `expire_basket` soft-deletes a
+  basket (`expires_at = now()`) (T-045).
 - `src/domain.py::Position.metadata` — already a `dict` field (line 100)
   that flows from Signal metadata through ExecutionResult to Position.
 - ADR-013 § D2 — `default_expiry_hours` replaces the `lookback_days ×

@@ -316,11 +316,24 @@ class BasketStrategy(
         self._sync_symbol_callbacks()
 
     async def on_position_closed(self, position: Position) -> None:
-        """Cleanup after a position closes — drop baskets with no open positions.
+        """Cleanup after a position closes.
 
-        Delegated to :meth:`BasketManager.cleanup` which checks each expired
-        basket for active positions before dropping.
+        If the Risk Manager closed the position because the stop-loss or
+        max-holding-period was breached, the basket is soft-expired so no
+        new positions can be opened on it. Existing positions on the same
+        basket continue to close normally. Otherwise the basket remains
+        active and may be re-entered by the strategy's normal entry logic.
         """
+        reason = position.metadata.get("reason")
+        triggered_by = position.metadata.get("triggered_by")
+        if (
+            triggered_by == "risk_manager"
+            and reason in {"STOP_LOSS_HIT", "HOLDING_PERIOD_EXCEEDED"}
+        ):
+            assets = position.metadata.get("basket_assets")
+            if assets:
+                await self.basket_manager.expire_basket(tuple(assets))
+
         await self.basket_manager.cleanup()
         self._sync_symbol_callbacks()
 

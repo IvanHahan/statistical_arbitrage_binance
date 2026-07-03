@@ -699,6 +699,132 @@ async def test_on_baskets_invalidated_removes_basket(strategy, basket):
     assert basket.assets not in strategy._baskets
 
 
+@pytest.mark.asyncio
+async def test_on_position_closed_expires_basket_on_stop_loss(strategy, basket):
+    """Risk-manager STOP_LOSS_HIT soft-expires the basket."""
+    position = MagicMock(spec=Position)
+    position.id = "pos_1"
+    position.legs = []
+    position.metadata = {
+        "basket_assets": list(basket.assets),
+        "triggered_by": "risk_manager",
+        "reason": "STOP_LOSS_HIT",
+    }
+
+    expire_spy = AsyncMock(wraps=strategy.basket_manager.expire_basket)
+    strategy.basket_manager.expire_basket = expire_spy  # type: ignore[method-assign]
+
+    await strategy.on_position_closed(position)
+
+    expire_spy.assert_awaited_once_with(basket.assets)
+    assert not strategy.basket_manager.is_active(basket.assets)
+
+
+@pytest.mark.asyncio
+async def test_on_position_closed_expires_basket_on_holding_period(strategy, basket):
+    """Risk-manager HOLDING_PERIOD_EXCEEDED soft-expires the basket."""
+    position = MagicMock(spec=Position)
+    position.id = "pos_1"
+    position.legs = []
+    position.metadata = {
+        "basket_assets": list(basket.assets),
+        "triggered_by": "risk_manager",
+        "reason": "HOLDING_PERIOD_EXCEEDED",
+    }
+
+    expire_spy = AsyncMock(wraps=strategy.basket_manager.expire_basket)
+    strategy.basket_manager.expire_basket = expire_spy  # type: ignore[method-assign]
+
+    await strategy.on_position_closed(position)
+
+    expire_spy.assert_awaited_once_with(basket.assets)
+    assert not strategy.basket_manager.is_active(basket.assets)
+
+
+@pytest.mark.asyncio
+async def test_on_position_closed_keeps_basket_on_trailing_stop(strategy, basket):
+    """TRAILING_STOP_HIT does not expire the basket."""
+    position = MagicMock(spec=Position)
+    position.id = "pos_1"
+    position.legs = []
+    position.metadata = {
+        "basket_assets": list(basket.assets),
+        "triggered_by": "risk_manager",
+        "reason": "TRAILING_STOP_HIT",
+    }
+
+    expire_spy = AsyncMock(wraps=strategy.basket_manager.expire_basket)
+    strategy.basket_manager.expire_basket = expire_spy  # type: ignore[method-assign]
+
+    await strategy.on_position_closed(position)
+
+    expire_spy.assert_not_awaited()
+    assert strategy.basket_manager.is_active(basket.assets)
+
+
+@pytest.mark.asyncio
+async def test_on_position_closed_keeps_basket_on_take_profit(strategy, basket):
+    """TAKE_PROFIT_HIT does not expire the basket."""
+    position = MagicMock(spec=Position)
+    position.id = "pos_1"
+    position.legs = []
+    position.metadata = {
+        "basket_assets": list(basket.assets),
+        "triggered_by": "risk_manager",
+        "reason": "TAKE_PROFIT_HIT",
+    }
+
+    expire_spy = AsyncMock(wraps=strategy.basket_manager.expire_basket)
+    strategy.basket_manager.expire_basket = expire_spy  # type: ignore[method-assign]
+
+    await strategy.on_position_closed(position)
+
+    expire_spy.assert_not_awaited()
+    assert strategy.basket_manager.is_active(basket.assets)
+
+
+@pytest.mark.asyncio
+async def test_on_position_closed_keeps_basket_on_mean_reversion(strategy, basket):
+    """Strategy's own MEAN_REVERSION close does not expire the basket."""
+    position = MagicMock(spec=Position)
+    position.id = "pos_1"
+    position.legs = []
+    position.metadata = {
+        "basket_assets": list(basket.assets),
+        "reason": "MEAN_REVERSION",
+    }
+
+    expire_spy = AsyncMock(wraps=strategy.basket_manager.expire_basket)
+    strategy.basket_manager.expire_basket = expire_spy  # type: ignore[method-assign]
+
+    await strategy.on_position_closed(position)
+
+    expire_spy.assert_not_awaited()
+    assert strategy.basket_manager.is_active(basket.assets)
+
+
+@pytest.mark.asyncio
+async def test_on_position_closed_keeps_basket_when_metadata_missing(
+    strategy, basket
+):
+    """A position without basket_assets metadata is ignored."""
+    position = MagicMock(spec=Position)
+    position.id = "pos_1"
+    position.legs = []
+    position.metadata = {
+        "triggered_by": "risk_manager",
+        "reason": "STOP_LOSS_HIT",
+    }
+
+    expire_spy = AsyncMock(wraps=strategy.basket_manager.expire_basket)
+    strategy.basket_manager.expire_basket = expire_spy  # type: ignore[method-assign]
+
+    await strategy.on_position_closed(position)
+
+    expire_spy.assert_not_awaited()
+    assert strategy.basket_manager.is_active(basket.assets)
+
+
 # ============================================================================
 # Tests: Sufficient Data
 # ============================================================================
