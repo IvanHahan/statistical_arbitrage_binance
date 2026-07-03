@@ -18,6 +18,7 @@ Key differences from the old PCA-on-returns ``MultivariantStrategy``
 """
 
 import asyncio
+import json
 import time
 from datetime import datetime, timezone
 from typing import (
@@ -37,7 +38,13 @@ import numpy as np
 from pydantic import BaseModel
 
 from src.basket_discovery.models import DiscoveredBasket
-from src.domain import Position, Signal, TickData, TradeLeg
+from src.domain import (
+    INVALIDATING_CLOSE_REASONS,
+    Position,
+    Signal,
+    TickData,
+    TradeLeg,
+)
 from src.monitoring.metrics import trading_signal_count
 from src.position_manager import BasePositionManager
 from src.strategies.base_strategy import (
@@ -312,19 +319,54 @@ class BasketStrategy(
         if not invalidated:
             return
 
-        await self.basket_manager.invalidate_baskets(
-            [tuple(a) for a in invalidated]
-        )
+        await self.basket_manager.invalidate_baskets([tuple(a) for a in invalidated])
         self._sync_symbol_callbacks()
 
     async def on_position_closed(self, position: Position) -> None:
-        """Cleanup after a position closes — drop baskets with no open positions.
+        """Cleanup after a position closes.
 
-        Delegated to :meth:`BasketManager.cleanup` which checks each expired
-        basket for active positions before dropping.
+        If the Risk Manager closed the position because the stop-loss or
+        max-holding-period was breached, the basket is soft-expired so no
+        new positions can be opened on it. Existing positions on the same
+        basket continue to close normally. Otherwise the basket remains
+        active and may be re-entered by the strategy's normal entry logic.
+
+        The trading lock that the Risk Manager published when triggering the
+        close is released here after the basket has been invalidated and
+        cleaned up, so new OPEN signals for this strategy are no longer
+        blocked.
         """
+        reason = position.metadata.get("reason")
+        triggered_by = position.metadata.get("triggered_by")
+        risk_close = (
+            triggered_by == "risk_manager"
+            and reason in INVALIDATING_CLOSE_REASONS
+        )
+        if risk_close:
+            assets = position.metadata.get("basket_assets")
+            if assets:
+                await self.basket_manager.expire_basket(tuple(assets))
+
         await self.basket_manager.cleanup()
         self._sync_symbol_callbacks()
+
+        if risk_close:
+            await self._publish_trading_unlock()
+
+    async def _publish_trading_unlock(self) -> None:
+        """Publish a trading:unlock event for this strategy.
+
+        Called after a risk-manager-driven close has been fully processed
+        and the basket has been invalidated. Releasing the lock allows the
+        TradeManager to accept new OPEN signals for this strategy again.
+        """
+        if not self.publisher:
+            return
+        await self.publisher.publish(
+            StreamKey.TRADING_UNLOCK,
+            {"data": json.dumps({"strategy": self.strategy_name})},
+        )
+        logger.info(f"Published trading:unlock for {self.strategy_name}")
 
     async def on_symbols_untradeable(self, symbols: Set[str]) -> None:
         """Handle symbols that failed to open a position."""
@@ -622,9 +664,7 @@ class BasketStrategy(
 
         # ADR-018 D4: compute per-position risk thresholds from discovery spread_std
         stop_loss_pct = (
-            self.config.stop_loss_spread_multiplier
-            * basket.spread_std
-            / total_abs_w
+            self.config.stop_loss_spread_multiplier * basket.spread_std / total_abs_w
             if total_abs_w > 0
             else None
         )
@@ -710,7 +750,7 @@ class BasketStrategy(
             legs=legs,
             confidence=1.0,
             metadata={
-                "close_reason": reason,
+                "reason": reason,
             },
         )
 
@@ -766,9 +806,7 @@ class BasketStrategy(
                 # Override manager's list-form metrics with the scalar/format
                 # that downstream callers (Telegram status view) expect.
                 "active_baskets": len(self.basket_manager._baskets),
-                "basket_assets": [
-                    list(a) for a in self.basket_manager._baskets
-                ],
+                "basket_assets": [list(a) for a in self.basket_manager._baskets],
                 "last_tick_per_symbol": last_tick_per_symbol,
             }
         )

@@ -298,6 +298,38 @@ files (`docs/adrs/`) and the merged-branch git history.
 
 ---
 
+## T-045 — [feature] Risk-manager closes invalidate basket/pair (ADR-018 D7) (2026-07-03)
+- **Status:** ✅ 100% code-complete on `feature/t-045-risk-close-invalidates-basket`.
+- **Owner:** Dev
+- **Branch:** `feature/t-045-risk-close-invalidates-basket` (cut from `main` at `main`).
+- **Scope:** When the Risk Manager closes a position because the stop-loss (`STOP_LOSS_HIT`) or max-holding-period (`HOLDING_PERIOD_EXCEEDED`) was breached, the strategy should treat the underlying statistical relationship as broken and soft-expire the corresponding basket/pair. This prevents immediate re-entry into a spread that has just failed its mean-reversion edge. The trailing-stop (`TRAILING_STOP_HIT`) and take-profit (`TAKE_PROFIT_HIT`) exits, plus the strategy's own mean-reversion exits, do **not** invalidate the basket/pair.
+
+  **Implementation:** `BasketStrategy.on_position_closed` and `PairsStrategy.on_position_closed` read `position.metadata.get("triggered_by")` and `position.metadata.get("reason")`. If `triggered_by == "risk_manager"` and `reason` is in `{"STOP_LOSS_HIT", "HOLDING_PERIOD_EXCEEDED"}`, the strategy soft-expires the basket/pair via the existing `basket_manager.expire_basket` / `pair_manager.expire_pair` methods (`expires_at = now()`). The existing `cleanup()` pass then hard-deletes the row once the last position is gone. For pairs, `PairManager.find_pair_for_position` was added to map a closed position back to its tracked pair using the position's leg symbols.
+
+  **Files touched:** `src/strategies/basket_strategy.py`, `src/strategies/pair_strategy.py`, `src/strategies/pair_manager.py`, `tests/unit/test_basket_strategy.py`, `tests/unit/test_pair_strategy.py`, `tests/unit/test_pair_manager.py`, `docs/adrs/adr-018-spread-based-stop-loss.md` (new D7 + status `Accepted`), `docs/HANDOFF.md`, `docs/TRACKER.md`.
+
+  **Sub-tasks (each ≤1 day per methodology §2/§3):**
+  - **T-045a (S1) — Decision captured in ADR-018 D7.** Add decision D7 to `docs/adrs/adr-018-spread-based-stop-loss.md`: risk-manager `STOP_LOSS_HIT` / `HOLDING_PERIOD_EXCEEDED` soft-expire the basket/pair; `TRAILING_STOP_HIT`, `TAKE_PROFIT_HIT`, and strategy-initiated closes do not. Mark ADR-018 status `Accepted`. Update compliance/references section with new files and tests. **No code changes in T-045a.**
+  - **T-045b (S2) — Basket strategy invalidation.** `src/strategies/basket_strategy.py::on_position_closed`: inspect `position.metadata` for `triggered_by="risk_manager"` and `reason` in `{"STOP_LOSS_HIT", "HOLDING_PERIOD_EXCEEDED"}`; call `self.basket_manager.expire_basket(tuple(position.metadata["basket_assets"]))` when matched; then run `cleanup()` + `_sync_symbol_callbacks()`.
+  - **T-045c (S3) — Pair strategy invalidation.** `src/strategies/pair_manager.py`: add `find_pair_for_position(position)` helper. `src/strategies/pair_strategy.py::on_position_closed`: same risk-manager close-reason check; use `pair_manager.find_pair_for_position` to map the position to its tracked pair; call `pair_manager.expire_pair(pair)`; then `cleanup()` + `_sync_symbol_callbacks()`.
+  - **T-045d (S4) — Tests + pre-flight + HANDOFF.** New test cases in `tests/unit/test_basket_strategy.py`: expire on `STOP_LOSS_HIT` / `HOLDING_PERIOD_EXCEEDED`; keep on `TRAILING_STOP_HIT` / `TAKE_PROFIT_HIT` / `MEAN_REVERSION`; keep when `basket_assets` missing. New test cases in `tests/unit/test_pair_strategy.py` for the same reasons plus untracked pair. New test cases in `tests/unit/test_pair_manager.py` for `find_pair_for_position`. Pre-flight greps: `rg "expire_basket\(" src/strategies/basket_strategy.py` and `rg "expire_pair\(" src/strategies/pair_strategy.py` → used only in `on_position_closed` for the risk-manager reason check. `make test-unit` green; `make type-check` 0 new error types in touched files; `make lint` 0 new F/W in touched files. HANDOFF refreshed per methodology §4.
+
+- **Acceptance criteria:**
+  - [x] ADR-018 amended with D7 decision; status updated to `Accepted`; references/compliance list updated.
+  - [x] `BasketStrategy.on_position_closed` soft-expires the basket on `STOP_LOSS_HIT` and `HOLDING_PERIOD_EXCEEDED`, and does not expire on other close reasons.
+  - [x] `PairsStrategy.on_position_closed` soft-expires the tracked pair on `STOP_LOSS_HIT` and `HOLDING_PERIOD_EXCEEDED`, and does not expire on other close reasons.
+  - [x] `PairManager.find_pair_for_position` maps a `Position` to its tracked pair by leg symbols; returns `None` when untracked.
+  - [x] No new DB migration, no new streams, no new columns — uses existing `expire_basket` / `expire_pair` soft-delete paths (`expires_at = now()`).
+  - [x] `make test-unit` green (1020/1020 pass; +14 new tests across basket/pair strategy + pair manager).
+  - [x] `make type-check` 0 new error types in touched files (62 total errors, all pre-existing).
+  - [x] `make lint` 0 new F/W in touched files.
+  - [x] HANDOFF refreshed per methodology §4.
+- **Design:** [ADR-018 § D7](docs/adrs/adr-018-spread-based-stop-loss.md).
+- **Dependencies:** builds on T-044 (spread-based stop-loss; ADR-018 D1-D6) and T-040 (basket strategy). Independent of T-039 (dry-run) and T-043 (multi-instance baskets).
+- **Notes:** The close-reason check is intentionally gated on `triggered_by == "risk_manager"` so that manual closes and the strategy's own exits cannot accidentally invalidate a basket/pair. A trailing-stop exit is a profit-protection event, not a breakdown, so the basket/pair stays active. The expiry is a soft-delete, so the next discovery cycle can re-discover the basket/pair if it cointegrates again.
+
+---
+
 ## Task Numbering
 
 **Current highest number:** T-045

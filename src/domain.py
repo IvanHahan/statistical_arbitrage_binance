@@ -1,9 +1,33 @@
 import time
 import uuid
 from datetime import datetime, timezone
+from enum import Enum
 from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
+
+
+class PositionCloseReason(str, Enum):
+    """Fixed reasons for closing a position.
+
+    Used in ``position.metadata["reason"]`` and matched by strategies
+    when deciding whether to invalidate a discovered pair/basket after a
+    risk-manager-driven close.
+    """
+
+    STOP_LOSS_HIT = "STOP_LOSS_HIT"
+    HOLDING_PERIOD_EXCEEDED = "HOLDING_PERIOD_EXCEEDED"
+    TRAILING_STOP_HIT = "TRAILING_STOP_HIT"
+    TAKE_PROFIT_HIT = "TAKE_PROFIT_HIT"
+    MEAN_REVERSION = "MEAN_REVERSION"
+    MANUAL = "Manual"
+
+
+# Reasons that cause a strategy to soft-expire a discovered pair/basket.
+INVALIDATING_CLOSE_REASONS = {
+    PositionCloseReason.STOP_LOSS_HIT,
+    PositionCloseReason.HOLDING_PERIOD_EXCEEDED,
+}
 
 
 class Order(BaseModel):

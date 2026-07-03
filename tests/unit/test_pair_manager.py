@@ -176,6 +176,23 @@ def test_position_matches_pair(manager: PairManager) -> None:
     assert not manager.position_matches_pair(position, ("BTCUSDT", "ETHUSDT"))
 
 
+def test_find_pair_for_position(manager: PairManager) -> None:
+    """find_pair_for_position returns the tracked pair matching the position."""
+    pair = ("BTCUSDT", "ETHUSDT")
+    manager.add_pair(pair, expires_at=_default_expiry())
+    position = create_test_position("pairs_strategy", pair, 2.5)
+
+    assert manager.find_pair_for_position(position) == pair
+
+
+def test_find_pair_for_position_returns_none_when_untracked(
+    manager: PairManager,
+) -> None:
+    """find_pair_for_position returns None when the pair is not tracked."""
+    position = create_test_position("pairs_strategy", ("BTCUSDT", "ETHUSDT"), 2.5)
+    assert manager.find_pair_for_position(position) is None
+
+
 # ============================================================================
 # Lifecycle operations
 # ============================================================================
