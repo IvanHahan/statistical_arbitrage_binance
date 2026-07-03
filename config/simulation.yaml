@@ -97,6 +97,7 @@ strategies:
     max_positions_per_basket: 2
     commission_rate: 0.0005
     min_profit_margin_pct: 0.003
+    stop_loss_spread_multiplier: 4.0
   basket_strategy_3:
     <<: *basket_base
   basket_strategy_5:
