@@ -18,6 +18,7 @@ Key differences from the old PCA-on-returns ``MultivariantStrategy``
 """
 
 import asyncio
+import json
 import time
 from datetime import datetime, timezone
 from typing import (
@@ -37,7 +38,13 @@ import numpy as np
 from pydantic import BaseModel
 
 from src.basket_discovery.models import DiscoveredBasket
-from src.domain import Position, Signal, TickData, TradeLeg
+from src.domain import (
+    INVALIDATING_CLOSE_REASONS,
+    Position,
+    Signal,
+    TickData,
+    TradeLeg,
+)
 from src.monitoring.metrics import trading_signal_count
 from src.position_manager import BasePositionManager
 from src.strategies.base_strategy import (
@@ -323,19 +330,43 @@ class BasketStrategy(
         new positions can be opened on it. Existing positions on the same
         basket continue to close normally. Otherwise the basket remains
         active and may be re-entered by the strategy's normal entry logic.
+
+        The trading lock that the Risk Manager published when triggering the
+        close is released here after the basket has been invalidated and
+        cleaned up, so new OPEN signals for this strategy are no longer
+        blocked.
         """
         reason = position.metadata.get("reason")
         triggered_by = position.metadata.get("triggered_by")
-        if (
+        risk_close = (
             triggered_by == "risk_manager"
-            and reason in {"STOP_LOSS_HIT", "HOLDING_PERIOD_EXCEEDED"}
-        ):
+            and reason in INVALIDATING_CLOSE_REASONS
+        )
+        if risk_close:
             assets = position.metadata.get("basket_assets")
             if assets:
                 await self.basket_manager.expire_basket(tuple(assets))
 
         await self.basket_manager.cleanup()
         self._sync_symbol_callbacks()
+
+        if risk_close:
+            await self._publish_trading_unlock()
+
+    async def _publish_trading_unlock(self) -> None:
+        """Publish a trading:unlock event for this strategy.
+
+        Called after a risk-manager-driven close has been fully processed
+        and the basket has been invalidated. Releasing the lock allows the
+        TradeManager to accept new OPEN signals for this strategy again.
+        """
+        if not self.publisher:
+            return
+        await self.publisher.publish(
+            StreamKey.TRADING_UNLOCK,
+            {"data": json.dumps({"strategy": self.strategy_name})},
+        )
+        logger.info(f"Published trading:unlock for {self.strategy_name}")
 
     async def on_symbols_untradeable(self, symbols: Set[str]) -> None:
         """Handle symbols that failed to open a position."""

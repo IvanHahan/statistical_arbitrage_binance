@@ -1,17 +1,25 @@
 """Risk Manager implementation with stop-loss monitoring."""
 
 import asyncio
+import json
 from datetime import datetime, timezone
 from typing import Dict, List, Literal, Optional, Set
 
 from pydantic import BaseModel
 
-from src.domain import Position, PositionLeg, Signal, TickData, TradeLeg
+from src.domain import (
+    Position,
+    PositionCloseReason,
+    PositionLeg,
+    Signal,
+    TickData,
+    TradeLeg,
+)
 from src.monitoring.metrics import risk_force_close_signals
 from src.position_manager.base import BasePositionManager
 from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig
 from src.streams.consumer import BaseConsumer
-from src.streams.listeners import TickListener
+from src.streams.listeners import StreamKey, TickListener
 from src.streams.publisher import BasePublisher
 from src.utils.logging import logger
 
@@ -211,7 +219,9 @@ class RiskManager(TickListener):
                 and self._is_trailing_stop_hit(position, combined_pnl_pct)
                 and combined_pnl_usd > 2
             ):
-                await self._trigger_close(position, reason="TRAILING_STOP_HIT")
+                await self._trigger_close(
+                    position, reason=PositionCloseReason.TRAILING_STOP_HIT
+                )
                 continue
 
             # ADR-018 D1: per-position thresholds from metadata
@@ -229,7 +239,7 @@ class RiskManager(TickListener):
                 ).total_seconds()
                 if holding_period > per_position_max_holding:
                     await self._trigger_close(
-                        position, reason="HOLDING_PERIOD_EXCEEDED"
+                        position, reason=PositionCloseReason.HOLDING_PERIOD_EXCEEDED
                     )
                     continue
 
@@ -240,7 +250,9 @@ class RiskManager(TickListener):
                 max_position_loss_usd=self.config.max_position_loss_usd,
             )
             if stop_loss_hit:
-                await self._trigger_close(position, reason="STOP_LOSS_HIT")
+                await self._trigger_close(
+                    position, reason=PositionCloseReason.STOP_LOSS_HIT
+                )
                 continue
 
             if self.config.take_profit_pct:
@@ -249,7 +261,9 @@ class RiskManager(TickListener):
                     take_profit_pct=self.config.take_profit_pct,
                 )
                 if take_profit_hit:
-                    await self._trigger_close(position, reason="TAKE_PROFIT_HIT")
+                    await self._trigger_close(
+                        position, reason=PositionCloseReason.TAKE_PROFIT_HIT
+                    )
 
     def _is_trailing_stop_hit(
         self,
@@ -307,12 +321,24 @@ class RiskManager(TickListener):
     async def _trigger_close(
         self,
         position: Position,
-        reason: str,
+        reason: PositionCloseReason,
     ) -> None:
         logger.info(
             f"FORCE CLOSE TRIGGERED for position {position.id}: reason={reason}, "
             f"legs={len(position.legs)}"
         )
+
+        # Lock the strategy before publishing the close signal only when
+        # the close is caused by stop-loss / max-holding. Those are the only
+        # reasons that trigger basket/pair invalidation; the strategy releases
+        # the lock after expiry. Take-profit and trailing-stop closes do not
+        # invalidate, so they must not take a lock.
+        if reason in {
+            PositionCloseReason.STOP_LOSS_HIT,
+            PositionCloseReason.HOLDING_PERIOD_EXCEEDED,
+        }:
+            await self._publish_trading_lock(position.strategy_type)
+
         legs = []
         for leg in position.legs:
             current_price = self._current_prices.get(leg.symbol, leg.entry_price)
@@ -333,7 +359,7 @@ class RiskManager(TickListener):
             legs=legs,
             confidence=1.0,
             metadata={
-                "reason": reason,
+                "reason": reason.value,
                 "triggered_by": "risk_manager",
             },
         )
@@ -363,6 +389,17 @@ class RiskManager(TickListener):
                 for sym, tracker in self.price_trackers.items()
             },
         }
+
+    async def _publish_trading_lock(self, strategy: str) -> None:
+        """Publish a trading:lock event for the given strategy."""
+        if not self.publisher:
+            logger.warning("No publisher available; cannot publish trading:lock")
+            return
+        await self.publisher.publish(
+            StreamKey.TRADING_LOCK,
+            {"data": json.dumps({"strategy": strategy})},
+        )
+        logger.info(f"Published trading:lock for {strategy}")
 
     async def _publish_signal(self, signal: Signal) -> None:
         stream_name = f"signals:{signal.strategy}"

@@ -151,6 +151,8 @@ class StreamKey:
     POSITIONS_CLOSED_STRATEGY = "positions:closed:{strategy}"
     SIGNALS = "signals:{strategy}"
     TELEGRAM_NOTIFY = "telegram:notify"
+    TRADING_LOCK = "trading:lock"
+    TRADING_UNLOCK = "trading:unlock"
 
     @classmethod
     def market_data(cls, symbol: str) -> str:

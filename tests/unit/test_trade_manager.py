@@ -10,6 +10,7 @@ Tests cover:
 """
 
 import json
+import time
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -31,9 +32,12 @@ from src.streams.consumer import BaseConsumer
 from src.streams.listeners import StreamKey
 from src.streams.publisher import BasePublisher
 from src.trade_manager import (
+    MAX_LOCK_DURATION_SEC,
     TELEGRAM_MAX_MESSAGE_LENGTH,
     TRADE_MANAGER_STREAM,
     TRADES_STREAM,
+    TRADING_LOCK_STREAM,
+    TRADING_UNLOCK_STREAM,
     CloseFailureRecord,
     TradeManager,
     TradeManagerConfig,
@@ -1473,3 +1477,166 @@ async def test_partial_close_does_not_publish_error_alert(
     assert len(calls) == 1
     n = TelegramNotification(**json.loads(calls[0].args[1]["data"]))
     assert n.level == "warning"
+
+
+# ============================================================================
+# Test: Trading lock / unlock (T-047)
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_register_strategies_adds_lock_unlock_callbacks(
+    trade_manager,
+    mock_consumer,
+):
+    """register_strategies must subscribe to trading:lock and trading:unlock."""
+    trade_manager.register_strategies(["pairs_strategy"])
+
+    lock_calls = [
+        c for c in mock_consumer.register_callback.call_args_list if c.args[0] == TRADING_LOCK_STREAM
+    ]
+    unlock_calls = [
+        c for c in mock_consumer.register_callback.call_args_list if c.args[0] == TRADING_UNLOCK_STREAM
+    ]
+    assert len(lock_calls) == 1
+    assert len(unlock_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_trading_lock_blocks_open_signals(
+    trade_manager,
+    sample_open_signal,
+    filled_execution_result,
+    mock_execution_engine,
+    mock_position_manager,
+):
+    """OPEN signals are skipped while the strategy is trading-locked."""
+    mock_execution_engine.execute = AsyncMock(return_value=filled_execution_result)
+    mock_position_manager.create_position = AsyncMock(
+        return_value=Position(
+            id=sample_open_signal.id,
+            strategy_type="pairs_strategy",
+            status="OPEN",
+            legs=[],
+            metadata={},
+        )
+    )
+
+    await trade_manager._on_trading_lock({"strategy": sample_open_signal.strategy})
+
+    await trade_manager.on_trade_signal(sample_open_signal)
+
+    mock_execution_engine.execute.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_trading_unlock_allows_open_signals(
+    trade_manager,
+    sample_open_signal,
+    filled_execution_result,
+    mock_execution_engine,
+    mock_position_manager,
+):
+    """OPEN signals are allowed again after the strategy is unlocked."""
+    mock_execution_engine.execute = AsyncMock(return_value=filled_execution_result)
+    mock_position_manager.create_position = AsyncMock(
+        return_value=Position(
+            id=sample_open_signal.id,
+            strategy_type="pairs_strategy",
+            status="OPEN",
+            legs=[],
+            metadata={},
+        )
+    )
+
+    await trade_manager._on_trading_lock({"strategy": sample_open_signal.strategy})
+    await trade_manager._on_trading_unlock({"strategy": sample_open_signal.strategy})
+
+    await trade_manager.on_trade_signal(sample_open_signal)
+
+    mock_execution_engine.execute.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_trading_lock_does_not_block_close_signals(
+    trade_manager,
+    sample_close_signal,
+    filled_execution_result,
+    mock_execution_engine,
+    mock_position_manager,
+):
+    """CLOSE/FORCE_CLOSE signals must still be processed while locked."""
+    mock_position_manager.get_all_active_positions = AsyncMock(
+        return_value=[
+            Position(
+                id="test-position-id",
+                strategy_type="pairs_strategy",
+                status="OPEN",
+                legs=[
+                    PositionLeg(
+                        id="leg1",
+                        symbol="BTCUSDT",
+                        side="LONG",
+                        quantity=0.2,
+                        entry_price=50000.0,
+                        expected_entry_price=50000.0,
+                    )
+                ],
+            )
+        ]
+    )
+    mock_execution_engine.execute = AsyncMock(return_value=filled_execution_result)
+    mock_position_manager.close_position = AsyncMock(
+        return_value=Position(
+            id="test-position-id",
+            strategy_type="pairs_strategy",
+            status="CLOSED",
+            legs=[],
+        )
+    )
+
+    await trade_manager._on_trading_lock({"strategy": sample_close_signal.strategy})
+
+    await trade_manager.on_trade_signal(sample_close_signal)
+
+    mock_execution_engine.execute.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_trading_lock_stale_auto_released(
+    trade_manager,
+    sample_open_signal,
+    filled_execution_result,
+    mock_execution_engine,
+    mock_position_manager,
+):
+    """Locks older than MAX_LOCK_DURATION_SEC are auto-released."""
+    mock_execution_engine.execute = AsyncMock(return_value=filled_execution_result)
+    mock_position_manager.create_position = AsyncMock(
+        return_value=Position(
+            id=sample_open_signal.id,
+            strategy_type="pairs_strategy",
+            status="OPEN",
+            legs=[],
+            metadata={},
+        )
+    )
+
+    trade_manager._locked_strategies[sample_open_signal.strategy] = (
+        time.time() - MAX_LOCK_DURATION_SEC - 1
+    )
+
+    assert not trade_manager._is_strategy_locked(sample_open_signal.strategy)
+    assert sample_open_signal.strategy not in trade_manager._locked_strategies
+
+    await trade_manager.on_trade_signal(sample_open_signal)
+    mock_execution_engine.execute.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_is_strategy_locked_ignores_malformed_events(trade_manager):
+    """Malformed lock/unlock events must not crash or mutate state."""
+    await trade_manager._on_trading_lock({"strategy": None})
+    await trade_manager._on_trading_lock({"strategy": 123})
+    await trade_manager._on_trading_unlock({})
+    assert trade_manager._locked_strategies == {}

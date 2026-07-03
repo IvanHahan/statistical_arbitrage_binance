@@ -84,6 +84,11 @@ TRADES_STREAM = "executed_trades"
 POSITIONS_OPENED_STREAM = "positions:opened"
 POSITIONS_CLOSED_STREAM = "positions:closed"
 SYMBOLS_UNTRADEABLE_STREAM = "symbols:untradeable"
+TRADING_LOCK_STREAM = "trading:lock"
+TRADING_UNLOCK_STREAM = "trading:unlock"
+
+# Safety net: stale strategy locks are auto-released after this many seconds.
+MAX_LOCK_DURATION_SEC = 60.0
 
 
 class TradeManager(TradeSignalListener):
@@ -110,6 +115,7 @@ class TradeManager(TradeSignalListener):
         self.consumer = consumer
         self.publisher = publisher
         self._close_failures: Dict[str, CloseFailureRecord] = {}
+        self._locked_strategies: Dict[str, float] = {}
 
     def register_strategies(self, strategies: List[str]) -> None:
         """Register strategy streams to listen for signals.
@@ -129,6 +135,8 @@ class TradeManager(TradeSignalListener):
                 f"signals:{strategy}", self.on_trade_signal, parser=_parser
             )
             logger.info(f"Registered strategy stream: {strategy}")
+
+        self._register_trading_lock_callbacks()
 
     async def on_trade_signal(self, signal: Signal) -> None:
         """Process incoming signal from stream.
@@ -151,6 +159,15 @@ class TradeManager(TradeSignalListener):
                 logger.warning(
                     f"Max active positions reached ({self.config.max_positions}). "
                     f"Skipping signal {signal.id}."
+                )
+                return
+
+            if signal.signal_type == "OPEN" and self._is_strategy_locked(
+                signal.strategy
+            ):
+                logger.warning(
+                    f"Strategy {signal.strategy} is trading-locked. "
+                    f"Skipping OPEN signal {signal.id}."
                 )
                 return
 
@@ -242,6 +259,61 @@ class TradeManager(TradeSignalListener):
 
         except Exception as e:
             logger.error(f"Error processing signal from stream: {e}")
+
+    def _register_trading_lock_callbacks(self) -> None:
+        """Register listeners for trading lock/unlock events."""
+        if not self.consumer:
+            return
+
+        from typing import cast
+
+        def _parse_lock_event(data: Any) -> dict:
+            return cast(dict, json.loads(data["data"]))
+
+        self.consumer.register_callback(
+            TRADING_LOCK_STREAM, self._on_trading_lock, parser=_parse_lock_event
+        )
+        self.consumer.register_callback(
+            TRADING_UNLOCK_STREAM, self._on_trading_unlock, parser=_parse_lock_event
+        )
+        logger.info("Registered trading lock/unlock streams")
+
+    async def _on_trading_lock(self, event: dict) -> None:
+        """Activate the trading lock for a strategy."""
+        strategy = event.get("strategy")
+        if not strategy or not isinstance(strategy, str):
+            logger.warning(f"Ignoring malformed trading:lock event: {event}")
+            return
+        self._locked_strategies[strategy] = time.time()
+        logger.info(f"Trading lock activated for {strategy}")
+
+    async def _on_trading_unlock(self, event: dict) -> None:
+        """Release the trading lock for a strategy."""
+        strategy = event.get("strategy")
+        if not strategy or not isinstance(strategy, str):
+            logger.warning(f"Ignoring malformed trading:unlock event: {event}")
+            return
+        if strategy in self._locked_strategies:
+            del self._locked_strategies[strategy]
+            logger.info(f"Trading lock released for {strategy}")
+
+    def _is_strategy_locked(self, strategy: str) -> bool:
+        """Return True if a strategy is currently trading-locked.
+
+        Stale locks (older than ``MAX_LOCK_DURATION_SEC``) are
+        auto-released as a safety net against a lost unlock event.
+        """
+        lock_time = self._locked_strategies.get(strategy)
+        if lock_time is None:
+            return False
+        if time.time() - lock_time > MAX_LOCK_DURATION_SEC:
+            del self._locked_strategies[strategy]
+            logger.warning(
+                f"Stale trading lock for {strategy} auto-released after "
+                f"{MAX_LOCK_DURATION_SEC}s"
+            )
+            return False
+        return True
 
     def start_listening(self) -> None:
         """Start listening for signals from Redis stream.

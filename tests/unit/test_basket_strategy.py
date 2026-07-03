@@ -24,7 +24,7 @@ import pytest
 import pytest_asyncio
 
 from src.basket_discovery.models import DiscoveredBasket
-from src.domain import Position, TickData
+from src.domain import Position, PositionCloseReason, TickData
 from src.position_manager import BasePositionManager
 from src.strategies.base_strategy import PauseLevel
 from src.strategies.basket_strategy import BasketStrategy, BasketStrategyConfig
@@ -708,7 +708,7 @@ async def test_on_position_closed_expires_basket_on_stop_loss(strategy, basket):
     position.metadata = {
         "basket_assets": list(basket.assets),
         "triggered_by": "risk_manager",
-        "reason": "STOP_LOSS_HIT",
+        "reason": PositionCloseReason.STOP_LOSS_HIT,
     }
 
     expire_spy = AsyncMock(wraps=strategy.basket_manager.expire_basket)
@@ -729,7 +729,7 @@ async def test_on_position_closed_expires_basket_on_holding_period(strategy, bas
     position.metadata = {
         "basket_assets": list(basket.assets),
         "triggered_by": "risk_manager",
-        "reason": "HOLDING_PERIOD_EXCEEDED",
+        "reason": PositionCloseReason.HOLDING_PERIOD_EXCEEDED,
     }
 
     expire_spy = AsyncMock(wraps=strategy.basket_manager.expire_basket)
@@ -750,7 +750,7 @@ async def test_on_position_closed_keeps_basket_on_trailing_stop(strategy, basket
     position.metadata = {
         "basket_assets": list(basket.assets),
         "triggered_by": "risk_manager",
-        "reason": "TRAILING_STOP_HIT",
+        "reason": PositionCloseReason.TRAILING_STOP_HIT,
     }
 
     expire_spy = AsyncMock(wraps=strategy.basket_manager.expire_basket)
@@ -771,7 +771,7 @@ async def test_on_position_closed_keeps_basket_on_take_profit(strategy, basket):
     position.metadata = {
         "basket_assets": list(basket.assets),
         "triggered_by": "risk_manager",
-        "reason": "TAKE_PROFIT_HIT",
+        "reason": PositionCloseReason.TAKE_PROFIT_HIT,
     }
 
     expire_spy = AsyncMock(wraps=strategy.basket_manager.expire_basket)
@@ -813,7 +813,7 @@ async def test_on_position_closed_keeps_basket_when_metadata_missing(
     position.legs = []
     position.metadata = {
         "triggered_by": "risk_manager",
-        "reason": "STOP_LOSS_HIT",
+        "reason": PositionCloseReason.STOP_LOSS_HIT,
     }
 
     expire_spy = AsyncMock(wraps=strategy.basket_manager.expire_basket)
@@ -823,6 +823,51 @@ async def test_on_position_closed_keeps_basket_when_metadata_missing(
 
     expire_spy.assert_not_awaited()
     assert strategy.basket_manager.is_active(basket.assets)
+
+
+@pytest.mark.asyncio
+async def test_on_position_closed_publishes_trading_unlock_on_risk_close(
+    strategy, basket
+):
+    """Risk-manager-driven close must release the trading lock after expiry."""
+    position = MagicMock(spec=Position)
+    position.id = "pos_1"
+    position.legs = []
+    position.metadata = {
+        "basket_assets": list(basket.assets),
+        "triggered_by": "risk_manager",
+        "reason": PositionCloseReason.STOP_LOSS_HIT,
+    }
+
+    await strategy.on_position_closed(position)
+
+    publisher_calls = [
+        c for c in strategy.publisher.publish.await_args_list if c.args[0] == "trading:unlock"
+    ]
+    assert len(publisher_calls) == 1
+    payload = json.loads(publisher_calls[0].args[1]["data"])
+    assert payload["strategy"] == strategy.strategy_name
+
+
+@pytest.mark.asyncio
+async def test_on_position_closed_does_not_publish_trading_unlock_on_normal_close(
+    strategy, basket
+):
+    """Normal strategy close must not publish a trading:unlock event."""
+    position = MagicMock(spec=Position)
+    position.id = "pos_1"
+    position.legs = []
+    position.metadata = {
+        "basket_assets": list(basket.assets),
+        "reason": "MEAN_REVERSION",
+    }
+
+    await strategy.on_position_closed(position)
+
+    publisher_calls = [
+        c for c in strategy.publisher.publish.await_args_list if c.args[0] == "trading:unlock"
+    ]
+    assert len(publisher_calls) == 0
 
 
 # ============================================================================
