@@ -19,7 +19,6 @@ from src.trade_manager import TRADES_STREAM
 from src.utils.config import TelegramConfig
 from src.utils.logging import logger
 
-from .discovery_handlers import handle_discover_pairs, handle_discover_pairs_button
 from .handlers import (
     _is_dry_run_active,
     format_position_message,
@@ -47,7 +46,6 @@ from .handlers import (
     handle_statistics_button,
     handle_status_button,
     handle_status_collector_button,
-    handle_status_pairs_button,
     handle_status_risk_button,
     handle_status_scheduler_button,
     handle_status_strategy_button,
@@ -58,7 +56,6 @@ from .handlers import (
 from .keyboards import (
     BTN_BACK,
     BTN_CLOSE_ALL,
-    BTN_DISCOVER_PAIRS,
     BTN_HELP,
     BTN_MAIN_STATS,
     BTN_PAUSE_ALL,
@@ -69,7 +66,6 @@ from .keyboards import (
     BTN_STATISTICS,
     BTN_STATUS,
     BTN_STATUS_COLLECTOR,
-    BTN_STATUS_PAIRS,
     BTN_STATUS_RISK,
     BTN_STATUS_SCHEDULER,
     BTN_STATUS_STRATEGY,
@@ -119,7 +115,6 @@ class TelegramBot(TelegramNotificationListener):
         self.bot.on_message(filters.command("strategies"))(handle_list_strategies)
         self.bot.on_message(filters.command("get_chat_id"))(get_chat_id)
         self.bot.on_message(filters.command("get_positions"))(handle_get_positions)
-        self.bot.on_message(filters.command("discover_pairs"))(handle_discover_pairs)
 
         # Callback query handler
         self.bot.on_callback_query()(handle_callback)
@@ -154,9 +149,6 @@ class TelegramBot(TelegramNotificationListener):
         self.bot.on_message(filters.regex(f"^{BTN_PER_SYMBOL_PNL}$"))(
             handler_per_symbol_stats_button
         )
-        self.bot.on_message(filters.regex(f"^{BTN_DISCOVER_PAIRS}$"))(
-            handle_discover_pairs_button
-        )
 
         # Status submenu button handlers
         self.bot.on_message(filters.regex(f"^{BTN_STATUS}$"))(handle_status_button)
@@ -172,9 +164,6 @@ class TelegramBot(TelegramNotificationListener):
         self.bot.on_message(filters.regex(f"^{BTN_STATUS_SCHEDULER}$"))(
             handle_status_scheduler_button
         )
-        self.bot.on_message(filters.regex(f"^{BTN_STATUS_PAIRS}$"))(
-            handle_status_pairs_button
-        )
 
     async def on_position_update(self, position: Position) -> None:
         """Handle position updates from the trades stream."""
@@ -187,7 +176,7 @@ class TelegramBot(TelegramNotificationListener):
         """Handle an outbound operator alert from the ``telegram:notify`` stream.
 
         The bot is the single consumer; producers (TradeManager,
-        PairDiscoveryJob, PositionReconcilerJob) publish via
+        BasketDiscoveryJob, PositionReconcilerJob) publish via
         ``src.utils.alerts.publish_alert`` and never call the bot
         directly. Transport failures (network down, rate-limited,
         etc.) are logged at DEBUG and swallowed so a Telegram outage

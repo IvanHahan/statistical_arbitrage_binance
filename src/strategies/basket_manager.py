@@ -4,8 +4,6 @@ Encapsulates all basket-level state (active baskets, expiry, entry/log timing)
 and all persistence decisions for the ``discovered_baskets`` table.  The
 strategy owns the manager through composition and delegates basket lifecycle
 operations to it.
-
-Mirrors :mod:`src.strategies.pair_manager` for the N-asset basket case.
 """
 
 import time

@@ -594,10 +594,10 @@ def test_is_profitable_commission_edge(strategy, basket):
 async def test_get_metrics(strategy, basket):
     """Test metrics retrieval.
 
-    Mirrors the fields ``PairsStrategy.get_metrics`` emits so the
-    shared status view renders the pause level + last-tick times for
-    baskets too (fix: basket used to omit ``pause_label`` /
-    ``entries_paused`` / ``exits_paused`` / ``last_tick_per_symbol``).
+    The shared status view renders the pause level + last-tick times
+    for baskets too. The basket strategy used to omit ``pause_label`` /
+    ``entries_paused`` / ``exits_paused`` / ``last_tick_per_symbol``;
+    those were added so the status view can render them.
     """
     metrics = strategy.get_metrics()
     assert metrics["strategy"] == "basket_strategy"

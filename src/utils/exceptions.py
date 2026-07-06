@@ -123,12 +123,6 @@ class StrategyConfigurationError(StrategyError):
     pass
 
 
-class MonitoringError(TradingSystemException):
-    """Raised when monitoring or alerting systems fail."""
-
-    pass
-
-
 class BacktestError(TradingSystemException):
     """Raised when backtesting operations fail."""
 

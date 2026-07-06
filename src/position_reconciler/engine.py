@@ -5,18 +5,14 @@ positions reported by Binance Futures and produces a
 :class:`ReconciliationReport`. This module has **no I/O, no async, no
 logging, no metrics, no scheduling** — it is a pure function over its
 inputs. The job module (:mod:`src.position_reconciler.job`) is the only
-thing that fetches data, updates metrics, and sends alerts.
+thing that fetches data, sends alerts, and runs on a schedule.
 
 Netting policy (ADR-010): the comparison is **per-symbol net**, not
-per-(symbol, side). Binance has no notion of "pair"; a `LONG_PAIR`
-and a `SHORT_PAIR` on overlapping symbols (e.g. TURBO/ETH LONG_PAIR
-and TURBO/ILV SHORT_PAIR) are the intended shape of the PairsStrategy
-portfolio. On the exchange those legs offset to the net per-symbol
-position, and the reconciler compares that net against the
-strategy's own net. The previous per-(symbol, side) comparison
-double-counted the offsetting legs and produced false-positive
-``MISSING_ON_EXCHANGE`` / ``MISMATCH`` discrepancies on every
-overlapping pair.
+per-(symbol, side). Binance has no notion of "basket"; overlapping
+long/short positions on the same symbol are the intended shape of a
+multi-leg strategy portfolio. On the exchange those legs offset to
+the net per-symbol position, and the reconciler compares that net
+against the strategy's own net.
 """
 
 from typing import Dict, Iterable, List

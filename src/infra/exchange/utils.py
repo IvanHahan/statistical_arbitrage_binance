@@ -6,9 +6,6 @@ from typing import Any, Dict, Optional
 from loguru import logger
 from pydantic import BaseModel, Field
 
-# Import metrics
-from src.monitoring.metrics import binance_circuit_breaker_state
-
 
 class RateLimitConfig(BaseModel):
     """Configuration for rate limiting."""
@@ -171,11 +168,6 @@ class CircuitBreaker:
             if self.success_count >= self.config.success_threshold:
                 self.state = "closed"
                 logger.info("Circuit breaker closed after successful recovery")
-                # Emit metric: 0 = CLOSED
-                try:
-                    binance_circuit_breaker_state.set(0)
-                except Exception as e:
-                    logger.warning(f"Failed to update circuit breaker metric: {e}")
 
     def record_failure(self) -> None:
         """Record a failed operation."""
@@ -187,11 +179,6 @@ class CircuitBreaker:
             logger.warning(
                 f"Circuit breaker opened after {self.failure_count} failures"
             )
-            # Emit metric: 1 = OPEN
-            try:
-                binance_circuit_breaker_state.set(1)
-            except Exception as e:
-                logger.warning(f"Failed to update circuit breaker metric: {e}")
 
     def allow_request(self) -> bool:
         """Check if request should be allowed.
@@ -212,11 +199,6 @@ class CircuitBreaker:
                 self.state = "half-open"
                 self.success_count = 0
                 logger.info("Circuit breaker half-open, attempting recovery")
-                # Emit metric: 2 = HALF_OPEN
-                try:
-                    binance_circuit_breaker_state.set(2)
-                except Exception as e:
-                    logger.warning(f"Failed to update circuit breaker metric: {e}")
                 return True
             return False
 

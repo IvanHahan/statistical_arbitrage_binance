@@ -15,7 +15,6 @@ from src.domain import (
     TickData,
     TradeLeg,
 )
-from src.monitoring.metrics import risk_force_close_signals
 from src.position_manager.base import BasePositionManager
 from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig
 from src.streams.consumer import BaseConsumer
@@ -407,12 +406,7 @@ class RiskManager(TickListener):
             stream_name, {"data": signal.model_dump_json()}
         )
         if entry_id:
-            try:
-                risk_force_close_signals.labels(
-                    reason=signal.metadata.get("reason", "unknown")
-                ).inc()
-            except Exception:
-                pass
+            pass
         else:
             logger.error(
                 f"Failed to publish FORCE_CLOSE signal {signal.id} to {stream_name}"

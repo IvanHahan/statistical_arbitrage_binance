@@ -1,11 +1,11 @@
 """Basket discovery job (ADR-016).
 
-Mirrors :class:`src.pair_discovery.job.PairDiscoveryJob` — a
-``BaseJob`` singleton (ADR-008 D3) that gates on the DB
+A ``BaseJob`` (ADR-008 D3) that gates on the DB
 (``discovered_basket_crud.get_active_baskets``), fetches historical
 data, runs Johansen analysis on a ``ProcessPoolExecutor``, and
-publishes ``baskets:updated``.  The strategy owns persistence
-(``crud.save_baskets``); the job is read-only (ADR-009 D1/D2 mirrored).
+publishes ``baskets:updated``. The strategy owns persistence
+(``crud.save_baskets``); the job is read-only (ADR-009 D1/D2
+mirrored). One job per basket strategy instance (ADR-017 D3).
 """
 
 import asyncio
@@ -18,11 +18,11 @@ from src.basket_discovery.engine import (
     BasketDiscoveryConfig,
     BasketDiscoveryEngine,
     analyze_baskets_sync,
+    get_top_symbols_by_volume,
 )
 from src.data_operations.discovered_baskets import DiscoveredBasketCRUD
 from src.infra.db import DatabasePool
 from src.infra.exchange import BinanceClient
-from src.pair_discovery.engine import get_top_symbols_by_volume
 from src.position_manager.base import BasePositionManager
 from src.scheduler.base import BaseJob
 from src.streams.publisher import BasePublisher

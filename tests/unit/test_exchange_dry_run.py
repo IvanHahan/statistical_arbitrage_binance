@@ -5,7 +5,6 @@ Covers:
 - ``ExchangeExecutionEngine._execute_leg`` short-circuits on ``dry_run=True``
 - ``ExchangeExecutionEngine._rollback`` short-circuits on ``dry_run=True``
 - Loud startup banner is logged at engine ``__init__`` when ``dry_run=True``
-- ``dry_run_simulated_orders`` Prometheus counter increments on each stubbed fill
 - ``[DRY-RUN]`` log marker is emitted on each stubbed fill
 - Book-ticker (best bid/ask) is used for fill realism; falls back to ``leg.price``
 - ``PaperExecutionEngine`` is unaffected by the flag (pre-flight pin)
@@ -21,7 +20,6 @@ from unittest.mock import AsyncMock
 
 import pytest
 import yaml
-from prometheus_client import REGISTRY
 
 from src.domain import (
     AccountInfo,
@@ -33,8 +31,6 @@ from src.domain import (
 )
 from src.execution import ExchangeExecutionEngine, ExecutionConfig, PaperExecutionEngine
 from src.utils.config import Settings
-
-EXECUTION_DRY_RUN_TOTAL = "dry_run_simulated_orders_total"
 
 
 def _empty_book_ticker() -> dict:
@@ -101,14 +97,6 @@ def _buy_leg(
     )
 
 
-def _counter_value(side: str, symbol: str) -> float:
-    """Read the current value of the dry-run counter (or 0.0 if unset)."""
-    value = REGISTRY.get_sample_value(
-        EXECUTION_DRY_RUN_TOTAL, {"side": side, "symbol": symbol}
-    )
-    return float(value) if value is not None else 0.0
-
-
 # ---------------------------------------------------------------------------
 # ExecutionConfig.dry_run field
 # ---------------------------------------------------------------------------
@@ -171,7 +159,6 @@ class TestExchangeExecutionEngineDryRun:
         )
         leg = _buy_leg(quantity=0.5, price=50000.0)
 
-        before = _counter_value("BUY", "BTCUSDT")
         result = await engine._execute_leg(leg, idx=0)
 
         client.place_order.assert_not_called()
@@ -189,9 +176,6 @@ class TestExchangeExecutionEngineDryRun:
         assert result.order_id.startswith("DRYRUN-")
         assert result.latency_ms >= 1
         assert result.commission > 0.0
-
-        after = _counter_value("BUY", "BTCUSDT")
-        assert after - before == pytest.approx(1.0)
 
     @pytest.mark.asyncio
     async def test_execute_leg_runs_real_path_on_dry_run_false(self):
@@ -315,24 +299,6 @@ class TestExchangeExecutionEngineDryRun:
             "DRY-RUN MODE IS ACTIVE" in str(call.args[0])
             for call in warning_mock.call_args_list
         )
-
-    @pytest.mark.asyncio
-    async def test_prometheus_counter_increments_on_stubbed_fill(self):
-        """The counter increments per stubbed fill and is silent on real fills."""
-        client = _mock_client()
-        engine = ExchangeExecutionEngine(
-            client=client, config=_futures_config(dry_run=True)
-        )
-
-        before = _counter_value("SELL", "ETHUSDT")
-        leg = TradeLeg(symbol="ETHUSDT", side="SELL", quantity=1.0, price=3000.0)
-        await engine._execute_leg_dry_run(leg, idx=0)
-        after_one = _counter_value("SELL", "ETHUSDT")
-        await engine._execute_leg_dry_run(leg, idx=1)
-        after_two = _counter_value("SELL", "ETHUSDT")
-
-        assert after_one - before == pytest.approx(1.0)
-        assert after_two - after_one == pytest.approx(1.0)
 
     @pytest.mark.asyncio
     async def test_dry_run_log_marker_emitted(self, mocker):

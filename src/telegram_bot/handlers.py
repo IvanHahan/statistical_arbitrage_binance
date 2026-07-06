@@ -20,9 +20,7 @@ from .keyboards import (
     PAUSE_LEVEL_ENTRIES_AND_EXITS,
     PAUSE_LEVEL_NONE,
     StrategyState,
-    get_invalidate_confirm_keyboard,
     get_main_keyboard,
-    get_pairs_keyboard,
     get_positions_keyboard,
     get_positions_strategy_keyboard,
     get_shutdown_confirm_keyboard,
@@ -75,7 +73,7 @@ def _strategy_states(runner: Any) -> dict[str, StrategyState]:
     ``runner`` is None or has no strategies.
 
     Strategies that do not implement ``set_pause_level`` (i.e. not
-    ``PairsStrategy``) get ``pause_level="none"`` and a normal
+    ``BasketStrategy``) get ``pause_level="none"`` and a normal
     ``is_listening`` snapshot — the new 3-way button logic
     (Pause… / Resume / Change pause) only appears for strategies
     that opted into the pause-level contract.
@@ -559,7 +557,7 @@ async def handle_pause_level(client: Client, message: Message) -> None:
 
     if raw_level == "shut":
         # The "⏹ Shut" path goes through the existing
-        # pause_strategy dispatcher (full stop + pair-discovery
+        # pause_strategy dispatcher (full stop + basket-discovery
         # job pause). The new set_pause_level dispatcher is for
         # the partial-pause levels only.
         await message.reply_text(f"Shutting '{strategy_name}'...")
@@ -982,56 +980,6 @@ async def handle_status_scheduler_button(client: Client, message: Message) -> No
     )
 
 
-async def handle_status_pairs_button(client: Client, message: Message) -> None:
-    """Handle Status → Pairs button (T-037; ADR-013 D1).
-
-    Lists the ``pairs_strategy`` strategy's currently-active pairs
-    each with a `🚫 Invalidate` inline button (two-tap confirm
-    flow per ADR-013 D4). The list is read from the strategy's
-    in-memory ``_pairs`` via ``get_metrics()`` so the operator
-    sees exactly what the strategy is tracking right now.
-    """
-    runner = get_runner()
-    if not runner or not getattr(runner, "strategies", None):
-        await message.reply_text(
-            "⚠️ No strategies available.",
-            reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
-        )
-        return
-
-    strategy = runner.strategies.get("pairs_strategy")
-    if strategy is None:
-        await message.reply_text(
-            "⚠️ pairs_strategy is not configured.",
-            reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
-        )
-        return
-
-    metrics = strategy.get_metrics() if hasattr(strategy, "get_metrics") else {}
-    active_pairs = metrics.get("active_pairs", []) or []
-    expired_pairs = metrics.get("expired_pairs", []) or []
-
-    lines = [
-        "📋 Active Pairs",
-        "",
-        f"Active: {len(active_pairs)}",
-        f"Expired (exit-only): {len(expired_pairs)}",
-        "",
-    ]
-    if active_pairs:
-        lines.append(
-            "Tap 🚫 Invalidate to mark a pair as exit-only " "(two-tap confirm)."
-        )
-    else:
-        lines.append("No active pairs to invalidate.")
-
-    text = "\n".join(lines)
-    await message.reply_text(
-        text,
-        reply_markup=get_pairs_keyboard(active_pairs),
-    )
-
-
 async def handle_back_button(client: Client, message: Message) -> None:
     """Handle Back button to return to main keyboard."""
     await message.reply_text(
@@ -1260,22 +1208,6 @@ async def handle_callback(client: Client, callback_query: CallbackQuery) -> None
         await _handle_close_all_positions_callback(callback_query)
     elif data == "close_profitable_positions":
         await _handle_close_profitable_positions_callback(callback_query)
-    elif (
-        data.startswith("invalidate:")
-        and not data.startswith("invalidate_confirm:")
-        and not data.startswith("invalidate_cancel:")
-    ):
-        # `invalidate:X:Y` (first tap): show the two-tap confirm
-        # keyboard. Distinguished from confirm/cancel by the prefix
-        # not being `invalidate_confirm:` or `invalidate_cancel:`.
-        await _handle_invalidate_callback(callback_query, data)
-    elif data.startswith("invalidate_confirm:"):
-        await _handle_invalidate_confirm_callback(callback_query, data)
-    elif data.startswith("invalidate_cancel:"):
-        await _handle_invalidate_cancel_callback(callback_query, data)
-    elif data == "pairs_refresh":
-        # Re-render the Pairs submenu from the live strategy state.
-        await _handle_pairs_refresh_callback(callback_query, runner)
     elif data.startswith("stat_status:"):
         # Status → Strategy drill-down — show per-strategy detail.
         await _handle_stat_status_detail_callback(client, callback_query, data, runner)
@@ -1554,7 +1486,7 @@ def _parse_strategy_from_callback(data: str, prefix: str) -> Optional[str]:
     callback string. Returns ``None`` on format mismatch.
 
     The strategy name may contain alphanumerics + ``_`` (matches
-    ``PairsStrategy`` / ``BasketStrategy`` naming).
+    ``BasketStrategy`` / ``TrendStrategy`` naming).
     """
     if not data.startswith(prefix + ":"):
         return None
@@ -1656,7 +1588,7 @@ async def _handle_pause_level_callback(
 
     # Lazy import the enum class to avoid a top-level cycle between
     # this module and the strategy module.
-    from src.strategies.pair_strategy import PauseLevel
+    from src.strategies.base_strategy import PauseLevel
 
     level_enum = PauseLevel(level)
     await callback_query.answer(f"Pausing {strategy_name} → {pause_level_label(level)}")
@@ -1691,7 +1623,7 @@ async def _handle_resume_callback(
         await callback_query.answer("Invalid strategy.")
         return
 
-    from src.strategies.pair_strategy import PauseLevel
+    from src.strategies.base_strategy import PauseLevel
 
     await callback_query.answer(f"Resuming {strategy_name}...")
     try:
@@ -1797,174 +1729,6 @@ async def _handle_strategies_back_callback(
         runner,
         "📋 Available strategies:",
     )
-
-
-# ============================================================================
-# T-037 / ADR-013 D1+D4: pair invalidation callbacks (two-tap confirm)
-# ============================================================================
-
-
-def _parse_pair_from_callback(data: str) -> Optional[tuple[str, str]]:
-    """Parse the (sym1, sym2) tuple out of a callback-data string.
-
-    Expected format: ``<prefix>:sym1:sym2`` (e.g. ``invalidate:BTCUSDT:ETHUSDT``
-    or ``invalidate_confirm:BTCUSDT:ETHUSDT``). The symbols may
-    contain any non-colon characters (Binance symbols are uppercase
-    alphanumeric + ``USDT``/``BUSD`` style quote assets). Returns
-    ``None`` if the format is wrong.
-    """
-    parts = data.split(":")
-    if len(parts) != 3:
-        return None
-    sym1, sym2 = parts[1], parts[2]
-    if not sym1 or not sym2:
-        return None
-    return (sym1, sym2)
-
-
-async def _handle_invalidate_callback(callback_query: CallbackQuery, data: str) -> None:
-    """First tap: replace the Invalidate row with Confirm/Cancel (T-037 D4).
-
-    The callback-data format is ``invalidate:sym1:sym2``. We
-    answer the callback to clear the loading state, then edit the
-    message to show the two-tap confirm keyboard.
-    """
-    pair = _parse_pair_from_callback(data)
-    if pair is None:
-        await callback_query.answer("Invalid pair data.")
-        return
-
-    sym_1, sym_2 = pair
-    await callback_query.answer()
-    try:
-        await callback_query.edit_message_reply_markup(
-            get_invalidate_confirm_keyboard(sym_1, sym_2)
-        )
-    except Exception as e:
-        # Telegram rejects repeated edits with the same markup.
-        # This is benign (the operator just retapped).
-        logger.debug(f"edit_message_reply_markup noop: {e}")
-
-
-async def _handle_invalidate_confirm_callback(
-    callback_query: CallbackQuery, data: str
-) -> None:
-    """Second tap: publish the pair invalidate event (T-037 D3 propagation).
-
-    The callback-data format is ``invalidate_confirm:sym1:sym2``.
-    The Telegram bot is a pure publisher: it publishes
-    ``pairs:invalidate`` on the Redis stream and the strategy owns
-    the DB write (sets ``expires_at = now()``) and in-memory cleanup
-    via :meth:`PairsStrategy.on_pairs_invalidated`.
-
-    The handler never calls ``crud.invalidate_pair`` or
-    ``crud.delete_pair`` directly — those are strategy-side paths
-    (see AGENTS.md anti-pattern block + ADR-013 D3).
-    """
-    pair = _parse_pair_from_callback(data)
-    if pair is None:
-        await callback_query.answer("Invalid pair data.")
-        return
-
-    sym_1, sym_2 = pair
-    await callback_query.answer(f"Invalidating {sym_1}/{sym_2}...")
-
-    runner = get_runner()
-    if not runner:
-        await callback_query.edit_message_text(
-            f"⚠️ Runner is not initialized; cannot invalidate " f"{sym_1}/{sym_2}.",
-            reply_markup=get_strategies_keyboard({}),
-        )
-        return
-
-    publisher = getattr(runner, "publisher", None)
-    if publisher is None:
-        await callback_query.edit_message_text(
-            f"⚠️ Publisher is not available; cannot invalidate {sym_1}/{sym_2}.",
-            reply_markup=get_strategies_keyboard({}),
-        )
-        return
-
-    try:
-        import json
-
-        await publisher.publish(
-            "pairs:invalidate",
-            {
-                "data": json.dumps(
-                    {
-                        "strategy_name": "pairs_strategy",
-                        "invalidated_pairs": [list(pair)],
-                        "invalidated_at": (datetime.now(timezone.utc).isoformat()),
-                    }
-                )
-            },
-        )
-
-        # Re-render the Pairs submenu with the current active pairs.
-        strategy = runner.strategies.get("pairs_strategy")
-        active_pairs: list[tuple[str, str]] = []
-        if strategy is not None and hasattr(strategy, "get_metrics"):
-            active_pairs = strategy.get_metrics().get("active_pairs", []) or []
-
-        await callback_query.edit_message_text(
-            f"✅ Invalidated {sym_1}/{sym_2}\n\n"
-            f"New entries blocked; open positions will continue to close "
-            f"normally. The strategy will expire the pair and clean it up "
-            f"once the last position closes.",
-            reply_markup=get_pairs_keyboard(active_pairs),
-        )
-    except Exception as e:
-        logger.error(f"Failed to invalidate {sym_1}/{sym_2}: {e}")
-        await callback_query.edit_message_text(
-            f"⚠️ Failed to invalidate {sym_1}/{sym_2}: {e}",
-            reply_markup=get_pairs_keyboard([]),
-        )
-
-
-async def _handle_invalidate_cancel_callback(
-    callback_query: CallbackQuery, data: str
-) -> None:
-    """Cancel tap: restore the original Pairs submenu (T-037 D4).
-
-    The callback-data format is ``invalidate_cancel:sym1:sym2``.
-    We re-render the Pairs submenu with the live active-pair list
-    so the operator sees the current state.
-    """
-    pair = _parse_pair_from_callback(data)
-    if pair is None:
-        await callback_query.answer("Invalid pair data.")
-        return
-
-    sym_1, sym_2 = pair
-    await callback_query.answer(f"Cancelled invalidate of {sym_1}/{sym_2}")
-
-    runner = get_runner()
-    strategy = runner.strategies.get("pairs_strategy") if runner else None
-    active_pairs: list[tuple[str, str]] = []
-    if strategy is not None and hasattr(strategy, "get_metrics"):
-        active_pairs = strategy.get_metrics().get("active_pairs", []) or []
-
-    try:
-        await callback_query.edit_message_reply_markup(get_pairs_keyboard(active_pairs))
-    except Exception as e:
-        logger.debug(f"edit_message_reply_markup noop on cancel: {e}")
-
-
-async def _handle_pairs_refresh_callback(
-    callback_query: CallbackQuery, runner: Any
-) -> None:
-    """Re-render the Pairs submenu from the live strategy state."""
-    await callback_query.answer("Refreshing...")
-    strategy = runner.strategies.get("pairs_strategy") if runner else None
-    active_pairs: list[tuple[str, str]] = []
-    if strategy is not None and hasattr(strategy, "get_metrics"):
-        active_pairs = strategy.get_metrics().get("active_pairs", []) or []
-
-    try:
-        await callback_query.edit_message_reply_markup(get_pairs_keyboard(active_pairs))
-    except Exception as e:
-        logger.debug(f"edit_message_reply_markup noop on refresh: {e}")
 
 
 async def _handle_stat_status_detail_callback(

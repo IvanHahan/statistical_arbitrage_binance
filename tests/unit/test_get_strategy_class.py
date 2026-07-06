@@ -11,7 +11,6 @@ from __future__ import annotations
 from src.strategies import get_strategy_class
 from src.strategies.basket_strategy import BasketStrategy
 from src.strategies.llm_strategy import LLMStrategy
-from src.strategies.pair_strategy import PairsStrategy
 from src.strategies.trend_strategy import TrendStrategy
 
 
@@ -35,7 +34,6 @@ def test_basket_strategy_prefix_names_resolve():
 
 def test_other_strategies_still_resolve():
     """Non-basket strategies are unaffected."""
-    assert get_strategy_class("pairs_strategy") is PairsStrategy
     assert get_strategy_class("trend_strategy") is TrendStrategy
     assert get_strategy_class("llm_strategy") is LLMStrategy
 

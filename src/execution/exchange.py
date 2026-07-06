@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING, List, Literal, Optional
 
 from src.domain import Order, TradeLeg
 from src.execution.base import BaseExecutionEngine, ConfigurationError, ExecutionConfig
-from src.monitoring.metrics import dry_run_simulated_orders
 from src.utils.logging import logger
 
 if TYPE_CHECKING:
@@ -253,7 +252,6 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
             f"[DRY-RUN] Would have placed {leg.side} {order.qty} {leg.symbol} "
             f"@ {avg_price}"
         )
-        dry_run_simulated_orders.labels(side=leg.side, symbol=leg.symbol).inc()
 
         return order
 

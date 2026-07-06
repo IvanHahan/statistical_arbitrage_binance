@@ -18,7 +18,6 @@ import numpy as np
 from pydantic import BaseModel
 
 from src.domain import Candlestick, Position, Signal, TickData, TradeLeg
-from src.monitoring.metrics import trading_signal_count
 from src.position_manager import BasePositionManager
 from src.strategies.base_strategy import BaseStrategy
 from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig, TrendAnalysis
@@ -692,7 +691,6 @@ class TrendStrategy(BaseStrategy):
         )
 
         await self._publish_signal(signal)
-        trading_signal_count.labels(symbol=symbol, signal_type=signal_type).inc()
 
     async def close_position(
         self,
@@ -721,7 +719,6 @@ class TrendStrategy(BaseStrategy):
         )
 
         await self._publish_signal(signal)
-        trading_signal_count.labels(symbol=leg.symbol, signal_type="CLOSE").inc()
 
     async def _publish_signal(self, signal: Signal) -> None:
         """Publish signal to Redis stream."""

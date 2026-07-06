@@ -453,18 +453,17 @@ def test_report_checked_counts_union_of_symbols():
 # ---------------------------------------------------------------------------
 
 
-def test_overlapping_long_pair_and_short_pair_net_correctly():
+def test_overlapping_long_and_short_positions_net_correctly():
     """Two DB positions, same symbol, opposite sides → single per-symbol compare.  # noqa: E501
 
-    Reproduces the 2026-06-16 incident: the PairsStrategy opens
-    TURBO/ETH LONG_PAIR (BUY TURBO 320718) and TURBO/ILV SHORT_PAIR
-    (SELL TURBO 658544) on the same symbol. The exchange nets them
-    to 337826 SHORT. The old per-(symbol, side) comparison reported
-    four discrepancies; the per-symbol netting reports zero. The
-    ILV leg of the SHORT_PAIR entry (BUY 86.8) is paired with the
-    operator's earlier ILV SHORT 83.9 (rolled back on the
-    exchange), netting to 2.9 LONG — matching the exchange
-    residual.
+    Reproduces the 2026-06-16 incident: a multi-leg strategy opens
+    TURBO/ETH LONG (BUY TURBO 320718) and TURBO/ILV SHORT (SELL
+    TURBO 658544) on the same symbol. The exchange nets them to
+    337826 SHORT. The old per-(symbol, side) comparison reported four
+    discrepancies; the per-symbol netting reports zero. The ILV leg
+    of the SHORT entry (BUY 86.8) is paired with the operator's
+    earlier ILV SHORT 83.9 (rolled back on the exchange), netting
+    to 2.9 LONG — matching the exchange residual.
     """
     db = [
         _position(

@@ -23,7 +23,6 @@ setup(
         "alembic>=1.12.0",
         "redis>=5.0.0",
         "backtrader>=1.9.76.123",
-        "prometheus-client>=0.18.0",
         "loguru>=0.7.2",
         "python-dotenv>=1.0.0",
         "pydantic>=2.4.0",

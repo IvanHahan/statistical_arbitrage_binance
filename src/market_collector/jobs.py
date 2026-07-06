@@ -13,7 +13,6 @@ from __future__ import annotations
 import logging
 
 from src.market_collector.collector import MarketDataCollector
-from src.monitoring.metrics import market_data_ticks_received
 from src.scheduler.base import BaseJob
 from src.streams.publisher import BasePublisher
 
@@ -138,12 +137,3 @@ class TickerHeartbeatJob(BaseJob):
                     exc,
                 )
                 continue
-
-            try:
-                market_data_ticks_received.labels(symbol=symbol).inc()
-            except Exception as exc:  # noqa: BLE001
-                logger.warning(
-                    "TickerHeartbeatJob.run: metric increment failed " "for %s: %s",
-                    symbol,
-                    exc,
-                )

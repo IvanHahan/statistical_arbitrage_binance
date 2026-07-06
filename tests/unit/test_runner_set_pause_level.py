@@ -10,8 +10,8 @@ These tests cover the contract:
 - The dispatcher calls ``strategy.set_pause_level(level)`` exactly once
 - The dispatcher does NOT call ``stop_listening()`` (the consumer
   keeps running in all pause levels per ADR-014 D2)
-- The dispatcher does NOT touch the scheduler or the pair-discovery
-  job (the operator wants fresh pairs ready on resume per ADR-014 D3)
+- The dispatcher does NOT touch the scheduler (per ADR-014 D3 the
+  operator wants fresh baskets ready on resume)
 - All strategies inherit ``set_pause_level`` from ``BaseStrategy``;
   the dispatcher calls it on every strategy (state changes silently
   for strategies that don't check the flags in their hot path)
@@ -37,7 +37,6 @@ def _build_runner_with_mocks():
         runner = Runner(MagicMock())
 
     runner.strategies = {}
-    runner.pair_discovery_job = None
     runner.scheduler = MagicMock()
     return runner
 
@@ -51,9 +50,9 @@ async def test_set_pause_level_dispatches_to_strategy():
     runner = _build_runner_with_mocks()
     strategy = MagicMock()
     strategy.set_pause_level = MagicMock()
-    runner.strategies["pairs_strategy"] = strategy
+    runner.strategies["basket_strategy_3"] = strategy
 
-    await runner.set_pause_level("pairs_strategy", PauseLevel.ENTRIES)
+    await runner.set_pause_level("basket_strategy_3", PauseLevel.ENTRIES)
 
     strategy.set_pause_level.assert_called_once_with(PauseLevel.ENTRIES)
     strategy.stop_listening.assert_not_called()
@@ -67,7 +66,7 @@ async def test_set_pause_level_does_not_touch_consumer():
     runner = _build_runner_with_mocks()
     strategy = MagicMock()
     strategy.set_pause_level = MagicMock()
-    runner.strategies["pairs_strategy"] = strategy
+    runner.strategies["basket_strategy_3"] = strategy
 
     for level in (
         PauseLevel.ENTRIES,
@@ -76,27 +75,22 @@ async def test_set_pause_level_does_not_touch_consumer():
     ):
         strategy.set_pause_level.reset_mock()
         strategy.stop_listening.reset_mock()
-        await runner.set_pause_level("pairs_strategy", level)
+        await runner.set_pause_level("basket_strategy_3", level)
         strategy.set_pause_level.assert_called_once_with(level)
         strategy.stop_listening.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_set_pause_level_does_not_pause_pair_discovery_job():
-    """The dispatcher must NOT touch the scheduler or the
-    pair-discovery job (per ADR-014 D3 the operator wants fresh
-    pairs ready on resume)."""
+async def test_set_pause_level_does_not_pause_scheduler():
+    """The dispatcher must NOT touch the scheduler (per ADR-014 D3
+    the operator wants fresh baskets ready on resume)."""
     runner = _build_runner_with_mocks()
     strategy = MagicMock()
     strategy.set_pause_level = MagicMock()
-    runner.strategies["pairs_strategy"] = strategy
-    pair_discovery_job = MagicMock()
-    pair_discovery_job.enabled = True
-    runner.pair_discovery_job = pair_discovery_job
+    runner.strategies["basket_strategy_3"] = strategy
 
-    await runner.set_pause_level("pairs_strategy", PauseLevel.ENTRIES)
+    await runner.set_pause_level("basket_strategy_3", PauseLevel.ENTRIES)
 
-    pair_discovery_job.enabled = True  # unchanged
     runner.scheduler.pause_job.assert_not_called()
     runner.scheduler.resume_job.assert_not_called()
 
@@ -135,9 +129,9 @@ async def test_set_pause_level_none_resumes_to_full():
     runner = _build_runner_with_mocks()
     strategy = MagicMock()
     strategy.set_pause_level = MagicMock()
-    runner.strategies["pairs_strategy"] = strategy
+    runner.strategies["basket_strategy_3"] = strategy
 
-    await runner.set_pause_level("pairs_strategy", PauseLevel.NONE)
+    await runner.set_pause_level("basket_strategy_3", PauseLevel.NONE)
     strategy.set_pause_level.assert_called_once_with(PauseLevel.NONE)
     # Full-stop path NOT taken.
     strategy.stop_listening.assert_not_called()

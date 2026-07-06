@@ -45,7 +45,6 @@ from src.domain import (
     TickData,
     TradeLeg,
 )
-from src.monitoring.metrics import trading_signal_count
 from src.position_manager import BasePositionManager
 from src.strategies.base_strategy import (
     _PAUSE_LABELS,
@@ -141,12 +140,11 @@ class BasketStrategy(
         # Latest price per symbol (the most recent tick). The basket
         # spread reads ``w · log(current_prices)`` directly (ADR-016);
         # no candle aggregation, EMA, or lookback window is needed on
-        # this path (those live on the trend / pair strategies'
+        # this path (those live on the trend strategy's
         # ``PriceTracker``). ``None`` until the first tick lands.
         self.prices: Dict[str, Optional[float]] = {}
 
-        # Per-symbol last tick tracking for status queries (mirrors
-        # PairsStrategy._last_tick_per_symbol).
+        # Per-symbol last tick tracking for status queries.
         self._last_tick_per_symbol: Dict[str, datetime] = {}
 
         # Periodic expired-basket cleanup (avoids DB query on every tick).
@@ -698,7 +696,6 @@ class BasketStrategy(
                 {"data": signal.model_dump_json()},
             )
 
-        trading_signal_count.labels(symbol=self.strategy_name, signal_type="OPEN").inc()
         self.basket_manager.record_entry(basket.assets)
 
         logger.info(
@@ -760,10 +757,6 @@ class BasketStrategy(
                 {"data": signal.model_dump_json()},
             )
 
-        trading_signal_count.labels(
-            symbol=self.strategy_name, signal_type="CLOSE"
-        ).inc()
-
         logger.info(
             f"Closed basket position {position.id}: "
             f"{len(position.legs)} legs, reason={reason}"
@@ -776,13 +769,13 @@ class BasketStrategy(
     def get_metrics(self) -> Dict:
         """Get strategy state and metrics.
 
-        Mirrors ``PairsStrategy.get_metrics``: emits the pause-level
-        state (``pause_level`` / ``pause_label`` / ``entries_paused`` /
-        ``exits_paused``) and ``last_tick_per_symbol`` so the shared
-        operator status view (``_format_strategy_status``) renders the
-        correct pause level and last-tick times for baskets, not just
-        pairs. Without these keys a basket that is paused at ENTRIES /
-        ENTRIES_AND_EXITS still renders as "Pause level: Full".
+        Emits the pause-level state (``pause_level`` / ``pause_label``
+        / ``entries_paused`` / ``exits_paused``) and
+        ``last_tick_per_symbol`` so the shared operator status view
+        (``_format_strategy_status``) renders the correct pause level
+        and last-tick times for baskets. Without these keys a basket
+        that is paused at ENTRIES / ENTRIES_AND_EXITS still renders as
+        "Pause level: Full".
         """
         # Per-symbol last tick times (ISO format, or None if no tick yet)
         last_tick_per_symbol = {

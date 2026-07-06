@@ -178,69 +178,8 @@ services:
         max-file: "3"
 
   # ============================================================================
-  # Prometheus - Metrics Collection
+  # Prometheus / Grafana removed (T-XXX)
   # ============================================================================
-  prometheus:
-    image: prom/prometheus:latest
-    container_name: trading-prometheus-prod
-    volumes:
-      - ./config/prometheus.yml:/etc/prometheus/prometheus.yml:ro
-      - trading_prometheus_data:/prometheus
-    ports:
-      - "9090:9090"
-    command:
-      - '--config.file=/etc/prometheus/prometheus.yml'
-      - '--storage.tsdb.path=/prometheus'
-      - '--storage.tsdb.retention.time=90d'
-      - '--web.enable-lifecycle'
-    networks:
-      - trading-net
-    healthcheck:
-      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:9090/-/healthy"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 40s
-    restart: always
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
-
-  # ============================================================================
-  # Grafana - Monitoring Dashboards
-  # ============================================================================
-  grafana:
-    image: grafana/grafana:latest
-    container_name: trading-grafana-prod
-    environment:
-      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD}
-      GF_SERVER_ROOT_URL: http://grafana:3000
-      GF_INSTALL_PLUGINS: grafana-piechart-panel
-    volumes:
-      - ./config/grafana/provisioning:/etc/grafana/provisioning:ro
-      - ./config/grafana/dashboards:/var/lib/grafana/dashboards:ro
-      - trading_grafana_data:/var/lib/grafana
-    ports:
-      - "3000:3000"
-    networks:
-      - trading-net
-    healthcheck:
-      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:3000/api/health"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 30s
-    restart: always
-    depends_on:
-      prometheus:
-        condition: service_healthy
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
 
   # ============================================================================
   # Trading Engine - TESTNET (port 8000, MODE=testnet, env_file: .env.testnet)
@@ -255,7 +194,6 @@ services:
     environment:
       ENVIRONMENT: production
       LOG_LEVEL: INFO
-      PROMETHEUS_ENABLED: "true"
       DEPLOYMENT_ENV: production
       MODE: testnet
       DATABASE_HOST: timescaledb-testnet
@@ -303,7 +241,6 @@ services:
     environment:
       ENVIRONMENT: production
       LOG_LEVEL: INFO
-      PROMETHEUS_ENABLED: "true"
       DEPLOYMENT_ENV: production
       MODE: live
       DATABASE_HOST: timescaledb-live
@@ -355,12 +292,6 @@ volumes:
     driver: local
   trading_redis_live_data:
     name: trading_redis_live_data_prod
-    driver: local
-  trading_prometheus_data:
-    name: trading_prometheus_data_prod
-    driver: local
-  trading_grafana_data:
-    name: trading_grafana_data_prod
     driver: local
   trading_logs:
     name: trading_logs_prod

@@ -31,7 +31,6 @@ from src.infra.db import DatabasePool
 from src.infra.exchange import BinanceClient, BinanceWebSocketClient
 from src.infra.redis_client import RedisClient
 from src.market_collector import MarketDataCollector
-from src.monitoring import metrics
 from src.position_manager import BasePositionManager, create_position_manager
 from src.risk_manager import RiskManager
 from src.strategies import get_strategy_class
@@ -40,8 +39,6 @@ from src.streams.consumer import RedisStreamConsumer
 from src.streams.publisher import RedisPublisher
 from src.utils.config import Settings
 from src.utils.logging import configure_logging, logger
-
-__all__ = ["metrics"]
 
 
 class SimulationRunner:
