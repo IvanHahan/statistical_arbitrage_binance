@@ -9,7 +9,6 @@ from pydantic import BaseModel
 
 from src.domain import TickData
 from src.infra.exchange import BinanceClient, BinanceWebSocketClient
-from src.monitoring.metrics import market_data_ticks_received
 from src.position_manager.base import BasePositionManager
 from src.strategies.base_strategy import BaseStrategy
 from src.streams.publisher import BasePublisher
@@ -241,11 +240,6 @@ class MarketDataCollector:
             self.metrics.last_update_timestamp = now
             self._last_tick_per_symbol[symbol] = now
             self.metrics.connection_state = "connected"
-
-            try:
-                market_data_ticks_received.labels(symbol=symbol).inc()
-            except Exception as e:
-                logger.warning(f"Failed to record tick received metric: {e}")
 
             if self.publisher:
                 await self.publisher.publish(

@@ -18,8 +18,7 @@ Example::
 
 import json
 from abc import ABC, abstractmethod
-from datetime import datetime
-from typing import Any, Set, cast
+from typing import Set, cast
 
 from src.domain import Position, Signal, TelegramNotification, TickData
 
@@ -53,80 +52,6 @@ def parse_json_data(raw: dict) -> dict:
     return cast(dict, json.loads(raw["data"]))
 
 
-_DATETIME_FIELDS = ("discovered_at", "expires_at")
-
-
-def _parse_iso_datetime(value: Any) -> Any:
-    """Rehydrate a datetime from its JSON-serialized ISO string form.
-
-    Returns the value unchanged if it is not a string (already-parsed
-    datetime) or cannot be parsed (defensive: keeps the event usable).
-    """
-    if not isinstance(value, str):
-        return value
-    try:
-        return datetime.fromisoformat(value)
-    except ValueError:
-        return value
-
-
-def parse_discovered_pairs_event(raw: dict) -> dict:
-    """Parse ``pairs:updated`` payload, restoring tuple and datetime types.
-
-    The publisher serializes the ``pair`` field of each entry as a JSON
-    array (see design.md §6 Pair Update) and emits ``discovered_at`` /
-    ``expires_at`` as ISO strings via ``default=str`` in
-    ``src/pair_discovery/job.py:201``. JSON arrays round-trip as Python
-    lists, but ``DiscoveredPair.pair`` is typed as ``tuple[str, str]`` and
-    is used as a ``set``/``dict`` key downstream. The datetime fields
-    must be restored so downstream callers can call ``.isoformat()`` and
-    do date arithmetic without an ``AttributeError``.
-
-    This parser converts ``pair`` lists back to tuples and
-    ``discovered_at`` / ``expires_at`` strings back to ``datetime``
-    objects so the strategy callback can use the payload directly.
-    """
-    payload = json.loads(raw["data"])
-    for dp in payload.get("pairs", []):
-        pair = dp.get("pair")
-        if isinstance(pair, list):
-            dp["pair"] = tuple(pair)
-        for field in _DATETIME_FIELDS:
-            if field in dp:
-                dp[field] = _parse_iso_datetime(dp[field])
-    return cast(dict, payload)
-
-
-def parse_pairs_deleted(raw: dict) -> dict:
-    """Parse ``pairs:deleted`` payload."""
-    return cast(dict, json.loads(raw["data"]))
-
-
-def parse_pairs_invalidate(raw: dict) -> dict:
-    """Parse ``pairs:invalidate`` payload (T-037; ADR-013 D3).
-
-    The publisher serialises ``invalidated_pairs`` as a JSON array of
-    ``[sym1, sym2]`` lists. Downstream consumers (``PairsStrategy``)
-    use the pair tuple as a ``dict`` key, so we rehydrate each entry
-    back to a tuple (mirrors the ``parse_discovered_pairs_event``
-    round-trip convention for ``pairs:updated``).
-
-    ``invalidated_at`` is kept as an ISO string; consumers that need
-    a ``datetime`` can call :func:`datetime.fromisoformat` (the
-    publisher uses ``default=str`` in
-    ``src/telegram_bot/handlers.py`` so the field is already a
-    JSON-safe value).
-    """
-    payload = json.loads(raw["data"])
-    pairs = payload.get("invalidated_pairs", [])
-    rehydrated: list[tuple[str, str]] = []
-    for entry in pairs:
-        if isinstance(entry, list) and len(entry) == 2:
-            rehydrated.append((entry[0], entry[1]))
-    payload["invalidated_pairs"] = rehydrated
-    return cast(dict, payload)
-
-
 # ---------------------------------------------------------------------------
 # Stream key constants
 # ---------------------------------------------------------------------------
@@ -138,9 +63,6 @@ class StreamKey:
     MARKET_DATA = "market_data:{symbol}"
     MARKET_DATA_ALL = "market_data:all"
     SYMBOLS_UNTRADEABLE = "symbols:untradeable"
-    PAIRS_UPDATED = "pairs:updated"
-    PAIRS_INVALIDATE = "pairs:invalidate"
-    PAIRS_DELETED = "pairs:deleted"
     BASKETS_UPDATED = "baskets:updated"
     BASKETS_INVALIDATE = "baskets:invalidate"
     DISCOVERY_COMPLETED = "discovery:completed"
@@ -207,54 +129,6 @@ class PositionCloseListener(ABC):
         pass
 
 
-class PairDiscoveryListener(ABC):
-    """Mixin for components that react to pair discovery updates."""
-
-    async def on_discovered_pairs(self, event: dict) -> None:
-        """Called when the pair discovery job publishes new pairs."""
-        pass
-
-
-class PairInvalidateListener(ABC):
-    """Mixin for components that react to operator-driven pair
-    invalidations (T-037; ADR-013 D3).
-
-    The Telegram bot publishes ``pairs:invalidate`` as a pure
-    publisher; the strategy owns the ``discovered_pairs`` table writes.
-    Subscribers soft-delete the row (``expires_at = now()``) and mark
-    the in-memory pair expired. Expired pairs with no open positions
-    are physically dropped; pairs with open positions are kept for
-    exit-only processing until the last position closes.
-
-    Implementations must:
-    - Persist the expiry by setting ``expires_at = now()`` in the DB.
-    - Mark the in-memory pair expired (new entries blocked, existing
-      positions continue to close normally).
-    - Clean up expired pairs with no open positions by hard-deleting
-      the DB row and removing the in-memory state.
-    - Leave expired pairs with open positions in memory; the
-      ``on_position_closed`` cleanup will remove them once the last
-      position closes.
-    """
-
-    @property
-    @abstractmethod
-    def strategy_name(self) -> str:
-        """Strategy name used to build the stream key."""
-        ...
-
-    async def on_pairs_invalidated(self, event: dict) -> None:
-        """Called with the parsed ``pairs:invalidate`` payload.
-
-        Payload shape (post-parse):
-        - ``strategy_name``: ``str`` — the originating strategy
-        - ``invalidated_pairs``: ``list[tuple[str, str]]`` — the
-          pair tuples to mark OBSOLETE
-        - ``invalidated_at``: ``str`` — ISO timestamp of the event
-        """
-        pass
-
-
 class BasketDiscoveryListener(ABC):
     """Mixin for components that react to basket discovery updates
     (ADR-016 D6).
@@ -313,14 +187,6 @@ class SymbolUntradeableListener(ABC):
 
     async def on_symbols_untradeable(self, symbols: Set[str]) -> None:
         """Called with a set of symbols that failed to open a position."""
-        pass
-
-
-class PairDeletionListener(ABC):
-    """Mixin for components that react to pair deletion events."""
-
-    async def on_pairs_deleted(self, event: dict) -> None:
-        """Called when pairs are deleted from tracking."""
         pass
 
 

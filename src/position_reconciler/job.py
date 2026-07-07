@@ -1,8 +1,8 @@
 """Position reconciler job.
 
 Pulls positions from ``BasePositionManager`` and Binance Futures, runs
-the pure-function engine, records Prometheus metrics, and (on
-discrepancies) sends a deduped Telegram alert.
+the pure-function engine, and (on discrepancies) sends a deduped
+Telegram alert.
 
 This module is the **only** place in the reconciler that touches I/O —
 the engine is a pure function. The job conforms to ``BaseJob``
@@ -20,12 +20,6 @@ from typing import Dict, List, Optional, Tuple
 
 from src.domain import AccountInfo, PositionInfo
 from src.infra.exchange.binance_client import BinanceClient, BinanceClientError
-from src.monitoring.metrics import (
-    position_reconciliation_discrepancies_total,
-    position_reconciliation_duration_seconds,
-    position_reconciliation_last_success_timestamp,
-    position_reconciliation_runs_total,
-)
 from src.portfolio_manager import PortfolioManager
 from src.position_manager.base import BasePositionManager
 from src.position_reconciler.config import PositionReconcilerConfig
@@ -121,7 +115,6 @@ class PositionReconcilerJob(BaseJob):
             error or when another tick is already in flight.
 
         Side effects:
-            - Updates 4 Prometheus metrics.
             - Sends at most one Telegram message per tick, only if
               the report has ≥ 1 discrepancy and at least one
               signature is outside the cooldown window.
@@ -130,23 +123,18 @@ class PositionReconcilerJob(BaseJob):
             logger.debug("PositionReconcilerJob.run: tick already in flight; skipping")
             return None
 
-        start = time.perf_counter()
         async with self._lock:
             try:
                 db_positions = await self._position_manager.get_all_active_positions()
                 account = await self._exchange_client.account_info()
                 exchange_positions = self._extract_exchange_positions(account)
             except (BinanceClientError, asyncio.TimeoutError) as e:
-                duration = time.perf_counter() - start
                 logger.warning(f"PositionReconcilerJob transient error: {e}")
-                self._record_metrics(error=True, duration_sec=duration, discrepancies=0)
                 return None
             except Exception as e:  # noqa: BLE001
-                duration = time.perf_counter() - start
                 logger.error(
                     f"PositionReconcilerJob unexpected error: {e}", exc_info=True
                 )
-                self._record_metrics(error=True, duration_sec=duration, discrepancies=0)
                 return None
 
             report = reconcile(
@@ -155,17 +143,6 @@ class PositionReconcilerJob(BaseJob):
                 tolerance_pct=self._config.quantity_tolerance_pct,
                 min_step_qty=0.0,
             )
-
-        duration = time.perf_counter() - start
-        self._record_metrics(
-            error=False,
-            duration_sec=duration,
-            discrepancies=len(report.discrepancies),
-        )
-        for d in report.discrepancies:
-            position_reconciliation_discrepancies_total.labels(
-                type=_DISC_TYPE_LABEL[d.type]
-            ).inc()
 
         if report.discrepancies:
             await self._maybe_alert(report)
@@ -198,22 +175,6 @@ class PositionReconcilerJob(BaseJob):
         if not account.positions:
             return []
         return [p for p in account.positions if p.position_amt != 0]
-
-    # ------------------------------------------------------------------
-    # Metrics
-    # ------------------------------------------------------------------
-
-    def _record_metrics(
-        self, *, error: bool, duration_sec: float, discrepancies: int
-    ) -> None:
-        if error:
-            position_reconciliation_runs_total.labels(result="error").inc()
-        elif discrepancies:
-            position_reconciliation_runs_total.labels(result="discrepancies").inc()
-        else:
-            position_reconciliation_runs_total.labels(result="clean").inc()
-            position_reconciliation_last_success_timestamp.set(time.time())
-        position_reconciliation_duration_seconds.observe(duration_sec)
 
     # ------------------------------------------------------------------
     # Alerting

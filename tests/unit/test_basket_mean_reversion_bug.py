@@ -306,7 +306,7 @@ async def test_close_signal_with_correct_id(strategy, basket):
         metadata={"basket_assets": list(basket.assets)},
     )
 
-    # Construct the signal CORRECTLY (as PairsStrategy does):
+    # Construct the signal CORRECTLY:
     correct_signal = Signal(
         id=position.id,  # ← THE FIX: use position.id
         strategy=strategy.strategy_name,

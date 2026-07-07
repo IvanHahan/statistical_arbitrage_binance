@@ -5,16 +5,12 @@ from datetime import datetime
 from typing import Optional
 
 from fastapi import FastAPI
-from fastapi.responses import JSONResponse, Response
-from prometheus_client import CONTENT_TYPE_LATEST, REGISTRY, generate_latest
+from fastapi.responses import JSONResponse
 
-from src.monitoring import metrics
 from src.runner import Runner, get_runner, init_runner
 from src.telegram_bot.bot import trading_bot
 from src.utils.config import Settings
 from src.utils.logging import configure_logging, logger
-
-__all__ = ["metrics"]
 
 settings = Settings.from_yaml(os.getenv("CONFIG_PATH", "config/simulation.yaml"))
 configure_logging(**settings.logging.model_dump())
@@ -85,21 +81,3 @@ async def health_live():
             "version": "0.1.0",
         }
     )
-
-
-@app.get("/metrics")
-async def metrics_endpoint():
-    """Export Prometheus metrics in OpenMetrics text format.
-
-    This endpoint is scraped by Prometheus server every 5 seconds
-    (configurable in config/prometheus.yml).
-
-    Returns:
-        Prometheus text format metrics
-    """
-    try:
-        metrics_output = generate_latest(REGISTRY)
-        return Response(metrics_output, media_type=CONTENT_TYPE_LATEST)
-    except Exception as e:
-        logger.error(f"Failed to generate metrics: {e}")
-        return Response("# Error generating metrics\n", status_code=500)

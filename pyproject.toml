@@ -87,7 +87,6 @@ strict_equality = true
 module = [
     "ccxt.*",
     "backtrader.*", 
-    "prometheus_client.*",
 ]
 ignore_missing_imports = true
 

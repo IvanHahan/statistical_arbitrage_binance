@@ -1,8 +1,7 @@
 """Basket Discovery Engine (ADR-016).
 
-Mirrors :mod:`src.pair_discovery.engine` but searches **triples**
-(k=3 per ADR-016 D2) using Johansen cointegration instead of pairwise
-ADF.  The pipeline is::
+Discovers cointegrated baskets using Johansen cointegration. The
+pipeline is::
 
     1. Correlation pre-screen  — keep triples where ALL 3 pairwise
        log-return correlations exceed ``min_correlation``.
@@ -26,10 +25,6 @@ from statsmodels.tsa.vector_ar.vecm import (
 )
 
 from src.infra.exchange.binance_client import BinanceClient
-from src.pair_discovery.engine import (
-    _compute_half_life,
-    _timeframe_to_minutes,
-)
 from src.utils.logging import logger
 
 from .models import BasketDiscoveryConfig, DiscoveredBasket
@@ -37,6 +32,114 @@ from .models import BasketDiscoveryConfig, DiscoveredBasket
 # ============================================================================
 # Module-level pure functions for ProcessPoolExecutor
 # ============================================================================
+
+
+def _timeframe_to_minutes(timeframe: str) -> int:
+    """Convert timeframe string to minutes."""
+    mapping = {
+        "1m": 1,
+        "3m": 3,
+        "5m": 5,
+        "15m": 15,
+        "30m": 30,
+        "1h": 60,
+        "2h": 120,
+        "4h": 240,
+        "6h": 360,
+        "8h": 480,
+        "12h": 720,
+        "1d": 1440,
+        "3d": 4320,
+        "1w": 10080,
+    }
+    if timeframe not in mapping:
+        raise ValueError(f"Unknown timeframe: {timeframe}")
+    return mapping[timeframe]
+
+
+def _compute_half_life(spread: np.ndarray, timeframe: str = "1h") -> float:
+    """Compute half-life of mean reversion via AR(1) on the spread.
+
+    Fits: spread_t = rho * spread_{t-1} + epsilon
+    half_life = -ln(2) / ln(rho)
+    """
+    if len(spread) < 2:
+        return float("inf")
+
+    spread_lag = spread[:-1]
+    spread_diff = np.diff(spread)
+
+    spread_lag_mean = np.mean(spread_lag)
+    spread_diff_mean = np.mean(spread_diff)
+
+    numerator = np.sum(
+        (spread_lag - spread_lag_mean) * (spread_diff - spread_diff_mean)
+    )
+    denominator = np.sum((spread_lag - spread_lag_mean) ** 2)
+
+    if denominator == 0:
+        return float("inf")
+
+    beta_ols = numerator / denominator
+    rho = 1 + beta_ols
+
+    if rho <= 0 or rho >= 1:
+        return float("inf")
+
+    half_life = float(-np.log(2) / np.log(rho))
+
+    if not np.isfinite(half_life) or half_life < 0:
+        return float("inf")
+
+    timeframe_minutes = _timeframe_to_minutes(timeframe)
+    return half_life * (timeframe_minutes / 60.0)
+
+
+async def get_top_symbols_by_volume(
+    client: BinanceClient,
+    k: int,
+    quote_asset: str = "USDT",
+) -> List[str]:
+    """Fetch top k symbols by 24h quote volume from Binance Futures.
+
+    Filters out symbols that are not in TRADING status to avoid
+    APIError(code=-1122) "Invalid symbol status" during OHLCV fetch.
+    """
+    if k < 2:
+        raise ValueError(f"k must be >= 2, got {k}")
+
+    try:
+        exchange_info = await client.get_exchange_info()
+        valid_symbols = {
+            s.symbol for s in exchange_info.symbols if s.status == "TRADING"
+        }
+    except Exception as e:
+        logger.warning(f"Failed to fetch exchange info: {e}")
+        valid_symbols = set()
+
+    try:
+        tickers = await client.fetch_all_tickers()
+    except Exception as e:
+        logger.warning(f"Failed to fetch all tickers: {e}")
+        return []
+
+    filtered = [
+        t
+        for t in tickers
+        if t.symbol.endswith(quote_asset)
+        and t.quote_volume > 0
+        and t.last_price > 0
+        and (not valid_symbols or t.symbol in valid_symbols)
+    ]
+
+    filtered.sort(key=lambda t: t.quote_volume, reverse=True)
+
+    top_k = [t.symbol for t in filtered[:k]]
+    logger.info(
+        f"Selected top {len(top_k)} {quote_asset} symbols by 24h volume "
+        f"(scanned {len(filtered)} total)"
+    )
+    return top_k
 
 
 def _pairwise_correlations(
@@ -392,8 +495,7 @@ def analyze_baskets_sync(
 class BasketDiscoveryEngine:
     """Discovers cointegrated baskets (triples) from historical price data.
 
-    Mirrors :class:`PairDiscoveryEngine` but uses Johansen cointegration
-    on triples instead of pairwise ADF.
+    Uses Johansen cointegration on triples (k=3) for basket discovery.
     """
 
     def __init__(self, client: BinanceClient, config: BasketDiscoveryConfig):
@@ -455,7 +557,7 @@ class BasketDiscoveryEngine:
     ) -> pd.DataFrame:
         """Fetch OHLCV close prices for all symbols in parallel.
 
-        Mirrors ``PairDiscoveryEngine._fetch_historical_data``.
+        Fetches and aligns close-price time series for the given symbols.
         """
         end_dt = datetime.now(timezone.utc)
         start_dt = end_dt - timedelta(days=lookback_days)

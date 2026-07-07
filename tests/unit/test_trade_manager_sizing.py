@@ -3,10 +3,10 @@
 The sizing contract: ``TradeManager.execute`` sizes legs by
 ``|ratio_i| / Σ|ratio_j| × notional`` (not equal-dollar split).
 
-This is a cross-component contract that affects both the basket
-strategy (cointegrating-vector weights) and the pair strategy (OLS
-hedge ratio). The pair strategy's leg2 ``ratio`` is the hedge ratio;
-under the new contract the pair becomes correctly dollar-neutral.
+This is a cross-component contract primarily affecting the basket
+strategy (cointegrating-vector weights). The basket's leg ``ratio``
+is the cointegrating-vector component; under the new contract the
+basket becomes correctly dollar-neutral.
 """
 
 from unittest.mock import AsyncMock, MagicMock
@@ -97,16 +97,16 @@ async def test_basket_3leg_ratio_weighted_sizing():
 
 @pytest.mark.asyncio
 async def test_pair_2leg_hedge_ratio_sizing():
-    """2-leg pair: budget fractions derived from β so q2/q1 = β.
+    """2-leg basket: budget fractions derived from w so q2/q1 = w.
 
-    Pair strategy converts the OLS hedge ratio β=15 into budget
-    fractions: r1 = p1/(p1+β·p2), r2 = β·p2/(p1+β·p2).
-    With p1=40000, p2=2500, β=15:
+    The basket converts the cointegrating-vector component w=15 into
+    budget fractions: r1 = p1/(p1+w·p2), r2 = w·p2/(p1+w·p2).
+    With p1=40000, p2=2500, w=15:
       r1 = 40000/(40000+37500) = 40000/77500 ≈ 0.5161
       r2 = 37500/77500          ≈ 0.4839
     leg1: 0.5161 × 1000 = 516.1 → qty = 516.1 / 40000 ≈ 0.0129
     leg2: 0.4839 × 1000 = 483.9 → qty = 483.9 / 2500 ≈ 0.1936
-    Check: q2/q1 = 0.1936 / 0.0129 = 15.0 = β ✓
+    Check: q2/q1 = 0.1936 / 0.0129 = 15.0 = w ✓
     """
     tm = _make_trade_manager(position_budget_usd=1000.0)
     p1, p2, beta = 40000.0, 2500.0, 15.0

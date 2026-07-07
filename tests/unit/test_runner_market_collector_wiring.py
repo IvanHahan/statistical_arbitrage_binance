@@ -83,7 +83,6 @@ def test_market_collector_built_with_required_kwargs():
         patch("src.runner.create_execution_engine", MagicMock()),
         patch("src.runner.init_trade_manager", MagicMock()),
         patch("src.runner.PortfolioManager", MagicMock()),
-        patch("src.runner.DiscoveredPairCRUD", MagicMock()),
         patch.object(runner, "_register_all_callbacks", lambda: None),
     ):
         import asyncio
@@ -184,7 +183,6 @@ def test_market_collector_restart_job_registered_in_setup():
         patch("src.runner.create_execution_engine", MagicMock()),
         patch("src.runner.init_trade_manager", MagicMock()),
         patch("src.runner.PortfolioManager", MagicMock()),
-        patch("src.runner.DiscoveredPairCRUD", MagicMock()),
         patch.object(runner, "_register_all_callbacks", lambda: None),
     ):
         import asyncio

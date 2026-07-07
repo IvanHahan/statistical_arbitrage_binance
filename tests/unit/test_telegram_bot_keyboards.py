@@ -5,10 +5,6 @@ the function takes a ``{strategy_name: StrategyState}`` mapping and
 returns a Telegram inline keyboard. The runner service locator is
 gone; the function is unit-testable without any runner setup.
 
-T-037 adds ``get_pairs_keyboard`` + ``get_invalidate_confirm_keyboard``
-for the Status → Pairs submenu (ADR-013 D1) and the two-tap
-confirm flow (ADR-013 D4).
-
 T-038 expands ``get_strategies_keyboard`` to take a richer
 ``StrategyState(is_listening, pause_level)`` shape (ADR-014 D4) and
 adds ``get_strategy_pause_submenu`` + ``get_shutdown_confirm_keyboard``
@@ -17,15 +13,12 @@ for the per-strategy pause submenu and the "⏹ Shut" two-tap confirm.
 
 from src.telegram_bot.keyboards import (
     BTN_DRY_RUN_BADGE,
-    BTN_STATUS_PAIRS,
     BTN_STATUS_SCHEDULER,
     PAUSE_LEVEL_ENTRIES,
     PAUSE_LEVEL_ENTRIES_AND_EXITS,
     PAUSE_LEVEL_NONE,
     StrategyState,
-    get_invalidate_confirm_keyboard,
     get_main_keyboard,
-    get_pairs_keyboard,
     get_shutdown_confirm_keyboard,
     get_statistics_keyboard,
     get_status_keyboard,
@@ -204,64 +197,6 @@ def test_status_keyboard_includes_scheduler_button():
     markup = get_status_keyboard()
     texts = [btn.text for row in markup.keyboard for btn in row]
     assert BTN_STATUS_SCHEDULER in texts
-
-
-def test_status_keyboard_includes_pairs_button():
-    """T-037 / ADR-013 D1: the status submenu includes the new
-    `📋 Pairs` button next to Scheduler so the operator can
-    manage pair lifecycle from the same submenu."""
-    markup = get_status_keyboard()
-    texts = [btn.text for row in markup.keyboard for btn in row]
-    assert BTN_STATUS_PAIRS in texts
-
-
-def test_pairs_keyboard_renders_invalidate_button_per_pair():
-    """Each active pair gets a `🚫 Invalidate` button with
-    callback_data `invalidate:<sym1>:<sym2>`."""
-    pairs = [
-        ("BTCUSDT", "ETHUSDT"),
-        ("SOLUSDT", "ADAUSDT"),
-    ]
-    markup = get_pairs_keyboard(pairs)
-    data = _callback_data(markup)
-    texts = _button_texts(markup)
-    assert "invalidate:BTCUSDT:ETHUSDT" in data
-    assert "invalidate:SOLUSDT:ADAUSDT" in data
-    assert "🚫 Invalidate BTCUSDT/ETHUSDT" in texts
-    assert "🚫 Invalidate SOLUSDT/ADAUSDT" in texts
-
-
-def test_pairs_keyboard_renders_refresh_row():
-    """A `🔄 Refresh` row is appended so the operator can re-read
-    the strategy's pair list without leaving the submenu."""
-    pairs = [("BTCUSDT", "ETHUSDT")]
-    markup = get_pairs_keyboard(pairs)
-    data = _callback_data(markup)
-    assert "pairs_refresh" in data
-
-
-def test_pairs_keyboard_empty_list_renders_noop():
-    """An empty pair list renders a single no-op button so the
-    submenu never shows a blank keyboard (matches the
-    ``get_strategies_keyboard`` empty-mapping contract)."""
-    markup = get_pairs_keyboard([])
-    data = _callback_data(markup)
-    texts = _button_texts(markup)
-    assert data == ["noop"]
-    assert texts == ["No active pairs"]
-
-
-def test_invalidate_confirm_keyboard_renders_confirm_and_cancel():
-    """T-037 D4: the two-tap confirm keyboard has `✅ Confirm`
-    (callback `invalidate_confirm:<X>:<Y>`) + `❌ Cancel`
-    (callback `invalidate_cancel:<X>:<Y>`)."""
-    markup = get_invalidate_confirm_keyboard("BTCUSDT", "ETHUSDT")
-    data = _callback_data(markup)
-    texts = _button_texts(markup)
-    assert "invalidate_confirm:BTCUSDT:ETHUSDT" in data
-    assert "invalidate_cancel:BTCUSDT:ETHUSDT" in data
-    assert "✅ Confirm" in texts
-    assert "❌ Cancel" in texts
 
 
 # ---------------------------------------------------------------------------

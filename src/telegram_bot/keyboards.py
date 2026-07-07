@@ -20,7 +20,6 @@ BTN_PAUSE_ALL = "⏸️ Pause All"
 BTN_CLOSE_ALL = "❌ Close All"
 BTN_HELP = "❓ Help"
 BTN_BACK = "🔙 Back"
-BTN_DISCOVER_PAIRS = "🔍 Discover Pairs"
 BTN_MAIN_STATS = "🏠 Main Statistics"
 BTN_PER_STRATEGY_PNL = "📊 Per Strategy Stats"
 BTN_PER_SYMBOL_PNL = "📈 Per Symbol Stats"
@@ -31,7 +30,6 @@ BTN_STATUS_COLLECTOR = "📡 Collector"
 BTN_STATUS_STRATEGY = "📊 Strategy"
 BTN_STATUS_RISK = "🛡 Risk"
 BTN_STATUS_SCHEDULER = "⏱ Scheduler"
-BTN_STATUS_PAIRS = "📋 Pairs"
 
 # Dry-run badge — pinned as the top row of every reply keyboard when
 # ``ExecutionConfig.dry_run`` is on (ADR-015 D1). Mirrors the existing
@@ -42,7 +40,7 @@ BTN_STATUS_PAIRS = "📋 Pairs"
 BTN_DRY_RUN_BADGE = "🧪 DRY-RUN"
 
 
-# Pause-level display strings (kept in sync with src.strategies.pair_strategy
+# Pause-level display strings (kept in sync with src.strategies.base_strategy
 # PauseLevel values; this module does not import the strategy module to keep
 # the keyboard module decoupled from the strategy — see ADR-014 D4).
 PAUSE_LEVEL_NONE = "none"
@@ -126,7 +124,7 @@ def get_main_keyboard(dry_run: bool = False) -> ReplyKeyboardMarkup:
         [
             *_dry_run_header_row(dry_run),
             [KeyboardButton(BTN_POSITIONS), KeyboardButton(BTN_STRATEGIES)],
-            [KeyboardButton(BTN_DISCOVER_PAIRS), KeyboardButton(BTN_STATISTICS)],
+            [KeyboardButton(BTN_STATISTICS)],
             [KeyboardButton(BTN_STATUS), KeyboardButton(BTN_START_ALL)],
             [KeyboardButton(BTN_PAUSE_ALL), KeyboardButton(BTN_CLOSE_ALL)],
             [KeyboardButton(BTN_HELP)],
@@ -408,70 +406,10 @@ def get_status_keyboard(dry_run: bool = False) -> ReplyKeyboardMarkup:
             [KeyboardButton(BTN_STATUS_STRATEGY), KeyboardButton(BTN_STATUS_RISK)],
             [
                 KeyboardButton(BTN_STATUS_SCHEDULER),
-                KeyboardButton(BTN_STATUS_PAIRS),
             ],
         ],
         resize_keyboard=True,
         is_persistent=True,
-    )
-
-
-def get_pairs_keyboard(
-    pairs: list[tuple[str, str]],
-) -> InlineKeyboardMarkup:
-    """Build the inline keyboard for the Status → Pairs submenu (T-037).
-
-    Each currently-active pair gets a `🚫 Invalidate <X>/<Y>` button
-    that opens the two-tap confirm flow (see
-    :func:`get_invalidate_confirm_keyboard`). A `🔄 Refresh` row at
-    the bottom lets the operator re-read the strategy's pair list
-    without leaving the submenu.
-
-    An empty ``pairs`` list renders the single "No active pairs"
-    no-op button (mirrors :func:`get_strategies_keyboard`).
-    """
-    if not pairs:
-        return InlineKeyboardMarkup(
-            [
-                [InlineKeyboardButton("No active pairs", callback_data="noop")],
-            ]
-        )
-
-    rows = []
-    for sym_1, sym_2 in pairs:
-        rows.append(
-            [
-                InlineKeyboardButton(
-                    f"🚫 Invalidate {sym_1}/{sym_2}",
-                    callback_data=f"invalidate:{sym_1}:{sym_2}",
-                )
-            ]
-        )
-    rows.append([InlineKeyboardButton("🔄 Refresh", callback_data="pairs_refresh")])
-    return InlineKeyboardMarkup(rows)
-
-
-def get_invalidate_confirm_keyboard(sym_1: str, sym_2: str) -> InlineKeyboardMarkup:
-    """Build the two-tap confirm keyboard for pair invalidation (T-037).
-
-    Replaces the per-pair Invalidate row with `✅ Confirm` + `❌
-    Cancel` buttons. The Confirm button fires the action by publishing
-    ``pairs:invalidate``; the strategy owns the DB write and in-memory
-    cleanup. Cancel restores the original list.
-    """
-    return InlineKeyboardMarkup(
-        [
-            [
-                InlineKeyboardButton(
-                    "✅ Confirm",
-                    callback_data=f"invalidate_confirm:{sym_1}:{sym_2}",
-                ),
-                InlineKeyboardButton(
-                    "❌ Cancel",
-                    callback_data=f"invalidate_cancel:{sym_1}:{sym_2}",
-                ),
-            ]
-        ]
     )
 
 
@@ -482,7 +420,7 @@ def get_shutdown_confirm_keyboard(strategy_name: str) -> InlineKeyboardMarkup:
     :func:`get_strategy_pause_submenu` swaps the row in for this
     confirm keyboard; second tap (Confirm) fires
     :meth:`Runner.pause_strategy` which calls
-    :meth:`PairsStrategy.stop_listening` + pauses the pair-discovery
+    :meth:`BaseStrategy.stop_listening` + pauses the basket-discovery
     job. Cancel restores the original pause submenu.
     """
     return InlineKeyboardMarkup(

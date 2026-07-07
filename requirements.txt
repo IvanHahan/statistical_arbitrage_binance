@@ -21,9 +21,6 @@ redis==7.0.1
 # Backtesting
 backtrader==1.9.78.123
 
-# Monitoring and Metrics
-prometheus-client==0.23.1
-
 # Logging
 loguru==0.7.2
 

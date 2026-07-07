@@ -30,8 +30,6 @@ from src.utils.config import Settings
 
 FOUR_INSTANCE_YAML = """
 strategies:
-  pairs_strategy:
-    commission_rate: 0.0005
   basket_strategy_3:
     zscore_entry: 2.0
     basket_capital_usd: 1000.0
@@ -89,7 +87,6 @@ async def _setup_jobs(runner) -> None:
         patch("src.runner.create_execution_engine", MagicMock()),
         patch("src.runner.init_trade_manager", MagicMock()),
         patch("src.runner.PortfolioManager", MagicMock()),
-        patch("src.runner.DiscoveredPairCRUD", MagicMock()),
         patch.object(runner, "_register_all_callbacks", lambda: None),
         # NOTE: get_strategy_class is NOT patched → real BasketStrategy
         # instances are built for each basket_strategy_* name.

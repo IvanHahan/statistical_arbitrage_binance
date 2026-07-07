@@ -10,7 +10,6 @@ Keeps:
 - Custom weight-based RateLimiter
 - CircuitBreaker for resilience
 - Retry logic with exponential backoff
-- Prometheus metrics
 """
 
 import asyncio
@@ -40,11 +39,6 @@ from src.domain import (
     PriceFilter,
     SymbolInfo,
     Ticker24h,
-)
-from src.monitoring.metrics import (
-    binance_api_errors_total,
-    binance_api_request_latency_seconds,
-    binance_api_requests_total,
 )
 from src.utils.logging import logger
 
@@ -312,16 +306,6 @@ class BinanceClient:
 
                 self.circuit_breaker.record_success()
 
-                try:
-                    binance_api_requests_total.labels(
-                        endpoint=endpoint_name, method="GET"
-                    ).inc()
-                    binance_api_request_latency_seconds.labels(
-                        endpoint=endpoint_name
-                    ).observe(latency_ms / 1000.0)
-                except Exception as e:
-                    logger.warning(f"Failed to record API metrics: {e}")
-
                 logger.debug(
                     f"{endpoint_name} succeeded "
                     f"(latency: {latency_ms:.2f}ms, attempt {attempt + 1})"
@@ -336,35 +320,15 @@ class BinanceClient:
                 if "rate" in error_str and "limit" in error_str:
                     wait_time = self.config.rate_limit_config.retry_after_ms / 1000.0
                     logger.warning(f"Rate limited, waiting {wait_time}s before retry")
-                    try:
-                        from src.monitoring.metrics import binance_api_rate_limit_hits
-
-                        binance_api_rate_limit_hits.inc()
-                    except Exception:
-                        pass
                     await asyncio.sleep(wait_time)
                     continue
 
                 # Client-side errors (bad symbol, bad params, etc.):
                 # don't retry, don't trip circuit breaker — raise immediately.
                 if error_code in _NON_RETRYABLE_CLIENT_CODES:
-                    try:
-                        binance_api_errors_total.labels(
-                            endpoint=endpoint_name,
-                            error_code=str(error_code),
-                        ).inc()
-                    except Exception:
-                        pass
                     raise BinanceClientError(f"{endpoint_name}: {e}")
 
                 self.circuit_breaker.record_failure()
-                try:
-                    binance_api_errors_total.labels(
-                        endpoint=endpoint_name,
-                        error_code=str(error_code) if error_code else "unknown",
-                    ).inc()
-                except Exception:
-                    pass
 
                 if attempt < self.config.retry_config.max_retries - 1:
                     backoff_ms = self.config.retry_config.get_backoff_ms(attempt)

@@ -3,13 +3,10 @@
 Covers:
 - Pure happy paths: clean run, discrepancies run, no-side-effects on
   success.
-- Metric surface: 4 metrics, correct labels, ``last_success_timestamp``
-  only updated on clean runs.
 - Alert path: one message per run, formatted correctly, swallowed
   publisher errors, per-signature cooldown suppression and expiry.
 - Error containment: ``BinanceClientError`` and arbitrary exceptions
-  must not propagate; the run is counted as ``result="error"`` and no
-  alert is sent.
+  must not propagate; no alert is sent.
 - Re-entrancy: concurrent ``check()`` calls are coalesced.
 - ADR-004 § Decision 2: ``__init__`` refuses a ``PortfolioManager`` to
   prevent silent regression of the read path.
@@ -19,9 +16,9 @@ Covers:
 
 The job's behaviour depends on ``reconcile`` (T-018a). The engine is
 not patched here — we feed it real inputs (small DB + small exchange
-slices) and assert on the side-effects (metrics + alert publish), not
-on the report contents (those are engine's responsibility and already
-covered in ``test_position_reconciler_engine.py``).
+slices) and assert on the side-effects (alert publish), not on the
+report contents (those are engine's responsibility and already covered
+in ``test_position_reconciler_engine.py``).
 """
 
 import asyncio
@@ -39,12 +36,6 @@ from src.domain import (
     TelegramNotification,
 )
 from src.infra.exchange.binance_client import BinanceClientError
-from src.monitoring.metrics import (
-    position_reconciliation_discrepancies_total,
-    position_reconciliation_duration_seconds,
-    position_reconciliation_last_success_timestamp,
-    position_reconciliation_runs_total,
-)
 from src.position_reconciler.config import PositionReconcilerConfig
 from src.position_reconciler.job import PositionReconcilerJob
 from src.position_reconciler.models import (
@@ -100,7 +91,7 @@ def _pi(symbol: str, position_amt: float, position_side: str = "BOTH") -> Positi
 def _pos(symbol: str, side: str, qty: float) -> Position:
     return Position(
         id=f"pos-{symbol}-{side}",
-        strategy_type="pairs_strategy",
+        strategy_type="basket_strategy",
         status="OPEN",
         legs=[
             PositionLeg(
@@ -160,14 +151,6 @@ def _build_job(
         publisher=pub,
     )
     return job, pm, exchange, pub
-
-
-def _metric_value(metric, **labels) -> float:
-    """Read a labelled metric sample's value, defaulting to 0.0."""
-    try:
-        return metric.labels(**labels)._value.get()
-    except (AttributeError, KeyError):
-        return 0.0
 
 
 def _published_notification(
@@ -241,19 +224,14 @@ def test_init_accepts_base_position_manager():
 # ---------------------------------------------------------------------------
 
 
-def test_check_clean_run_records_clean_metric_and_no_alert():
-    """A clean tick increments ``result=clean`` and never publishes."""
+def test_check_clean_run_no_alert():
+    """A clean tick never publishes an alert."""
     job, pm, exchange, publisher = _build_job()
 
-    before_runs = _metric_value(position_reconciliation_runs_total, result="clean")
     report = asyncio.run(job.check())
 
     assert report is not None
     assert report.discrepancies == []
-    assert (
-        _metric_value(position_reconciliation_runs_total, result="clean")
-        == before_runs + 1
-    )
     pm.get_all_active_positions.assert_awaited_once()
     exchange.account_info.assert_awaited_once()
     publisher.publish.assert_not_awaited()
@@ -316,23 +294,11 @@ def test_check_handles_none_account_positions():
 # ---------------------------------------------------------------------------
 
 
-def _expected_disc_value(type_label: str) -> float:
-    """Read the counter for a given discrepancy-type label."""
-    return position_reconciliation_discrepancies_total.labels(
-        type=type_label
-    )._value.get()
-
-
-def test_check_mismatch_increments_mismatch_counter_and_alerts():
-    """Single mismatch → result=discrepancies, alert sent, mismatch counter +1."""
+def test_check_mismatch_alerts():
+    """Single mismatch → alert sent."""
     db = [_pos("BTCUSDT", "LONG", 1.0)]
     ex = [_pi("BTCUSDT", 0.5)]
     job, _, _, publisher = _build_job(db_positions=db, exchange_positions=ex)
-
-    before_mismatch = _expected_disc_value("mismatch")
-    before_runs = _metric_value(
-        position_reconciliation_runs_total, result="discrepancies"
-    )
 
     report = asyncio.run(job.check())
 
@@ -340,31 +306,30 @@ def test_check_mismatch_increments_mismatch_counter_and_alerts():
     assert any(d.type == DiscrepancyType.MISMATCH for d in report.discrepancies)
     publisher.publish.assert_awaited_once()
     assert _published_notification(publisher).level == "warning"
-    assert _expected_disc_value("mismatch") == before_mismatch + 1
-    assert (
-        _metric_value(position_reconciliation_runs_total, result="discrepancies")
-        == before_runs + 1
-    )
 
 
-def test_check_orphan_increments_orphan_counter():
+def test_check_orphan_alerts():
     db: List[Position] = []
     ex = [_pi("XRPUSDT", 10.0)]
     job, _, _, _ = _build_job(db_positions=db, exchange_positions=ex)
 
-    before = _expected_disc_value("orphan_on_exchange")
-    asyncio.run(job.check())
-    assert _expected_disc_value("orphan_on_exchange") == before + 1
+    report = asyncio.run(job.check())
+    assert report is not None
+    assert any(
+        d.type == DiscrepancyType.ORPHAN_ON_EXCHANGE for d in report.discrepancies
+    )
 
 
-def test_check_missing_increments_missing_counter():
+def test_check_missing_alerts():
     db = [_pos("ETHUSDT", "SHORT", 0.5)]
     ex: List[PositionInfo] = []
     job, _, _, _ = _build_job(db_positions=db, exchange_positions=ex)
 
-    before = _expected_disc_value("missing_on_exchange")
-    asyncio.run(job.check())
-    assert _expected_disc_value("missing_on_exchange") == before + 1
+    report = asyncio.run(job.check())
+    assert report is not None
+    assert any(
+        d.type == DiscrepancyType.MISSING_ON_EXCHANGE for d in report.discrepancies
+    )
 
 
 def test_check_mixed_discrepancies_one_alert_with_all_entries():
@@ -500,20 +465,15 @@ def test_check_cooldown_partial_some_signatures_suppressed():
 # ---------------------------------------------------------------------------
 
 
-def test_check_binance_error_increments_error_counter_no_alert():
-    """A ``BinanceClientError`` is contained; no alert, ``result=error``."""
+def test_check_binance_error_no_alert():
+    """A ``BinanceClientError`` is contained; no alert."""
     job, _, _, publisher = _build_job(
         exchange_error=BinanceClientError("rate limit"),
     )
 
-    before_error = _metric_value(position_reconciliation_runs_total, result="error")
     report = asyncio.run(job.check())
     publisher.publish.assert_not_awaited()
     assert report is None
-    assert (
-        _metric_value(position_reconciliation_runs_total, result="error")
-        == before_error + 1
-    )
 
 
 def test_check_generic_exception_is_contained():
@@ -531,25 +491,6 @@ def test_check_generic_exception_is_contained():
     report = asyncio.run(job.check())
     publisher.publish.assert_not_awaited()
     assert report is None
-
-
-def test_check_error_does_not_update_last_success_timestamp():
-    """``last_success_timestamp`` must only update on a successful run (clean)."""
-    job, _, _, _ = _build_job(exchange_error=BinanceClientError("timeout"))
-
-    before = position_reconciliation_last_success_timestamp._value.get()
-    asyncio.run(job.check())
-    after = position_reconciliation_last_success_timestamp._value.get()
-    assert after == before  # unchanged
-
-
-def test_check_clean_updates_last_success_timestamp():
-    """A clean run updates ``last_success_timestamp``."""
-    job, _, _, _ = _build_job()
-    before = position_reconciliation_last_success_timestamp._value.get()
-    asyncio.run(job.check())
-    after = position_reconciliation_last_success_timestamp._value.get()
-    assert after > before
 
 
 # ---------------------------------------------------------------------------
@@ -624,22 +565,6 @@ def test_check_publisher_failure_does_not_break_run():
     assert report.discrepancies  # alert was attempted
     # Cooldown timestamp was credited on the failure (T-018 invariant).
     assert job._last_alert_ts[("mismatch", "BTCUSDT", "LONG")] > 0
-
-
-# ---------------------------------------------------------------------------
-# Duration metric
-# ---------------------------------------------------------------------------
-
-
-def test_check_duration_histogram_observes_value():
-    """The duration histogram is observed on every run (success path)."""
-    job, _, _, _ = _build_job()
-    samples_before = list(position_reconciliation_duration_seconds.collect())[0].samples
-    count_before = next(s.value for s in samples_before if s.name.endswith("_count"))
-    asyncio.run(job.check())
-    samples_after = list(position_reconciliation_duration_seconds.collect())[0].samples
-    count_after = next(s.value for s in samples_after if s.name.endswith("_count"))
-    assert count_after == count_before + 1
 
 
 # ---------------------------------------------------------------------------

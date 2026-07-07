@@ -119,7 +119,6 @@ def test_runner_wires_position_manager_not_portfolio_manager_to_reconciler():
         patch("src.runner.RiskManager", MagicMock()),
         patch("src.runner.create_execution_engine", MagicMock()),
         patch("src.runner.init_trade_manager", MagicMock()),
-        patch("src.runner.DiscoveredPairCRUD", MagicMock()),
         patch.object(runner, "_register_all_callbacks", lambda: None),
     ):
         import asyncio
@@ -168,7 +167,6 @@ def test_runner_assigns_position_reconciler_attributes():
         patch("src.runner.RiskManager", MagicMock()),
         patch("src.runner.create_execution_engine", MagicMock()),
         patch("src.runner.init_trade_manager", MagicMock()),
-        patch("src.runner.DiscoveredPairCRUD", MagicMock()),
         patch.object(runner, "_register_all_callbacks", lambda: None),
     ):
         import asyncio
@@ -222,10 +220,7 @@ def test_runner_does_not_register_reconciler_in_dry_run():
 
     With ``runner.config.execution.dry_run = True`` the
     ``PositionReconcilerJob`` factory must not be called, the
-    ``runner.scheduler.jobs`` list must not contain a reconciler, and
-    the runner must not hold a ``pair_discovery_job``-style direct
-    reference to it (it does not hold one in any branch — the
-    Scheduler owns the reference).
+    ``runner.scheduler.jobs`` list must not contain a reconciler.
     """
     runner, pm, pf, captured, captured_job, factories = _build_runner_with_mocks(
         dry_run=True
@@ -242,7 +237,6 @@ def test_runner_does_not_register_reconciler_in_dry_run():
         patch("src.runner.RiskManager", MagicMock()),
         patch("src.runner.create_execution_engine", MagicMock()),
         patch("src.runner.init_trade_manager", MagicMock()),
-        patch("src.runner.DiscoveredPairCRUD", MagicMock()),
         patch.object(runner, "_register_all_callbacks", lambda: None),
     ):
         import asyncio
@@ -277,7 +271,6 @@ def test_runner_registers_reconciler_when_dry_run_false():
         patch("src.runner.RiskManager", MagicMock()),
         patch("src.runner.create_execution_engine", MagicMock()),
         patch("src.runner.init_trade_manager", MagicMock()),
-        patch("src.runner.DiscoveredPairCRUD", MagicMock()),
         patch.object(runner, "_register_all_callbacks", lambda: None),
     ):
         import asyncio

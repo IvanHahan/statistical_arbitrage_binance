@@ -7,14 +7,12 @@ End-to-end run of:
         ├── BasePositionManager.get_all_active_positions (mocked)
         ├── BinanceClient.account_info (mocked)
         ├── reconcile() (real, from T-018a)
-        ├── Prometheus metrics (real REGISTRY)
         └── publisher.publish (mocked; ADR-007 stream)
 
 Binance is the only network boundary the reconciler touches; we mock
 it with realistic ``AccountInfo`` payloads and assert the full chain
 behaves correctly: the scheduler fires the job, the engine produces
-the right report, the metrics scrape cleanly, and the alert path
-fires only on real discrepancies.
+the right report, and the alert path fires only on real discrepancies.
 
 Gated by the ``integration`` marker per DESIGN § 13.5.4.
 """
@@ -26,7 +24,6 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
-from prometheus_client import REGISTRY, generate_latest
 
 from src.domain import (
     AccountInfo,
@@ -153,8 +150,8 @@ def _decode_publish(publisher: MagicMock, call_index: int = 0) -> TelegramNotifi
 
 
 @pytest.mark.asyncio
-async def test_scheduler_fires_job_and_records_clean_metrics():
-    """Full chain: scheduler fires, job runs, clean result appears in metrics."""
+async def test_scheduler_fires_job_clean_run():
+    """Full chain: scheduler fires, job runs, no alert on clean state."""
     _aps, job, scheduler, _pm, _exchange, publisher = _build(
         db_positions=[],
         exchange_positions=[],
@@ -169,10 +166,6 @@ async def test_scheduler_fires_job_and_records_clean_metrics():
     await asyncio.sleep(0.05)
     scheduler.stop()
     publisher.publish.assert_not_awaited()
-
-    body = generate_latest(REGISTRY).decode()
-    assert "position_reconciliation_runs_total" in body
-    assert 'result="clean"' in body
 
 
 @pytest.mark.asyncio
@@ -202,11 +195,6 @@ async def test_scheduler_fires_job_and_alerts_on_real_discrepancy():
     assert "[mismatch]" in body
     assert "BTCUSDT" in body
 
-    metrics_body = generate_latest(REGISTRY).decode()
-    assert "position_reconciliation_discrepancies_total" in metrics_body
-    assert 'type="mismatch"' in metrics_body
-    assert 'result="discrepancies"' in metrics_body
-
 
 @pytest.mark.asyncio
 async def test_engine_receives_real_db_and_exchange_payloads():
@@ -220,7 +208,7 @@ async def test_engine_receives_real_db_and_exchange_payloads():
         _pi("ETHUSDT", 0.0),  # missing on exchange (flat)
         _pi("XRPUSDT", 100.0),  # orphan
     ]
-    _aps, job, scheduler, _pm, _exchange, _publisher = _build(
+    _aps, job, scheduler, _pm, _exchange, publisher = _build(
         db_positions=db,
         exchange_positions=ex,
         config=PositionReconcilerConfig(alert_cooldown_sec=0, interval_sec=1),
@@ -231,15 +219,12 @@ async def test_engine_receives_real_db_and_exchange_payloads():
     await asyncio.sleep(0.05)
     scheduler.stop()
 
-    metrics_body = generate_latest(REGISTRY).decode()
-    assert "position_reconciliation_discrepancies_total" in metrics_body
-    assert 'type="missing_on_exchange"' in metrics_body
-    assert 'type="orphan_on_exchange"' in metrics_body
+    assert publisher.publish.await_count >= 1
 
 
 @pytest.mark.asyncio
 async def test_scheduler_disabled_does_not_fire():
-    """``config.enabled=False`` short-circuits the scheduler; no runs, no metrics."""
+    """``config.enabled=False`` short-circuits the scheduler; no runs."""
     _aps, job, scheduler, pm, _exchange, publisher = _build(
         db_positions=[_pos("BTCUSDT", "LONG", 1.0)],
         exchange_positions=[_pi("BTCUSDT", 0.5)],

@@ -2,11 +2,10 @@
 
 This is the **binding test for the prerequisite bug fix**: in T-040 the
 runner never registered ``BASKETS_UPDATED`` / ``BASKETS_INVALIDATE`` callbacks
-for ``BasketDiscoveryListener`` / ``BasketInvalidateListener``. The pair
-equivalents (``PAIRS_UPDATED`` / ``PAIRS_INVALIDATE``) were wired; the basket
-equivalents were not — so a ``BasketStrategy`` only ever saw DB-loaded
-baskets at startup, never fresh ``BasketDiscoveryJob`` results. ADR-017 D6
-fills that gap. This test fails if the wiring is removed.
+for ``BasketDiscoveryListener`` / ``BasketInvalidateListener``. So a
+``BasketStrategy`` only ever saw DB-loaded baskets at startup, never
+fresh ``BasketDiscoveryJob`` results. ADR-017 D6 fills that gap. This
+test fails if the wiring is removed.
 """
 
 from __future__ import annotations

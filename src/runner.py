@@ -7,12 +7,10 @@ on ``Runner`` — to change modes, restart the other image.
 """
 
 import asyncio
-import json
 from concurrent.futures import ProcessPoolExecutor
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from src.basket_discovery.job import BasketDiscoveryJob
-from src.data_operations.discovered_pairs import DiscoveredPairCRUD
 from src.execution import create_execution_engine
 from src.infra.db import init_db
 from src.infra.exchange import BinanceClient, BinanceWebSocketClient
@@ -22,7 +20,6 @@ from src.market_collector.jobs import (
     MarketCollectorRestartJob,
     TickerHeartbeatJob,
 )
-from src.pair_discovery.job import PairDiscoveryJob
 from src.portfolio_manager import PortfolioManager
 from src.position_manager import BasePositionManager, init_position_manager
 from src.position_reconciler.job import PositionReconcilerJob
@@ -35,15 +32,8 @@ from src.streams.consumer import RedisStreamConsumer
 from src.streams.listeners import (
     BasketDiscoveryListener,
     BasketInvalidateListener,
-    PairDiscoveryListener,
-    PairInvalidateListener,
-    PositionCloseListener,
     StreamKey,
-    SymbolUntradeableListener,
-    parse_discovered_pairs_event,
     parse_json_data,
-    parse_pairs_invalidate,
-    parse_position,
     parse_signal,
     parse_tick_data,
 )
@@ -54,19 +44,6 @@ from src.utils.logging import logger
 
 if TYPE_CHECKING:
     from src.strategies.base_strategy import PauseLevel
-
-
-def _parse_symbols_payload(raw: dict) -> Set[str]:
-    """Parse a ``{"symbols": [...]}`` payload into a set.
-
-    Local helper retained for the one remaining consumer of the
-    symbols-payload shape (``SYMBOLS_UNTRADEABLE`` from
-    ``trade_manager``). The ``parse_symbol_event`` shared parser was
-    removed in T-024 (Path B) along with the orphan
-    ``symbols:added`` / ``symbols:removed`` streams.
-    """
-    payload = json.loads(raw["data"])
-    return set(payload.get("symbols", []))
 
 
 class _CoreResources:
@@ -156,17 +133,7 @@ class Runner:
         self.risk_manager: Optional[RiskManager] = None
         self.trade_manager: Optional[TradeManager] = None
         self.portfolio_manager: Optional[PortfolioManager] = None
-        self.discovered_pair_crud: Optional[DiscoveredPairCRUD] = None
         self.publisher: Optional[RedisPublisher] = None
-        # ``pair_discovery_job`` is the only job the runner holds a
-        # direct reference to — used to inject ``crud`` at construction
-        # and to toggle scheduling from the strategy lifecycle hooks
-        # (T-027). The job itself is strategy-decoupled (ADR-009); the
-        # mutators it had in T-025 (``set_strategy`` / ``clear_strategy``)
-        # are gone. The other jobs (market-collector restart, position
-        # reconciler) are owned by the Scheduler; access them via
-        # ``self.scheduler.jobs`` if needed.
-        self.pair_discovery_job: Optional[PairDiscoveryJob] = None
         # ADR-017 D3: one basket discovery job per basket strategy (one
         # per basket size). Supersedes ADR-016 § D6's singleton statement.
         # The job's ``job_id`` is ``basket_discovery:{strategy_name}``
@@ -252,9 +219,6 @@ class Runner:
         # Publisher (shared)
         self.publisher = RedisPublisher(self.redis)
 
-        # Discovered pairs CRUD
-        self.discovered_pair_crud = DiscoveredPairCRUD(self.db)
-
         # ------------------------------------------------------------------
         # Scheduled jobs (T-025; see ADR-008)
         # ------------------------------------------------------------------
@@ -276,39 +240,7 @@ class Runner:
         )
         self.scheduler.add_job(market_collector_restart_job)
 
-        # 2. Pair discovery — singleton (ADR-008 D3 amended by ADR-009
-        #    D1/D3). The job is **decoupled from the strategy**: it
-        #    holds no ``BaseStrategy`` reference, no ``set_strategy`` /
-        #    ``clear_strategy`` mutators. The "should I run?" decision
-        #    is a DB query against ``discovered_pair_crud``
-        #    (``get_active_pairs(strategy_name)``). The strategy owns
-        #    the ``discovered_pairs`` writes (it persists on
-        #    ``pairs:updated`` and handles invalidation/cleanup on
-        #    ``pairs:invalidate``). The runner injects ``crud`` at
-        #    construction. The job starts disabled; the runner enables
-        #    and resumes it when ``pairs_strategy`` starts (T-027).
-        self.pair_discovery_job = PairDiscoveryJob(
-            strategy_name="pairs_strategy",
-            exchange_client=self.exchange_client,
-            publisher=self.publisher,
-            db_pool=self.db,
-            process_pool=self.process_pool,
-            crud=self.discovered_pair_crud,
-            fallback_symbols=[
-                "BTCUSDT",
-                "ETHUSDT",
-                "BNBUSDT",
-                "SOLUSDT",
-                "XRPUSDT",
-                "ADAUSDT",
-                "DOGEUSDT",
-                "DOTUSDT",
-            ],
-            discovery_config=self.config.discovery_engine,
-        )
-        self.scheduler.add_job(self.pair_discovery_job)
-
-        # 2b. Basket discovery jobs (ADR-017 D3; one per basket
+        # 2. Basket discovery jobs (ADR-017 D3; one per basket
         #     strategy — one per basket size). Supersedes ADR-016 § D6's
         #     singleton: the runner now holds a dict of jobs keyed by
         #     strategy name. Each job is scoped to its strategy's
@@ -417,26 +349,6 @@ class Runner:
             if not sc:
                 continue
 
-            # Pair discovery updates (PairsStrategy only)
-            if isinstance(strategy, PairDiscoveryListener):
-                sc.register_callback(
-                    StreamKey.PAIRS_UPDATED,
-                    strategy.on_discovered_pairs,
-                    parser=parse_discovered_pairs_event,
-                )
-
-            # Pair invalidate events (PairsStrategy only; T-037 / ADR-013 D3).
-            # The Telegram bot publishes ``pairs:invalidate``; the strategy
-            # owns the DB write (sets ``expires_at = now()``), marks the
-            # in-memory pair expired, and physically cleans up pairs that
-            # have no open positions.
-            if isinstance(strategy, PairInvalidateListener):
-                sc.register_callback(
-                    StreamKey.PAIRS_INVALIDATE,
-                    strategy.on_pairs_invalidated,
-                    parser=parse_pairs_invalidate,
-                )
-
             # Basket discovery updates (BasketStrategy only; ADR-016 D6 /
             # ADR-017 D6). The ``BasketDiscoveryJob`` publishes
             # ``baskets:updated``; each ``BasketStrategy`` consumes it and
@@ -461,22 +373,6 @@ class Runner:
                     StreamKey.BASKETS_INVALIDATE,
                     strategy.on_baskets_invalidated,
                     parser=parse_json_data,
-                )
-
-            # Position close events (PairsStrategy only)
-            if isinstance(strategy, PositionCloseListener):
-                sc.register_callback(
-                    StreamKey.positions_closed(strategy.strategy_name),
-                    strategy.on_position_closed,
-                    parser=parse_position,
-                )
-
-            # Symbol untradeable events (PairsStrategy only)
-            if isinstance(strategy, SymbolUntradeableListener):
-                sc.register_callback(
-                    StreamKey.SYMBOLS_UNTRADEABLE,
-                    strategy.on_symbols_untradeable,
-                    parser=_parse_symbols_payload,
                 )
 
     # ------------------------------------------------------------------
@@ -618,18 +514,8 @@ class Runner:
             strategy.load_historical_data(ticks)
         strategy.start_listening()
 
-        # T-027: enable and resume the pair-discovery job when the
-        # pair strategy starts, then fire an immediate run. The job's
-        # own _should_run() DB gate skips the run if active pairs
-        # already exist, so the runner no longer pre-checks the DB.
-        if name == "pairs_strategy" and self.pair_discovery_job is not None:
-            self.pair_discovery_job.enabled = True
-            self.scheduler.resume_job("pair_discovery")
-            self.scheduler.run_job_now("pair_discovery")
-
         # ADR-017 D3: enable this basket strategy's discovery job when
-        # it starts (one job per basket instance; same pattern as pair
-        # discovery). No name literal — identified by isinstance.
+        # it starts (one job per basket instance).
         if isinstance(strategy, BasketStrategy):
             self._enable_basket_discovery(name)
 
@@ -651,11 +537,6 @@ class Runner:
                 strategy.load_historical_data(ticks)
             strategy.start_listening()
 
-            if name == "pairs_strategy" and self.pair_discovery_job is not None:
-                self.pair_discovery_job.enabled = True
-                self.scheduler.resume_job("pair_discovery")
-                self.scheduler.run_job_now("pair_discovery")
-
             # ADR-017 D3: enable each basket strategy's own discovery
             # job when it starts (one job per basket instance).
             if isinstance(strategy, BasketStrategy):
@@ -667,15 +548,8 @@ class Runner:
         if strategy:
             strategy.stop_listening()
 
-        # T-027: pause the pair-discovery job when the pair strategy
-        # stops. The job is decoupled from strategy internals (ADR-009);
-        # this is purely a runner-level scheduling decision.
-        if name == "pairs_strategy" and self.pair_discovery_job is not None:
-            self.pair_discovery_job.enabled = False
-            self.scheduler.pause_job("pair_discovery")
-
         # ADR-017 D3: pause this basket strategy's discovery job when it
-        # stops (one job per basket instance). No name literal.
+        # stops (one job per basket instance).
         if strategy is not None and isinstance(strategy, BasketStrategy):
             self._disable_basket_discovery(name)
 
@@ -716,11 +590,6 @@ class Runner:
     async def pause_all_strategies(self) -> None:
         for s in self.strategies.values():
             s.stop_listening()
-
-        # T-027: pause pair discovery when all strategies stop.
-        if self.pair_discovery_job is not None:
-            self.pair_discovery_job.enabled = False
-            self.scheduler.pause_job("pair_discovery")
 
         # ADR-017 D3: pause every basket discovery job (one per basket
         # instance) when all strategies stop.

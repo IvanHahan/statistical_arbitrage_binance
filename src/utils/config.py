@@ -17,13 +17,11 @@ from src.infra.db import DatabaseConfig
 from src.infra.exchange.binance_client import BinanceClientConfig
 from src.infra.redis_client import RedisConfig
 from src.market_collector import MarketCollectorConfig
-from src.pair_discovery.models import DiscoveryConfig
 from src.position_manager import PositionManagerConfig
 from src.position_reconciler.config import PositionReconcilerConfig
 from src.risk_manager import RiskManagerConfig
 from src.strategies.basket_strategy import BasketStrategyConfig
 from src.strategies.llm_strategy import LLMStrategyConfig
-from src.strategies.pair_strategy import PairsStrategyConfig
 from src.strategies.trend_strategy import TrendStrategyConfig
 from src.trade_manager import TradeManagerConfig
 
@@ -94,7 +92,6 @@ class Settings(PydanticBaseSettings):
     market_collector: MarketCollectorConfig = MarketCollectorConfig()
     binance: BinanceClientConfig = BinanceClientConfig()
     strategies: Dict[str, Any] = {
-        "pairs_strategy": PairsStrategyConfig(),
         "trend_strategy": TrendStrategyConfig(),
         "llm_strategy": LLMStrategyConfig(),
     }
@@ -102,7 +99,6 @@ class Settings(PydanticBaseSettings):
     position_manager: PositionManagerConfig = PositionManagerConfig()
     trade_manager: TradeManagerConfig = TradeManagerConfig()
     risk_manager: RiskManagerConfig = RiskManagerConfig()
-    discovery_engine: DiscoveryConfig = DiscoveryConfig()
     # ADR-017 D4: per-name basket discovery config (one entry per
     # ``BasketStrategy`` instance — one per basket size). Replaces the
     # single ``basket_discovery`` field; each entry carries its own
@@ -203,9 +199,7 @@ class Settings(PydanticBaseSettings):
         if "strategies" in data:
             strategies: Dict[str, Any] = {}
             for name, config in data["strategies"].items():
-                if name == "pairs_strategy":
-                    strategies[name] = PairsStrategyConfig(**config)
-                elif name == "basket_strategy" or name.startswith("basket_strategy"):
+                if name == "basket_strategy" or name.startswith("basket_strategy"):
                     # ADR-017 D1: recognize basket strategies by prefix
                     # (``basket_strategy`` exact + ``basket_strategy_<size>``).
                     strategies[name] = BasketStrategyConfig(**config)

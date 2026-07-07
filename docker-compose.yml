@@ -260,58 +260,14 @@ services:
       start_period: 5s
 
   # ============================================================================
-  # Prometheus for metrics collection (commented; enable per env).
+  # Prometheus / Grafana removed (T-XXX)
   # ============================================================================
-  # prometheus:
-  #   image: prom/prometheus:v2.47.2
-  #   container_name: trading_prometheus
-  #   ports:
-  #     - "9090:9090"
-  #   volumes:
-  #     - ./config/prometheus.yml:/etc/prometheus/prometheus.yml
-  #     - prometheus_data:/prometheus
-  #     - ./logs/prometheus:/var/log/prometheus
-  #   networks:
-  #     - trading_network
-  #   restart: unless-stopped
-  #   logging:
-  #     driver: "json-file"
-  #     options:
-  #       max-size: "10m"
-  #       max-file: "3"
-  #   command:
-  #     - '--config.file=/etc/prometheus/prometheus.yml'
-  #     - '--storage.tsdb.path=/prometheus'
-  #     - '--web.console.libraries=/usr/share/prometheus/console_libraries'
-  #     - '--web.console.templates=/usr/share/prometheus/consoles'
-  #     - '--storage.tsdb.retention.time=200h'
-  #     - '--web.enable-lifecycle'
-
-  # # Grafana for visualization (optional)
-  # grafana:
-  #   image: grafana/grafana:10.2.0
-  #   container_name: trading_grafana
-  #   ports:
-  #     - "3000:3000"
-  #   environment:
-  #     GF_SECURITY_ADMIN_USER: admin
-  #     GF_SECURITY_ADMIN_PASSWORD: admin
-  #     GF_PATHS_PROVISIONING: /etc/grafana/provisioning
-  #   volumes:
-  #     - grafana_data:/var/lib/grafana
-  #     - ./config/grafana/provisioning:/etc/grafana/provisioning
-  #     - ./config/grafana/dashboards:/var/lib/grafana/dashboards
-  #   networks:
-  #     - trading_network
-  #   restart: unless-stopped
 
 volumes:
   tsdb_testnet:
   tsdb_live:
   redis_testnet:
   redis_live:
-  prometheus_data:
-  grafana_data:
 
 networks:
   trading_network:
