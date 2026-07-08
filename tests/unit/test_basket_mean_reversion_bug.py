@@ -17,7 +17,7 @@ what PnL a correct exit *would* produce.
 
 import json
 from datetime import datetime, timedelta, timezone
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import numpy as np
 import pytest
@@ -170,8 +170,7 @@ async def test_close_signal_id_matches_position(strategy, basket):
         metadata={"basket_assets": list(basket.assets)},
     )
 
-    with patch("src.strategies.basket_strategy.trading_signal_count"):
-        await strategy._close_position(position, "MEAN_REVERSION")
+    await strategy._close_position(position, "MEAN_REVERSION")
 
     assert strategy.publisher.publish.called
     call_args = strategy.publisher.publish.call_args[0]
@@ -222,8 +221,7 @@ async def test_trademanager_executes_close_signal(strategy, basket):
         metadata={"basket_assets": list(basket.assets)},
     )
 
-    with patch("src.strategies.basket_strategy.trading_signal_count"):
-        await strategy._close_position(position, "MEAN_REVERSION")
+    await strategy._close_position(position, "MEAN_REVERSION")
 
     call_args = strategy.publisher.publish.call_args[0]
     signal_json = call_args[1]["data"]
@@ -529,8 +527,7 @@ async def test_process_basket_mean_reversion_publishes_signal(strategy, basket):
     for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("SOLUSDT", 150.0)]:
         strategy.prices[asset] = price
 
-    with patch("src.strategies.basket_strategy.trading_signal_count"):
-        await strategy.process_basket(basket)
+    await strategy.process_basket(basket)
 
     assert strategy.publisher.publish.called
     call_args = strategy.publisher.publish.call_args[0]

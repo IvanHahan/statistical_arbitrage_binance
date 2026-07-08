@@ -17,7 +17,7 @@ Tests cover:
 
 import json
 from datetime import datetime, timedelta, timezone
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import numpy as np
 import pytest
@@ -237,8 +237,7 @@ async def test_entry_opens_position_on_high_zscore(strategy, basket):
     # Push BTC price up to create a spread deviation
     strategy.prices["BTCUSDT"] = 42000.0
 
-    with patch("src.strategies.basket_strategy.trading_signal_count"):
-        await strategy.process_basket(basket)
+    await strategy.process_basket(basket)
 
     # A signal should have been published (OPEN)
     assert strategy.publisher.publish.called
@@ -321,8 +320,7 @@ async def test_exit_closes_position_on_mean_reversion(strategy, basket):
     for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("BNBUSDT", 300.0)]:
         strategy.prices[asset] = price
 
-    with patch("src.strategies.basket_strategy.trading_signal_count"):
-        await strategy.process_basket(basket)
+    await strategy.process_basket(basket)
 
     # A CLOSE signal should have been published
     assert strategy.publisher.publish.called
@@ -376,8 +374,7 @@ async def test_exit_uses_entry_basket_z_not_global(strategy, basket):
     for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("BNBUSDT", 300.0)]:
         strategy.prices[asset] = price
 
-    with patch("src.strategies.basket_strategy.trading_signal_count"):
-        await strategy.process_basket(basket_a)
+    await strategy.process_basket(basket_a)
 
     # CLOSE signal for basket_a's position
     assert strategy.publisher.publish.called
@@ -404,8 +401,7 @@ async def test_open_position_legs_use_cointegrating_vector(strategy, basket):
 
     strategy.prices["BTCUSDT"] = 42000.0
 
-    with patch("src.strategies.basket_strategy.trading_signal_count"):
-        await strategy.process_basket(basket)
+    await strategy.process_basket(basket)
 
     signal_json = strategy.publisher.publish.call_args[0][1]["data"]
     signal_dict = json.loads(signal_json)
@@ -1042,9 +1038,8 @@ class TestPauseLevel:
         mock_pos.metadata = {"basket_assets": list(basket.assets)}
         s.position_manager.get_active_positions = AsyncMock(return_value=[mock_pos])
 
-        with patch("src.strategies.basket_strategy.trading_signal_count"):
-            s.set_pause_level(PauseLevel.ENTRIES)
-            await s.process_basket(basket)
+        s.set_pause_level(PauseLevel.ENTRIES)
+        await s.process_basket(basket)
 
         # A CLOSE signal should be published (z reverted → exit)
         s.publisher.publish.assert_called_once()

@@ -92,11 +92,18 @@ class MarketDataCollector:
             return
 
         if not self.symbols:
-            logger.info("No symbols to collect; skipping WebSocket start")
+            logger.warning(
+                "MarketDataCollector started with no symbols; "
+                "WebSocket will not be opened until symbols are added."
+            )
             return
 
         self.is_running = True
         self.metrics.connection_state = "connecting"
+        logger.info(
+            f"MarketDataCollector starting: symbols={self.symbols} "
+            f"count={len(self.symbols)}"
+        )
 
         if self.config.prefetch_tickers_on_start:
             try:
@@ -104,8 +111,8 @@ class MarketDataCollector:
                     self.prefetch_last_tickers(), timeout=5.0
                 )
                 logger.info(
-                    f"Pre-fetched {count}/{len(self.symbols)} bookTicker(s) "
-                    f"into cache"
+                    f"MarketDataCollector pre-fetched {count}/"
+                    f"{len(self.symbols)} bookTicker(s) into cache"
                 )
             except asyncio.TimeoutError:
                 logger.warning(
@@ -124,7 +131,10 @@ class MarketDataCollector:
 
     async def stop(self) -> None:
         """Stop collecting market data."""
-        logger.info("Stopping data collector")
+        logger.info(
+            f"MarketDataCollector stopping: running={self.is_running} "
+            f"symbols={self.symbols}"
+        )
         self.is_running = False
         # Close the WS first so no late tick can flip connection_state
         # back to "connected" after we set it.
@@ -150,19 +160,37 @@ class MarketDataCollector:
 
         if self.position_manager is not None:
             try:
-                symbols.update(await self.position_manager.get_active_symbols())
+                pm_symbols = await self.position_manager.get_active_symbols()
+                logger.info(
+                    f"MarketDataCollector active-position symbols: "
+                    f"{sorted(pm_symbols) if pm_symbols else 'none'}"
+                )
+                symbols.update(pm_symbols)
             except Exception as e:
                 logger.warning(f"Failed to query active position symbols: {e}")
 
         for strategy in self.strategies.values():
-            if strategy.is_listening:
-                try:
-                    symbols.update(strategy.symbols)
-                except Exception as e:
-                    logger.warning(
-                        f"Failed to get symbols from {strategy.strategy_name}: {e}"
-                    )
+            try:
+                listening = strategy.is_listening
+                strat_symbols = set(strategy.symbols) if listening else set()
+                name = getattr(strategy, "strategy_name", type(strategy).__name__)
+                logger.info(
+                    f"MarketDataCollector strategy '{name}': "
+                    f"is_listening={listening} "
+                    f"symbols={sorted(strat_symbols) if strat_symbols else 'none'}"
+                )
+                if listening:
+                    symbols.update(strat_symbols)
+            except Exception as e:
+                name = getattr(strategy, "strategy_name", type(strategy).__name__)
+                logger.warning(
+                    f"Failed to get symbols from {name}: {e}"
+                )
 
+        logger.info(
+            f"MarketDataCollector get_active_symbols result: "
+            f"{sorted(symbols) if symbols else 'none'}"
+        )
         return symbols
 
     async def restart(self) -> None:
@@ -175,9 +203,16 @@ class MarketDataCollector:
         new_symbols = sorted(await self.get_active_symbols())
         current_symbols = sorted(self.symbols)
 
+        logger.info(
+            f"MarketDataCollector.restart: current={current_symbols or 'none'} "
+            f"new={new_symbols or 'none'} "
+            f"changed={new_symbols != current_symbols}"
+        )
+
         if new_symbols != current_symbols:
             logger.info(
-                f"Symbol restart: {current_symbols or 'none'} → {new_symbols or 'none'}"
+                f"Symbol restart: {current_symbols or 'none'} → "
+                f"{new_symbols or 'none'}"
             )
             await self.update_symbols(new_symbols)
         else:
@@ -209,6 +244,13 @@ class MarketDataCollector:
         added = set(symbols) - set(self.symbols)
         removed = set(self.symbols) - set(symbols)
 
+        logger.info(
+            f"MarketDataCollector.update_symbols: "
+            f"added={sorted(added) if added else 'none'} "
+            f"removed={sorted(removed) if removed else 'none'} "
+            f"total={len(symbols)}"
+        )
+
         if self.is_running:
             await self.stop()
             await asyncio.sleep(0.5)
@@ -225,11 +267,13 @@ class MarketDataCollector:
 
     def add_symbols(self, symbols: list[str]) -> None:
         """Add symbols to the current subscription list."""
+        logger.info(f"MarketDataCollector.add_symbols: {symbols}")
         new_symbols = list(set(self.symbols + symbols))
         asyncio.create_task(self.update_symbols(new_symbols))
 
     def remove_symbols(self, symbols: list[str]) -> None:
         """Remove symbols from the current subscription list."""
+        logger.info(f"MarketDataCollector.remove_symbols: {symbols}")
         remaining = [s for s in self.symbols if s not in symbols]
         asyncio.create_task(self.update_symbols(remaining))
 

@@ -10,13 +10,11 @@ call is replaced by registering this job with the unified
 
 from __future__ import annotations
 
-import logging
+from src.utils.logging import logger
 
 from src.market_collector.collector import MarketDataCollector
 from src.scheduler.base import BaseJob
 from src.streams.publisher import BasePublisher
-
-logger = logging.getLogger(__name__)
 
 
 class MarketCollectorRestartJob(BaseJob):
@@ -56,14 +54,20 @@ class MarketCollectorRestartJob(BaseJob):
 
     async def run(self) -> None:
         """Run one restart tick. Delegates to ``MarketDataCollector.restart``."""
+        logger.info(
+            f"MarketCollectorRestartJob tick: interval={self._interval_sec}s "
+            f"collector_running={self._collector.is_running} "
+            f"collector_symbols={self._collector.symbols}"
+        )
         try:
             await self._collector.restart()
+            logger.info("MarketCollectorRestartJob tick completed")
         except Exception as exc:  # noqa: BLE001
             # Restart failures are transient (Redis blip, WS reconnect
             # storm). Log and let the next tick retry. The collector
             # itself handles its own reconnect loop on the WS side;
             # we just want the scheduled discovery to keep going.
-            logger.warning("MarketCollectorRestartJob.run: restart failed: %s", exc)
+            logger.warning(f"MarketCollectorRestartJob.run: restart failed: {exc}")
 
 
 class TickerHeartbeatJob(BaseJob):
@@ -115,12 +119,14 @@ class TickerHeartbeatJob(BaseJob):
         try:
             cache = self._collector.get_all_last_known_ticks()
         except Exception as exc:  # noqa: BLE001
-            logger.warning("TickerHeartbeatJob.run: cache read failed: %s", exc)
+            logger.warning(f"TickerHeartbeatJob.run: cache read failed: {exc}")
             return
 
         if not cache:
+            logger.debug("TickerHeartbeatJob.run: empty cache; nothing to publish")
             return
 
+        logger.debug(f"TickerHeartbeatJob.run: publishing {len(cache)} symbol(s)")
         for symbol, tick in cache.items():
             payload = {"data": tick.model_dump_json()}
             try:
@@ -132,8 +138,6 @@ class TickerHeartbeatJob(BaseJob):
                 # One bad symbol must not stop the rest of the
                 # heartbeat. Log and continue.
                 logger.warning(
-                    "TickerHeartbeatJob.run: publish failed for %s: %s",
-                    symbol,
-                    exc,
+                    f"TickerHeartbeatJob.run: publish failed for {symbol}: {exc}"
                 )
                 continue
