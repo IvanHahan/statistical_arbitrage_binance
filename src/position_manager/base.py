@@ -156,7 +156,9 @@ class BasePositionManager(ABC):
     async def get_all_active_positions(self) -> List[Position]:
         return await self.get_positions(status="OPEN")
 
-    async def get_all_closed_positions(self, lookback_days: int = 3) -> List[Position]:
+    async def get_all_closed_positions(
+        self, lookback_days: Optional[int] = None
+    ) -> List[Position]:
         return await self.get_positions(status="CLOSED", lookback_days=lookback_days)
 
     async def get_active_positions(
