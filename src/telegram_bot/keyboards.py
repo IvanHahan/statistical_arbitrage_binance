@@ -317,13 +317,15 @@ def get_statistics_keyboard(dry_run: bool = False) -> ReplyKeyboardMarkup:
 
 
 def get_positions_keyboard(
-    positions: list[Position], show_back: bool = False
+    positions: list[Position], show_back: bool = False, strategy_name: str = "all"
 ) -> InlineKeyboardMarkup:
     """Build inline keyboard with close buttons for each position.
 
     When ``show_back=True`` an extra ``🔙 Back to strategies`` row
     is appended (used by the per-strategy and all-positions
-    drill-down views).
+    drill-down views). ``strategy_name`` is encoded in the bulk
+    close callbacks so the confirmation/cancel handlers can
+    restore the same view.
     """
     rows = []
 
@@ -338,14 +340,16 @@ def get_positions_keyboard(
         bulk_rows = []
         bulk_rows.append(
             InlineKeyboardButton(
-                "❌ Close All Positions", callback_data="close_all_positions"
+                "❌ Close All Positions",
+                callback_data=f"close_all_positions:{strategy_name}",
             )
         )
         # Check if any positions are profitable
         if any(pos.total_unrealized_pnl > 0 for pos in positions):
             bulk_rows.append(
                 InlineKeyboardButton(
-                    "💰 Close Profitable", callback_data="close_profitable_positions"
+                    "💰 Close Profitable",
+                    callback_data=f"close_profitable_positions:{strategy_name}",
                 )
             )
         rows.append(bulk_rows)
@@ -386,9 +390,80 @@ def get_positions_strategy_keyboard(strategies: list[str]) -> InlineKeyboardMark
         [InlineKeyboardButton("📋 All Positions", callback_data="pos_strategy:all")]
     )
     rows.append(
-        [InlineKeyboardButton("❌ Close All", callback_data="close_all_positions")]
+        [InlineKeyboardButton("❌ Close All", callback_data="close_all_positions:all")]
     )
     return InlineKeyboardMarkup(rows)
+
+
+def get_close_all_confirm_keyboard(strategy_name: str = "all") -> InlineKeyboardMarkup:
+    """Build the two-tap confirm keyboard for the "Close All Positions" action.
+
+    First tap on the bulk "Close All Positions" button in the
+    positions window swaps the message in for this confirm/cancel
+    keyboard; the second tap (Confirm) fires ``TradeManager.close_all_positions``.
+    """
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton(
+                    "✅ Confirm",
+                    callback_data=f"close_all_positions_confirm:{strategy_name}",
+                ),
+                InlineKeyboardButton(
+                    "❌ Cancel",
+                    callback_data=f"close_all_positions_cancel:{strategy_name}",
+                ),
+            ]
+        ]
+    )
+
+
+def get_close_profitable_confirm_keyboard(
+    strategy_name: str = "all",
+) -> InlineKeyboardMarkup:
+    """Build the two-tap confirm keyboard for the "Close Profitable" action.
+
+    First tap on the "💰 Close Profitable" button swaps the message
+    in for this confirm/cancel keyboard; the second tap (Confirm) fires
+    ``TradeManager.close_profitable_positions``.
+    """
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton(
+                    "✅ Confirm",
+                    callback_data=f"close_profitable_positions_confirm:{strategy_name}",
+                ),
+                InlineKeyboardButton(
+                    "❌ Cancel",
+                    callback_data=f"close_profitable_positions_cancel:{strategy_name}",
+                ),
+            ]
+        ]
+    )
+
+
+def get_close_position_confirm_keyboard(position_id: str) -> InlineKeyboardMarkup:
+    """Build the two-tap confirm keyboard for a single-position close.
+
+    First tap on a per-position "❌ Close ..." button swaps the
+    message in for this confirm/cancel keyboard; the second tap
+    (Confirm) fires ``TradeManager.close_position(position_id)``.
+    """
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton(
+                    "✅ Confirm",
+                    callback_data=f"close_pos_confirm:{position_id}",
+                ),
+                InlineKeyboardButton(
+                    "❌ Cancel",
+                    callback_data=f"close_pos_cancel:{position_id}",
+                ),
+            ]
+        ]
+    )
 
 
 def get_status_keyboard(dry_run: bool = False) -> ReplyKeyboardMarkup:
