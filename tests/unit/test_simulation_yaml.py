@@ -103,37 +103,37 @@ class TestSimulationYamlNoDeploymentOverrides:
 
 
 @pytest.mark.parametrize("yaml_path", SIMULATION_YAMLS, ids=lambda p: p.name)
-class TestSimulationYamlNoLegacyExpiryFactor:
-    """T-037 / ADR-013 D2: the legacy ``expiry_factor`` knob is gone.
+class TestSimulationYamlNoLegacyDiscoveryEngine:
+    """The legacy ``discovery_engine:`` top-level block is gone (T-037 / ADR-013 D2).
 
-    The binding field is ``default_expiry_hours`` (absolute cap, default
-    48h); ``expiry_factor`` was a multiplier on ``lookback_days`` that
-    silently changed pair expiry when the analysis lookback was tuned.
-    Re-introducing it requires a new ADR that supersedes ADR-013 D2.
-    The ``discovery_engine:`` block is where it lived.
+    Basket discovery is now configured under ``basket_discoveries:`` per
+    ADR-017 D4; ``discovery_engine`` is dead config that breaks startup.
     """
 
-    def test_no_expiry_factor_in_discovery_engine(self, yaml_path: Path) -> None:
-        """Neither YAML may set ``discovery_engine.expiry_factor``."""
+    def test_no_top_level_discovery_engine_block(self, yaml_path: Path) -> None:
+        """Neither YAML may contain a top-level ``discovery_engine:`` block."""
         data = _load_yaml(yaml_path)
-        discovery = data.get("discovery_engine", {}) or {}
-        assert "expiry_factor" not in discovery, (
-            f"{yaml_path.name} sets `discovery_engine.expiry_factor`. "
-            "T-037 / ADR-013 D2 removed the legacy `expiry_factor` "
-            "formula. Use `discovery_engine.default_expiry_hours` "
-            "(absolute cap, default 48h) instead. Re-introducing the "
-            "field requires a new ADR that supersedes ADR-013 D2 "
-            "(AGENTS.md anti-pattern block)."
+        assert "discovery_engine" not in data, (
+            f"{yaml_path.name} has a top-level `discovery_engine:` block. "
+            "Pair discovery is removed; use `basket_discoveries:` per ADR-017 D4."
         )
 
-    def test_default_expiry_hours_is_48h(self, yaml_path: Path) -> None:
-        """The in-repo simulation YAMLs must set
-        ``discovery_engine.default_expiry_hours: 48`` (the binding
-        default per ADR-013 D2)."""
+    def test_basket_discoveries_no_expiry_factor(self, yaml_path: Path) -> None:
+        """``basket_discoveries`` entries must not use the legacy ``expiry_factor``."""
         data = _load_yaml(yaml_path)
-        discovery = data.get("discovery_engine", {}) or {}
-        assert discovery.get("default_expiry_hours") == 48, (
-            f"{yaml_path.name} must set `discovery_engine.default_expiry_hours: 48` "
-            "(the binding default per T-037 / ADR-013 D2). Got "
-            f"{discovery.get('default_expiry_hours')!r}."
-        )
+        basket_discoveries = data.get("basket_discoveries") or {}
+        for name, cfg in basket_discoveries.items():
+            assert "expiry_factor" not in (cfg or {}), (
+                f"{yaml_path.name} / {name} sets `expiry_factor`. "
+                "T-037 / ADR-013 D2 removed the legacy `expiry_factor` formula; "
+                "use `expiry_multiplier` and `max_expiry_hours` instead."
+            )
+
+    def test_basket_discoveries_have_max_expiry_hours(self, yaml_path: Path) -> None:
+        """``basket_discoveries`` entries should set a finite ``max_expiry_hours``."""
+        data = _load_yaml(yaml_path)
+        basket_discoveries = data.get("basket_discoveries") or {}
+        for name, cfg in basket_discoveries.items():
+            assert cfg.get("max_expiry_hours") is not None, (
+                f"{yaml_path.name} / {name} must set `max_expiry_hours`."
+            )
