@@ -345,72 +345,9 @@ def _format_strategy_status(name: str, strategy: Any) -> str:
                 lines.append("  Per-symbol last tick:")
                 for sym, ts in sorted(last_ticks.items()):
                     lines.append(f"    • {sym} — {_time_ago(ts)}")
-        else:
-            total_pairs = metrics.get("total_pairs", 0)
-            pairs = metrics.get("pairs", [])
-            active_pairs = metrics.get("active_pairs", [])
-            lines.append(f"  Pairs: {total_pairs}")
-
-            if pairs:
-                lines.append("  ")
-                lines.append("  Pairs:")
-                for pair in pairs:
-                    pair_str = f"{pair[0]}/{pair[1]}"
-                    if pair in active_pairs:
-                        pair_expiry = metrics.get("pair_expiry", {})
-                        expiry_str = pair_expiry.get(pair_str, "")
-                        if expiry_str:
-                            try:
-                                expiry_dt = datetime.fromisoformat(
-                                    expiry_str.replace("Z", "+00:00")
-                                )
-                                remaining = expiry_dt - datetime.now(timezone.utc)
-                                if remaining.total_seconds() > 0:
-                                    hours = remaining.total_seconds() / 3600
-                                    lines.append(
-                                        f"    • {pair_str} — active "
-                                        f"(expires in {hours:.1f}h)"
-                                    )
-                                else:
-                                    lines.append(
-                                        f"    • {pair_str} — expired (exit only)"
-                                    )
-                            except Exception:
-                                lines.append(f"    • {pair_str} — active")
-                        else:
-                            lines.append(f"    • {pair_str} — active (no expiry)")
-                    else:
-                        lines.append(f"    • {pair_str} — expired (exit only)")
-
-            history_progress = metrics.get("pair_history_progress", {})
-            if history_progress:
-                lines.append("  ")
-                lines.append("  History progress:")
-                for pair in pairs:
-                    progress = history_progress.get(pair, {})
-                    sym1, sym2 = pair
-                    p1 = progress.get(sym1, {})
-                    p2 = progress.get(sym2, {})
-                    acc1 = p1.get("accumulated", 0)
-                    need1 = p1.get("needed", 0)
-                    acc2 = p2.get("accumulated", 0)
-                    need2 = p2.get("needed", 0)
-                    lines.append(
-                        f"    • {sym1}/{sym2}: "
-                        f"{sym1} {acc1}/{need1}, {sym2} {acc2}/{need2}"
-                    )
-
-            last_ticks = metrics.get("last_tick_per_symbol", {})
-            if last_ticks:
-                lines.append("  ")
-                lines.append("  Per-symbol last tick:")
-                for sym, ts in sorted(last_ticks.items()):
-                    lines.append(f"    • {sym} — {_time_ago(ts)}")
     else:
         extra_info = None
-        if hasattr(strategy, "pair"):
-            extra_info = f"pair={getattr(strategy, 'pair')}"
-        elif hasattr(strategy, "assets"):
+        if hasattr(strategy, "assets"):
             extra_info = f"assets={getattr(strategy, 'assets')}"
         lines.append(f"  Status: {'Active' if is_listening else 'Paused'}")
         if extra_info:
@@ -666,9 +603,7 @@ async def handle_list_strategies(client: Client, message: Message) -> None:
 
         # Add strategy-specific details
         extra_info = None
-        if hasattr(strat, "pair"):
-            extra_info = f"pair={getattr(strat, 'pair')}"
-        elif hasattr(strat, "assets"):
+        if hasattr(strat, "assets"):
             extra_info = f"assets={getattr(strat, 'assets')}"
 
         line = f"- {name}: {status}"
@@ -731,9 +666,7 @@ async def handle_strategies_button(client: Client, message: Message) -> None:
     for name, strat in runner.strategies.items():
         status = "🟢 Active" if getattr(strat, "is_listening", False) else "🔴 Paused"
         extra_info = None
-        if hasattr(strat, "pair"):
-            extra_info = f"pair={getattr(strat, 'pair')}"
-        elif hasattr(strat, "assets"):
+        if hasattr(strat, "assets"):
             extra_info = f"assets={getattr(strat, 'assets')}"
 
         line = f"• {name}: {status}"
