@@ -98,6 +98,7 @@ strategies:
     commission_rate: 0.0005
     min_profit_margin_pct: 0.003
     stop_loss_spread_multiplier: 4.0
+    half_life_multiplier: 8.0
   basket_strategy_3:
     <<: *basket_base
   basket_strategy_5:
@@ -106,21 +107,6 @@ strategies:
     <<: *basket_base
   basket_strategy_10:
     <<: *basket_base
-
-discovery_engine:
-  min_correlation: 0.4
-  max_adf_pvalue: 0.10
-  min_half_life_hours: 2.0
-  max_half_life_hours: 30.0
-  default_expiry_hours: 48
-  max_pairs: 30
-  timeframe: "1h"
-  batch_size: 1000
-  semaphore_limit: 5
-  check_interval_sec: 900
-  universe: top100
-  universe_top_k: 100
-  lookback_days: 60
 
 basket_discoveries:
   # ADR-017 D4: per-name discovery config. Each size carries its own

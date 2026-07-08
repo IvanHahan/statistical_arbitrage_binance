@@ -112,17 +112,3 @@ basket_discoveries:
     universe: top20         # C(20,10) = 184,756 — feasible
     universe_top_k: 20
 
-discovery_engine:
-  min_correlation: 0.5
-  max_adf_pvalue: 0.05
-  min_half_life_hours: 2.0
-  max_half_life_hours: 30.0
-  default_expiry_hours: 48
-  max_pairs: 10
-  timeframe: "1h"
-  batch_size: 1000
-  semaphore_limit: 5
-  check_interval_sec: 900
-  universe: top100
-  universe_top_k: 100
-  lookback_days: 30
