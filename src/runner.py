@@ -381,12 +381,17 @@ class Runner:
 
     async def _bootstrap(self):
         """Start market collector and bootstrap downstream components."""
+        logger.info(
+            "Runner._bootstrap: restarting market collector for "
+            "initial symbol discovery"
+        )
         await self.market_collector.restart()
 
         # RiskManager gets its initial symbol set via the lazy tracker
         # creation in on_tick (see RiskManager:on_tick). No bootstrap
         # stream event needed — the unified market_data:all stream
         # carries the symbols the first time they tick.
+        logger.info("Runner._bootstrap: starting trade and risk managers")
         self.trade_manager.start_listening()
         self.risk_manager.start_listening()
 
@@ -513,6 +518,10 @@ class Runner:
             )
             strategy.load_historical_data(ticks)
         strategy.start_listening()
+        logger.info(
+            f"Runner.start_strategy: '{name}' "
+            f"is_listening={strategy.is_listening}"
+        )
 
         # ADR-017 D3: enable this basket strategy's discovery job when
         # it starts (one job per basket instance).
@@ -522,8 +531,16 @@ class Runner:
         logger.info(f"Strategy '{name}' started.")
 
     async def start_all_strategies(self) -> None:
+        logger.info(
+            f"Runner.start_all_strategies: starting "
+            f"{len(self.strategies)} strategy(s)"
+        )
         for name, strategy in self.strategies.items():
             if strategy.is_listening:
+                logger.info(
+                    f"Runner.start_all_strategies: '{name}' "
+                    f"already listening; skipping"
+                )
                 continue
             # BasketStrategy reads the latest tick per asset, not a
             # candle history — skip the OHLCV preload + load for it
@@ -542,6 +559,7 @@ class Runner:
             if isinstance(strategy, BasketStrategy):
                 self._enable_basket_discovery(name)
             logger.info(f"Strategy '{name}' started.")
+        logger.info("Runner.start_all_strategies: all strategies started")
 
     async def pause_strategy(self, name: str) -> None:
         strategy = self.strategies.get(name)

@@ -207,8 +207,21 @@ class BasketStrategy(
         # Only run when the in-memory set is empty so that baskets added
         # via events before start_listening() are not cleared.
         async def _bootstrap() -> None:
+            logger.info(
+                f"BasketStrategy '{self.strategy_name}' bootstrapping baskets from DB"
+            )
             await self.basket_manager.bootstrap()
             self._sync_symbol_callbacks()
+            sym_str = (
+                sorted(self.basket_manager.symbols)
+                if self.basket_manager.symbols
+                else "none"
+            )
+            logger.info(
+                f"BasketStrategy '{self.strategy_name}' bootstrap complete: "
+                f"baskets={len(self.basket_manager.baskets)} "
+                f"symbols={sym_str}"
+            )
 
         try:
             loop = asyncio.get_running_loop()
@@ -216,7 +229,10 @@ class BasketStrategy(
         except RuntimeError:
             logger.warning("No event loop running; skipping basket load")
 
-        logger.info("BasketStrategy starting to listen for tick data")
+        logger.info(
+            f"BasketStrategy '{self.strategy_name}' starting to listen for tick data; "
+            f"is_listening={self.is_listening}"
+        )
         self.is_listening = True
         self.consumer.start()
 
@@ -242,6 +258,12 @@ class BasketStrategy(
         """Sync price trackers and tick callbacks with current symbols."""
         target = self.symbols
         current = set(self.prices.keys())
+
+        logger.info(
+            f"BasketStrategy '{self.strategy_name}' _sync_symbol_callbacks: "
+            f"current={sorted(current) if current else 'none'} "
+            f"target={sorted(target) if target else 'none'}"
+        )
 
         for symbol in target - current:
             self._register_symbol(symbol)
@@ -297,11 +319,22 @@ class BasketStrategy(
         """
         strategy_name = event.get("strategy_name")
         if strategy_name and strategy_name != self.strategy_name:
+            logger.debug(
+                f"BasketStrategy '{self.strategy_name}' ignoring basket update "
+                f"for strategy '{strategy_name}'"
+            )
             return
 
         raw_baskets = event.get("baskets", [])
+        logger.info(
+            f"BasketStrategy '{self.strategy_name}' received basket update: "
+            f"{len(raw_baskets)} raw basket(s)"
+        )
         discovered = [DiscoveredBasket.from_dict(b) for b in raw_baskets]
         if not discovered:
+            logger.info(
+                f"BasketStrategy '{self.strategy_name}' no baskets in update"
+            )
             return
 
         await self.basket_manager.register_discovered_baskets(discovered)
