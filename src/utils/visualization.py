@@ -1,7 +1,10 @@
 import io
 from typing import Optional
 
-import matplotlib.pyplot as plt
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402
 
 
 def draw_bar_chart(
