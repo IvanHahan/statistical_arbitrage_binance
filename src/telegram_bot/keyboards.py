@@ -151,9 +151,10 @@ def get_strategies_keyboard(
 
     Per-strategy button logic (ADR-014 D4):
 
-    - ``is_listening=False`` → ``▶️ Start <name>`` (existing
-      ``start:<name>`` callback; brings the consumer back up and
-      resets ``pause_level`` to NONE).
+    - ``is_listening=False`` → ``▶️ Start <name>`` (opens the
+      :func:`get_strategy_start_submenu` via ``start_menu:<name>``;
+      the operator picks entry+exit or exit-only before the consumer
+      comes up).
     - ``is_listening=True, pause_level=NONE`` → ``⏸ Pause… <name>``
       (new ``pause_menu:<name>`` callback; opens the
       :func:`get_strategy_pause_submenu` submenu).
@@ -185,10 +186,10 @@ def get_strategies_keyboard(
         any_paused = any_paused or (not is_listening)
 
         if not is_listening:
-            # Fully shut: only useful action is "Start".
+            # Fully shut: "Start" opens the start-mode submenu.
             rows.append(
                 [InlineKeyboardButton(
-                    f"▶️ Start {name}", callback_data=f"start:{name}"
+                    f"▶️ Start {name}", callback_data=f"start_menu:{name}"
                 )]
             )
         elif state.pause_level == PAUSE_LEVEL_NONE:
@@ -228,6 +229,44 @@ def get_strategies_keyboard(
 
     if control_buttons:
         rows.append(control_buttons)
+    return InlineKeyboardMarkup(rows)
+
+
+def get_strategy_start_submenu(strategy_name: str) -> InlineKeyboardMarkup:
+    """Build the per-strategy start-mode submenu.
+
+    Shown when the operator taps ``▶️ Start <name>`` on a fully shut
+    strategy. Two explicit start modes plus a back row::
+
+        [ ▶️ Entries + exits (full)     ]
+        [ ▶️ Exit only (no new entries) ]
+        [ 🔙 Back to strategies         ]
+
+    Callbacks:
+
+    - ``start_level:<name>:none`` — full operation (``PauseLevel.NONE``)
+    - ``start_level:<name>:entries`` — exit-only (``PauseLevel.ENTRIES``)
+    """
+    rows = [
+        [
+            InlineKeyboardButton(
+                "▶️ Entries + exits (full)",
+                callback_data=f"start_level:{strategy_name}:{PAUSE_LEVEL_NONE}",
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                "▶️ Exit only (no new entries)",
+                callback_data=f"start_level:{strategy_name}:{PAUSE_LEVEL_ENTRIES}",
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                "🔙 Back to strategies",
+                callback_data="strategies_back",
+            )
+        ],
+    ]
     return InlineKeyboardMarkup(rows)
 
 

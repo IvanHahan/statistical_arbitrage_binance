@@ -25,6 +25,7 @@ from src.telegram_bot.keyboards import (
     get_status_keyboard,
     get_strategies_keyboard,
     get_strategy_pause_submenu,
+    get_strategy_start_submenu,
     pause_level_label,
 )
 
@@ -88,12 +89,12 @@ def test_single_active_strategy_renders_pause_menu_button():
 
 def test_single_paused_strategy_renders_start_button():
     """A single fully-shut strategy gets a '▶️ Start <name>' button
-    with callback ``start:<name>`` (existing pre-T-038 behavior)."""
+    that opens the start-mode submenu (callback ``start_menu:<name>``)."""
     markup = get_strategies_keyboard({"trend": _shut()})
     data = _callback_data(markup)
     texts = _button_texts(markup)
 
-    assert "start:trend" in data
+    assert "start_menu:trend" in data
     assert "▶️ Start trend" in texts
 
 
@@ -205,6 +206,26 @@ def test_status_keyboard_includes_baskets_button():
     markup = get_status_keyboard()
     texts = [btn.text for row in markup.keyboard for btn in row]
     assert BTN_STATUS_BASKETS in texts
+
+
+# ---------------------------------------------------------------------------
+# Start submenu
+# ---------------------------------------------------------------------------
+
+
+def test_start_submenu_renders_full_and_exit_only_buttons():
+    """The start submenu offers entry+exit and exit-only modes plus
+    a back row."""
+    markup = get_strategy_start_submenu("basket_3")
+    data = _callback_data(markup)
+    texts = _button_texts(markup)
+
+    assert f"start_level:basket_3:{PAUSE_LEVEL_NONE}" in data
+    assert f"start_level:basket_3:{PAUSE_LEVEL_ENTRIES}" in data
+    assert "strategies_back" in data
+    assert "▶️ Entries + exits (full)" in texts
+    assert "▶️ Exit only (no new entries)" in texts
+    assert "🔙 Back to strategies" in texts
 
 
 # ---------------------------------------------------------------------------

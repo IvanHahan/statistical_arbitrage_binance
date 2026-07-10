@@ -34,6 +34,7 @@ from .keyboards import (
     get_status_keyboard,
     get_strategies_keyboard,
     get_strategy_pause_submenu,
+    get_strategy_start_submenu,
     get_strategy_status_back_keyboard,
     get_strategy_status_keyboard,
     pause_level_label,
@@ -1204,7 +1205,11 @@ async def handle_callback(client: Client, callback_query: CallbackQuery) -> None
         return
 
     # Route to appropriate handler
-    if data.startswith("start:"):
+    if data.startswith("start_menu:"):
+        await _handle_start_menu_callback(callback_query, data, runner)
+    elif data.startswith("start_level:"):
+        await _handle_start_level_callback(callback_query, data, runner)
+    elif data.startswith("start:"):
         await _handle_start_strategy_callback(callback_query, data, runner)
     elif data.startswith("pause_menu:"):
         # T-038 / ADR-014 D4: open the per-strategy pause submenu.
@@ -1656,6 +1661,85 @@ async def _handle_positions_back_callback(callback_query: CallbackQuery) -> None
     await _render_positions_strategy_list(callback_query, positions)
 
 
+async def _handle_start_menu_callback(
+    callback_query: CallbackQuery, data: str, runner: Any
+) -> None:
+    """Open the per-strategy start-mode submenu.
+
+    Callback format: ``start_menu:<strategy>``. Replaces the message
+    with a short instruction and the start submenu keyboard.
+    """
+    strategy_name = _parse_strategy_from_callback(data, "start_menu")
+    if strategy_name is None:
+        await callback_query.answer("Invalid strategy.")
+        return
+
+    await callback_query.answer()
+    text = (
+        f"▶️ Start `{strategy_name}`\n\n"
+        f"Choose how the strategy should run after the consumer "
+        f"comes up:"
+    )
+    try:
+        await callback_query.edit_message_text(
+            text,
+            reply_markup=get_strategy_start_submenu(strategy_name),
+        )
+    except Exception as e:
+        logger.debug(f"edit_message_text noop on start menu: {e}")
+
+
+async def _handle_start_level_callback(
+    callback_query: CallbackQuery, data: str, runner: Any
+) -> None:
+    """Start a strategy in the chosen mode (full or exit-only).
+
+    Callback format: ``start_level:<strategy>:<level>``. Starts the
+    consumer via :meth:`Runner.start_strategy`, then applies
+    :meth:`Runner.set_pause_level` when exit-only is requested
+    (``start_listening`` always resets to ``PauseLevel.NONE`` first).
+    """
+    parsed = _parse_start_level_callback(data)
+    if parsed is None:
+        await callback_query.answer("Invalid start-mode data.")
+        return
+    strategy_name, level = parsed
+
+    if level not in (PAUSE_LEVEL_NONE, PAUSE_LEVEL_ENTRIES):
+        await callback_query.answer(f"Unknown start mode: {level}")
+        return
+
+    from src.strategies.base_strategy import PauseLevel
+
+    level_enum = PauseLevel(level)
+    mode_label = (
+        "entries + exits"
+        if level == PAUSE_LEVEL_NONE
+        else "exit only"
+    )
+    await callback_query.answer(f"Starting {strategy_name} ({mode_label})...")
+
+    try:
+        await runner.start_strategy(strategy_name)
+        if level_enum != PauseLevel.NONE:
+            await runner.set_pause_level(strategy_name, level_enum)
+        status_label = (
+            "started (full operation)"
+            if level_enum == PauseLevel.NONE
+            else f"started ({pause_level_label(level)})"
+        )
+        await callback_query.edit_message_text(
+            f"✅ Strategy '{strategy_name}' {status_label}.",
+            reply_markup=get_strategies_keyboard(_strategy_states(runner)),
+        )
+    except Exception as e:
+        logger.error(f"Failed to start strategy '{strategy_name}': {e}")
+        await callback_query.edit_message_text(
+            f"⚠️ Failed to start '{strategy_name}': {e}",
+            reply_markup=get_strategies_keyboard(_strategy_states(runner)),
+        )
+
+
 async def _handle_start_strategy_callback(
     callback_query: CallbackQuery, data: str, runner: Any
 ) -> None:
@@ -1756,6 +1840,22 @@ def _parse_strategy_from_callback(data: str, prefix: str) -> Optional[str]:
     if not rest:
         return None
     return rest
+
+
+def _parse_start_level_callback(
+    data: str,
+) -> Optional[tuple[str, str]]:
+    """Parse ``start_level:<strategy>:<level>`` callback data into a
+    ``(strategy_name, level)`` tuple. Returns ``None`` on format
+    mismatch.
+    """
+    parts = data.split(":")
+    if len(parts) != 3:
+        return None
+    prefix, name, level = parts
+    if prefix != "start_level" or not name or not level:
+        return None
+    return (name, level)
 
 
 def _parse_pause_level_callback(

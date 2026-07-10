@@ -23,7 +23,9 @@ import pytest
 
 from src.strategies.base_strategy import PauseLevel
 from src.telegram_bot.handlers import (
+    _handle_start_level_callback,
     _parse_pause_level_callback,
+    _parse_start_level_callback,
     _parse_strategy_from_callback,
     _strategy_states,
     handle_pause_level,
@@ -60,6 +62,28 @@ class TestParseStrategyFromCallback:
 
     def test_no_colon_returns_none(self):
         assert _parse_strategy_from_callback("pause_menu", "pause_menu") is None
+
+
+class TestParseStartLevelCallback:
+    """``_parse_start_level_callback`` parses
+    ``start_level:<strategy>:<level>`` into a ``(name, level)`` tuple.
+    """
+
+    def test_valid(self):
+        assert _parse_start_level_callback("start_level:pairs:none") == (
+            "pairs",
+            "none",
+        )
+        assert _parse_start_level_callback("start_level:basket_3:entries") == (
+            "basket_3",
+            "entries",
+        )
+
+    def test_wrong_prefix_returns_none(self):
+        assert _parse_start_level_callback("pause_level:pairs:entries") is None
+
+    def test_too_few_parts_returns_none(self):
+        assert _parse_start_level_callback("start_level:pairs") is None
 
 
 class TestParsePauseLevelCallback:
@@ -249,3 +273,50 @@ class TestHandlePauseLevelCommand:
             await handle_pause_level(None, message)
         runner.set_pause_level.assert_not_called()
         assert "Unknown" in message.reply_text.call_args.args[0]
+
+
+# ---------------------------------------------------------------------------
+# start_level callback
+# ---------------------------------------------------------------------------
+
+
+class TestHandleStartLevelCallback:
+    """``start_level:<strategy>:<level>`` starts the consumer and
+    optionally applies a partial-pause level for exit-only mode.
+    """
+
+    @pytest.mark.asyncio
+    async def test_full_start_calls_start_strategy_only(self):
+        callback_query = MagicMock()
+        callback_query.answer = AsyncMock()
+        callback_query.edit_message_text = AsyncMock()
+        runner = MagicMock()
+        runner.start_strategy = AsyncMock()
+        runner.set_pause_level = AsyncMock()
+        runner.strategies = {}
+
+        await _handle_start_level_callback(
+            callback_query, "start_level:pairs:none", runner
+        )
+
+        runner.start_strategy.assert_awaited_once_with("pairs")
+        runner.set_pause_level.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_exit_only_start_applies_entries_pause(self):
+        callback_query = MagicMock()
+        callback_query.answer = AsyncMock()
+        callback_query.edit_message_text = AsyncMock()
+        runner = MagicMock()
+        runner.start_strategy = AsyncMock()
+        runner.set_pause_level = AsyncMock()
+        runner.strategies = {}
+
+        await _handle_start_level_callback(
+            callback_query, "start_level:pairs:entries", runner
+        )
+
+        runner.start_strategy.assert_awaited_once_with("pairs")
+        runner.set_pause_level.assert_awaited_once_with(
+            "pairs", PauseLevel.ENTRIES
+        )
