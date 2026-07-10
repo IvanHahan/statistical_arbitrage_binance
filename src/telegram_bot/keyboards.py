@@ -30,6 +30,7 @@ BTN_STATUS_COLLECTOR = "📡 Collector"
 BTN_STATUS_STRATEGY = "📊 Strategy"
 BTN_STATUS_RISK = "🛡 Risk"
 BTN_STATUS_SCHEDULER = "⏱ Scheduler"
+BTN_STATUS_BASKETS = "📋 Baskets"
 
 # Dry-run badge — pinned as the top row of every reply keyboard when
 # ``ExecutionConfig.dry_run`` is on (ADR-015 D1). Mirrors the existing
@@ -481,6 +482,7 @@ def get_status_keyboard(dry_run: bool = False) -> ReplyKeyboardMarkup:
             [KeyboardButton(BTN_STATUS_STRATEGY), KeyboardButton(BTN_STATUS_RISK)],
             [
                 KeyboardButton(BTN_STATUS_SCHEDULER),
+                KeyboardButton(BTN_STATUS_BASKETS),
             ],
         ],
         resize_keyboard=True,
@@ -549,6 +551,46 @@ def get_strategy_status_back_keyboard() -> InlineKeyboardMarkup:
                 InlineKeyboardButton(
                     "🔙 Back to strategies", callback_data="stat_status_back"
                 )
+            ]
+        ]
+    )
+
+
+def get_baskets_status_keyboard(has_active_baskets: bool) -> InlineKeyboardMarkup:
+    """Inline keyboard for Status → Baskets submenu.
+
+    When ``has_active_baskets`` is False the invalidate button is omitted
+    so the operator cannot fire a no-op invalidation.
+    """
+    rows: list[list[InlineKeyboardButton]] = []
+    if has_active_baskets:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    "🚫 Invalidate All Baskets",
+                    callback_data="invalidate_all_baskets",
+                )
+            ]
+        )
+    rows.append(
+        [InlineKeyboardButton("🔄 Refresh", callback_data="baskets_status_refresh")]
+    )
+    return InlineKeyboardMarkup(rows)
+
+
+def get_invalidate_all_baskets_confirm_keyboard() -> InlineKeyboardMarkup:
+    """Two-tap confirm keyboard for invalidating all active baskets."""
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton(
+                    "✅ Confirm invalidate all",
+                    callback_data="invalidate_all_baskets_confirm",
+                ),
+                InlineKeyboardButton(
+                    "❌ Cancel",
+                    callback_data="invalidate_all_baskets_cancel",
+                ),
             ]
         ]
     )

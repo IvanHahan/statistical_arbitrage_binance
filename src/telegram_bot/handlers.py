@@ -1,5 +1,6 @@
 """Message and callback handlers for Telegram bot."""
 
+import json
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -11,6 +12,7 @@ from src.domain import Position
 from src.position_manager import get_position_manager
 from src.runner import get_runner
 from src.strategies.basket_strategy import BasketStrategy
+from src.streams.listeners import StreamKey
 from src.telegram_bot.utils import TELEGRAM_MAX_MESSAGE_LENGTH, split_message
 from src.trade_manager import get_trade_manager
 from src.utils.visualization import draw_bar_chart, draw_pie_chart
@@ -20,9 +22,11 @@ from .keyboards import (
     PAUSE_LEVEL_ENTRIES_AND_EXITS,
     PAUSE_LEVEL_NONE,
     StrategyState,
+    get_baskets_status_keyboard,
     get_close_all_confirm_keyboard,
     get_close_position_confirm_keyboard,
     get_close_profitable_confirm_keyboard,
+    get_invalidate_all_baskets_confirm_keyboard,
     get_main_keyboard,
     get_positions_keyboard,
     get_positions_strategy_keyboard,
@@ -357,6 +361,88 @@ def _format_strategy_status(name: str, strategy: Any) -> str:
             lines.append(f"  {extra_info}")
 
     return "\n".join(lines)
+
+
+def _iter_basket_strategies(runner: Any):
+    """Yield ``(name, BasketStrategy)`` for every basket strategy on the runner."""
+    strategies = getattr(runner, "strategies", None) or {}
+    for name, strategy in strategies.items():
+        if isinstance(strategy, BasketStrategy):
+            yield name, strategy
+
+
+def _collect_active_baskets_by_strategy(
+    runner: Any,
+) -> dict[str, list[tuple[str, ...]]]:
+    """Return active baskets grouped by basket-strategy name."""
+    grouped: dict[str, list[tuple[str, ...]]] = {}
+    for name, strategy in _iter_basket_strategies(runner):
+        assets_list = [
+            basket.assets for basket in strategy.basket_manager.active_baskets
+        ]
+        if assets_list:
+            grouped[name] = assets_list
+    return grouped
+
+
+def _format_baskets_status_text(runner: Any) -> str:
+    """Build the Status → Baskets readout across all basket strategies."""
+    grouped = _collect_active_baskets_by_strategy(runner)
+    lines = ["📋 Active Baskets (all basket strategies)", ""]
+
+    if not grouped:
+        lines.append("No active baskets.")
+        return "\n".join(lines)
+
+    total = sum(len(baskets) for baskets in grouped.values())
+    lines.append(f"Total: {total} active basket(s)")
+    lines.append("")
+
+    for name in sorted(grouped):
+        lines.append(f"{name}:")
+        for assets in grouped[name]:
+            lines.append(f"  • {'/'.join(assets)}")
+        lines.append("")
+
+    return "\n".join(lines).rstrip()
+
+
+async def _publish_baskets_invalidate(
+    runner: Any,
+    strategy_name: str,
+    invalidated_baskets: list[tuple[str, ...]],
+) -> None:
+    """Publish a ``baskets:invalidate`` event for one basket strategy."""
+    publisher = getattr(runner, "publisher", None)
+    if publisher is None or not invalidated_baskets:
+        return
+
+    await publisher.publish(
+        StreamKey.BASKETS_INVALIDATE,
+        {
+            "data": json.dumps(
+                {
+                    "strategy_name": strategy_name,
+                    "invalidated_baskets": [
+                        list(assets) for assets in invalidated_baskets
+                    ],
+                    "invalidated_at": datetime.now(timezone.utc).isoformat(),
+                }
+            )
+        },
+    )
+
+
+async def _render_baskets_status(
+    callback_query: CallbackQuery,
+    runner: Any,
+) -> None:
+    """Edit the callback message to show the current basket status view."""
+    grouped = _collect_active_baskets_by_strategy(runner)
+    await callback_query.edit_message_text(
+        _format_baskets_status_text(runner),
+        reply_markup=get_baskets_status_keyboard(has_active_baskets=bool(grouped)),
+    )
 
 
 # =============================================================================
@@ -916,6 +1002,31 @@ async def handle_status_scheduler_button(client: Client, message: Message) -> No
     )
 
 
+async def handle_status_baskets_button(client: Client, message: Message) -> None:
+    """Handle Baskets status button — list active baskets and offer invalidation."""
+    runner = get_runner()
+    if not runner or not getattr(runner, "strategies", None):
+        await message.reply_text(
+            "⚠️ No strategies available.",
+            reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
+        )
+        return
+
+    basket_strategies = list(_iter_basket_strategies(runner))
+    if not basket_strategies:
+        await message.reply_text(
+            "⚠️ No basket strategies configured.",
+            reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
+        )
+        return
+
+    grouped = _collect_active_baskets_by_strategy(runner)
+    await message.reply_text(
+        _format_baskets_status_text(runner),
+        reply_markup=get_baskets_status_keyboard(has_active_baskets=bool(grouped)),
+    )
+
+
 async def handle_back_button(client: Client, message: Message) -> None:
     """Handle Back button to return to main keyboard."""
     await message.reply_text(
@@ -1158,6 +1269,14 @@ async def handle_callback(client: Client, callback_query: CallbackQuery) -> None
         )
     elif data.startswith("close_profitable_positions"):
         await _handle_close_profitable_positions_callback(callback_query, data)
+    elif data == "invalidate_all_baskets":
+        await _handle_invalidate_all_baskets_callback(callback_query, runner)
+    elif data == "invalidate_all_baskets_confirm":
+        await _handle_invalidate_all_baskets_confirm_callback(callback_query, runner)
+    elif data == "invalidate_all_baskets_cancel":
+        await _handle_invalidate_all_baskets_cancel_callback(callback_query, runner)
+    elif data == "baskets_status_refresh":
+        await _handle_baskets_status_refresh_callback(callback_query, runner)
     elif data.startswith("stat_status:"):
         # Status → Strategy drill-down — show per-strategy detail.
         await _handle_stat_status_detail_callback(client, callback_query, data, runner)
@@ -1934,3 +2053,80 @@ async def _handle_stat_status_back_callback(
         "\n".join(lines),
         reply_markup=get_strategy_status_keyboard(strategies),
     )
+
+
+async def _handle_invalidate_all_baskets_callback(
+    callback_query: CallbackQuery, runner: Any
+) -> None:
+    """First tap on invalidate-all; show the two-tap confirm keyboard."""
+    grouped = _collect_active_baskets_by_strategy(runner)
+    if not grouped:
+        await callback_query.answer("No active baskets to invalidate.")
+        return
+
+    total = sum(len(baskets) for baskets in grouped.values())
+    await callback_query.answer()
+    prompt = (
+        "Invalidate all active baskets across every basket strategy?\n\n"
+        f"This will soft-expire {total} basket(s). "
+        "Existing positions stay open for exit only."
+    )
+    try:
+        await callback_query.edit_message_text(
+            prompt,
+            reply_markup=get_invalidate_all_baskets_confirm_keyboard(),
+        )
+    except Exception as e:
+        logger.debug(f"edit_message_text noop on invalidate-all confirm: {e}")
+
+
+async def _handle_invalidate_all_baskets_confirm_callback(
+    callback_query: CallbackQuery, runner: Any
+) -> None:
+    """Second tap on invalidate-all; publish ``baskets:invalidate`` per strategy."""
+    grouped = _collect_active_baskets_by_strategy(runner)
+    if not grouped:
+        await callback_query.answer("No active baskets to invalidate.")
+        return
+
+    if getattr(runner, "publisher", None) is None:
+        await callback_query.answer("Publisher not initialized.", show_alert=True)
+        return
+
+    total = 0
+    for strategy_name, baskets in grouped.items():
+        await _publish_baskets_invalidate(runner, strategy_name, baskets)
+        total += len(baskets)
+
+    await callback_query.answer(f"Invalidated {total} basket(s).")
+    try:
+        await callback_query.edit_message_text(
+            f"🚫 Invalidated {total} active basket(s) across "
+            f"{len(grouped)} basket strateg{'y' if len(grouped) == 1 else 'ies'}.\n\n"
+            "New entries are blocked; open positions continue to exit.",
+            reply_markup=get_baskets_status_keyboard(has_active_baskets=False),
+        )
+    except Exception as e:
+        logger.debug(f"edit_message_text noop on invalidate-all done: {e}")
+
+
+async def _handle_invalidate_all_baskets_cancel_callback(
+    callback_query: CallbackQuery, runner: Any
+) -> None:
+    """Cancel tap on invalidate-all; restore the basket status view."""
+    await callback_query.answer("Cancelled.")
+    try:
+        await _render_baskets_status(callback_query, runner)
+    except Exception as e:
+        logger.debug(f"edit_message_text noop on invalidate-all cancel: {e}")
+
+
+async def _handle_baskets_status_refresh_callback(
+    callback_query: CallbackQuery, runner: Any
+) -> None:
+    """Refresh the Status → Baskets view from live strategy state."""
+    await callback_query.answer("Refreshed.")
+    try:
+        await _render_baskets_status(callback_query, runner)
+    except Exception as e:
+        logger.debug(f"edit_message_text noop on baskets refresh: {e}")

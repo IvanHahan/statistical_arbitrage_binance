@@ -13,6 +13,7 @@ for the per-strategy pause submenu and the "⏹ Shut" two-tap confirm.
 
 from src.telegram_bot.keyboards import (
     BTN_DRY_RUN_BADGE,
+    BTN_STATUS_BASKETS,
     BTN_STATUS_SCHEDULER,
     PAUSE_LEVEL_ENTRIES,
     PAUSE_LEVEL_ENTRIES_AND_EXITS,
@@ -197,6 +198,13 @@ def test_status_keyboard_includes_scheduler_button():
     markup = get_status_keyboard()
     texts = [btn.text for row in markup.keyboard for btn in row]
     assert BTN_STATUS_SCHEDULER in texts
+
+
+def test_status_keyboard_includes_baskets_button():
+    """The status submenu includes the Baskets button."""
+    markup = get_status_keyboard()
+    texts = [btn.text for row in markup.keyboard for btn in row]
+    assert BTN_STATUS_BASKETS in texts
 
 
 # ---------------------------------------------------------------------------
