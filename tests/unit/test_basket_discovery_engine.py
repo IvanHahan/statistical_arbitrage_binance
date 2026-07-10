@@ -66,7 +66,7 @@ def test_config_defaults():
     assert cfg.min_correlation == 0.5
     assert cfg.max_trace_pvalue == 0.01
     assert cfg.expiry_multiplier == 4.0
-    assert cfg.max_expiry_hours == 200.0
+    assert cfg.max_expiry_hours == 8.0
 
 
 # ============================================================================
@@ -224,6 +224,49 @@ def test_filter_rejects_out_of_range_half_life():
     ]
     results = _filter_and_rank_baskets(basket_stats, 30, config)
     assert len(results) == 0
+
+
+def test_filter_caps_expiry_at_max_expiry_hours():
+    """Expiry is min(half_life × multiplier, max_expiry_hours) from discovery."""
+    from datetime import timedelta
+
+    config = BasketDiscoveryConfig(
+        expiry_multiplier=4.0,
+        max_expiry_hours=8.0,
+        min_half_life_hours=1.0,
+        max_half_life_hours=100.0,
+    )
+    basket_stats = [
+        {
+            "assets": ("A", "B", "C"),
+            "cointegrating_vector": (1.0, -0.5, -0.5),
+            "spread_mean": 0.0,
+            "spread_std": 0.01,
+            "half_life_hours": 5.0,  # 5 × 4 = 20h → capped to 8h
+            "trace_pvalue": 0.02,
+            "correlation": 0.9,
+        },
+        {
+            "assets": ("D", "E", "F"),
+            "cointegrating_vector": (1.0, -0.3, -0.7),
+            "spread_mean": 0.0,
+            "spread_std": 0.02,
+            "half_life_hours": 1.5,  # 1.5 × 4 = 6h → below cap
+            "trace_pvalue": 0.04,
+            "correlation": 0.7,
+        },
+    ]
+
+    results = _filter_and_rank_baskets(basket_stats, 30, config)
+    assert len(results) == 2
+
+    capped = next(r for r in results if r["assets"] == ("A", "B", "C"))
+    uncapped = next(r for r in results if r["assets"] == ("D", "E", "F"))
+
+    assert capped["expires_at"] == capped["discovered_at"] + timedelta(hours=8)
+    assert uncapped["expires_at"] == uncapped["discovered_at"] + timedelta(
+        hours=6
+    )
 
 
 # ============================================================================

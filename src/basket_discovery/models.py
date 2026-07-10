@@ -118,9 +118,13 @@ class BasketDiscoveryConfig(BaseModel):
         ),
     )
     max_expiry_hours: float = Field(
-        default=200.0,
+        default=8.0,
         gt=0,
-        description="Absolute ceiling on per-basket expiry (safety guard).",
+        description=(
+            "Absolute ceiling on per-basket expiry (hours from discovery). "
+            "Expiry is ``min(expiry_multiplier × half_life_hours, "
+            "max_expiry_hours)``."
+        ),
     )
     max_baskets: int = Field(default=30, ge=1)
     timeframe: str = "1h"
