@@ -2,12 +2,12 @@
 
 import os
 from datetime import datetime
-from typing import Optional
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
-from src.runner import Runner, get_runner, init_runner
+from src.runner import get_runner, init_runner
+from src.services.registry import ServiceRegistry
 from src.telegram_bot.bot import trading_bot
 from src.utils.config import Settings
 from src.utils.logging import configure_logging, logger
@@ -23,15 +23,7 @@ app = FastAPI(
 )
 init_runner(settings)
 runner = get_runner()
-
-
-def get_runner() -> Optional[Runner]:
-    return _runner
-
-
-def set_runner(r: Runner) -> None:
-    global _runner
-    _runner = r
+service_registry = ServiceRegistry()
 
 
 @app.on_event("startup")
@@ -39,8 +31,8 @@ async def startup_event():
     """Initialize database pool and portfolio manager on startup."""
     try:
         await runner.start()
+        await service_registry.start_all()
         await trading_bot.startup()
-        # await runner.start()
 
     except Exception as e:
         logger.error(f"Failed to initialize runner: {e}")
@@ -51,6 +43,7 @@ async def startup_event():
 async def shutdown_event():
     """Close database pool, Redis, collector, and signal consumer on shutdown."""
     await trading_bot.stop()
+    await service_registry.stop_all()
     await runner.stop()
 
 
