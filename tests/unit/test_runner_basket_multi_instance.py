@@ -75,11 +75,10 @@ def _build_runner() -> Runner:
 
 
 async def _setup_jobs(runner) -> None:
-    fake_collector = MagicMock()
-    fake_collector.config = MagicMock()
-    fake_collector.restart = MagicMock()
+    fake_service = MagicMock()
+    fake_service.attach = MagicMock()
+    runner.market_collector_service = fake_service
     with (
-        patch("src.runner.MarketDataCollector", return_value=fake_collector),
         patch("src.runner.init_position_manager", MagicMock()),
         patch("src.runner.RedisStreamConsumer", MagicMock()),
         patch("src.runner.RedisPublisher", MagicMock()),

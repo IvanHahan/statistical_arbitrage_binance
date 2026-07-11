@@ -229,12 +229,8 @@ class PositionCRUD:
 
             return [row["symbol"] for row in rows]
 
-    async def get_active_symbols(self) -> List[str]:
-        """Retrieve unique symbols from all OPEN position legs.
-
-        Returns:
-            List of unique symbol strings with active positions.
-        """
+    async def get_symbols_for_active_positions(self) -> List[str]:
+        """Return unique symbols from legs of all OPEN positions."""
         async with self.db_pool.acquire() as conn:
             rows = await conn.fetch(
                 """
@@ -246,6 +242,26 @@ class PositionCRUD:
             )
 
             return [row["symbol"] for row in rows]
+
+    async def get_active_symbols(self) -> List[str]:
+        """Retrieve unique symbols from all OPEN position legs.
+
+        Returns:
+            List of unique symbol strings with active positions.
+        """
+        return await self.get_symbols_for_active_positions()
+
+    async def has_active_positions(self) -> bool:
+        """Return whether at least one position is OPEN."""
+        async with self.db_pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """
+                SELECT EXISTS(
+                    SELECT 1 FROM positions WHERE status = 'OPEN'
+                ) AS has_open
+                """
+            )
+            return bool(row["has_open"]) if row is not None else False
 
     async def get_positions(
         self,

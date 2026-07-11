@@ -15,16 +15,15 @@ from src.execution import create_execution_engine
 from src.infra.db import init_db
 from src.infra.exchange import BinanceClient, BinanceWebSocketClient
 from src.infra.redis_client import init_redis
-from src.market_collector import MarketDataCollector
-from src.market_collector.jobs import (
-    MarketCollectorRestartJob,
-    TickerHeartbeatJob,
-)
 from src.portfolio_manager import PortfolioManager
 from src.position_manager import BasePositionManager, init_position_manager
 from src.position_reconciler.job import PositionReconcilerJob
 from src.risk_manager import RiskManager
 from src.scheduler.scheduler import Scheduler
+from src.services.event_bus import EventType
+from src.services.event_bus.in_memory import Listener
+from src.services.event_bus.service import RedisEventBusService
+from src.services.market_collector_service import MarketCollectorService
 from src.strategies import get_strategy_class
 from src.strategies.base_strategy import BaseStrategy
 from src.strategies.basket_strategy import BasketStrategy
@@ -129,7 +128,9 @@ class Runner:
         guarantees a clean rebuild.
         """
         self.position_manager: Optional[BasePositionManager] = None
-        self.market_collector: Optional[MarketDataCollector] = None
+        self.market_collector_service: Optional[MarketCollectorService] = None
+        self.event_bus_service: Optional[RedisEventBusService] = None
+        self._market_tick_listeners: list[Listener] = []
         self.strategies: Dict[str, BaseStrategy] = {}
         self.risk_manager: Optional[RiskManager] = None
         self.trade_manager: Optional[TradeManager] = None
@@ -177,15 +178,9 @@ class Runner:
                 strategy_name=name,
             )
 
-        # Market data collection
-        self.market_collector = MarketDataCollector(
-            self.config.market_collector,
-            self.exchange_ws_client,
-            RedisPublisher(self.redis),
-            position_manager=self.position_manager,
-            strategies=self.strategies,
-            rest_client=self.exchange_client,
-        )
+        # Market collector service is attached from main (see main.py).
+        if self.market_collector_service is not None:
+            self.market_collector_service.attach(strategies=self.strategies)
 
         # Risk manager
         self.risk_manager = RiskManager(
@@ -227,19 +222,7 @@ class Runner:
         # 1-class change: subclass ``BaseJob``, set the three required
         # attrs, implement ``run()``, register here.
 
-        # 1. Market collector restart — canonical "add a new job" example
-        #    (ADR-008 D4). Replaces the inline apscheduler.add_job call
-        #    that previously lived in ``_schedule``. The local var
-        #    goes out of scope after registration; the Scheduler is
-        #    the sole owner (the job is reachable via
-        #    ``self.scheduler.jobs`` if needed).
-        market_collector_restart_job = MarketCollectorRestartJob(
-            collector=self.market_collector,
-            interval_sec=self.config.market_collector.rediscover_interval_sec,
-        )
-        self.scheduler.add_job(market_collector_restart_job)
-
-        # 2. Basket discovery jobs (ADR-017 D3; one per basket
+        # 1. Basket discovery jobs (ADR-017 D3; one per basket
         #     strategy — one per basket size). Supersedes ADR-016 § D6's
         #     singleton: the runner now holds a dict of jobs keyed by
         #     strategy name. Each job is scoped to its strategy's
@@ -277,7 +260,7 @@ class Runner:
             self.basket_discovery_jobs[name] = job
             self.scheduler.add_job(job)
 
-        # 3. Position reconciler (detect + alert only; see ADR-004).
+        # 2. Position reconciler (detect + alert only; see ADR-004).
         #    Reads via the BasePositionManager (NOT PortfolioManager —
         #    that would double the Binance API weight per tick).
         #    Publishes operator alerts to the telegram:notify stream
@@ -300,23 +283,9 @@ class Runner:
             )
             self.scheduler.add_job(position_reconciler_job)
 
-        # 4. Ticker heartbeat (T-029) — re-publishes the collector's
-        #    cached ticks on a fixed cadence so quiet symbols (whose
-        #    bookTicker rarely changes) get a steady heartbeat. Reads
-        #    from ``MarketDataCollector.get_all_last_known_ticks()``;
-        #    never fabricates a price. Pausable via
-        #    ``self.scheduler.pause_job("ticker_heartbeat")`` for
-        #    backtests or during WS outages.
-        ticker_heartbeat_job = TickerHeartbeatJob(
-            collector=self.market_collector,
-            publisher=self.publisher,
-            stream_prefix=self.config.market_collector.stream_prefix,
-            interval_sec=self.config.market_collector.sample_interval_sec,
-        )
-        self.scheduler.add_job(ticker_heartbeat_job)
-
         # --- ALL callback registrations happen HERE at the end ---
         self._register_all_callbacks()
+        self._register_market_tick_listeners()
 
     def _register_all_callbacks(self):
         """Register ALL callbacks on each component's consumer.
@@ -332,13 +301,8 @@ class Runner:
             parser=parse_signal,
         )
 
-        # --- RiskManager — unified market data stream ---
-        rm_consumer = self.risk_manager.consumer
-        rm_consumer.register_callback(
-            StreamKey.MARKET_DATA_ALL,
-            self.risk_manager.on_tick,
-            parser=parse_tick_data,
-        )
+        # RiskManager ticks are delivered via the event bus (MARKET_TICK);
+        # see :meth:`_register_market_tick_listeners`.
 
         # --- Strategies — symbol events + extra streams ---
         for name, strategy in self.strategies.items():
@@ -374,17 +338,64 @@ class Runner:
                     parser=parse_json_data,
                 )
 
+    def _register_market_tick_listeners(self) -> None:
+        """Wire MARKET_TICK consumers: risk manager + legacy stream relay."""
+        if self.event_bus_service is None or self.risk_manager is None:
+            return
+        if self.publisher is None:
+            return
+
+        async def on_risk_tick(payload: dict) -> None:
+            await self.risk_manager.on_tick(parse_tick_data(payload))
+
+        self._market_tick_listeners.append(
+            self.event_bus_service.add_listener(
+                "Risk Manager",
+                EventType.MARKET_TICK,
+                on_risk_tick,
+            )
+        )
+
+        prefix = self.config.market_collector.stream_prefix
+        publish_unified = self.config.market_collector.publish_unified_stream
+
+        async def relay_to_legacy_streams(payload: dict) -> None:
+            tick = parse_tick_data(payload)
+            data = {"data": tick.model_dump_json()}
+            await self.publisher.publish(f"{prefix}:{tick.symbol}", data)
+            if publish_unified:
+                await self.publisher.publish(f"{prefix}:all", data)
+
+        self._market_tick_listeners.append(
+            self.event_bus_service.add_listener(
+                "Market Data Relay",
+                EventType.MARKET_TICK,
+                relay_to_legacy_streams,
+            )
+        )
+
+    def _unregister_market_tick_listeners(self) -> None:
+        if self.event_bus_service is None:
+            self._market_tick_listeners.clear()
+            return
+        for listener in list(self._market_tick_listeners):
+            self.event_bus_service.remove_listener(listener)
+        self._market_tick_listeners.clear()
+
     # ------------------------------------------------------------------
     # _bootstrap: build registry, init symbols, start collector
     # ------------------------------------------------------------------
 
+    @property
+    def market_collector(self) -> Optional[MarketCollectorService]:
+        """Backward-compatible access to the market collector service."""
+        return self.market_collector_service
+
     async def _bootstrap(self):
         """Start market collector and bootstrap downstream components."""
-        logger.info(
-            "Runner._bootstrap: restarting market collector for "
-            "initial symbol discovery"
-        )
-        await self.market_collector.restart()
+        if self.market_collector_service is not None:
+            logger.info("Runner._bootstrap: starting market collector service")
+            await self.market_collector_service.start()
 
         # RiskManager gets its initial symbol set via the lazy tracker
         # creation in on_tick (see RiskManager:on_tick). No bootstrap
@@ -417,7 +428,9 @@ class Runner:
 
     async def stop_services(self):
         """Stop the non-strategy parts of the system."""
-        await self.market_collector.stop()
+        self._unregister_market_tick_listeners()
+        if self.market_collector_service is not None:
+            await self.market_collector_service.stop()
         self.risk_manager.stop_listening()
         self.trade_manager.stop_listening()
         logger.info("Core services stopped.")

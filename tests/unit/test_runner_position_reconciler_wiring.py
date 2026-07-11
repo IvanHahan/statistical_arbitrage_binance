@@ -66,6 +66,11 @@ def _build_runner_with_mocks(
     runner.scheduler = Scheduler()
     runner.scheduler._aps = MagicMock()
     runner.process_pool = MagicMock()
+    runner.market_collector_service = MagicMock()
+    runner.market_collector_service.attach = MagicMock()
+    runner.event_bus_service = None
+    runner._market_tick_listeners = []
+    runner.publisher = None
 
     # Return a factory that captures the kwargs of the constructed job.
     captured: dict = {}
@@ -115,11 +120,11 @@ def test_runner_wires_position_manager_not_portfolio_manager_to_reconciler():
         patch("src.runner.RedisStreamConsumer", MagicMock()),
         patch("src.runner.RedisPublisher", MagicMock()),
         patch("src.runner.get_strategy_class", MagicMock()),
-        patch("src.runner.MarketDataCollector", MagicMock()),
         patch("src.runner.RiskManager", MagicMock()),
         patch("src.runner.create_execution_engine", MagicMock()),
         patch("src.runner.init_trade_manager", MagicMock()),
         patch.object(runner, "_register_all_callbacks", lambda: None),
+        patch.object(runner, "_register_market_tick_listeners", lambda: None),
     ):
         import asyncio
 
@@ -163,11 +168,11 @@ def test_runner_assigns_position_reconciler_attributes():
         patch("src.runner.RedisStreamConsumer", MagicMock()),
         patch("src.runner.RedisPublisher", MagicMock()),
         patch("src.runner.get_strategy_class", MagicMock()),
-        patch("src.runner.MarketDataCollector", MagicMock()),
         patch("src.runner.RiskManager", MagicMock()),
         patch("src.runner.create_execution_engine", MagicMock()),
         patch("src.runner.init_trade_manager", MagicMock()),
         patch.object(runner, "_register_all_callbacks", lambda: None),
+        patch.object(runner, "_register_market_tick_listeners", lambda: None),
     ):
         import asyncio
 
@@ -189,8 +194,6 @@ def test_runner_schedule_starts_unified_scheduler():
     enabled ``BaseJob`` and starts the inner ``AsyncIOScheduler``.
     """
     runner, _, _, _, _, _ = _build_runner_with_mocks()
-    runner.market_collector = MagicMock()
-    runner.market_collector.restart = MagicMock()
 
     with (
         patch.object(runner, "_setup", AsyncMock()),
@@ -233,11 +236,11 @@ def test_runner_does_not_register_reconciler_in_dry_run():
         patch("src.runner.RedisStreamConsumer", MagicMock()),
         patch("src.runner.RedisPublisher", MagicMock()),
         patch("src.runner.get_strategy_class", MagicMock()),
-        patch("src.runner.MarketDataCollector", MagicMock()),
         patch("src.runner.RiskManager", MagicMock()),
         patch("src.runner.create_execution_engine", MagicMock()),
         patch("src.runner.init_trade_manager", MagicMock()),
         patch.object(runner, "_register_all_callbacks", lambda: None),
+        patch.object(runner, "_register_market_tick_listeners", lambda: None),
     ):
         import asyncio
 
@@ -267,11 +270,11 @@ def test_runner_registers_reconciler_when_dry_run_false():
         patch("src.runner.RedisStreamConsumer", MagicMock()),
         patch("src.runner.RedisPublisher", MagicMock()),
         patch("src.runner.get_strategy_class", MagicMock()),
-        patch("src.runner.MarketDataCollector", MagicMock()),
         patch("src.runner.RiskManager", MagicMock()),
         patch("src.runner.create_execution_engine", MagicMock()),
         patch("src.runner.init_trade_manager", MagicMock()),
         patch.object(runner, "_register_all_callbacks", lambda: None),
+        patch.object(runner, "_register_market_tick_listeners", lambda: None),
     ):
         import asyncio
 

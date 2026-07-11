@@ -19,11 +19,9 @@ def mock_runner():
 
         runner = Runner(MagicMock())
 
-        # Mock market collector
-        runner.market_collector = AsyncMock()
-        runner.market_collector.symbols = []
-        runner.market_collector.start = AsyncMock()
-        runner.market_collector.restart = AsyncMock()
+        # Mock market collector service
+        runner.market_collector_service = MagicMock()
+        runner.market_collector_service.start = AsyncMock()
 
         # Mock risk manager
         runner.risk_manager = AsyncMock()
@@ -49,6 +47,9 @@ def mock_runner():
 
         # Mock config
         runner.config = MagicMock()
+        runner.event_bus_service = None
+        runner._market_tick_listeners = []
+        runner.publisher = None
         pt_config = MagicMock()
         pt_config.tick_accumulation_sec = 60
         pt_config.lookback_period = 50
@@ -65,33 +66,13 @@ def mock_runner():
 
 
 @pytest.mark.asyncio
-async def test_bootstrap_starts_collector_and_restarts(mock_runner):
-    """Runner._bootstrap() should restart market_collector.
-
-    Note: since the "fix collector" refactor (commit aa8d21c),
-    ``_bootstrap`` only calls ``market_collector.restart()`` directly.
-    The initial ``start()`` is triggered transitively via
-    ``restart()`` → ``update_symbols()`` → ``start()`` when the
-    discovered symbol set is non-empty. With the test's empty
-    initial symbol set, the early-return guard in
-    ``MarketDataCollector.start()`` (``if not self.symbols: return``)
-    prevents the transitive call, so we assert only ``restart()``
-    here. The transitive start path is covered by
-    ``test_market_collector_rediscovery.py``.
-
-    T-024 (Path B): _bootstrap no longer calls
-    ``risk_manager.on_symbols_added(initial_symbols)`` — the
-    ``symbols:added`` / ``symbols:removed`` streams and the
-    ``SymbolEventListener`` mixin are gone. RiskManager's
-    on_tick lazily creates price trackers from the unified
-    market_data:all stream, so the bootstrap is a clean
-    start_listening() call with no initial symbol pre-seeding.
-    """
+async def test_bootstrap_starts_collector_service(mock_runner):
+    """Runner._bootstrap() should start the market collector service."""
     with patch.object(mock_runner, "_setup", AsyncMock()):
         with patch.object(mock_runner, "_schedule", AsyncMock()):
             await mock_runner._bootstrap()
 
-    mock_runner.market_collector.restart.assert_called_once()
+    mock_runner.market_collector_service.start.assert_awaited_once()
     # T-024 invariant: bootstrap does not push symbols into
     # RiskManager; the lazy tracker creation path handles the
     # first tick.
@@ -103,26 +84,21 @@ async def test_bootstrap_starts_collector_and_restarts(mock_runner):
 # ============================================================================
 
 
-def test_register_all_callbacks_registers_on_risk_manager(mock_runner):
-    """_register_all_callbacks should register the unified market_data:all
-    stream on RiskManager.
-
-    T-024 (Path B): the ``symbols:added`` / ``symbols:removed``
-    stream registrations are gone. The mixin and the orphan
-    parser were removed. RiskManager relies on lazy tracker
-    creation in ``on_tick`` to pick up symbols on first tick.
-    """
+def test_register_all_callbacks_registers_market_tick_on_event_bus(mock_runner):
+    """Risk manager ticks are delivered via MARKET_TICK event-bus listeners."""
     from src.runner import Runner
 
-    Runner._register_all_callbacks(mock_runner)
+    mock_runner.event_bus_service = MagicMock()
+    mock_runner._market_tick_listeners = []
+    mock_runner.publisher = MagicMock()
+    mock_runner.publisher.publish = AsyncMock()
+    mock_runner.config.market_collector.stream_prefix = "market_data"
+    mock_runner.config.market_collector.publish_unified_stream = True
 
-    mock_runner.risk_manager.consumer.register_callback.assert_called()
-    calls = mock_runner.risk_manager.consumer.register_callback.call_args_list
-    stream_keys = {call[0][0] for call in calls}
-    assert "market_data:all" in stream_keys
-    # T-024 invariant: the two orphan stream keys are gone.
-    assert "symbols:added" not in stream_keys
-    assert "symbols:removed" not in stream_keys
+    Runner._register_market_tick_listeners(mock_runner)
+
+    assert mock_runner.event_bus_service.add_listener.call_count == 2
+    mock_runner.risk_manager.consumer.register_callback.assert_not_called()
 
 
 def test_register_all_callbacks_registers_trade_manager(mock_runner):

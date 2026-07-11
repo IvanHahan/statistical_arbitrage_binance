@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import pytest_asyncio
@@ -16,7 +17,13 @@ from src.infra.exchange.binance_client import (
 from src.infra.exchange.binance_ws_client import BinanceWebSocketClient
 from src.infra.exchange.utils import CircuitBreakerConfig, RateLimitConfig, RetryConfig
 from src.infra.redis_client import RedisClient
-from src.market_collector import MarketDataCollector
+from src.services.event_bus import RedisEventBusService
+from src.services.market_collector_service import (
+    MarketCollectorConfig,
+    MarketCollectorService,
+)
+from src.services.postgres_service import PostgresService
+from src.services.redis_service import RedisService
 from src.strategies.price_tracker import PriceTrackerConfig
 from src.streams.consumer import AsyncQueueConsumer
 from src.streams.publisher import AsyncQueuePublisher
@@ -115,21 +122,32 @@ async def db_pool():
     await pool.close()
 
 
+def _make_event_bus_service(redis_wrapper: MagicMock) -> RedisEventBusService:
+    event_bus_service = RedisEventBusService(RedisService(redis_wrapper))
+    event_bus_service.publish = AsyncMock()
+    return event_bus_service
+
+
 @pytest_asyncio.fixture
 async def market_collector(binance_ws_client):
-    """Create a collector instance for testing."""
-    from src.market_collector import MarketCollectorConfig
-
+    """Create a market collector service instance for testing."""
     config = MarketCollectorConfig()
-    collector = MarketDataCollector(
+    redis_wrapper = MagicMock()
+    redis_wrapper.connect = AsyncMock(return_value=True)
+    redis_wrapper.is_connected = True
+    redis_wrapper.disconnect = AsyncMock()
+    service = MarketCollectorService(
         config=config,
-        exchange_client=binance_ws_client,
+        event_bus_service=_make_event_bus_service(redis_wrapper),
+        postgres_service=PostgresService(MagicMock()),
+        exchange_ws_client=binance_ws_client,
+        exchange_client=MagicMock(),
     )
-    collector.symbols = ["BTCUSDT", "ETHUSDT"]
-    yield collector
-    # Cleanup
-    if collector.is_running:
-        await collector.stop()
+    service._attached = True
+    service.symbols = ["BTCUSDT", "ETHUSDT"]
+    yield service
+    if service.is_collecting:
+        await service.stop_collection()
 
 
 @pytest_asyncio.fixture
@@ -154,22 +172,26 @@ async def asyncio_trade_publisher():
 
 
 @pytest_asyncio.fixture
-async def market_collector_with_asyncio_publisher(
-    binance_ws_client, asyncio_market_publisher
+async def market_collector_with_event_bus(
+    binance_ws_client,
 ):
-    """Create a collector instance for testing."""
-    from src.market_collector import MarketCollectorConfig
-
+    """Create a collector service with a mocked event bus for testing."""
     config = MarketCollectorConfig()
-    collector = MarketDataCollector(
+    redis_wrapper = MagicMock()
+    redis_wrapper.connect = AsyncMock(return_value=True)
+    redis_wrapper.is_connected = True
+    redis_wrapper.disconnect = AsyncMock()
+    service = MarketCollectorService(
         config=config,
-        exchange_client=binance_ws_client,
-        publisher=asyncio_market_publisher,
+        event_bus_service=_make_event_bus_service(redis_wrapper),
+        postgres_service=PostgresService(MagicMock()),
+        exchange_ws_client=binance_ws_client,
+        exchange_client=MagicMock(),
     )
-    collector.symbols = ["BTCUSDT", "ETHUSDT"]
-    yield collector
-    # Cleanup
-    await collector.stop()
+    service._attached = True
+    service.symbols = ["BTCUSDT", "ETHUSDT"]
+    yield service
+    await service.stop_collection()
 
 
 @pytest_asyncio.fixture

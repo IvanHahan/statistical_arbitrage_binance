@@ -21,7 +21,7 @@ import numpy as np
 import pytest
 import pytest_asyncio
 
-from src.market_collector import MarketCollectorConfig, MarketDataCollector
+from tests.unit.market_collector_helpers import make_market_collector_service
 from src.pair_discovery.models import DiscoveredPair
 from src.strategies.pair_strategy import PairsStrategy, PairsStrategyConfig
 from src.streams.consumer import AsyncQueueConsumer
@@ -128,14 +128,10 @@ def mock_position_manager():
 
 @pytest.fixture
 def market_collector(mock_ws_client, market_publisher):
-    config = MarketCollectorConfig()
-    collector = MarketDataCollector(
-        config=config,
-        exchange_client=mock_ws_client,
-        publisher=market_publisher,
-    )
-    collector.symbols = ["BTCUSDT", "ETHUSDT"]
-    return collector
+    service = make_market_collector_service(exchange_ws_client=mock_ws_client)
+    service._publisher = market_publisher
+    service.symbols = ["BTCUSDT", "ETHUSDT"]
+    return service
 
 
 @pytest_asyncio.fixture
@@ -194,7 +190,7 @@ async def test_collector_restarts_and_strategy_receives_new_symbol_ticks(
     """Full regression: collector restart + strategy tick flow after pair discovery."""
 
     # Phase 1: Start collector and strategy with initial symbols
-    await market_collector.start()
+    await market_collector.start_collection()
     pair_strategy.start_listening()
 
     # Wait for initial connection and ticks.
@@ -259,36 +255,30 @@ async def test_collector_restarts_and_strategy_receives_new_symbol_ticks(
 
     # Cleanup
     pair_strategy.stop_listening()
-    await market_collector.stop()
+    await market_collector.stop_collection()
 
 
 @pytest.mark.asyncio
 async def test_collector_update_symbols_idempotent(mock_ws_client, market_publisher):
     """Calling update_symbols multiple times does not leak connections."""
-    config = MarketCollectorConfig()
-    collector = MarketDataCollector(
-        config=config,
-        exchange_client=mock_ws_client,
-        publisher=market_publisher,
-    )
+    collector = make_market_collector_service(exchange_ws_client=mock_ws_client)
+    collector._publisher = market_publisher
     collector.symbols = ["BTCUSDT"]
 
-    await collector.start()
+    await collector.start_collection()
     await asyncio.sleep(0.2)
     assert mock_ws_client.connected_count == 1
 
-    # Update symbols multiple times rapidly
     await collector.update_symbols(["BTCUSDT", "ETHUSDT"])
     await asyncio.sleep(0.3)
 
     await collector.update_symbols(["BTCUSDT", "ETHUSDT", "SOLUSDT"])
     await asyncio.sleep(0.3)
 
-    # Should have exactly 3 connections (initial + 2 updates)
     assert mock_ws_client.connected_count == 3
     assert "SOLUSDT" in mock_ws_client.symbols
 
-    await collector.stop()
+    await collector.stop_collection()
 
 
 @pytest.mark.asyncio
@@ -297,7 +287,7 @@ async def test_strategy_on_tick_called_after_pair_update(
 ):
     """Verify on_tick is actually invoked for newly added symbols post-restart."""
 
-    await market_collector.start()
+    await market_collector.start_collection()
     pair_strategy.start_listening()
     await asyncio.sleep(1.2)
 
@@ -333,4 +323,4 @@ async def test_strategy_on_tick_called_after_pair_update(
         ), f"{sym} received no ticks after restart — on_tick not called"
 
     pair_strategy.stop_listening()
-    await market_collector.stop()
+    await market_collector.stop_collection()

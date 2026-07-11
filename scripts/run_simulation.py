@@ -30,7 +30,11 @@ from src.execution import BaseExecutionEngine, create_execution_engine
 from src.infra.db import DatabasePool
 from src.infra.exchange import BinanceClient, BinanceWebSocketClient
 from src.infra.redis_client import RedisClient
-from src.market_collector import MarketDataCollector
+from src.services.event_bus import EventType, RedisEventBusService
+from src.services.market_collector_service import MarketCollectorService
+from src.services.postgres_service import PostgresService
+from src.services.redis_service import RedisService
+from src.streams.listeners import parse_tick_data
 from src.position_manager import BasePositionManager, create_position_manager
 from src.risk_manager import RiskManager
 from src.strategies import get_strategy_class
@@ -54,10 +58,13 @@ class SimulationRunner:
         self.redis: Optional[RedisClient] = None
         self.db_pool: Optional[DatabasePool] = None
         self.binance_client: Optional[BinanceClient] = None
-        self.market_collector: Optional[MarketDataCollector] = None
+        self.market_collector: Optional[MarketCollectorService] = None
         self.position_manager: Optional[BasePositionManager] = None
         self.execution_engine: Optional[BaseExecutionEngine] = None
         self.risk_manager: Optional[RiskManager] = None
+        self.event_bus_service: Optional[RedisEventBusService] = None
+        self.publisher: Optional[RedisPublisher] = None
+        self._market_tick_listeners: list = []
         self.strategies: List[BaseStrategy] = []
         self.start_time: datetime = datetime.now(timezone.utc)
 
@@ -118,13 +125,31 @@ class SimulationRunner:
 
         # Initialize market data collector
         self.exchange_ws_client = BinanceWebSocketClient(self.config.binance)
-        self.market_collector = MarketDataCollector(
+        if self.db_pool is None:
+            self.db_pool = DatabasePool(
+                config=self.config.database,
+                min_size=self.config.database.min_pool_size,
+                max_size=self.config.database.max_pool_size,
+                timeout=self.config.database.pool_timeout,
+            )
+            await self.db_pool.initialize()
+
+        redis_service = RedisService(self.redis)
+        await redis_service.start()
+        self.event_bus_service = RedisEventBusService(redis_service)
+        await self.event_bus_service.start()
+        self.publisher = RedisPublisher(self.redis)
+        postgres_service = PostgresService(self.db_pool)
+        self.market_collector = MarketCollectorService(
             self.config.market_collector,
-            self.exchange_ws_client,
-            RedisPublisher(self.redis),
+            event_bus_service=self.event_bus_service,
+            postgres_service=postgres_service,
+            exchange_ws_client=self.exchange_ws_client,
+            exchange_client=self.binance_client or BinanceClient(self.config.binance),
         )
 
         # Initialize strategies
+        strategy_map = {}
         for strategy_name, strategy_config in self.config.strategies.items():
             strategy_class = get_strategy_class(strategy_name)
 
@@ -141,11 +166,16 @@ class SimulationRunner:
                 position_manager=self.position_manager,
             )
             strategy.load_historical_data(ticks_histories)
+            strategy_map[strategy_name] = strategy
             self.strategies.append(strategy)
             logger.info(f"Strategy initialized: {strategy_name}")
 
-            # Basket strategy loads baskets from DB in start_listening;
-            # no separate statistics loading step (ADR-016).
+        self.market_collector.attach(strategies=strategy_map)
+        symbols = getattr(self.config.market_collector, "symbols", None)
+        if symbols:
+            self.market_collector.symbols = list(symbols)
+
+        self._register_market_tick_listeners()
 
         # Initialize execution engine using factory function
         self.execution_engine = create_execution_engine(
@@ -158,7 +188,7 @@ class SimulationRunner:
         self.execution_engine.register_strategies(active_strategies)
 
         # Start components
-        self.market_collector.start()
+        await self.market_collector.start_collection()
         logger.info("Market data collector started")
 
         for strategy in self.strategies:
@@ -174,13 +204,59 @@ class SimulationRunner:
         logger.info("SIMULATION RUNNING - Press Ctrl+C to stop")
         logger.info("=" * 60)
 
+    def _register_market_tick_listeners(self) -> None:
+        """Wire MARKET_TICK consumers: risk manager + legacy stream relay."""
+        if self.event_bus_service is None or self.risk_manager is None:
+            return
+        if self.publisher is None:
+            return
+
+        async def on_risk_tick(payload: dict) -> None:
+            await self.risk_manager.on_tick(parse_tick_data(payload))
+
+        self._market_tick_listeners.append(
+            self.event_bus_service.add_listener(
+                "Risk Manager",
+                EventType.MARKET_TICK,
+                on_risk_tick,
+            )
+        )
+
+        prefix = self.config.market_collector.stream_prefix
+        publish_unified = self.config.market_collector.publish_unified_stream
+
+        async def relay_to_legacy_streams(payload: dict) -> None:
+            tick = parse_tick_data(payload)
+            data = {"data": tick.model_dump_json()}
+            await self.publisher.publish(f"{prefix}:{tick.symbol}", data)
+            if publish_unified:
+                await self.publisher.publish(f"{prefix}:all", data)
+
+        self._market_tick_listeners.append(
+            self.event_bus_service.add_listener(
+                "Market Data Relay",
+                EventType.MARKET_TICK,
+                relay_to_legacy_streams,
+            )
+        )
+
+    def _unregister_market_tick_listeners(self) -> None:
+        if self.event_bus_service is None:
+            self._market_tick_listeners.clear()
+            return
+        for listener in list(self._market_tick_listeners):
+            self.event_bus_service.remove_listener(listener)
+        self._market_tick_listeners.clear()
+
     async def stop(self):
         """Stop all components and generate final report."""
         logger.info("Stopping simulation runner...")
 
         # Stop components
+        self._unregister_market_tick_listeners()
+
         if self.market_collector:
-            self.market_collector.stop()
+            await self.market_collector.stop_collection()
 
         for strategy in self.strategies:
             strategy.stop_listening()

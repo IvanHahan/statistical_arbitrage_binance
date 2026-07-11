@@ -10,6 +10,7 @@ from src.runner import get_runner, init_runner
 from src.services.postgres_service import PostgresService
 from src.services.event_bus import RedisEventBusService
 from src.services.redis_service import RedisService
+from src.services.market_collector_service import MarketCollectorService
 from src.services.registry import ServiceRegistry
 from src.services.telegram_bot_service import TelegramBotService
 from src.services.telegram_notifier_service import TelegramNotifierService
@@ -30,15 +31,26 @@ runner = get_runner()
 service_registry = ServiceRegistry()
 
 redis_service = RedisService(runner.redis)
+postgres_service = PostgresService(runner.db)
 event_bus_service = RedisEventBusService(redis_service)
 telegram_bot_service = TelegramBotService(TelegramConfig())
-service_registry.register(PostgresService(runner.db))
+market_collector_service = MarketCollectorService(
+    settings.market_collector,
+    event_bus_service=event_bus_service,
+    postgres_service=postgres_service,
+    exchange_ws_client=runner.exchange_ws_client,
+    exchange_client=runner.exchange_client,
+)
+runner.market_collector_service = market_collector_service
+runner.event_bus_service = event_bus_service
+service_registry.register(postgres_service)
 service_registry.register(redis_service)
 service_registry.register(event_bus_service)
 service_registry.register(telegram_bot_service)
 service_registry.register(
     TelegramNotifierService(telegram_bot_service, event_bus_service)
 )
+service_registry.register(market_collector_service)
 
 
 @app.on_event("startup")

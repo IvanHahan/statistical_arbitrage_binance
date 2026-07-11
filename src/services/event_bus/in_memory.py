@@ -110,6 +110,8 @@ class EventType(enum.StrEnum):
     # Binance trading operator notifications (TelegramNotifierService).
     EXECUTED_TRADE = "executed_trade"
     TELEGRAM_NOTIFICATION = "telegram_notification"
+    # Normalised tick from MarketCollectorService (payload: {"data": <TickData JSON>}).
+    MARKET_TICK = "market_tick"
 
 
 # ---------------------------------------------------------------------------

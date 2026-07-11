@@ -599,9 +599,8 @@ async def test_failed_open_publishes_alert_on_telegram_notify(
     sample_open_signal,
     failed_execution_result,
     mock_execution_engine,
-    mock_publisher,
+    mock_bus,
 ):
-    """Failed OPEN execution must publish a Telegram alert (ADR-007)."""
     mock_execution_engine.execute = AsyncMock(return_value=failed_execution_result)
 
     await trade_manager.on_trade_signal(sample_open_signal)
@@ -626,7 +625,7 @@ async def test_failed_close_publishes_alert_on_telegram_notify(
     failed_execution_result,
     mock_execution_engine,
     mock_position_manager,
-    mock_publisher,
+    mock_bus,
 ):
     """Failed CLOSE execution must publish a Telegram alert (ADR-007)."""
     mock_position_manager.get_all_active_positions = AsyncMock(
@@ -678,7 +677,7 @@ async def test_successful_execution_does_not_publish_alert(
     filled_execution_result,
     mock_execution_engine,
     mock_position_manager,
-    mock_publisher,
+    mock_bus,
 ):
     """Successful execution must NOT publish a Telegram alert."""
     mock_execution_engine.execute = AsyncMock(return_value=filled_execution_result)
@@ -704,7 +703,7 @@ async def test_cooldown_skipped_signal_does_not_publish_alert(
     failed_execution_result,
     mock_execution_engine,
     mock_position_manager,
-    mock_publisher,
+    mock_bus,
 ):
     """Signals skipped by close cooldown must NOT publish (no execution)."""
     mock_position_manager.get_all_active_positions = AsyncMock(
@@ -937,7 +936,7 @@ class TestNotifyExecutionFailureErrorCode:
 
     @pytest.mark.asyncio
     async def test_alert_body_without_code_is_unchanged(
-        self, trade_manager, mock_publisher
+        self, trade_manager, mock_bus
     ):
         """Regression guard: when no `code=` token is present, no suffix is
         appended and the message keeps its original shape."""
@@ -964,7 +963,7 @@ class TestNotifyExecutionFailureErrorCode:
 
     @pytest.mark.asyncio
     async def test_alert_body_truncated_when_error_exceeds_telegram_limit(
-        self, trade_manager, mock_publisher
+        self, trade_manager, mock_bus
     ):
         """A pathological multi-kilobyte error must be truncated to the
         Telegram limit before publishing. Defensive: should never trigger
@@ -991,7 +990,7 @@ class TestNotifyExecutionFailureErrorCode:
         failed_execution_result,
         mock_execution_engine,
         mock_position_manager,
-        mock_publisher,
+        mock_bus,
     ):
         """For a CLOSE failure with an APIError code and a tracked failure
         record, the alert must include both `[code=-NNNN]` (on the Error
@@ -1336,7 +1335,7 @@ async def test_partial_close_publishes_warning_alert(
     partial_close_closed_position,
     mock_execution_engine,
     mock_position_manager,
-    mock_publisher,
+    mock_bus,
 ):
     """Partial close should publish a warning-level Telegram alert."""
     await _setup_partial_close(
@@ -1469,7 +1468,7 @@ async def test_partial_close_does_not_publish_error_alert(
     partial_close_closed_position,
     mock_execution_engine,
     mock_position_manager,
-    mock_publisher,
+    mock_bus,
 ):
     """Partial close should NOT publish the error-level failure alert."""
     await _setup_partial_close(

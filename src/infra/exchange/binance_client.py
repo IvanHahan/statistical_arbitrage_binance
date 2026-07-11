@@ -972,9 +972,8 @@ class BinanceClient:
             ``ask_qty``, ``time``.
 
         The collector's pre-fetch uses this to seed its
-        ``_last_known_tick`` cache so the heartbeat job has data from
-        t=0 instead of waiting for the first reactive WS message (which
-        can be 20+ minutes for low-liquidity pairs).
+        ``_last_known_tick`` cache and publish an initial tick per
+        symbol before the WebSocket subscription opens.
 
         Returns:
             List of bookTicker dicts (snake_case keys). Empty list on

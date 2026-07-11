@@ -448,11 +448,10 @@ class TestPositionCRUD:
         mock_connection.fetchrow.assert_called_once()
 
     @pytest.mark.asyncio
-    async def test_get_active_symbols(
+    async def test_get_symbols_for_active_positions(
         self, position_crud, mock_db_pool, mock_connection
     ):
         """Test retrieving symbols from only OPEN position legs."""
-        # Setup
         mock_connection.fetch = AsyncMock(
             return_value=[
                 {"symbol": "BTCUSDT"},
@@ -461,18 +460,47 @@ class TestPositionCRUD:
             ]
         )
 
-        # Execute
-        symbols = await position_crud.get_active_symbols()
+        symbols = await position_crud.get_symbols_for_active_positions()
 
-        # Verify
         assert len(symbols) == 3
         assert set(symbols) == {"BTCUSDT", "ETHUSDT", "SOLUSDT"}
 
-        # Verify query joins with positions and filters by OPEN status
         call_args = mock_connection.fetch.call_args
         assert "positions" in call_args.args[0]
         assert "status = 'OPEN'" in call_args.args[0]
         assert "INNER JOIN" in call_args.args[0]
+
+    @pytest.mark.asyncio
+    async def test_get_active_symbols(
+        self, position_crud, mock_db_pool, mock_connection
+    ):
+        """``get_active_symbols`` delegates to ``get_symbols_for_active_positions``."""
+        mock_connection.fetch = AsyncMock(
+            return_value=[
+                {"symbol": "BTCUSDT"},
+                {"symbol": "ETHUSDT"},
+            ]
+        )
+
+        symbols = await position_crud.get_active_symbols()
+
+        assert set(symbols) == {"BTCUSDT", "ETHUSDT"}
+
+    @pytest.mark.asyncio
+    async def test_has_active_positions_true(
+        self, position_crud, mock_db_pool, mock_connection
+    ):
+        mock_connection.fetchrow = AsyncMock(return_value={"has_open": True})
+
+        assert await position_crud.has_active_positions() is True
+
+    @pytest.mark.asyncio
+    async def test_has_active_positions_false(
+        self, position_crud, mock_db_pool, mock_connection
+    ):
+        mock_connection.fetchrow = AsyncMock(return_value={"has_open": False})
+
+        assert await position_crud.has_active_positions() is False
 
     @pytest.mark.asyncio
     async def test_get_active_symbols_empty(
