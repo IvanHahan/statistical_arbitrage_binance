@@ -67,7 +67,6 @@ def _build_runner_with_mocks(
     runner.scheduler._aps = MagicMock()
     runner.process_pool = MagicMock()
     runner.market_collector_service = MagicMock()
-    runner.market_collector_service.attach = MagicMock()
     runner.event_bus_service = None
     runner._market_tick_listeners = []
     runner.publisher = None

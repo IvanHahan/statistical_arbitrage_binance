@@ -75,9 +75,7 @@ def _build_runner() -> Runner:
 
 
 async def _setup_jobs(runner) -> None:
-    fake_service = MagicMock()
-    fake_service.attach = MagicMock()
-    runner.market_collector_service = fake_service
+    runner.market_collector_service = MagicMock()
     with (
         patch("src.runner.init_position_manager", MagicMock()),
         patch("src.runner.RedisStreamConsumer", MagicMock()),
@@ -87,6 +85,7 @@ async def _setup_jobs(runner) -> None:
         patch("src.runner.init_trade_manager", MagicMock()),
         patch("src.runner.PortfolioManager", MagicMock()),
         patch.object(runner, "_register_all_callbacks", lambda: None),
+        patch.object(runner, "_register_market_tick_listeners", lambda: None),
         # NOTE: get_strategy_class is NOT patched → real BasketStrategy
         # instances are built for each basket_strategy_* name.
     ):

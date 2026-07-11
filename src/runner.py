@@ -178,10 +178,6 @@ class Runner:
                 strategy_name=name,
             )
 
-        # Market collector service is attached from main (see main.py).
-        if self.market_collector_service is not None:
-            self.market_collector_service.attach(strategies=self.strategies)
-
         # Risk manager
         self.risk_manager = RiskManager(
             config=self.config.risk_manager,

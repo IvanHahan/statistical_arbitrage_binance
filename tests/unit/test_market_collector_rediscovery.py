@@ -5,7 +5,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from src.services.market_collector_service import MarketCollectorConfig
-from src.strategies.base_strategy import BaseStrategy
 from tests.unit.market_collector_helpers import make_market_collector_service
 
 
@@ -41,56 +40,10 @@ class TestGetActiveSymbols:
         assert symbols == {"BTCUSDT", "ETHUSDT"}
 
     @pytest.mark.asyncio
-    async def test_get_active_symbols_from_strategies(self, collector):
-        strategy = MagicMock(spec=BaseStrategy)
-        strategy.is_listening = True
-        strategy.symbols = {"SOLUSDT", "ADAUSDT"}
-        collector._strategies = {"test": strategy}
-
-        symbols = await collector.get_active_symbols()
-
-        assert symbols == {"SOLUSDT", "ADAUSDT"}
-
-    @pytest.mark.asyncio
-    async def test_get_active_symbols_ignores_paused_strategies(self, collector):
-        active_strategy = MagicMock(spec=BaseStrategy)
-        active_strategy.is_listening = True
-        active_strategy.symbols = {"BTCUSDT"}
-
-        paused_strategy = MagicMock(spec=BaseStrategy)
-        paused_strategy.is_listening = False
-        paused_strategy.symbols = {"ETHUSDT"}
-
-        collector._strategies = {
-            "active": active_strategy,
-            "paused": paused_strategy,
-        }
-
-        symbols = await collector.get_active_symbols()
-
-        assert symbols == {"BTCUSDT"}
-
-    @pytest.mark.asyncio
-    async def test_get_active_symbols_unions_positions_and_strategies(self, collector):
-        collector._position_crud.get_symbols_for_active_positions = AsyncMock(
-            return_value=["BTCUSDT"]
-        )
-
-        strategy = MagicMock(spec=BaseStrategy)
-        strategy.is_listening = True
-        strategy.symbols = {"ETHUSDT"}
-        collector._strategies = {"test": strategy}
-
-        symbols = await collector.get_active_symbols()
-
-        assert symbols == {"BTCUSDT", "ETHUSDT"}
-
-    @pytest.mark.asyncio
-    async def test_get_active_symbols_no_deps(self, collector):
+    async def test_get_active_symbols_empty_when_no_positions(self, collector):
         collector._position_crud.get_symbols_for_active_positions = AsyncMock(
             return_value=[]
         )
-        collector._strategies = {}
 
         symbols = await collector.get_active_symbols()
 

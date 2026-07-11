@@ -17,8 +17,6 @@ def make_market_collector_service(
     *,
     config: MarketCollectorConfig | None = None,
     exchange_ws_client: MagicMock | None = None,
-    strategies: dict | None = None,
-    attached: bool = True,
     event_bus_service: RedisEventBusService | None = None,
 ) -> MarketCollectorService:
     redis_wrapper = MagicMock()
@@ -30,15 +28,10 @@ def make_market_collector_service(
         event_bus_service = RedisEventBusService(RedisService(redis_wrapper))
         event_bus_service.publish = AsyncMock()
 
-    service = MarketCollectorService(
+    return MarketCollectorService(
         config or MarketCollectorConfig(),
         event_bus_service=event_bus_service,
         postgres_service=PostgresService(MagicMock()),
         exchange_ws_client=exchange_ws_client or MagicMock(),
         exchange_client=MagicMock(),
     )
-    if strategies is not None:
-        service._strategies = strategies
-    if attached:
-        service._attached = True
-    return service

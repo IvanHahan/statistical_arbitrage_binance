@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, Callable
+from typing import Any
 
 from pydantic import BaseModel
 
@@ -18,9 +17,6 @@ from src.services.event_bus.service import RedisEventBusService
 from src.services.postgres_service import PostgresService
 from src.services.service import Service
 from src.utils.logging import logger
-
-if TYPE_CHECKING:
-    from src.strategies.base_strategy import BaseStrategy
 
 SERVICE_ID = "market_collector"
 
@@ -38,7 +34,7 @@ class MarketCollectorService(Service):
     Reads active-position symbols via
     :class:`~src.data_operations.positions.PositionCRUD`, runs periodic
     symbol rediscovery while ``RUNNING``, and starts only when
-    :meth:`should_start` finds OPEN positions with at least one leg symbol.
+    :meth:`should_start` finds at least one OPEN position.
     """
 
     def __init__(
@@ -59,9 +55,6 @@ class MarketCollectorService(Service):
         self._position_crud = PositionCRUD(postgres_service.pool)
         self._exchange_ws_client = exchange_ws_client
         self._exchange_client = exchange_client
-        self._strategies: dict[str, BaseStrategy] = {}
-        self._on_data_callbacks: list[Callable[[TickData], Awaitable[None]]] = []
-        self._attached = False
         self._rediscovery_task: asyncio.Task[None] | None = None
 
         self.symbols: list[str] = []
@@ -78,25 +71,8 @@ class MarketCollectorService(Service):
         """CRUD used for active-position symbol discovery."""
         return self._position_crud
 
-    def attach(self, *, strategies: dict[str, BaseStrategy]) -> None:
-        """Wire runtime dependencies built by :class:`~src.runner.Runner`."""
-        self._strategies = strategies
-        self._attached = True
-
-    def register_callback(
-        self, callback: Callable[[TickData], Awaitable[None]]
-    ) -> None:
-        """Register a callback invoked on each tick."""
-        self._on_data_callbacks.append(callback)
-        logger.debug(f"Registered callback: {callback.__name__}")
-
     async def should_start(self) -> bool:
-        if not self._attached:
-            return False
-        if not await self._position_crud.has_active_positions():
-            return False
-        symbols = await self._position_crud.get_symbols_for_active_positions()
-        return bool(symbols)
+        return await self._position_crud.has_active_positions()
 
     async def on_start(self) -> None:
         await self.restart()
@@ -178,40 +154,18 @@ class MarketCollectorService(Service):
             self._ws_task = None
 
     async def get_active_symbols(self) -> set[str]:
-        """Union of active-position symbols and listening strategy symbols."""
-        symbols: set[str] = set()
-
+        """Return symbols from legs of all OPEN positions."""
         try:
             pm_symbols = await self._position_crud.get_symbols_for_active_positions()
+            symbols = set(pm_symbols)
             logger.info(
                 f"MarketCollectorService active-position symbols: "
-                f"{sorted(pm_symbols) if pm_symbols else 'none'}"
+                f"{sorted(symbols) if symbols else 'none'}"
             )
-            symbols.update(pm_symbols)
+            return symbols
         except Exception as exc:  # noqa: BLE001
             logger.warning(f"Failed to query active position symbols: {exc}")
-
-        for strategy in self._strategies.values():
-            try:
-                listening = strategy.is_listening
-                strat_symbols = set(strategy.symbols) if listening else set()
-                name = getattr(strategy, "strategy_name", type(strategy).__name__)
-                logger.info(
-                    f"MarketCollectorService strategy '{name}': "
-                    f"is_listening={listening} "
-                    f"symbols={sorted(strat_symbols) if strat_symbols else 'none'}"
-                )
-                if listening:
-                    symbols.update(strat_symbols)
-            except Exception as exc:  # noqa: BLE001
-                name = getattr(strategy, "strategy_name", type(strategy).__name__)
-                logger.warning(f"Failed to get symbols from {name}: {exc}")
-
-        logger.info(
-            f"MarketCollectorService get_active_symbols result: "
-            f"{sorted(symbols) if symbols else 'none'}"
-        )
-        return symbols
+            return set()
 
     async def restart(self) -> None:
         """Rediscover active symbols and restart the WebSocket if changed."""
@@ -315,12 +269,6 @@ class MarketCollectorService(Service):
 
             await self._publish_tick(tick)
             self._last_known_tick[symbol] = tick
-
-            for callback in self._on_data_callbacks:
-                try:
-                    await callback(tick)
-                except Exception as exc:  # noqa: BLE001
-                    logger.error(f"Error in data callback: {exc}", exc_info=True)
 
         except Exception as exc:  # noqa: BLE001
             logger.error(f"Error processing ticker update: {exc}", exc_info=True)

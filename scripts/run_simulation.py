@@ -170,7 +170,6 @@ class SimulationRunner:
             self.strategies.append(strategy)
             logger.info(f"Strategy initialized: {strategy_name}")
 
-        self.market_collector.attach(strategies=strategy_map)
         symbols = getattr(self.config.market_collector, "symbols", None)
         if symbols:
             self.market_collector.symbols = list(symbols)

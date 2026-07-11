@@ -12,13 +12,6 @@ from tests.unit.market_collector_helpers import make_market_collector_service
 
 
 @pytest.mark.asyncio
-async def test_should_start_false_before_attach() -> None:
-    service = make_market_collector_service(attached=False)
-    service._position_crud.has_active_positions = AsyncMock(return_value=True)
-    assert await service.should_start() is False
-
-
-@pytest.mark.asyncio
 async def test_should_start_false_when_no_active_positions() -> None:
     service = make_market_collector_service()
     service._position_crud.has_active_positions = AsyncMock(return_value=False)
@@ -26,22 +19,9 @@ async def test_should_start_false_when_no_active_positions() -> None:
 
 
 @pytest.mark.asyncio
-async def test_should_start_false_when_positions_have_no_symbols() -> None:
+async def test_should_start_true_when_active_positions_exist() -> None:
     service = make_market_collector_service()
     service._position_crud.has_active_positions = AsyncMock(return_value=True)
-    service._position_crud.get_symbols_for_active_positions = AsyncMock(
-        return_value=[]
-    )
-    assert await service.should_start() is False
-
-
-@pytest.mark.asyncio
-async def test_should_start_true_when_active_positions_have_symbols() -> None:
-    service = make_market_collector_service()
-    service._position_crud.has_active_positions = AsyncMock(return_value=True)
-    service._position_crud.get_symbols_for_active_positions = AsyncMock(
-        return_value=["BTCUSDT"]
-    )
     assert await service.should_start() is True
 
 
@@ -60,17 +40,6 @@ async def test_on_start_restarts_collector_and_marks_running() -> None:
 
     await service.on_stop()
     service.stop_collection.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-async def test_attach_wires_strategies() -> None:
-    service = make_market_collector_service(attached=False)
-    strategies = {"pairs_strategy": MagicMock()}
-
-    service.attach(strategies=strategies)
-
-    assert service._strategies is strategies
-    assert service._attached is True
 
 
 @pytest.mark.asyncio

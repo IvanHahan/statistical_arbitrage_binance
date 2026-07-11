@@ -2,7 +2,7 @@
 
 The collector is owned by
 :class:`~src.services.market_collector_service.MarketCollectorService`.
-``Runner._setup`` attaches runtime deps; ``Runner._bootstrap`` starts the service.
+``Runner._bootstrap`` starts the service after ``main.py`` registers it.
 """
 
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -47,11 +47,10 @@ def _build_runner_with_mocks():
     return runner
 
 
-def test_setup_attaches_market_collector_service():
-    """``Runner._setup`` must attach strategies to the collector service."""
+def test_setup_does_not_wire_market_collector_service():
+    """Collector is constructed in main; Runner._setup does not attach it."""
     runner = _build_runner_with_mocks()
     fake_service = MagicMock()
-    fake_service.attach = MagicMock()
     runner.market_collector_service = fake_service
 
     with (
@@ -70,10 +69,7 @@ def test_setup_attaches_market_collector_service():
 
         asyncio.run(runner._setup())
 
-    fake_service.attach.assert_called_once()
-    kwargs = fake_service.attach.call_args.kwargs
-    assert "strategies" in kwargs
-    assert "position_manager" not in kwargs
+    assert runner.market_collector_service is fake_service
 
 
 def test_bootstrap_starts_market_collector_service():
@@ -117,7 +113,6 @@ def test_setup_does_not_register_market_collector_scheduler_jobs():
     """Rediscovery is owned by the service, not Runner scheduler."""
     runner = _build_runner_with_mocks()
     fake_service = MagicMock()
-    fake_service.attach = MagicMock()
     runner.market_collector_service = fake_service
 
     with (

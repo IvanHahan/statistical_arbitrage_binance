@@ -143,7 +143,6 @@ async def market_collector(binance_ws_client):
         exchange_ws_client=binance_ws_client,
         exchange_client=MagicMock(),
     )
-    service._attached = True
     service.symbols = ["BTCUSDT", "ETHUSDT"]
     yield service
     if service.is_collecting:
@@ -188,7 +187,6 @@ async def market_collector_with_event_bus(
         exchange_ws_client=binance_ws_client,
         exchange_client=MagicMock(),
     )
-    service._attached = True
     service.symbols = ["BTCUSDT", "ETHUSDT"]
     yield service
     await service.stop_collection()
