@@ -230,6 +230,43 @@ class RedisClient:
             logger.error(f"Error reading from Redis streams: {e}")
             return None
 
+    async def xgroup_create(
+        self,
+        stream: str,
+        group: str,
+        *,
+        id: str = "0",
+        mkstream: bool = True,
+    ) -> None:
+        """Create a consumer group on a stream."""
+        if not self.is_connected or not self.client:
+            raise RuntimeError("Redis not connected")
+        await self.client.xgroup_create(stream, group, id=id, mkstream=mkstream)
+
+    async def xreadgroup(
+        self,
+        group: str,
+        consumer: str,
+        streams: Dict[str, str],
+        *,
+        count: int = 10,
+        block: int = 1000,
+    ) -> list:
+        """Read from streams via a consumer group."""
+        if not self.is_connected or not self.client:
+            raise RuntimeError("Redis not connected")
+        result: list = await self.client.xreadgroup(
+            group, consumer, streams, count=count, block=block
+        )
+        return result
+
+    async def xack(self, stream: str, group: str, *message_ids: str) -> int:
+        """Acknowledge one or more stream messages."""
+        if not self.is_connected or not self.client:
+            raise RuntimeError("Redis not connected")
+        acked: int = await self.client.xack(stream, group, *message_ids)
+        return acked
+
     async def set(self, key: str, value: str, ex: Optional[int] = None) -> bool:
         """Set a key-value pair.
 

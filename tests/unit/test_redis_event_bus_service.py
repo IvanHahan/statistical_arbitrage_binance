@@ -10,13 +10,12 @@ from src.services.redis_service import RedisService
 from src.services.service import ServiceStatus
 
 
-def _build_service(*, connected: bool = True) -> RedisEventBusService:
-    raw_redis = MagicMock() if connected else None
+def _build_service(*, connect_ok: bool = True) -> RedisEventBusService:
     wrapper = MagicMock()
-    wrapper.client = raw_redis
-    redis_service = RedisService(wrapper)
-    redis_service._status = ServiceStatus.RUNNING  # noqa: SLF001
-    return RedisEventBusService(redis_service)
+    wrapper.connect = AsyncMock(return_value=connect_ok)
+    wrapper.is_connected = connect_ok
+    wrapper.disconnect = AsyncMock()
+    return RedisEventBusService(RedisService(wrapper))
 
 
 @pytest.fixture(autouse=True)
@@ -27,26 +26,42 @@ def _reset_bus_singleton() -> None:
 
 
 @pytest.mark.asyncio
-async def test_start_installs_redis_bus_singleton() -> None:
+async def test_start_starts_redis_and_installs_bus_singleton() -> None:
     service = _build_service()
     fake_bus = MagicMock(spec=RedisEventBus)
 
     with patch(
         "src.services.event_bus.service.RedisEventBus",
         return_value=fake_bus,
-    ):
+    ) as redis_bus_cls:
         await service.start()
 
+    service.redis_service.client.connect.assert_awaited_once()
+    redis_bus_cls.assert_called_once_with(service.redis_service)
     assert get_bus() is fake_bus
     assert service.bus is fake_bus
     assert service.status == ServiceStatus.RUNNING
 
 
 @pytest.mark.asyncio
-async def test_start_raises_when_redis_not_connected() -> None:
-    service = _build_service(connected=False)
+async def test_start_is_idempotent_when_redis_already_running() -> None:
+    service = _build_service()
+    await service.redis_service.start()
 
-    with pytest.raises(RuntimeError, match="Redis client not connected"):
+    with patch(
+        "src.services.event_bus.service.RedisEventBus",
+        return_value=MagicMock(spec=RedisEventBus),
+    ):
+        await service.start()
+
+    service.redis_service.client.connect.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_start_raises_when_redis_connect_fails() -> None:
+    service = _build_service(connect_ok=False)
+
+    with pytest.raises(RuntimeError, match="Failed to connect to Redis"):
         await service.start()
 
 

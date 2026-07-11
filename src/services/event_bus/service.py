@@ -13,20 +13,17 @@ SERVICE_ID = "event_bus"
 class RedisEventBusService(Service):
     """Owns the process-global :class:`RedisEventBus` lifecycle.
 
-    Depends on :class:`RedisService` for the shared ``redis.Redis``
-    client. On :meth:`start`, builds the bus and installs it via
-    :func:`~src.services.event_bus.in_memory.set_bus` so callers use
-    :func:`~src.services.event_bus.in_memory.get_bus`. On :meth:`stop`, drains
-    consumer tasks via :meth:`RedisEventBus.aclose` before the Redis
-    pool is closed.
+    On :meth:`start`, ensures :class:`RedisService` is up, then builds
+    the bus and installs it via :func:`~src.services.event_bus.in_memory.set_bus`.
     """
 
     def __init__(self, redis_service: RedisService) -> None:
         """Initialize the service.
 
         Args:
-            redis_service: The running Redis service that owns the
-                connection pool.
+            redis_service: The Redis service that owns the connection
+                pool. :meth:`start` calls :meth:`RedisService.start`
+                before wiring the bus.
         """
         super().__init__(service_id=SERVICE_ID, name="Event Bus")
         self._redis_service = redis_service
@@ -53,10 +50,8 @@ class RedisEventBusService(Service):
         if self.status == ServiceStatus.RUNNING:
             return
         self._mark_starting()
-        raw_client = self._redis_service.client.client
-        if raw_client is None:
-            raise RuntimeError("Redis client not connected")
-        self._bus = RedisEventBus(raw_client)
+        await self._redis_service.start()
+        self._bus = RedisEventBus(self._redis_service)
         set_bus(self._bus)
         self._mark_running()
 

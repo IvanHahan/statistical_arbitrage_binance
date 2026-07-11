@@ -44,13 +44,26 @@ class RedisService(Service):
         """The underlying Redis connection pool."""
         return self._client.pool
 
+    def require_client(self) -> RedisClient:
+        """Return the connected client wrapper.
+
+        Raises:
+            RuntimeError: If the service is not running or Redis is
+                disconnected.
+        """
+        if self.status != ServiceStatus.RUNNING:
+            raise RuntimeError("Redis service not running")
+        if not self._client.is_connected:
+            raise RuntimeError("Redis client not connected")
+        return self._client
+
     async def _run(self) -> None:
         """Unused — RedisService uses start/stop overrides."""
         raise NotImplementedError("RedisService uses start/stop overrides")
 
     async def start(self) -> None:
         """Open the connection pool. Idempotent."""
-        if self.status == ServiceStatus.RUNNING:
+        if self.status in (ServiceStatus.RUNNING, ServiceStatus.STARTING):
             return
         self._mark_starting()
         if not await self._client.connect():

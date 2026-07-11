@@ -36,6 +36,16 @@ async def test_start_is_idempotent_when_already_running() -> None:
 
 
 @pytest.mark.asyncio
+async def test_start_is_noop_when_already_starting() -> None:
+    service = _build_service()
+    service._status = ServiceStatus.STARTING  # noqa: SLF001
+
+    await service.start()
+
+    service.client.connect.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_start_raises_when_connect_returns_false() -> None:
     service = _build_service(connect_ok=False)
 

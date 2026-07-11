@@ -13,7 +13,7 @@ import re
 import socket
 import uuid
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 
 import redis.exceptions
 from loguru import logger
@@ -21,9 +21,7 @@ from loguru import logger
 from src.infra.redis_client import RedisConfig
 from src.models.event_envelope import EventEnvelope
 from src.services.event_bus.in_memory import EventHandler, Listener
-
-if TYPE_CHECKING:
-    from redis.asyncio import Redis
+from src.services.redis_service import RedisService
 
 # Approximate cap on entries retained per stream (``XADD ... MAXLEN ~``).
 _STREAM_MAXLEN = 10_000
@@ -60,15 +58,15 @@ def _slugify(name: str) -> str:
 
 
 class RedisEventBus:
-    """Event bus backed by Redis Streams. See module docstring for design.
+    """Event bus backed by Redis Streams.
 
     Args:
-        redis: The shared async Redis client (same instance used for
-            the PnL cache and position locks).
+        redis_service: The shared :class:`RedisService` that owns the
+            connection pool.
     """
 
-    def __init__(self, redis: Redis) -> None:
-        self._redis = redis
+    def __init__(self, redis_service: RedisService) -> None:
+        self._redis_service = redis_service
         # (event_type, group) -> handlers registered under that name.
         self._handlers: dict[tuple[str, str], list[EventHandler]] = {}
         # (event_type, group) -> the XREADGROUP consumer task for it.
@@ -168,12 +166,13 @@ class RedisEventBus:
             payload=payload if isinstance(payload, dict) else {"value": payload},
         )
         try:
-            await self._redis.xadd(
+            entry_id = await self._redis_service.require_client().xadd(
                 _stream_key(event_type),
                 {"data": envelope.model_dump_json()},
-                maxlen=_STREAM_MAXLEN,
-                approximate=True,
+                max_len=_STREAM_MAXLEN,
             )
+            if entry_id is None:
+                raise RuntimeError("Redis xadd returned no entry id")
         except Exception:
             self._failed_emits += 1
             logger.exception("RedisEventBus: publish failed for {!r}", event_type)
@@ -265,7 +264,9 @@ class RedisEventBus:
         """Long-lived ``XREADGROUP`` loop for one (event_type, group) pair."""
         stream = _stream_key(event_type)
         try:
-            await self._redis.xgroup_create(stream, group, id="0", mkstream=True)
+            await self._redis_service.require_client().xgroup_create(
+                stream, group, id="0", mkstream=True
+            )
         except redis.exceptions.ResponseError as exc:
             if "BUSYGROUP" not in str(exc):
                 raise
@@ -274,7 +275,7 @@ class RedisEventBus:
             try:
                 response = cast(
                     "_XReadGroupResponse",
-                    await self._redis.xreadgroup(
+                    await self._redis_service.require_client().xreadgroup(
                         group,
                         self._consumer_name,
                         {stream: ">"},
@@ -312,7 +313,9 @@ class RedisEventBus:
                 if stale:
                     self._discarded_while_busy += len(stale)
                     for stale_id, _stale_fields in stale:
-                        await self._redis.xack(stream, group, stale_id)
+                        await self._redis_service.require_client().xack(
+                            stream, group, stale_id
+                        )
                     logger.info(
                         "RedisEventBus: dropping {} message(s) on {!r}/{!r} (busy); "
                         "processing only the newest ({!r})",
@@ -342,7 +345,7 @@ class RedisEventBus:
             envelope = EventEnvelope.model_validate_json(fields["data"])
         except Exception:
             logger.exception("RedisEventBus: malformed envelope on {!r}; dropping", stream)
-            await self._redis.xack(stream, group, message_id)
+            await self._redis_service.require_client().xack(stream, group, message_id)
             return
 
         for handler in list(self._handlers.get((event_type, group), ())):
@@ -361,7 +364,7 @@ class RedisEventBus:
             if _slugify(listener.name) == group:
                 listener.last_received_at = now
 
-        await self._redis.xack(stream, group, message_id)
+        await self._redis_service.require_client().xack(stream, group, message_id)
 
 
 __all__ = ["RedisEventBus"]
