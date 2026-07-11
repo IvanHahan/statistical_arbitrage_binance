@@ -104,8 +104,9 @@ class Runner:
         exchange REST + WS clients, scheduler, process pool).
 
         Returns a small namespace; caller assigns onto ``self``. The
-        returned objects are not yet connected — call ``db.initialize()``
-        / ``redis.connect()`` before use (see ``start()``).
+        returned objects are not yet connected — the service registry
+        opens the DB pool and Redis connection before ``start()`` (see
+        ``main.py``).
 
         The ``Scheduler`` is built empty here; jobs are constructed in
         ``_setup`` and passed via ``Scheduler.add_job``. ADR-008 D5:
@@ -146,8 +147,6 @@ class Runner:
 
     async def start(self) -> None:
         """Start everything EXCEPT strategies."""
-        await self.db.initialize()
-        await self.redis.connect()
         await self._setup()
         await self._bootstrap()
         await self._schedule()
@@ -624,8 +623,6 @@ class Runner:
         await self.pause_all_strategies()
         await self.stop_services()
 
-        await self.db.close()
-        await self.redis.disconnect()
         logger.info("Runner fully stopped.")
 
 

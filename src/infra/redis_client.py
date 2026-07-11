@@ -54,6 +54,9 @@ class RedisConfig(PydanticBaseSettings):
     decode_responses: bool = Field(
         default=True, description="Decode responses to strings"
     )
+    max_pool_size: int = Field(
+        default=20, description="Maximum Redis connection pool size"
+    )
 
     @property
     def url(self) -> str:
@@ -67,67 +70,77 @@ class RedisConfig(PydanticBaseSettings):
 
 
 class RedisClient:
-    """Async Redis client wrapper for pub/sub and event streaming."""
+    """Async Redis client wrapper backed by a shared connection pool."""
 
     def __init__(
         self,
         config: RedisConfig,
     ):
-        """Initialize Redis client.
-
-        Args:
-            host: Redis host
-            port: Redis port
-            db: Redis database number
-            password: Redis password (optional)
-            decode_responses: Return strings instead of bytes
-        """
+        """Initialize Redis client wrapper (pool is opened in :meth:`connect`)."""
         self.config = config
+        self._pool: Optional[redis.ConnectionPool] = None
         self.client: Optional[redis.Redis] = None
         self.is_connected = False
 
+    @property
+    def pool(self) -> redis.ConnectionPool:
+        """The underlying connection pool.
+
+        Raises:
+            RuntimeError: If accessed before :meth:`connect` or after
+                :meth:`disconnect`.
+        """
+        if self._pool is None:
+            raise RuntimeError("Redis connection pool not initialized")
+        return self._pool
+
     async def connect(self) -> bool:
-        """Connect to Redis server.
+        """Open the connection pool and verify connectivity.
 
         Returns:
             True if successful, False otherwise
         """
         try:
-            if not self.client:
-                if self.config.password:
-                    url = (
-                        f"redis://:{self.config.password}@"
-                        f"{self.config.host}:{self.config.port}/{self.config.db}"
-                    )
-                else:
-                    url = (
-                        f"redis://{self.config.host}:"
-                        f"{self.config.port}/{self.config.db}"
-                    )
-                self.client = await redis.from_url(
-                    url,
+            if not self._pool:
+                self._pool = redis.ConnectionPool.from_url(
+                    self.config.url,
                     decode_responses=self.config.decode_responses,
-                    socket_connect_timeout=5,
+                    max_connections=self.config.max_pool_size,
+                    socket_connect_timeout=self.config.socket_connect_timeout,
                     socket_keepalive=True,
+                    retry_on_timeout=self.config.retry_on_timeout,
                 )
+                self.client = redis.Redis(connection_pool=self._pool)
 
-            # Test connection
+            assert self.client is not None
             await self.client.ping()
             self.is_connected = True
-            logger.info(f"Connected to Redis at {self.config.host}:{self.config.port}")
+            logger.info(
+                "Connected to Redis at {}:{} (pool size={})",
+                self.config.host,
+                self.config.port,
+                self.config.max_pool_size,
+            )
             return True
 
         except Exception as e:
             logger.error(f"Failed to connect to Redis: {e}")
-            self.is_connected = False
+            await self._teardown()
             return False
 
     async def disconnect(self) -> None:
-        """Disconnect from Redis server."""
-        if self.client:
-            await self.client.close()
-            self.is_connected = False
-            logger.info("Disconnected from Redis")
+        """Close the Redis client and drain the connection pool."""
+        await self._teardown()
+        logger.info("Disconnected from Redis")
+
+    async def _teardown(self) -> None:
+        if self.client is not None:
+            await self.client.aclose()
+            self.client = None
+        if self._pool is not None:
+            await self._pool.disconnect()
+            self._pool = None
+        self.is_connected = False
 
     async def health_check(self) -> Dict[str, Any]:
         """Check Redis server health.
