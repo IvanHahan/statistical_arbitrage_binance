@@ -12,6 +12,7 @@ from pyrogram.types import Message
 from src.domain import Position, TelegramNotification
 from src.infra.redis_client import get_redis_client
 from src.runner import get_runner
+from src.services.redis_service import RedisService
 from src.services.service import Service
 from src.streams.consumer import RedisStreamConsumer
 from src.streams.listeners import (
@@ -93,9 +94,16 @@ class TelegramBotService(Service, TelegramNotificationListener):
     so a Telegram outage cannot break the trade loop.
     """
 
-    def __init__(self, config: TelegramConfig) -> None:
+    def __init__(
+        self,
+        config: TelegramConfig,
+        *,
+        redis_service: RedisService | None = None,
+    ) -> None:
         super().__init__(service_id=SERVICE_ID, name="Telegram Bot")
         self.config = config
+        if redis_service is not None:
+            self.depends_on(redis_service)
         self.bot = Client(
             "trading_bot",
             api_id=config.api_id,
@@ -228,7 +236,10 @@ class TelegramBotService(Service, TelegramNotificationListener):
             parser=parse_telegram_notification,
         )
 
-    async def _run(self) -> None:
+    async def on_start(self) -> None:
+        await self._start_background_task(self._serve())
+
+    async def _serve(self) -> None:
         """Connect Pyrogram, start the stream consumer, and stay alive."""
         if not self.bot.is_connected:
             await self.bot.start()
@@ -243,11 +254,11 @@ class TelegramBotService(Service, TelegramNotificationListener):
         except asyncio.CancelledError:
             raise
 
-    async def stop(self) -> None:
+    async def on_stop(self) -> None:
         """Stop the stream consumer and Pyrogram client."""
         if self.consumer is not None:
             self.consumer.stop()
-        await super().stop()
+        await self._stop_background_task()
         if self.bot.is_connected:
             await self.bot.stop()
 

@@ -7,7 +7,7 @@ import pytest
 from src.services.event_bus import EventBus, RedisEventBus, get_bus, reset_bus
 from src.services.event_bus.service import RedisEventBusService
 from src.services.redis_service import RedisService
-from src.services.service import ServiceStatus
+from src.services.service import ServiceState
 
 
 def _build_service(*, connect_ok: bool = True) -> RedisEventBusService:
@@ -34,25 +34,25 @@ async def test_start_starts_redis_and_installs_bus_singleton() -> None:
         "src.services.event_bus.service.RedisEventBus",
         return_value=fake_bus,
     ) as redis_bus_cls:
-        await service.start()
+        await service.begin()
 
     service.redis_service.client.connect.assert_awaited_once()
     redis_bus_cls.assert_called_once_with(service.redis_service)
     assert get_bus() is fake_bus
     assert service.bus is fake_bus
-    assert service.status == ServiceStatus.RUNNING
+    assert service.state == ServiceState.RUNNING
 
 
 @pytest.mark.asyncio
 async def test_start_is_idempotent_when_redis_already_running() -> None:
     service = _build_service()
-    await service.redis_service.start()
+    await service.redis_service.begin()
 
     with patch(
         "src.services.event_bus.service.RedisEventBus",
         return_value=MagicMock(spec=RedisEventBus),
     ):
-        await service.start()
+        await service.begin()
 
     service.redis_service.client.connect.assert_awaited_once()
 
@@ -62,7 +62,7 @@ async def test_start_raises_when_redis_connect_fails() -> None:
     service = _build_service(connect_ok=False)
 
     with pytest.raises(RuntimeError, match="Failed to connect to Redis"):
-        await service.start()
+        await service.begin()
 
 
 @pytest.mark.asyncio
@@ -75,9 +75,26 @@ async def test_stop_drains_bus_and_resets_singleton() -> None:
         "src.services.event_bus.service.RedisEventBus",
         return_value=fake_bus,
     ):
-        await service.start()
-        await service.stop()
+        await service.begin()
+        await service.end()
 
     fake_bus.aclose.assert_awaited_once()
-    assert service.status == ServiceStatus.STOPPED
+    assert service.state == ServiceState.STOPPED
     assert isinstance(get_bus(), EventBus)
+
+
+@pytest.mark.asyncio
+async def test_stop_releases_redis_when_last_dependent() -> None:
+    service = _build_service()
+    fake_bus = MagicMock(spec=RedisEventBus)
+    fake_bus.aclose = AsyncMock()
+
+    with patch(
+        "src.services.event_bus.service.RedisEventBus",
+        return_value=fake_bus,
+    ):
+        await service.begin()
+        await service.end()
+
+    service.redis_service.client.disconnect.assert_awaited_once()
+    assert service.redis_service.state == ServiceState.STOPPED

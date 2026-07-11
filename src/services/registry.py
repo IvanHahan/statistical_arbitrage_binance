@@ -1,64 +1,28 @@
 """Service registry: tracks and orchestrates long-lived services.
 
-The :class:`ServiceRegistry` is the supervisor for the
-:class:`weather_forecast.services.service.Service` instances registered
-with it. It is the process-level peer of ``GlobalScheduler``: the
-scheduler manages scheduled (cron) work; the registry manages
-unscheduled, long-lived services.
-
-Responsibilities:
-    - Hold a registration of services (id-keyed, ordered).
-    - Start / stop them in batch via ``start_all`` / ``stop_all``.
-    - Per-service ``start`` / ``stop`` / ``pause`` / ``resume``.
-    - Surface state via ``get_status()`` for the operator status screen.
-
-Non-responsibilities (intentional):
-    - **No auto-restart on failure.** Docker's ``restart: unless-stopped``
-      handles process-level recovery; the registry surfaces failures in
-      ``get_status()`` and lets the operator decide.
-    - **No dependency graph.** Services are started in registration
-      order and stopped in reverse. If a service needs another to be
-      up first, document it in ``main.py`` and order the registrations.
-    - **No thread-safe locking.** ``main.py`` and signal handlers are
-      the only writers; if that changes, add a ``threading.Lock``.
-
-Async contract:
-    All lifecycle methods (``start_all``, ``stop_all``, ``start``,
-    ``stop``, ``pause``, ``resume``) are ``async`` because each
-    service's ``start()`` / ``stop()`` is now ``async`` — the base
-    class :class:`Service` owns an :class:`asyncio.Task` internally
-    for asyncio-native backends, and ``start()`` schedules it.
-    Services that override ``start()`` / ``stop()`` directly (e.g.
-    thread-based workers) still expose ``async def`` for a uniform
-    call shape.
+The :class:`ServiceRegistry` supervises :class:`~src.services.service.Service`
+instances. It starts only *root* services (those not depended on by another
+registered service); each root pulls its dependency chain up via
+:meth:`Service.begin`. Shutdown stops roots in reverse registration order;
+dependency release propagates via :meth:`Service._release_dependent`.
 """
 
 from __future__ import annotations
 
+from enum import Enum
 
 from loguru import logger
 
-from src.services.service import Service, ServiceSnapshot, ServiceStatus
+from src.services.service import Service, ServiceSnapshot
+
+
+def _is_active(state: Enum) -> bool:
+    """True when ``state`` is one of the core live lifecycle names."""
+    return state.name in ("RUNNING", "STARTING")
 
 
 class ServiceRegistry:
-    """Registry that tracks and orchestrates :class:`Service` instances.
-
-    Order semantics: ``start_all`` iterates in registration order;
-    ``stop_all`` iterates in reverse. This gives the operator a stable
-    way to express start/stop order without a dependency graph.
-
-    Idempotency: ``start_all`` / ``stop_all`` are no-ops on services
-    already in the target state. ``start_all`` skips ``PAUSED`` and
-    ``RUNNING`` / ``STARTING`` services; ``stop_all`` skips ``STOPPED``
-    and ``PAUSED`` services.
-
-    Exceptions: if a service's ``start()`` raises, the registry logs
-    the error, marks the service ``FAILED`` (preserving the message
-    in ``last_error``), and continues with the next service. Same for
-    ``stop()`` — the registry does not abort the batch on a single
-    failure.
-    """
+    """Registry that tracks and orchestrates :class:`Service` instances."""
 
     def __init__(self) -> None:
         self._services: dict[str, Service] = {}
@@ -69,14 +33,7 @@ class ServiceRegistry:
     # ------------------------------------------------------------------
 
     def register(self, service: Service) -> None:
-        """Register a service with the registry.
-
-        Args:
-            service: The service to register.
-
-        Raises:
-            ValueError: If a service with the same id is already registered.
-        """
+        """Register a service with the registry."""
         if service.service_id in self._services:
             raise ValueError(f"Service {service.service_id} already registered")
         self._services[service.service_id] = service
@@ -84,42 +41,20 @@ class ServiceRegistry:
         logger.debug("Service {} registered", service.service_id)
 
     def unregister(self, service_id: str) -> None:
-        """Remove a service from the registry.
-
-        Does not stop the service. Caller's responsibility to stop first
-        if the service is running.
-
-        Args:
-            service_id: The service id to unregister.
-        """
+        """Remove a service from the registry (does not stop it)."""
         self._services.pop(service_id, None)
         if service_id in self._order:
             self._order.remove(service_id)
 
     def get(self, service_id: str) -> Service:
-        """Return a registered service by id.
-
-        Args:
-            service_id: The service id.
-
-        Returns:
-            The registered :class:`Service`.
-
-        Raises:
-            KeyError: If the service is not registered.
-        """
+        """Return a registered service by id."""
         if service_id not in self._services:
             raise KeyError(f"Service {service_id} not registered")
         return self._services[service_id]
 
     def has_running(self) -> bool:
-        """Return ``True`` if at least one service is ``RUNNING`` or
-        ``STARTING``. Used by callers (e.g. ``main.py``) that want to
-        know whether the process has live work to supervise."""
-        return any(
-            s.status in (ServiceStatus.RUNNING, ServiceStatus.STARTING)
-            for s in self._services.values()
-        )
+        """Return ``True`` if at least one service is ``RUNNING`` or ``STARTING``."""
+        return any(_is_active(s.state) for s in self._services.values())
 
     def __contains__(self, service_id: str) -> bool:
         return service_id in self._services
@@ -127,57 +62,42 @@ class ServiceRegistry:
     def __len__(self) -> int:
         return len(self._services)
 
+    def _roots(self) -> list[str]:
+        """Service ids that are not dependencies of any other registered service."""
+        depended_on = {
+            dep.service_id
+            for svc in self._services.values()
+            for dep in svc.dependencies
+        }
+        return [sid for sid in self._order if sid not in depended_on]
+
     # ------------------------------------------------------------------
     # Batch lifecycle
     # ------------------------------------------------------------------
 
     async def start_all(self) -> None:
-        """Start every registered service in registration order.
-
-        Skips services that are already ``RUNNING`` / ``STARTING`` (no-op)
-        and services that are ``PAUSED`` (operator action — only
-        :meth:`resume` un-pauses). If a service's ``start()`` raises,
-        the error is logged, the service is marked ``FAILED``, and the
-        batch continues.
-
-        Each service's ``start()`` returns once its task is scheduled
-        (or, for non-asyncio services, once the backend is up). The
-        caller does not need to gather the work — service tasks run
-        in the background on the active event loop.
-        """
-        for sid in self._order:
+        """Start every root service (dependencies are pulled in by each service)."""
+        for sid in self._roots():
             svc = self._services[sid]
-            if svc.status in (ServiceStatus.RUNNING, ServiceStatus.STARTING):
+            if _is_active(svc.state):
                 logger.debug("Service {} already running; skipping", sid)
-                continue
-            if svc.status == ServiceStatus.PAUSED:
-                logger.info("Service {} is paused; skipping start", sid)
                 continue
             logger.info("Starting service {}", sid)
             try:
-                await svc.start()
+                await svc.begin()
             except Exception as exc:  # noqa: BLE001
                 logger.exception("Service {} raised on start", sid)
-                svc._mark_failed(str(exc))
+                svc._mark_stopped_with_error(str(exc))
 
     async def stop_all(self) -> None:
-        """Stop every registered service in reverse registration order.
-
-        Skips services that are already ``STOPPED`` or ``PAUSED`` (no-op).
-        If a service's ``stop()`` raises, the error is logged and the
-        batch continues (best-effort shutdown).
-
-        Each service's ``stop()`` returns once the service is fully
-        shut down (task cancelled and awaited for asyncio-native
-        services, worker thread joined for thread-based services).
-        """
-        for sid in reversed(self._order):
+        """Stop every root service in reverse registration order."""
+        for sid in reversed(self._roots()):
             svc = self._services[sid]
-            if svc.status in (ServiceStatus.STOPPED, ServiceStatus.PAUSED):
+            if svc.state.name == "STOPPED":
                 continue
             logger.info("Stopping service {}", sid)
             try:
-                await svc.stop()
+                await svc.end()
             except Exception:  # noqa: BLE001
                 logger.exception("Service {} raised on stop", sid)
 
@@ -186,79 +106,25 @@ class ServiceRegistry:
     # ------------------------------------------------------------------
 
     async def start(self, service_id: str) -> None:
-        """Start a single registered service by id.
-
-        No-op if the service is already ``RUNNING`` / ``STARTING``.
-        ``PAUSED`` services are not started here — call :meth:`resume`.
-
-        Args:
-            service_id: The service id.
-
-        Raises:
-            KeyError: If the service is not registered.
-        """
+        """Start a single registered service by id."""
         svc = self.get(service_id)
-        if svc.status in (ServiceStatus.RUNNING, ServiceStatus.STARTING):
+        if _is_active(svc.state):
             return
-        if svc.status == ServiceStatus.PAUSED:
-            logger.info("Service {} is paused; use resume() to start", service_id)
-            return
-        await svc.start()
+        await svc.begin()
 
     async def stop(self, service_id: str) -> None:
-        """Stop a single registered service by id.
-
-        No-op if the service is already ``STOPPED`` or ``PAUSED``.
-
-        Args:
-            service_id: The service id.
-
-        Raises:
-            KeyError: If the service is not registered.
-        """
+        """Stop a single registered service by id."""
         svc = self.get(service_id)
-        if svc.status in (ServiceStatus.STOPPED, ServiceStatus.PAUSED):
+        if svc.state.name == "STOPPED":
             return
-        await svc.stop()
-
-    async def pause(self, service_id: str) -> None:
-        """Pause a single registered service by id.
-
-        Delegates to :meth:`Service.pause`, which by default calls
-        ``stop()`` and marks the service ``PAUSED``.
-
-        Args:
-            service_id: The service id.
-
-        Raises:
-            KeyError: If the service is not registered.
-        """
-        await self.get(service_id).pause()
-
-    async def resume(self, service_id: str) -> None:
-        """Resume a paused service by id.
-
-        Delegates to :meth:`Service.resume`, which by default calls
-        ``start()`` and clears the ``PAUSED`` state.
-
-        Args:
-            service_id: The service id.
-
-        Raises:
-            KeyError: If the service is not registered.
-        """
-        await self.get(service_id).resume()
+        await svc.end()
 
     # ------------------------------------------------------------------
     # Observability
     # ------------------------------------------------------------------
 
     def get_status(self) -> list[ServiceSnapshot]:
-        """Return a snapshot of every registered service's state.
-
-        Order matches registration order. Used by the operator status
-        screen and CLI tools.
-        """
+        """Return a snapshot of every registered service's state."""
         return [self._services[sid].snapshot() for sid in self._order]
 
 

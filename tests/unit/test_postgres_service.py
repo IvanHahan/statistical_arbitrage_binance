@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from src.services.postgres_service import PostgresService
-from src.services.service import ServiceStatus
+from src.services.service import ServiceState
 
 
 def _build_service() -> PostgresService:
@@ -19,18 +19,18 @@ def _build_service() -> PostgresService:
 async def test_start_initializes_pool_and_marks_running() -> None:
     service = _build_service()
 
-    await service.start()
+    await service.begin()
 
     service.pool.initialize.assert_awaited_once()
-    assert service.status == ServiceStatus.RUNNING
+    assert service.state == ServiceState.RUNNING
 
 
 @pytest.mark.asyncio
 async def test_start_is_idempotent_when_already_running() -> None:
     service = _build_service()
 
-    await service.start()
-    await service.start()
+    await service.begin()
+    await service.begin()
 
     service.pool.initialize.assert_awaited_once()
 
@@ -38,18 +38,18 @@ async def test_start_is_idempotent_when_already_running() -> None:
 @pytest.mark.asyncio
 async def test_stop_closes_pool_and_marks_stopped() -> None:
     service = _build_service()
-    await service.start()
+    await service.begin()
 
-    await service.stop()
+    await service.end()
 
     service.pool.close.assert_awaited_once()
-    assert service.status == ServiceStatus.STOPPED
+    assert service.state == ServiceState.STOPPED
 
 
 @pytest.mark.asyncio
 async def test_stop_is_idempotent_when_already_stopped() -> None:
     service = _build_service()
 
-    await service.stop()
+    await service.end()
 
     service.pool.close.assert_not_awaited()

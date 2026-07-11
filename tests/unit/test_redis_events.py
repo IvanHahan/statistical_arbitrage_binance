@@ -6,7 +6,7 @@ import pytest
 
 from src.services.event_bus import EventEnvelope, RedisEventBus
 from src.services.redis_service import RedisService
-from src.services.service import ServiceStatus
+from src.services.service import ServiceState
 
 
 def _mock_redis_service() -> RedisService:
@@ -18,7 +18,7 @@ def _mock_redis_service() -> RedisService:
     wrapper.is_connected = True
 
     redis_service = RedisService(wrapper)
-    redis_service._status = ServiceStatus.RUNNING  # noqa: SLF001
+    redis_service._state = ServiceState.RUNNING  # noqa: SLF001
     return redis_service
 
 

@@ -32,7 +32,9 @@ redis_service = RedisService(runner.redis)
 service_registry.register(PostgresService(runner.db))
 service_registry.register(redis_service)
 service_registry.register(RedisEventBusService(redis_service))
-service_registry.register(TelegramBotService(TelegramConfig()))
+service_registry.register(
+    TelegramBotService(TelegramConfig(), redis_service=redis_service)
+)
 
 
 @app.on_event("startup")
