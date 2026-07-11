@@ -59,7 +59,7 @@ async def test_on_start_registers_both_event_listeners(monkeypatch) -> None:
         "src.services.event_bus.service.RedisEventBus",
         return_value=EventBus(),
     ):
-        await bus_service.begin()
+        await bus_service.start()
 
     await notifier.on_start()
 
@@ -81,7 +81,7 @@ async def test_executed_trade_forwards_to_telegram_bot(monkeypatch) -> None:
         "src.services.event_bus.service.RedisEventBus",
         return_value=EventBus(),
     ):
-        await bus_service.begin()
+        await bus_service.start()
 
     await notifier.on_start()
 
@@ -129,7 +129,7 @@ async def test_on_stop_removes_listeners(monkeypatch) -> None:
         "src.services.event_bus.service.RedisEventBus",
         return_value=EventBus(),
     ):
-        await bus_service.begin()
+        await bus_service.start()
 
     await notifier.on_start()
     assert len(bus_service.get_listeners()) == 2
@@ -149,7 +149,7 @@ async def test_end_to_end_bus_emit_reaches_telegram_bot(monkeypatch) -> None:
         "src.services.event_bus.service.RedisEventBus",
         return_value=EventBus(),
     ):
-        await bus_service.begin()
+        await bus_service.start()
 
     await notifier.on_start()
 

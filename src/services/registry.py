@@ -3,7 +3,7 @@
 The :class:`ServiceRegistry` supervises :class:`~src.services.service.Service`
 instances. It starts only *root* services (those not depended on by another
 registered service); each root pulls its dependency chain up via
-:meth:`Service.begin`. Shutdown stops roots in reverse registration order;
+:meth:`Service.start`. Shutdown stops roots in reverse registration order;
 dependency release propagates via :meth:`Service._release_dependent`.
 """
 
@@ -84,7 +84,7 @@ class ServiceRegistry:
                 continue
             logger.info("Starting service {}", sid)
             try:
-                await svc.begin()
+                await svc.start()
             except Exception as exc:  # noqa: BLE001
                 logger.exception("Service {} raised on start", sid)
                 svc._mark_stopped_with_error(str(exc))
@@ -97,7 +97,7 @@ class ServiceRegistry:
                 continue
             logger.info("Stopping service {}", sid)
             try:
-                await svc.end()
+                await svc.stop()
             except Exception:  # noqa: BLE001
                 logger.exception("Service {} raised on stop", sid)
 
@@ -110,14 +110,14 @@ class ServiceRegistry:
         svc = self.get(service_id)
         if _is_active(svc.state):
             return
-        await svc.begin()
+        await svc.start()
 
     async def stop(self, service_id: str) -> None:
         """Stop a single registered service by id."""
         svc = self.get(service_id)
         if svc.state.name == "STOPPED":
             return
-        await svc.end()
+        await svc.stop()
 
     # ------------------------------------------------------------------
     # Observability

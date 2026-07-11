@@ -65,6 +65,25 @@ class _FailingOnStartService(Service):
         pass
 
 
+class _ConditionalService(Service):
+    """Root service whose :meth:`should_start` is controlled by a flag."""
+
+    def __init__(self, service_id: str, *, enabled: bool = True) -> None:
+        super().__init__(service_id, service_id)
+        self.enabled = enabled
+        self.start_count = 0
+
+    async def should_start(self) -> bool:
+        return self.enabled
+
+    async def on_start(self) -> None:
+        self.start_count += 1
+        self._mark_running()
+
+    async def on_stop(self) -> None:
+        pass
+
+
 class _LoopOwnerService(Service):
     def __init__(self, service_id: str) -> None:
         super().__init__(service_id, service_id)
@@ -102,10 +121,10 @@ def _clear_resource_instances() -> None:
 
 
 @pytest.mark.asyncio
-async def test_begin_transitions_stopped_to_running() -> None:
+async def test_start_transitions_stopped_to_running() -> None:
     svc = _ResourceService("postgres")
 
-    await svc.begin()
+    await svc.start()
 
     assert svc.state == ServiceState.RUNNING
     assert svc.is_running is True
@@ -114,11 +133,11 @@ async def test_begin_transitions_stopped_to_running() -> None:
 
 
 @pytest.mark.asyncio
-async def test_end_transitions_running_to_stopped() -> None:
+async def test_stop_transitions_running_to_stopped() -> None:
     svc = _ResourceService("postgres")
-    await svc.begin()
+    await svc.start()
 
-    await svc.end()
+    await svc.stop()
 
     assert svc.state == ServiceState.STOPPED
     assert svc.is_running is False
@@ -127,44 +146,44 @@ async def test_end_transitions_running_to_stopped() -> None:
 
 
 @pytest.mark.asyncio
-async def test_begin_is_idempotent_when_running() -> None:
+async def test_start_is_idempotent_when_running() -> None:
     svc = _ResourceService("redis")
-    await svc.begin()
+    await svc.start()
 
-    await svc.begin()
+    await svc.start()
 
     assert svc.open_count == 1
     assert svc.state == ServiceState.RUNNING
 
 
 @pytest.mark.asyncio
-async def test_begin_is_idempotent_when_starting() -> None:
+async def test_start_is_idempotent_when_starting() -> None:
     svc = _ResourceService("redis")
     svc._state = ServiceState.STARTING  # noqa: SLF001
 
-    await svc.begin()
+    await svc.start()
 
     assert svc.open_count == 0
     assert svc.state == ServiceState.STARTING
 
 
 @pytest.mark.asyncio
-async def test_end_is_idempotent_when_stopped() -> None:
+async def test_stop_is_idempotent_when_stopped() -> None:
     svc = _ResourceService("redis")
 
-    await svc.end()
+    await svc.stop()
 
     assert svc.close_count == 0
     assert svc.state == ServiceState.STOPPED
 
 
 @pytest.mark.asyncio
-async def test_end_is_idempotent_when_stopping() -> None:
+async def test_stop_is_idempotent_when_stopping() -> None:
     svc = _ResourceService("redis")
-    await svc.begin()
+    await svc.start()
     svc._state = ServiceState.STOPPING  # noqa: SLF001
 
-    await svc.end()
+    await svc.stop()
 
     assert svc.close_count == 0
 
@@ -185,9 +204,9 @@ async def test_on_first_start_called_once_across_cycles() -> None:
             pass
 
     svc = _Svc("svc", "Svc")
-    await svc.begin()
-    await svc.end()
-    await svc.begin()
+    await svc.start()
+    await svc.stop()
+    await svc.start()
 
     assert calls == 1
 
@@ -198,7 +217,7 @@ async def test_on_start_failure_sets_last_error_and_releases_deps() -> None:
     failing = _FailingOnStartService("event_bus", redis)
 
     with pytest.raises(RuntimeError, match="start failed"):
-        await failing.begin()
+        await failing.start()
 
     assert failing.state == ServiceState.STOPPED
     assert failing.last_error == "start failed"
@@ -224,10 +243,10 @@ async def test_last_error_cleared_on_successful_restart() -> None:
 
     svc = _Flaky()
     with pytest.raises(RuntimeError):
-        await svc.begin()
+        await svc.start()
     assert svc.last_error == "first try"
 
-    await svc.begin()
+    await svc.start()
 
     assert svc.last_error is None
     assert svc.state == ServiceState.RUNNING
@@ -236,7 +255,7 @@ async def test_last_error_cleared_on_successful_restart() -> None:
 @pytest.mark.asyncio
 async def test_snapshot_reflects_live_state() -> None:
     svc = _ResourceService("redis")
-    await svc.begin()
+    await svc.start()
 
     snap = svc.snapshot()
 
@@ -266,7 +285,7 @@ async def test_consumer_starts_dependency_before_itself() -> None:
     redis = _ResourceService("redis")
     event_bus = _ConsumerService("event_bus", redis)
 
-    await event_bus.begin()
+    await event_bus.start()
 
     assert redis.open_count == 1
     assert event_bus.start_count == 1
@@ -280,17 +299,17 @@ async def test_shared_resource_stays_up_until_last_dependent_releases() -> None:
     event_bus = _ConsumerService("event_bus", redis)
     telegram = _ConsumerService("telegram", redis)
 
-    await event_bus.begin()
-    await telegram.begin()
+    await event_bus.start()
+    await telegram.start()
     assert redis.open_count == 1
 
-    await event_bus.end()
+    await event_bus.stop()
 
     assert redis.close_count == 0
     assert redis.state == ServiceState.RUNNING
     assert telegram.state == ServiceState.RUNNING
 
-    await telegram.end()
+    await telegram.stop()
 
     assert redis.close_count == 1
     assert redis.state == ServiceState.STOPPED
@@ -303,16 +322,16 @@ async def test_three_consumers_share_one_resource() -> None:
     b = _ConsumerService("b", redis)
     c = _ConsumerService("c", redis)
 
-    await a.begin()
-    await b.begin()
-    await c.begin()
+    await a.start()
+    await b.start()
+    await c.start()
     assert redis.open_count == 1
 
-    await a.end()
-    await b.end()
+    await a.stop()
+    await b.stop()
     assert redis.close_count == 0
 
-    await c.end()
+    await c.stop()
     assert redis.close_count == 1
 
 
@@ -335,7 +354,7 @@ async def test_dependency_chain_startup_order() -> None:
     event_bus = _TrackedConsumer("event_bus", redis)
     app = _TrackedConsumer("app", postgres, event_bus)
 
-    await app.begin()
+    await app.start()
 
     assert order.index("postgres") < order.index("app")
     assert order.index("redis") < order.index("app")
@@ -344,12 +363,12 @@ async def test_dependency_chain_startup_order() -> None:
 
 
 @pytest.mark.asyncio
-async def test_direct_resource_begin_while_dependents_active_is_noop() -> None:
+async def test_direct_resource_start_while_dependents_active_is_noop() -> None:
     redis = _ResourceService("redis")
     event_bus = _ConsumerService("event_bus", redis)
 
-    await event_bus.begin()
-    await redis.begin()
+    await event_bus.start()
+    await redis.start()
 
     assert redis.open_count == 1
 
@@ -390,7 +409,7 @@ async def test_duplicate_depends_on_same_resource_is_idempotent() -> None:
 @pytest.mark.asyncio
 async def test_loop_owner_marks_running_inside_background_task() -> None:
     svc = _LoopOwnerService("telegram")
-    await svc.begin()
+    await svc.start()
 
     await asyncio.wait_for(svc.running_marked.wait(), timeout=1.0)
 
@@ -400,12 +419,12 @@ async def test_loop_owner_marks_running_inside_background_task() -> None:
 
 
 @pytest.mark.asyncio
-async def test_loop_owner_end_cancels_background_task() -> None:
+async def test_loop_owner_stop_cancels_background_task() -> None:
     svc = _LoopOwnerService("telegram")
-    await svc.begin()
+    await svc.start()
     await asyncio.wait_for(svc.serve_entered.wait(), timeout=1.0)
 
-    await svc.end()
+    await svc.stop()
 
     await asyncio.wait_for(svc.serve_exited.wait(), timeout=1.0)
     assert svc.state == ServiceState.STOPPED
@@ -426,9 +445,9 @@ async def test_background_task_crash_sets_last_error() -> None:
             await self._stop_background_task()
 
     svc = _Crasher("crasher", "Crasher")
-    await svc.begin()
+    await svc.start()
     await asyncio.sleep(0.05)
-    await svc.end()
+    await svc.stop()
 
     assert svc.last_error == "task blew up"
     assert svc.state == ServiceState.STOPPED
@@ -463,7 +482,7 @@ async def test_extended_state_visible_in_snapshot() -> None:
             pass
 
     bot = _Bot("bot", "Bot")
-    await bot.begin()
+    await bot.start()
     bot._state = BotState.RECONNECTING  # noqa: SLF001
 
     assert bot.snapshot().state == "RECONNECTING"
@@ -496,6 +515,67 @@ def test_unregister_removes_service() -> None:
 
     assert "redis" not in registry
     assert len(registry) == 0
+
+
+@pytest.mark.asyncio
+async def test_start_skips_when_should_start_returns_false() -> None:
+    svc = _ConditionalService("collector", enabled=False)
+
+    await svc.start()
+
+    assert svc.state == ServiceState.STOPPED
+    assert svc.start_count == 0
+
+
+@pytest.mark.asyncio
+async def test_start_starts_when_should_start_returns_true() -> None:
+    svc = _ConditionalService("collector", enabled=True)
+
+    await svc.start()
+
+    assert svc.state == ServiceState.RUNNING
+    assert svc.start_count == 1
+
+
+@pytest.mark.asyncio
+async def test_start_retries_after_should_start_becomes_true() -> None:
+    svc = _ConditionalService("collector", enabled=False)
+    await svc.start()
+    assert svc.start_count == 0
+
+    svc.enabled = True
+    await svc.start()
+
+    assert svc.state == ServiceState.RUNNING
+    assert svc.start_count == 1
+
+
+@pytest.mark.asyncio
+async def test_registry_start_all_skips_roots_with_should_start_false() -> None:
+    postgres = _ResourceService("postgres")
+    collector = _ConditionalService("collector", enabled=False)
+
+    registry = ServiceRegistry()
+    registry.register(postgres)
+    registry.register(collector)
+
+    await registry.start_all()
+
+    assert postgres.state == ServiceState.RUNNING
+    assert collector.state == ServiceState.STOPPED
+    assert collector.start_count == 0
+
+
+@pytest.mark.asyncio
+async def test_registry_start_skips_when_should_start_false() -> None:
+    collector = _ConditionalService("collector", enabled=False)
+    registry = ServiceRegistry()
+    registry.register(collector)
+
+    await registry.start("collector")
+
+    assert collector.state == ServiceState.STOPPED
+    assert collector.start_count == 0
 
 
 @pytest.mark.asyncio
@@ -543,7 +623,7 @@ async def test_registry_start_all_skips_already_running_roots() -> None:
     registry = ServiceRegistry()
     registry.register(postgres)
 
-    await postgres.begin()
+    await postgres.start()
     await registry.start_all()
 
     assert postgres.open_count == 1

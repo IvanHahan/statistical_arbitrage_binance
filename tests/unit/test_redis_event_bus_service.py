@@ -34,7 +34,7 @@ async def test_start_starts_redis_and_installs_bus_singleton() -> None:
         "src.services.event_bus.service.RedisEventBus",
         return_value=fake_bus,
     ) as redis_bus_cls:
-        await service.begin()
+        await service.start()
 
     service.redis_service.client.connect.assert_awaited_once()
     redis_bus_cls.assert_called_once_with(service.redis_service)
@@ -46,13 +46,13 @@ async def test_start_starts_redis_and_installs_bus_singleton() -> None:
 @pytest.mark.asyncio
 async def test_start_is_idempotent_when_redis_already_running() -> None:
     service = _build_service()
-    await service.redis_service.begin()
+    await service.redis_service.start()
 
     with patch(
         "src.services.event_bus.service.RedisEventBus",
         return_value=MagicMock(spec=RedisEventBus),
     ):
-        await service.begin()
+        await service.start()
 
     service.redis_service.client.connect.assert_awaited_once()
 
@@ -62,7 +62,7 @@ async def test_start_raises_when_redis_connect_fails() -> None:
     service = _build_service(connect_ok=False)
 
     with pytest.raises(RuntimeError, match="Failed to connect to Redis"):
-        await service.begin()
+        await service.start()
 
 
 @pytest.mark.asyncio
@@ -75,8 +75,8 @@ async def test_stop_drains_bus_and_resets_singleton() -> None:
         "src.services.event_bus.service.RedisEventBus",
         return_value=fake_bus,
     ):
-        await service.begin()
-        await service.end()
+        await service.start()
+        await service.stop()
 
     fake_bus.aclose.assert_awaited_once()
     assert service.state == ServiceState.STOPPED
@@ -93,7 +93,7 @@ async def test_add_listener_delegates_to_bus() -> None:
         "src.services.event_bus.service.RedisEventBus",
         return_value=fake_bus,
     ):
-        await service.begin()
+        await service.start()
         fake_bus.add_listener.return_value = fake_listener
 
         def _handler(_payload: object) -> None:
@@ -115,7 +115,7 @@ async def test_remove_listener_delegates_to_bus() -> None:
         "src.services.event_bus.service.RedisEventBus",
         return_value=fake_bus,
     ):
-        await service.begin()
+        await service.start()
         service.remove_listener(listener)
 
     fake_bus.remove_listener.assert_called_once_with(listener)
@@ -131,7 +131,7 @@ async def test_publish_delegates_to_bus() -> None:
         "src.services.event_bus.service.RedisEventBus",
         return_value=fake_bus,
     ):
-        await service.begin()
+        await service.start()
         await service.publish("telegram_notification", {"data": "x"})
 
     fake_bus.publish.assert_awaited_once_with(
@@ -149,8 +149,8 @@ async def test_stop_releases_redis_when_last_dependent() -> None:
         "src.services.event_bus.service.RedisEventBus",
         return_value=fake_bus,
     ):
-        await service.begin()
-        await service.end()
+        await service.start()
+        await service.stop()
 
     service.redis_service.client.disconnect.assert_awaited_once()
     assert service.redis_service.state == ServiceState.STOPPED

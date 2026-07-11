@@ -2,7 +2,7 @@
 
 A :class:`Service` is a long-lived, in-process entity started at process boot
 and stopped at shutdown. The :class:`~src.services.registry.ServiceRegistry`
-calls :meth:`begin` / :meth:`end` on root services; each service pulls its
+calls :meth:`start` / :meth:`stop` on root services; each service pulls its
 dependencies up via :meth:`depends_on` before running the lifecycle callbacks.
 
 Default lifecycle states are :class:`ServiceState` (``STOPPED``, ``STARTING``,
@@ -62,17 +62,18 @@ class ServiceSnapshot:
 class Service(ABC):
     """Base class for long-lived services managed by the registry.
 
-    The base class owns the full lifecycle loop (:meth:`begin` /
-    :meth:`end`). Subclasses implement :meth:`on_start` and :meth:`on_stop`.
-    Do not override :meth:`begin` or :meth:`end`.
+    The base class owns the full lifecycle loop (:meth:`start` /
+    :meth:`stop`). Subclasses implement :meth:`on_start` and :meth:`on_stop`.
+    Do not override :meth:`start` or :meth:`stop`.
 
-    Start order inside :meth:`begin`:
+    Start order inside :meth:`start`:
 
     1. Start declared dependencies (:meth:`depends_on`).
-    2. Optional :meth:`on_first_start` (once per instance).
-    3. :meth:`on_start`.
+    2. :meth:`should_start` — if ``False``, release dependencies and return.
+    3. Optional :meth:`on_first_start` (once per instance).
+    4. :meth:`on_start`.
 
-    Stop order inside :meth:`end`:
+    Stop order inside :meth:`stop`:
 
     1. :meth:`on_stop`.
     2. Release dependency references (shared resources stop when unused).
@@ -141,7 +142,7 @@ class Service(ABC):
     async def _release_dependent(self, consumer: Service) -> None:
         self._dependents.discard(consumer)
         if not self._dependents:
-            await self.end()
+            await self.stop()
 
     # ------------------------------------------------------------------
     # Read-only properties (registry + status screen)
@@ -189,6 +190,14 @@ class Service(ABC):
     async def on_first_start(self) -> None:
         """Optional hook called once before the first :meth:`on_start`."""
 
+    async def should_start(self) -> bool:
+        """Return whether :meth:`start` should run this service now.
+
+        Override for demand-driven services (e.g. market collector only
+        when there are active positions). Defaults to ``True``.
+        """
+        return True
+
     @abstractmethod
     async def on_start(self) -> None:
         """Start service-specific work."""
@@ -201,17 +210,27 @@ class Service(ABC):
     # Lifecycle loop (registry entry points — do not override)
     # ------------------------------------------------------------------
 
-    async def begin(self) -> None:
+    async def start(self) -> None:
         """Start this service and its dependencies."""
         async with self._lifecycle_lock:
             if self._state in (self.State.RUNNING, self.State.STARTING):
                 return
             self._mark_starting()
             try:
-                await asyncio.gather(*(dep.begin() for dep in self._dependencies))
+                await asyncio.gather(*(dep.start() for dep in self._dependencies))
             except Exception:
                 self._mark_stopped()
                 raise
+
+        if not await self.should_start():
+            logger.debug(
+                "Service {} skipped (should_start returned False)",
+                self.service_id,
+            )
+            async with self._lifecycle_lock:
+                self._mark_stopped()
+            await self._release_all_dependencies()
+            return
 
         try:
             if not self._first_start_done:
@@ -224,7 +243,7 @@ class Service(ABC):
             await self._release_all_dependencies()
             raise
 
-    async def end(self) -> None:
+    async def stop(self) -> None:
         """Stop this service and release dependency references."""
         async with self._lifecycle_lock:
             if self._state in (self.State.STOPPED, self.State.STOPPING):

@@ -19,7 +19,7 @@ def _build_service() -> PostgresService:
 async def test_start_initializes_pool_and_marks_running() -> None:
     service = _build_service()
 
-    await service.begin()
+    await service.start()
 
     service.pool.initialize.assert_awaited_once()
     assert service.state == ServiceState.RUNNING
@@ -29,8 +29,8 @@ async def test_start_initializes_pool_and_marks_running() -> None:
 async def test_start_is_idempotent_when_already_running() -> None:
     service = _build_service()
 
-    await service.begin()
-    await service.begin()
+    await service.start()
+    await service.start()
 
     service.pool.initialize.assert_awaited_once()
 
@@ -38,9 +38,9 @@ async def test_start_is_idempotent_when_already_running() -> None:
 @pytest.mark.asyncio
 async def test_stop_closes_pool_and_marks_stopped() -> None:
     service = _build_service()
-    await service.begin()
+    await service.start()
 
-    await service.end()
+    await service.stop()
 
     service.pool.close.assert_awaited_once()
     assert service.state == ServiceState.STOPPED
@@ -50,6 +50,6 @@ async def test_stop_closes_pool_and_marks_stopped() -> None:
 async def test_stop_is_idempotent_when_already_stopped() -> None:
     service = _build_service()
 
-    await service.end()
+    await service.stop()
 
     service.pool.close.assert_not_awaited()
