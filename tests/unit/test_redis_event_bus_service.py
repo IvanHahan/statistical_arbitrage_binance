@@ -84,6 +84,62 @@ async def test_stop_drains_bus_and_resets_singleton() -> None:
 
 
 @pytest.mark.asyncio
+async def test_add_listener_delegates_to_bus() -> None:
+    service = _build_service()
+    fake_bus = MagicMock(spec=RedisEventBus)
+    fake_listener = MagicMock()
+
+    with patch(
+        "src.services.event_bus.service.RedisEventBus",
+        return_value=fake_bus,
+    ):
+        await service.begin()
+        fake_bus.add_listener.return_value = fake_listener
+
+        def _handler(_payload: object) -> None:
+            return None
+
+        listener = service.add_listener("Test", "some_event", _handler)
+
+    fake_bus.add_listener.assert_called_once_with("Test", "some_event", _handler)
+    assert listener is fake_listener
+
+
+@pytest.mark.asyncio
+async def test_remove_listener_delegates_to_bus() -> None:
+    service = _build_service()
+    fake_bus = MagicMock(spec=RedisEventBus)
+    listener = MagicMock()
+
+    with patch(
+        "src.services.event_bus.service.RedisEventBus",
+        return_value=fake_bus,
+    ):
+        await service.begin()
+        service.remove_listener(listener)
+
+    fake_bus.remove_listener.assert_called_once_with(listener)
+
+
+@pytest.mark.asyncio
+async def test_publish_delegates_to_bus() -> None:
+    service = _build_service()
+    fake_bus = MagicMock(spec=RedisEventBus)
+    fake_bus.publish = AsyncMock()
+
+    with patch(
+        "src.services.event_bus.service.RedisEventBus",
+        return_value=fake_bus,
+    ):
+        await service.begin()
+        await service.publish("telegram_notification", {"data": "x"})
+
+    fake_bus.publish.assert_awaited_once_with(
+        "telegram_notification", {"data": "x"}
+    )
+
+
+@pytest.mark.asyncio
 async def test_stop_releases_redis_when_last_dependent() -> None:
     service = _build_service()
     fake_bus = MagicMock(spec=RedisEventBus)

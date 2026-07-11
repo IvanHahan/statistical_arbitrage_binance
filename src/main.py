@@ -12,6 +12,7 @@ from src.services.event_bus import RedisEventBusService
 from src.services.redis_service import RedisService
 from src.services.registry import ServiceRegistry
 from src.services.telegram_bot_service import TelegramBotService
+from src.services.telegram_notifier_service import TelegramNotifierService
 from src.utils.config import Settings, TelegramConfig
 from src.utils.logging import configure_logging, logger
 
@@ -29,11 +30,14 @@ runner = get_runner()
 service_registry = ServiceRegistry()
 
 redis_service = RedisService(runner.redis)
+event_bus_service = RedisEventBusService(redis_service)
+telegram_bot_service = TelegramBotService(TelegramConfig())
 service_registry.register(PostgresService(runner.db))
 service_registry.register(redis_service)
-service_registry.register(RedisEventBusService(redis_service))
+service_registry.register(event_bus_service)
+service_registry.register(telegram_bot_service)
 service_registry.register(
-    TelegramBotService(TelegramConfig(), redis_service=redis_service)
+    TelegramNotifierService(telegram_bot_service, event_bus_service)
 )
 
 

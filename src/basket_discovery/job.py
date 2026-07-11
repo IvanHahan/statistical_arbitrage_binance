@@ -112,7 +112,6 @@ class BasketDiscoveryJob(BaseJob):
             assert self.crud is not None
             logger.info(f"BasketDiscoveryJob starting for '{self.strategy_name}'")
             await publish_alert(
-                self.publisher,
                 f"🔍 Basket Discovery Started\n\n"
                 f"Strategy: {self.strategy_name}\n"
                 f"Scanning universe for cointegrated baskets "
@@ -315,7 +314,6 @@ class BasketDiscoveryJob(BaseJob):
         )
 
         await publish_alert(
-            self.publisher,
             f"🔍 Basket Discovery Completed\n\n"
             f"Strategy: {self.strategy_name}\n"
             f"Baskets found: {len(selected)}\n"

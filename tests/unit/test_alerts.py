@@ -1,43 +1,48 @@
 """Unit tests for ``src.utils.alerts.publish_alert``.
 
-Asserts the published payload shape (stream key, ``data`` key, JSON
+Asserts the published payload shape (event type, ``data`` key, JSON
 body, level pass-through, text pass-through, default level).
 """
 
 import json
-from typing import Any, Dict, Optional
+from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
 from src.domain import TelegramNotification
-from src.streams.listeners import StreamKey
-from src.utils.alerts import publish_alert
+from src.services.event_bus import EventBus, EventType, get_bus, reset_bus, set_bus
 
 
-class MockPublisher:
-    """Captures ``publish`` calls for assertion.
+@pytest.fixture(autouse=True)
+def _reset_bus_singleton() -> None:
+    reset_bus()
+    yield
+    reset_bus()
 
-    Mirrors the ``BasePublisher`` interface used by the project
-    (e.g. ``RedisPublisher.publish``); the call signature is what
-    the bot's consumer sees on the wire.
-    """
+
+class MockBus(EventBus):
+    """Captures ``publish`` calls for assertion."""
 
     def __init__(self) -> None:
-        self.calls: list[tuple[str, Dict[str, Any]]] = []
+        super().__init__()
+        self.calls: list[tuple[str, dict[str, Any]]] = []
 
-    async def publish(self, stream: str, data: Dict[str, Any]) -> Optional[str]:
-        self.calls.append((stream, data))
-        return f"{len(self.calls) - 1}-0"
+    async def publish(self, event_type: str, payload: dict[str, Any]) -> None:
+        self.calls.append((event_type, payload))
 
 
 @pytest.mark.asyncio
 async def test_publish_alert_default_level_is_info() -> None:
-    publisher = MockPublisher()
-    await publish_alert(publisher, "hello")
+    bus = MockBus()
+    set_bus(bus)
+    from src.utils.alerts import publish_alert
 
-    assert len(publisher.calls) == 1
-    stream, data = publisher.calls[0]
-    assert stream == StreamKey.TELEGRAM_NOTIFY
+    await publish_alert("hello")
+
+    assert len(bus.calls) == 1
+    event_type, data = bus.calls[0]
+    assert event_type == EventType.TELEGRAM_NOTIFICATION
     assert list(data.keys()) == ["data"]
     payload = TelegramNotification(**json.loads(data["data"]))
     assert payload.text == "hello"
@@ -47,23 +52,29 @@ async def test_publish_alert_default_level_is_info() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("level", ["info", "warning", "error"])
 async def test_publish_alert_preserves_explicit_level(level: str) -> None:
-    publisher = MockPublisher()
-    await publish_alert(publisher, "msg", level=level)
+    bus = MockBus()
+    set_bus(bus)
+    from src.utils.alerts import publish_alert
 
-    assert len(publisher.calls) == 1
-    _stream, data = publisher.calls[0]
+    await publish_alert("msg", level=level)
+
+    assert len(bus.calls) == 1
+    _event_type, data = bus.calls[0]
     payload = TelegramNotification(**json.loads(data["data"]))
     assert payload.text == "msg"
     assert payload.level == level
 
 
 @pytest.mark.asyncio
-async def test_publish_alert_uses_telegram_notify_stream_key() -> None:
-    publisher = MockPublisher()
-    await publish_alert(publisher, "x")
+async def test_publish_alert_uses_telegram_notification_event_type() -> None:
+    bus = MockBus()
+    set_bus(bus)
+    from src.utils.alerts import publish_alert
 
-    stream, _ = publisher.calls[0]
-    assert stream == "telegram:notify"
+    await publish_alert("x")
+
+    event_type, _ = bus.calls[0]
+    assert event_type == EventType.TELEGRAM_NOTIFICATION
 
 
 @pytest.mark.asyncio
@@ -71,29 +82,28 @@ async def test_publish_alert_payload_round_trips_through_telegram_notification()
     None
 ):
     """The JSON in ``data`` is a faithful ``TelegramNotification``."""
-    publisher = MockPublisher()
-    await publish_alert(publisher, "round-trip", level="error")
+    bus = MockBus()
+    set_bus(bus)
+    from src.utils.alerts import publish_alert
 
-    _stream, data = publisher.calls[0]
+    await publish_alert("round-trip", level="error")
+
+    _event_type, data = bus.calls[0]
     assert isinstance(data["data"], str)
     notification = TelegramNotification(**json.loads(data["data"]))
     assert notification == TelegramNotification(text="round-trip", level="error")
 
 
 @pytest.mark.asyncio
-async def test_publish_alert_propagates_publisher_exceptions() -> None:
-    """If the bus is down, the exception propagates to the caller.
+async def test_publish_alert_propagates_bus_exceptions() -> None:
+    """If the bus is down, the exception propagates to the caller."""
 
-    The producer's contract is "the publish always succeeds or the
-    bus is down" — there is no silent swallow here. Callers that
-    want best-effort semantics wrap the call in their own
-    try/except. The reconciler does this for the cooldown credit
-    (T-018 binding decision).
-    """
-
-    class FailingPublisher:
-        async def publish(self, stream: str, data: Dict[str, Any]) -> Optional[str]:
+    class FailingBus(EventBus):
+        async def publish(self, event_type: str, payload: Any) -> None:
             raise ConnectionError("bus down")
 
+    set_bus(FailingBus())
+    from src.utils.alerts import publish_alert
+
     with pytest.raises(ConnectionError):
-        await publish_alert(FailingPublisher(), "x")
+        await publish_alert("x")

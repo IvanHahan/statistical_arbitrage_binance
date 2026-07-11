@@ -3,23 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from typing import Optional
 
 from pyrogram import Client, filters
 from pyrogram.types import Message
 
 from src.domain import Position, TelegramNotification
-from src.infra.redis_client import get_redis_client
 from src.runner import get_runner
-from src.services.redis_service import RedisService
 from src.services.service import Service
-from src.streams.consumer import RedisStreamConsumer
-from src.streams.listeners import (
-    StreamKey,
-    TelegramNotificationListener,
-    parse_telegram_notification,
-)
 from src.telegram_bot.handlers import (
     _is_dry_run_active,
     format_position_message,
@@ -76,41 +67,31 @@ from src.telegram_bot.keyboards import (
     get_main_keyboard,
 )
 from src.telegram_bot.utils import split_message
-from src.trade_manager import TRADES_STREAM
 from src.utils.config import TelegramConfig
 from src.utils.logging import logger
 
 SERVICE_ID = "telegram_bot"
 
 
-class TelegramBotService(Service, TelegramNotificationListener):
+class TelegramBotService(Service):
     """Telegram trading bot with strategy management capabilities.
 
-    The bot is the sole consumer of the ``telegram:notify`` stream
-    (ADR-007): ``_setup_consumer`` registers a second callback on
-    that stream, and ``on_telegram_notification`` is the only place
-    in ``src/`` that calls ``self.bot.send_message(...)`` for
-    outbound operator alerts. Transport failures are swallowed here
-    so a Telegram outage cannot break the trade loop.
+    Outbound operator messages are sent via :meth:`send_position_update` and
+    :meth:`send_notification`, typically called by
+    :class:`~src.services.telegram_notifier_service.TelegramNotifierService`
+    after it receives events on the event bus. Transport failures are swallowed
+    here so a Telegram outage cannot break the trade loop.
     """
 
-    def __init__(
-        self,
-        config: TelegramConfig,
-        *,
-        redis_service: RedisService | None = None,
-    ) -> None:
+    def __init__(self, config: TelegramConfig) -> None:
         super().__init__(service_id=SERVICE_ID, name="Telegram Bot")
         self.config = config
-        if redis_service is not None:
-            self.depends_on(redis_service)
         self.bot = Client(
             "trading_bot",
             api_id=config.api_id,
             api_hash=config.api_hash,
             bot_token=config.bot_token,
         )
-        self.consumer: Optional[RedisStreamConsumer] = None
         self._register_handlers()
 
     def _register_handlers(self) -> None:
@@ -178,15 +159,13 @@ class TelegramBotService(Service, TelegramNotificationListener):
             handle_status_baskets_button
         )
 
-    async def on_position_update(self, position: Position) -> None:
-        """Handle position updates from the trades stream."""
+    async def send_position_update(self, position: Position) -> None:
+        """Send a position update message to the configured operator chat."""
         for chunk in split_message(format_position_message(position)):
             await self.bot.send_message(chat_id=self.config.chat_id, text=chunk)
 
-    async def on_telegram_notification(
-        self, notification: TelegramNotification
-    ) -> None:
-        """Handle an outbound operator alert from the ``telegram:notify`` stream."""
+    async def send_notification(self, notification: TelegramNotification) -> None:
+        """Send an operator alert to the configured chat."""
         try:
             for chunk in split_message(notification.text):
                 await self.bot.send_message(chat_id=self.config.chat_id, text=chunk)
@@ -199,8 +178,6 @@ class TelegramBotService(Service, TelegramNotificationListener):
         runner = get_runner()
         if runner is not None:
             await runner.start()
-        if self.consumer is not None:
-            self.consumer.start()
         from src.telegram_bot.handlers import _dry_run_badge
 
         await message.reply_text(
@@ -214,53 +191,26 @@ class TelegramBotService(Service, TelegramNotificationListener):
         runner = get_runner()
         if runner is not None:
             await runner.stop()
-        if self.consumer is not None:
-            self.consumer.stop()
         await message.reply_text("Bot stopped.")
-
-    def _setup_consumer(self) -> None:
-        """Initialize and configure the Redis stream consumer."""
-        redis_client = get_redis_client()
-        if redis_client is None:
-            logger.error("Redis client not available for stream consumer")
-            return
-        self.consumer = RedisStreamConsumer(redis_client=redis_client)
-        self.consumer.register_callback(
-            TRADES_STREAM,
-            self.on_position_update,
-            parser=lambda data: Position(**json.loads(data["data"])),
-        )
-        self.consumer.register_callback(
-            StreamKey.TELEGRAM_NOTIFY,
-            self.on_telegram_notification,
-            parser=parse_telegram_notification,
-        )
 
     async def on_start(self) -> None:
         await self._start_background_task(self._serve())
 
     async def _serve(self) -> None:
-        """Connect Pyrogram, start the stream consumer, and stay alive."""
+        """Connect Pyrogram and stay alive."""
         if not self.bot.is_connected:
             await self.bot.start()
         self._mark_running()
-        while get_redis_client() is None:
-            await asyncio.sleep(0.2)
-        self._setup_consumer()
-        if self.consumer is not None:
-            self.consumer.start()
         try:
             await asyncio.Event().wait()
         except asyncio.CancelledError:
             raise
 
     async def on_stop(self) -> None:
-        """Stop the stream consumer and Pyrogram client."""
-        if self.consumer is not None:
-            self.consumer.stop()
+        """Stop the Pyrogram client."""
         await self._stop_background_task()
         if self.bot.is_connected:
             await self.bot.stop()
 
 
-__all__ = ["SERVICE_ID", "TelegramBotService", "TRADES_STREAM"]
+__all__ = ["SERVICE_ID", "TelegramBotService"]

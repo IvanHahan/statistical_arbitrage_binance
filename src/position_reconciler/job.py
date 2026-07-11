@@ -209,7 +209,6 @@ class PositionReconcilerJob(BaseJob):
 
         try:
             await publish_alert(
-                self._publisher,
                 self._format_alert_message(report),
                 level="warning",
             )

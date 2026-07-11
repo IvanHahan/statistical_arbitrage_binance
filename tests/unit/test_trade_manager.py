@@ -5,7 +5,7 @@ Tests cover:
 - Close failure cooldown to prevent death loops
 - Signal routing and position sync
 - Operator alert on open/close execution failure (published on
-  ``telegram:notify`` stream per ADR-007)
+  the event bus as ``telegram_notification``)
 - Binance error-code extraction in failure alerts (T-016)
 """
 
@@ -28,14 +28,13 @@ from src.domain import (
 )
 from src.execution import BaseExecutionEngine
 from src.position_manager import BasePositionManager
+from src.services.event_bus import EventBus, EventType, reset_bus, set_bus
 from src.streams.consumer import BaseConsumer
-from src.streams.listeners import StreamKey
 from src.streams.publisher import BasePublisher
 from src.trade_manager import (
     MAX_LOCK_DURATION_SEC,
     TELEGRAM_MAX_MESSAGE_LENGTH,
     TRADE_MANAGER_STREAM,
-    TRADES_STREAM,
     TRADING_LOCK_STREAM,
     TRADING_UNLOCK_STREAM,
     CloseFailureRecord,
@@ -59,6 +58,25 @@ def mock_publisher():
     publisher = AsyncMock(spec=BasePublisher)
     publisher.publish = AsyncMock(return_value="test-entry-id")
     return publisher
+
+
+class CapturingBus(EventBus):
+    """In-memory bus that records ``publish`` calls."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.publish_calls: list[tuple[str, dict[str, str]]] = []
+
+    async def publish(self, event_type: str, payload: dict[str, str]) -> None:
+        self.publish_calls.append((event_type, payload))
+
+
+@pytest.fixture(autouse=True)
+def mock_bus() -> CapturingBus:
+    bus = CapturingBus()
+    set_bus(bus)
+    yield bus
+    reset_bus()
 
 
 @pytest.fixture
@@ -244,15 +262,15 @@ async def test_failed_close_does_not_crash(
 
 
 @pytest.mark.asyncio
-async def test_successful_open_publishes_to_trades_stream(
+async def test_successful_open_publishes_executed_trade_event(
     trade_manager,
     sample_open_signal,
     filled_execution_result,
     mock_execution_engine,
-    mock_publisher,
     mock_position_manager,
+    mock_bus,
 ):
-    """Successful OPEN should publish position to trades stream."""
+    """Successful OPEN should publish position as an executed_trade event."""
     mock_execution_engine.execute = AsyncMock(return_value=filled_execution_result)
 
     created_position = Position(
@@ -284,11 +302,13 @@ async def test_successful_open_publishes_to_trades_stream(
     await trade_manager.on_trade_signal(sample_open_signal)
 
     # sync_position publishes to positions:opened, then on_trade_signal
-    # publishes to TRADES_STREAM
-    trades_calls = [
-        c for c in mock_publisher.publish.call_args_list if c[0][0] == TRADES_STREAM
+    # publishes executed_trade on the event bus
+    trade_calls = [
+        c
+        for c in mock_bus.publish_calls
+        if c[0] == EventType.EXECUTED_TRADE
     ]
-    assert len(trades_calls) == 1
+    assert len(trade_calls) == 1
 
 
 # ============================================================================
@@ -564,19 +584,12 @@ async def test_open_skipped_when_max_positions_reached(
 # ============================================================================
 
 
-def _decode_alert(publisher: AsyncMock, call_index: int = 0) -> TelegramNotification:
-    """Decode the ``data`` JSON on the i'th ``publisher.publish`` call to
-    the ``telegram:notify`` stream."""
-    payload = publisher.publish.await_args_list[call_index].args[1]
-    return TelegramNotification(**json.loads(payload["data"]))
-
-
-def _alert_calls(publisher: AsyncMock) -> list:
-    """All ``publisher.publish`` calls whose stream is ``telegram:notify``."""
+def _alert_calls(bus: CapturingBus) -> list:
+    """All event-bus ``publish`` calls for ``telegram_notification``."""
     return [
         c
-        for c in publisher.publish.call_args_list
-        if c.args[0] == StreamKey.TELEGRAM_NOTIFY
+        for c in bus.publish_calls
+        if c[0] == EventType.TELEGRAM_NOTIFICATION
     ]
 
 
@@ -593,9 +606,9 @@ async def test_failed_open_publishes_alert_on_telegram_notify(
 
     await trade_manager.on_trade_signal(sample_open_signal)
 
-    calls = _alert_calls(mock_publisher)
+    calls = _alert_calls(mock_bus)
     assert len(calls) == 1
-    n = TelegramNotification(**json.loads(calls[0].args[1]["data"]))
+    n = TelegramNotification(**json.loads(calls[0][1]["data"]))
     assert n.level == "error"
     body = n.text
     assert "Position Open Failed" in body
@@ -647,9 +660,9 @@ async def test_failed_close_publishes_alert_on_telegram_notify(
 
     await trade_manager.on_trade_signal(sample_close_signal)
 
-    calls = _alert_calls(mock_publisher)
+    calls = _alert_calls(mock_bus)
     assert len(calls) == 1
-    n = TelegramNotification(**json.loads(calls[0].args[1]["data"]))
+    n = TelegramNotification(**json.loads(calls[0][1]["data"]))
     assert n.level == "error"
     body = n.text
     assert "Position Close Failed" in body
@@ -681,7 +694,7 @@ async def test_successful_execution_does_not_publish_alert(
 
     await trade_manager.on_trade_signal(sample_open_signal)
 
-    _alert_calls(mock_publisher) == []  # no alert calls
+    assert _alert_calls(mock_bus) == []  # no alert calls
 
 
 @pytest.mark.asyncio
@@ -718,11 +731,11 @@ async def test_cooldown_skipped_signal_does_not_publish_alert(
     # Drive 3 failures to enter cooldown
     for _ in range(3):
         await trade_manager.on_trade_signal(sample_close_signal)
-    assert len(_alert_calls(mock_publisher)) == 3
+    assert len(_alert_calls(mock_bus)) == 3
 
     # 4th attempt should be skipped (cooldown), no notification
     await trade_manager.on_trade_signal(sample_close_signal)
-    assert len(_alert_calls(mock_publisher)) == 3
+    assert len(_alert_calls(mock_bus)) == 3
 
 
 @pytest.mark.asyncio
@@ -731,9 +744,9 @@ async def test_alert_publish_failure_does_not_crash_trade_manager(
     sample_open_signal,
     failed_execution_result,
     mock_execution_engine,
-    mock_publisher,
+    mock_bus,
 ):
-    """A failure in publisher.publish must not break the trade loop.
+    """A failure in event-bus publish must not break the trade loop.
 
     ``on_trade_signal`` already wraps its body in a top-level
     ``try/except Exception`` (so the consumer doesn't see crashes on
@@ -742,7 +755,7 @@ async def test_alert_publish_failure_does_not_crash_trade_manager(
     transport failure) is enforced in PositionReconcilerJob, not
     TradeManager.
     """
-    mock_publisher.publish = AsyncMock(side_effect=RuntimeError("bus down"))
+    mock_bus.publish = AsyncMock(side_effect=RuntimeError("bus down"))  # type: ignore[method-assign]
     mock_execution_engine.execute = AsyncMock(return_value=failed_execution_result)
 
     # Must not raise
@@ -839,7 +852,7 @@ class TestNotifyExecutionFailureErrorCode:
         )
 
     @pytest.mark.asyncio
-    async def test_alert_body_for_code_minus_2019(self, trade_manager, mock_publisher):
+    async def test_alert_body_for_code_minus_2019(self, trade_manager, mock_bus):
         """Insufficient-margin failure (-2019) appends `[code=-2019]`."""
         signal = self._build_signal()
         result = self._failed_result(
@@ -858,16 +871,16 @@ class TestNotifyExecutionFailureErrorCode:
             "APIError(code=-2019): Margin is insufficient."
             " [code=-2019]"
         )
-        calls = _alert_calls(mock_publisher)
+        calls = _alert_calls(mock_bus)
         assert len(calls) == 1
-        n = TelegramNotification(**json.loads(calls[0].args[1]["data"]))
+        n = TelegramNotification(**json.loads(calls[0][1]["data"]))
         assert n.level == "error"
         body = n.text
         assert body == expected
         assert len(body) <= TELEGRAM_MAX_MESSAGE_LENGTH
 
     @pytest.mark.asyncio
-    async def test_alert_body_for_code_minus_4164(self, trade_manager, mock_publisher):
+    async def test_alert_body_for_code_minus_4164(self, trade_manager, mock_bus):
         """Min-notional failure (-4164) appends `[code=-4164]` suffix."""
         signal = self._build_signal()
         result = self._failed_result(
@@ -886,16 +899,16 @@ class TestNotifyExecutionFailureErrorCode:
             "than 5 (unless you choose reduce only)."
             " [code=-4164]"
         )
-        calls = _alert_calls(mock_publisher)
+        calls = _alert_calls(mock_bus)
         assert len(calls) == 1
-        n = TelegramNotification(**json.loads(calls[0].args[1]["data"]))
+        n = TelegramNotification(**json.loads(calls[0][1]["data"]))
         assert n.level == "error"
         body = n.text
         assert body == expected
         assert len(body) <= TELEGRAM_MAX_MESSAGE_LENGTH
 
     @pytest.mark.asyncio
-    async def test_alert_body_for_code_minus_2027(self, trade_manager, mock_publisher):
+    async def test_alert_body_for_code_minus_2027(self, trade_manager, mock_bus):
         """Per-symbol cap failure (-2027) appends `[code=-2027]` suffix."""
         signal = self._build_signal()
         result = self._failed_result(
@@ -914,9 +927,9 @@ class TestNotifyExecutionFailureErrorCode:
             "position at current leverage."
             " [code=-2027]"
         )
-        calls = _alert_calls(mock_publisher)
+        calls = _alert_calls(mock_bus)
         assert len(calls) == 1
-        n = TelegramNotification(**json.loads(calls[0].args[1]["data"]))
+        n = TelegramNotification(**json.loads(calls[0][1]["data"]))
         assert n.level == "error"
         body = n.text
         assert body == expected
@@ -940,9 +953,9 @@ class TestNotifyExecutionFailureErrorCode:
             "Signal ID: snapshot-signal\n"
             "Error: connection refused"
         )
-        calls = _alert_calls(mock_publisher)
+        calls = _alert_calls(mock_bus)
         assert len(calls) == 1
-        n = TelegramNotification(**json.loads(calls[0].args[1]["data"]))
+        n = TelegramNotification(**json.loads(calls[0][1]["data"]))
         assert n.level == "error"
         body = n.text
         assert body == expected
@@ -963,9 +976,9 @@ class TestNotifyExecutionFailureErrorCode:
 
         await trade_manager._notify_execution_failure(signal, result)
 
-        calls = _alert_calls(mock_publisher)
+        calls = _alert_calls(mock_bus)
         assert len(calls) == 1
-        n = TelegramNotification(**json.loads(calls[0].args[1]["data"]))
+        n = TelegramNotification(**json.loads(calls[0][1]["data"]))
         body = n.text
         assert len(body) <= TELEGRAM_MAX_MESSAGE_LENGTH
         assert body.endswith("…")  # truncation marker
@@ -1006,9 +1019,9 @@ class TestNotifyExecutionFailureErrorCode:
 
         await trade_manager.on_trade_signal(sample_close_signal)
 
-        calls = _alert_calls(mock_publisher)
+        calls = _alert_calls(mock_bus)
         assert len(calls) == 1
-        n = TelegramNotification(**json.loads(calls[0].args[1]["data"]))
+        n = TelegramNotification(**json.loads(calls[0][1]["data"]))
         body = n.text
         assert "[code=-2027]" in body
         assert "Failure #1/3" in body
@@ -1339,9 +1352,9 @@ async def test_partial_close_publishes_warning_alert(
 
     await trade_manager.on_trade_signal(sample_close_signal)
 
-    calls = _alert_calls(mock_publisher)
+    calls = _alert_calls(mock_bus)
     assert len(calls) == 1
-    n = TelegramNotification(**json.loads(calls[0].args[1]["data"]))
+    n = TelegramNotification(**json.loads(calls[0][1]["data"]))
     assert n.level == "warning"
     assert "Partially Closed" in n.text
     assert "BTCUSDT" in n.text
@@ -1473,9 +1486,9 @@ async def test_partial_close_does_not_publish_error_alert(
     await trade_manager.on_trade_signal(sample_close_signal)
 
     # Only warning-level alert, no error-level alert
-    calls = _alert_calls(mock_publisher)
+    calls = _alert_calls(mock_bus)
     assert len(calls) == 1
-    n = TelegramNotification(**json.loads(calls[0].args[1]["data"]))
+    n = TelegramNotification(**json.loads(calls[0][1]["data"]))
     assert n.level == "warning"
 
 

@@ -2,7 +2,14 @@
 
 from __future__ import annotations
 
-from src.services.event_bus.in_memory import reset_bus, set_bus
+from typing import Any
+
+from src.services.event_bus.in_memory import (
+    EventHandler,
+    Listener,
+    reset_bus,
+    set_bus,
+)
 from src.services.event_bus.redis_backend import RedisEventBus
 from src.services.redis_service import RedisService
 from src.services.service import Service
@@ -30,6 +37,27 @@ class RedisEventBusService(Service):
         if self._bus is None:
             raise RuntimeError("RedisEventBusService.bus accessed while stopped")
         return self._bus
+
+    def add_listener(
+        self,
+        name: str,
+        event_type: str,
+        handler: EventHandler,
+    ) -> Listener:
+        """Register a named subscriber on the running bus."""
+        return self.bus.add_listener(name, event_type, handler)
+
+    def remove_listener(self, listener: Listener) -> None:
+        """Unsubscribe a previously registered listener."""
+        self.bus.remove_listener(listener)
+
+    def get_listeners(self) -> list[Listener]:
+        """Return a snapshot of all registered listeners."""
+        return self.bus.get_listeners()
+
+    async def publish(self, event_type: str, payload: Any) -> None:  # noqa: ANN401
+        """Publish an event and wait for the Redis write to complete."""
+        await self.bus.publish(event_type, payload)
 
     async def on_start(self) -> None:
         self._bus = RedisEventBus(self._redis_service)

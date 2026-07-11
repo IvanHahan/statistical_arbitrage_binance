@@ -107,6 +107,9 @@ class EventType(enum.StrEnum):
     STATION_UNMAPPED = "station_unmapped"
     STATION_CONFLICT = "station_conflict"
     CITY_UNKNOWN = "city_unknown"
+    # Binance trading operator notifications (TelegramNotifierService).
+    EXECUTED_TRADE = "executed_trade"
+    TELEGRAM_NOTIFICATION = "telegram_notification"
 
 
 # ---------------------------------------------------------------------------

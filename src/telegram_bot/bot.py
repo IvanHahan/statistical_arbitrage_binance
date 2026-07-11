@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from src.trade_manager import TRADES_STREAM
 from src.utils.config import TelegramConfig
 
 _trading_bot_instance: Optional[Any] = None
@@ -26,4 +25,4 @@ def __getattr__(name: str) -> Any:
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-__all__ = ["TRADES_STREAM"]
+__all__: list[str] = []

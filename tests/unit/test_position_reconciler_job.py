@@ -10,7 +10,7 @@ Covers:
 - Re-entrancy: concurrent ``check()`` calls are coalesced.
 - ADR-004 § Decision 2: ``__init__`` refuses a ``PortfolioManager`` to
   prevent silent regression of the read path.
-- ADR-007: alerts are published on the ``telegram:notify`` stream via
+- ADR-007: alerts are published on the event bus via
   ``src.utils.alerts.publish_alert``; the job no longer calls the
   Telegram bot directly.
 
@@ -43,7 +43,7 @@ from src.position_reconciler.models import (
     DiscrepancyType,
     ReconciliationReport,
 )
-from src.streams.listeners import StreamKey
+from src.services.event_bus import EventBus, EventType, get_bus, reset_bus, set_bus
 from src.streams.publisher import BasePublisher
 
 # ---------------------------------------------------------------------------
@@ -116,6 +116,38 @@ def _build_publisher() -> MagicMock:
     return publisher
 
 
+class CapturingBus(EventBus):
+    """In-memory bus that records ``publish`` calls."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.publish_calls: list[tuple[str, dict[str, str]]] = []
+
+    async def publish(self, event_type: str, payload: dict[str, str]) -> None:
+        self.publish_calls.append((event_type, payload))
+
+
+@pytest.fixture(autouse=True)
+def mock_bus() -> CapturingBus:
+    bus = CapturingBus()
+    set_bus(bus)
+    yield bus
+    reset_bus()
+
+
+def _capturing_bus() -> CapturingBus:
+    bus = get_bus()
+    assert isinstance(bus, CapturingBus)
+    return bus
+
+
+def _alert_publish_count() -> int:
+    bus = _capturing_bus()
+    return len(
+        [c for c in bus.publish_calls if c[0] == EventType.TELEGRAM_NOTIFICATION]
+    )
+
+
 def _build_job(
     *,
     db_positions: List[Position] | None = None,
@@ -153,12 +185,13 @@ def _build_job(
     return job, pm, exchange, pub
 
 
-def _published_notification(
-    publisher: MagicMock, call_index: int = 0
-) -> TelegramNotification:
-    """Decode the ``data`` JSON on the i'th ``publisher.publish`` call."""
-    call = publisher.publish.await_args_list[call_index]
-    payload = call.args[1]
+def _published_notification(call_index: int = 0) -> TelegramNotification:
+    """Decode the ``data`` JSON on the i'th alert ``publish`` call."""
+    bus = _capturing_bus()
+    alert_calls = [
+        c for c in bus.publish_calls if c[0] == EventType.TELEGRAM_NOTIFICATION
+    ]
+    _event_type, payload = alert_calls[call_index]
     assert payload.get(
         "data"
     ), f"expected 'data' key in publish payload, got {payload!r}"
@@ -234,7 +267,7 @@ def test_check_clean_run_no_alert():
     assert report.discrepancies == []
     pm.get_all_active_positions.assert_awaited_once()
     exchange.account_info.assert_awaited_once()
-    publisher.publish.assert_not_awaited()
+    assert _alert_publish_count() == 0
 
 
 def test_check_perfect_match_does_not_alert():
@@ -247,7 +280,7 @@ def test_check_perfect_match_does_not_alert():
 
     assert report is not None
     assert report.discrepancies == []
-    publisher.publish.assert_not_awaited()
+    assert _alert_publish_count() == 0
 
 
 def test_check_skips_flat_exchange_positions():
@@ -262,8 +295,8 @@ def test_check_skips_flat_exchange_positions():
     assert any(
         d.type == DiscrepancyType.MISSING_ON_EXCHANGE for d in report.discrepancies
     )
-    publisher.publish.assert_awaited_once()
-    n = _published_notification(publisher)
+    assert _alert_publish_count() == 1
+    n = _published_notification()
     assert n.level == "warning"
 
 
@@ -304,8 +337,8 @@ def test_check_mismatch_alerts():
 
     assert report is not None
     assert any(d.type == DiscrepancyType.MISMATCH for d in report.discrepancies)
-    publisher.publish.assert_awaited_once()
-    assert _published_notification(publisher).level == "warning"
+    assert _alert_publish_count() == 1
+    assert _published_notification().level == "warning"
 
 
 def test_check_orphan_alerts():
@@ -340,8 +373,8 @@ def test_check_mixed_discrepancies_one_alert_with_all_entries():
 
     asyncio.run(job.check())
 
-    publisher.publish.assert_awaited_once()
-    n = _published_notification(publisher)
+    assert _alert_publish_count() == 1
+    n = _published_notification()
     assert n.level == "warning"
     body = n.text
     assert "mismatch" in body
@@ -360,24 +393,23 @@ def test_check_alert_message_includes_qty_payload():
 
     asyncio.run(job.check())
 
-    publisher.publish.assert_awaited_once()
-    body = _published_notification(publisher).text
+    assert _alert_publish_count() == 1
+    body = _published_notification().text
     assert "db=" in body
     assert "exchange=" in body
     assert "checked:" in body
 
 
-def test_check_publishes_on_telegram_notify_stream():
-    """The published stream key is the binding ``telegram:notify``."""
+def test_check_publishes_telegram_notification_event(mock_bus):
+    """The published event type is ``telegram_notification``."""
     db = [_pos("BTCUSDT", "LONG", 1.0)]
     ex = [_pi("BTCUSDT", 0.5)]
-    job, _, _, publisher = _build_job(db_positions=db, exchange_positions=ex)
+    job, _, _, _ = _build_job(db_positions=db, exchange_positions=ex)
 
     asyncio.run(job.check())
 
-    publisher.publish.assert_awaited_once()
-    call = publisher.publish.await_args
-    assert call.args[0] == StreamKey.TELEGRAM_NOTIFY
+    assert _alert_publish_count() == 1
+    assert _capturing_bus().publish_calls[0][0] == EventType.TELEGRAM_NOTIFICATION
 
 
 # ---------------------------------------------------------------------------
@@ -400,7 +432,7 @@ def test_check_cooldown_suppresses_duplicate_alert():
 
     r1 = asyncio.run(job.check())
     r2 = asyncio.run(job.check())
-    publisher.publish.assert_awaited_once()
+    assert _alert_publish_count() == 1
     assert r1 is not None and r2 is not None
 
 
@@ -421,7 +453,7 @@ def test_check_cooldown_expires_and_alert_fires_again():
     job._last_alert_ts[("mismatch", "BTCUSDT", "LONG")] = 0.0
 
     asyncio.run(job.check())
-    assert publisher.publish.await_count == 1
+    assert _alert_publish_count() == 1
 
 
 def test_check_cooldown_partial_some_signatures_suppressed():
@@ -452,7 +484,7 @@ def test_check_cooldown_partial_some_signatures_suppressed():
     job._last_alert_ts[("missing_on_exchange", "ETHUSDT", "SHORT")] = now_ts
 
     asyncio.run(job.check())
-    publisher.publish.assert_awaited_once()
+    assert _alert_publish_count() == 1
     # Only the new signature (XRPUSDT) was credited; the two pre-seeded
     # timestamps must remain unchanged.
     assert job._last_alert_ts[("missing_on_exchange", "XRPUSDT", "LONG")] > 0
@@ -472,7 +504,7 @@ def test_check_binance_error_no_alert():
     )
 
     report = asyncio.run(job.check())
-    publisher.publish.assert_not_awaited()
+    assert _alert_publish_count() == 0
     assert report is None
 
 
@@ -489,7 +521,7 @@ def test_check_generic_exception_is_contained():
     )
 
     report = asyncio.run(job.check())
-    publisher.publish.assert_not_awaited()
+    assert _alert_publish_count() == 0
     assert report is None
 
 
@@ -545,8 +577,8 @@ def test_check_concurrent_call_is_skipped():
 # ---------------------------------------------------------------------------
 
 
-def test_check_publisher_failure_does_not_break_run():
-    """A failure in publisher.publish is contained; the run still returns a report.
+def test_check_bus_publish_failure_does_not_break_run():
+    """A failure in event-bus publish is contained; the run still returns a report.
 
     Per the T-018 binding decision (HANDOFF.md "Telegram transport error
     containment"), cooldown is still credited on failure to prevent
@@ -554,10 +586,10 @@ def test_check_publisher_failure_does_not_break_run():
     """
     db = [_pos("BTCUSDT", "LONG", 1.0)]
     ex = [_pi("BTCUSDT", 0.5)]
-    publisher = _build_publisher()
-    publisher.publish = AsyncMock(side_effect=RuntimeError("redis down"))
+    bus = _capturing_bus()
+    bus.publish = AsyncMock(side_effect=RuntimeError("redis down"))  # type: ignore[method-assign]
     job, _, _, _ = _build_job(
-        db_positions=db, exchange_positions=ex, publisher=publisher
+        db_positions=db, exchange_positions=ex,
     )
 
     report = asyncio.run(job.check())  # must not raise

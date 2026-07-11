@@ -13,6 +13,7 @@ from src.position_manager import BasePositionManager
 from src.streams.consumer import BaseConsumer
 from src.streams.listeners import TradeSignalListener
 from src.streams.publisher import BasePublisher
+from src.services.event_bus import EventType, get_bus
 from src.utils.alerts import publish_alert
 
 TELEGRAM_MAX_MESSAGE_LENGTH = 4096
@@ -249,8 +250,9 @@ class TradeManager(TradeSignalListener):
             position = await self.sync_position(signal, result)
             if position:
                 position.metadata = signal.metadata
-                await self.publisher.publish(
-                    TRADES_STREAM, {"data": position.model_dump_json()}
+                await get_bus().publish(
+                    EventType.EXECUTED_TRADE,
+                    {"data": position.model_dump_json()},
                 )
 
                 # Notify operator about partial close
@@ -566,7 +568,7 @@ class TradeManager(TradeSignalListener):
         if len(msg) > TELEGRAM_MAX_MESSAGE_LENGTH:
             msg = msg[: TELEGRAM_MAX_MESSAGE_LENGTH - 1] + "…"
 
-        await publish_alert(self.publisher, msg, level="error")
+        await publish_alert(msg, level="error")
 
     async def _notify_partial_close(
         self, signal: Signal, result: ExecutionResult, position: Position
@@ -596,7 +598,7 @@ class TradeManager(TradeSignalListener):
         if len(msg) > TELEGRAM_MAX_MESSAGE_LENGTH:
             msg = msg[: TELEGRAM_MAX_MESSAGE_LENGTH - 1] + "…"
 
-        await publish_alert(self.publisher, msg, level="warning")
+        await publish_alert(msg, level="warning")
 
 
 _trade_manager: Optional[TradeManager] = None
