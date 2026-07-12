@@ -17,8 +17,13 @@ from src.services.service import Service, ServiceSnapshot
 
 
 def _is_active(state: Enum) -> bool:
-    """True when ``state`` is one of the core live lifecycle names."""
-    return state.name in ("RUNNING", "STARTING")
+    """True when ``state`` is a live lifecycle name (starting or running)."""
+    return state.name in (
+        "RUNNING",
+        "STARTING",
+        "RUNNING_FULL",
+        "RUNNING_EXIT_ONLY",
+    )
 
 
 class ServiceRegistry:

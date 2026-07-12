@@ -41,52 +41,42 @@ BTN_STATUS_BASKETS = "📋 Baskets"
 BTN_DRY_RUN_BADGE = "🧪 DRY-RUN"
 
 
-# Pause-level display strings (kept in sync with src.strategies.base_strategy
-# PauseLevel values; this module does not import the strategy module to keep
-# the keyboard module decoupled from the strategy — see ADR-014 D4).
-PAUSE_LEVEL_NONE = "none"
-PAUSE_LEVEL_ENTRIES = "entries"
-PAUSE_LEVEL_ENTRIES_AND_EXITS = "entries_and_exits"
+# Running-mode display strings (kept in sync with
+# ``src.strategies.base_strategy``; this module stays decoupled from
+# strategy imports for the keyboard builder).
+RUNNING_MODE_FULL = "full"
+RUNNING_MODE_EXIT_ONLY = "exit_only"
 
-_PAUSE_LEVEL_LABELS: Dict[str, str] = {
-    PAUSE_LEVEL_NONE: "Full",
-    PAUSE_LEVEL_ENTRIES: "Entries paused",
-    PAUSE_LEVEL_ENTRIES_AND_EXITS: "Entries+exits paused",
+# Backward-compatible aliases for callback strings in flight.
+PAUSE_LEVEL_NONE = RUNNING_MODE_FULL
+PAUSE_LEVEL_ENTRIES = RUNNING_MODE_EXIT_ONLY
+
+_RUNNING_MODE_LABELS: Dict[str, str] = {
+    RUNNING_MODE_FULL: "Full",
+    RUNNING_MODE_EXIT_ONLY: "Exit only",
 }
 
 
-def pause_level_label(level: str) -> str:
-    """Human-readable label for a pause-level string.
+def running_mode_label(mode: str) -> str:
+    """Human-readable label for a running-mode string."""
+    return _RUNNING_MODE_LABELS.get(mode, str(mode))
 
-    Falls back to the raw value for unknown levels (defensive: future
-    levels added to the strategy enum flow through here without a
-    crash).
-    """
-    return _PAUSE_LEVEL_LABELS.get(level, str(level))
+
+def pause_level_label(level: str) -> str:
+    """Backward-compatible alias for :func:`running_mode_label`."""
+    legacy = {
+        "none": RUNNING_MODE_FULL,
+        "entries": RUNNING_MODE_EXIT_ONLY,
+        "entries_and_exits": RUNNING_MODE_EXIT_ONLY,
+    }
+    return running_mode_label(legacy.get(level, level))
 
 
 class StrategyState(NamedTuple):
-    """Snapshot of a single strategy's lifecycle state for the keyboard.
-
-    Built by :func:`_strategy_states` (handlers.py) once per call
-    and passed to :func:`get_strategies_keyboard`. Keeps the keyboard
-    builder a pure function with no runner / strategy imports
-    (T-022 + ADR-014 D4 invariant).
-
-    Fields:
-        is_listening: ``True`` if the strategy's consumer is running
-            (``start_listening()`` has been called and
-            ``stop_listening()`` has not). When ``False`` the strategy
-            is in the "⏹ Shut" state and the only useful action is
-            "Start".
-        pause_level: one of ``PAUSE_LEVEL_NONE`` / ``PAUSE_LEVEL_ENTRIES``
-            / ``PAUSE_LEVEL_ENTRIES_AND_EXITS``. Only meaningful when
-            ``is_listening`` is ``True``; the "Shut" state has the
-            consumer off and the pause level is not observable.
-    """
+    """Snapshot of a single strategy's lifecycle state for the keyboard."""
 
     is_listening: bool
-    pause_level: str = PAUSE_LEVEL_NONE
+    running_mode: str = RUNNING_MODE_FULL
 
 
 def _dry_run_header_row(dry_run: bool) -> list:
@@ -192,7 +182,7 @@ def get_strategies_keyboard(
                     f"▶️ Start {name}", callback_data=f"start_menu:{name}"
                 )]
             )
-        elif state.pause_level == PAUSE_LEVEL_NONE:
+        elif state.running_mode == RUNNING_MODE_FULL:
             # Consumer running, full operation: "Pause…" opens the submenu.
             rows.append(
                 [
@@ -244,20 +234,20 @@ def get_strategy_start_submenu(strategy_name: str) -> InlineKeyboardMarkup:
 
     Callbacks:
 
-    - ``start_level:<name>:none`` — full operation (``PauseLevel.NONE``)
-    - ``start_level:<name>:entries`` — exit-only (``PauseLevel.ENTRIES``)
+    - ``start_level:<name>:full`` — full operation (entries + exits)
+    - ``start_level:<name>:exit_only`` — exit-only (no new entries)
     """
     rows = [
         [
             InlineKeyboardButton(
                 "▶️ Entries + exits (full)",
-                callback_data=f"start_level:{strategy_name}:{PAUSE_LEVEL_NONE}",
+                callback_data=f"start_level:{strategy_name}:{RUNNING_MODE_FULL}",
             )
         ],
         [
             InlineKeyboardButton(
                 "▶️ Exit only (no new entries)",
-                callback_data=f"start_level:{strategy_name}:{PAUSE_LEVEL_ENTRIES}",
+                callback_data=f"start_level:{strategy_name}:{RUNNING_MODE_EXIT_ONLY}",
             )
         ],
         [
@@ -272,51 +262,27 @@ def get_strategy_start_submenu(strategy_name: str) -> InlineKeyboardMarkup:
 
 def get_strategy_pause_submenu(
     strategy_name: str,
-    current_level: str = PAUSE_LEVEL_NONE,
+    current_mode: str = RUNNING_MODE_FULL,
 ) -> InlineKeyboardMarkup:
-    """Build the per-strategy pause submenu (ADR-014 D4).
-
-    Three explicit pause options + a back row. There is no "Full" /
-    "Resume" row in the submenu (operator's review: "there's no need
-    in full. full is basically shutting"); the per-strategy "Resume"
-    button in :func:`get_strategies_keyboard` is the natural "back to
-    Full" surface.
-
-    Layout::
-
-        Current: <label>
-        ─────────────────
-        [ ⏸️ Pause new entries            ]
-        [ ⏸️ Pause entries+exits           ]
-        [ ⏹  Shut (stop consumer)         ]   ← two-tap confirm
-        [ 🔙 Back                         ]
-
-    The header always shows the current state so the operator can see
-    where they are. The "Shut" row uses the two-tap confirm pattern
-    (matches ``_handle_invalidate_confirm_callback`` and
-    ``_handle_close_position_callback``; first tap swaps in a
-    Confirm/Cancel row, second tap fires the action via the existing
-    ``pause:<name>`` callback which is bound to
-    :meth:`Runner.pause_strategy`).
-    """
+    """Build the per-strategy running-mode submenu."""
     rows = [
         [
             InlineKeyboardButton(
-                f"Current: {pause_level_label(current_level)}",
+                f"Current: {running_mode_label(current_mode)}",
                 callback_data="noop",
             )
         ],
         [
             InlineKeyboardButton(
-                "⏸️ Pause new entries",
-                callback_data=f"pause_level:{strategy_name}:{PAUSE_LEVEL_ENTRIES}",
+                "▶️ Full (entries + exits)",
+                callback_data=f"running_mode:{strategy_name}:{RUNNING_MODE_FULL}",
             )
         ],
         [
             InlineKeyboardButton(
-                "⏸️ Pause entries+exits",
+                "⏸️ Exit only (no new entries)",
                 callback_data=(
-                    f"pause_level:{strategy_name}:{PAUSE_LEVEL_ENTRIES_AND_EXITS}"
+                    f"running_mode:{strategy_name}:{RUNNING_MODE_EXIT_ONLY}"
                 ),
             )
         ],
@@ -570,7 +536,7 @@ def get_strategy_status_keyboard(
         )
     rows = []
     for name, strat in sorted(strategies.items()):
-        is_listening = bool(getattr(strat, "is_listening", False))
+        is_listening = bool(getattr(strat, "is_running", False))
         emoji = "🟢" if is_listening else "🔴"
         rows.append(
             [

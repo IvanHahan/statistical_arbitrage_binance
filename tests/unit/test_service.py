@@ -467,6 +467,20 @@ def test_make_service_state_includes_core_and_extra_names() -> None:
     assert BotState.DEGRADED.name == "DEGRADED"
 
 
+def test_make_service_state_omits_running_when_none() -> None:
+    CustomState = make_service_state(
+        "CustomState",
+        "RUNNING_FULL",
+        "RUNNING_EXIT_ONLY",
+        running=None,
+    )
+
+    assert CustomState.STOPPED.name == "STOPPED"
+    assert CustomState.RUNNING_FULL.name == "RUNNING_FULL"
+    assert CustomState.RUNNING_EXIT_ONLY.name == "RUNNING_EXIT_ONLY"
+    assert not hasattr(CustomState, "RUNNING")
+
+
 @pytest.mark.asyncio
 async def test_extended_state_visible_in_snapshot() -> None:
     BotState = make_service_state("BotState", "RECONNECTING")

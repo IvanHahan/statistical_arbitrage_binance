@@ -144,6 +144,7 @@ def strategy(config, basket) -> BasketStrategyService:
     strat.basket_manager.add_basket(
         basket.assets, discovered=basket, expires_at=basket.expires_at
     )
+    strat.start_listening()
     return strat
 
 

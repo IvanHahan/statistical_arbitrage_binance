@@ -11,7 +11,7 @@ from src.services.basket_strategy_service import (
     BasketStrategyConfig,
     BasketStrategyService,
 )
-from src.services.service import ServiceState
+from src.strategies.base_strategy import StrategyState
 from tests.unit.trading_service_helpers import make_mock_event_bus_service
 
 
@@ -39,8 +39,8 @@ async def test_arm_and_start_starts_strategy_listeners() -> None:
     await service.arm_and_start()
 
     assert service._armed is True
-    assert service.state == ServiceState.RUNNING
-    assert service.is_listening is True
+    assert service.state == StrategyState.RUNNING_FULL
+    assert service.is_running is True
     event_types = {
         call.args[1] for call in service._event_bus_service.add_listener.call_args_list
     }
@@ -58,7 +58,7 @@ async def test_disarm_and_stop_stops_strategy_listeners() -> None:
     await service.disarm_and_stop()
 
     assert service._armed is False
-    assert service.is_listening is False
+    assert service.is_running is False
     assert service._event_bus_service.remove_listener.call_count >= 1
 
 
@@ -77,3 +77,33 @@ def test_on_start_registers_basket_event_listeners() -> None:
     assert EventType.BASKETS_INVALIDATE in event_types
     assert EventType.POSITION_CLOSED in event_types
     assert EventType.SYMBOLS_UNTRADEABLE in event_types
+
+
+def test_run_exit_only_moves_to_exit_only_mode() -> None:
+    service = _make_service()
+    service.start_listening()
+
+    service.run_exit_only()
+
+    assert service.state == StrategyState.RUNNING_EXIT_ONLY
+    assert service.can_open_positions is False
+    assert service.can_close_positions is True
+
+
+def test_run_full_moves_back_to_full_mode() -> None:
+    service = _make_service()
+    service.start_listening()
+    service.run_exit_only()
+
+    service.run_full()
+
+    assert service.state == StrategyState.RUNNING_FULL
+    assert service.can_open_positions is True
+
+
+def test_run_exit_only_noop_when_stopped() -> None:
+    service = _make_service()
+
+    service.run_exit_only()
+
+    assert service.state == StrategyState.STOPPED

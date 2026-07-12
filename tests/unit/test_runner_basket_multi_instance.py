@@ -222,7 +222,7 @@ async def test_pause_all_strategies_pauses_every_basket_job():
     runner.scheduler = MagicMock()
     for service in runner.basket_strategy_services.values():
         service._armed = True
-        service._mark_running()
+        service._mark_running_full()
 
     await runner.pause_all_strategies()
     await asyncio.sleep(0)

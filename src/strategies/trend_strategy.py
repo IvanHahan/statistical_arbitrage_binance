@@ -113,7 +113,6 @@ class TrendStrategy(BaseStrategy):
         self.position_manager = position_manager
         self.publisher = publisher
         self.consumer = consumer
-        self.is_listening = False
 
         # Per-symbol state tracking
         self._last_entry_time: Dict[str, float] = {
@@ -194,12 +193,12 @@ class TrendStrategy(BaseStrategy):
             )
 
         logger.info("TrendStrategy starting to listen for tick data")
-        self.is_listening = True
+        super().start_listening()
         self.consumer.start()
 
     def stop_listening(self) -> None:
         """Stop listening for tick data."""
-        self.is_listening = False
+        super().stop_listening()
         if self.consumer:
             for symbol in self._configured_symbols:
                 self.consumer.unregister_callback(

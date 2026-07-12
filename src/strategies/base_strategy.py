@@ -1,55 +1,92 @@
-"""Base strategy interface and common data structures."""
+"""Base strategy interface — a :class:`~src.services.service.Service` subclass."""
+
+from __future__ import annotations
 
 from abc import abstractmethod
-from enum import Enum
+from datetime import UTC, datetime
 from typing import Any, Dict, Optional
 
 from src.domain import Signal, TickData
+from src.services.service import Service, make_service_state
 from src.streams.listeners import TickListener
 from src.utils.logging import logger
 
+StrategyState = make_service_state(
+    "StrategyState",
+    "RUNNING_FULL",
+    "RUNNING_EXIT_ONLY",
+    running=None,
+)
 
-class PauseLevel(str, Enum):
-    """How aggressively the strategy is allowed to act on ticks.
+RUNNING_MODE_FULL = "full"
+RUNNING_MODE_EXIT_ONLY = "exit_only"
 
-    Orthogonal to ``is_listening``: the consumer keeps running in all
-    values. ``is_listening=False`` is the existing "completely shut"
-    path handled by ``stop_listening()``.
-
-    See ADR-014 for the binding decisions.
-    """
-
-    NONE = "none"  # default; full operation (entries + exits + accumulation)
-    ENTRIES = "entries"  # block new positions; exits + accumulation
-    ENTRIES_AND_EXITS = "entries_and_exits"  # passive; accumulation only
-
-
-_PAUSE_LABELS: Dict[PauseLevel, str] = {
-    PauseLevel.NONE: "Full",
-    PauseLevel.ENTRIES: "Entries paused",
-    PauseLevel.ENTRIES_AND_EXITS: "Entries+exits paused",
+_RUNNING_MODE_LABELS: Dict[str, str] = {
+    RUNNING_MODE_FULL: "Full",
+    RUNNING_MODE_EXIT_ONLY: "Exit only",
 }
 
 
-class BaseStrategy(TickListener):
+def running_mode_label(mode: str) -> str:
+    """Human-readable label for a running-mode string."""
+    return _RUNNING_MODE_LABELS.get(mode, str(mode))
+
+
+class BaseStrategy(Service, TickListener):
+    """Common strategy contract with service lifecycle and running modes.
+
+    While active, a strategy is in one of two running states:
+
+    - ``RUNNING_FULL`` — may open and close positions.
+    - ``RUNNING_EXIT_ONLY`` — may close positions only.
+
+    ``STOPPED`` is the fully shut path handled by
+    :meth:`stop_listening` / :meth:`Runner.pause_strategy`.
+    """
+
     strategy_name: str
-    is_listening: bool = False
+    State = StrategyState
+    _running_states = frozenset(
+        {
+            StrategyState.RUNNING_FULL,
+            StrategyState.RUNNING_EXIT_ONLY,
+        }
+    )
 
     def __init__(
         self,
         strategy_name: Optional[str] = None,
+        *,
+        service_id: Optional[str] = None,
+        service_name: Optional[str] = None,
         **kwargs: Any,
     ) -> None:
-        if strategy_name is not None:
-            self.strategy_name = strategy_name
-        # Pause level (ADR-014 D1): orthogonal to is_listening; gates
-        # the decision paths in the strategy's process method. The
-        # consumer keeps running in all non-NONE values so the price
-        # trackers keep accumulating.
-        self.pause_level: PauseLevel = PauseLevel.NONE
-        # Derived booleans for hot-path gating.
-        self._entries_paused: bool = False
-        self._exits_paused: bool = False
+        resolved_name = strategy_name or getattr(self.__class__, "strategy_name", None)
+        if not resolved_name:
+            raise ValueError("strategy_name is required")
+        self.strategy_name = resolved_name
+        sid = service_id or resolved_name
+        display = service_name or f"Strategy ({resolved_name})"
+        Service.__init__(self, service_id=sid, name=display)
+
+    @property
+    def running_mode(self) -> str:
+        """``full``, ``exit_only``, or ``stopped``."""
+        if self._state == self.State.RUNNING_FULL:
+            return RUNNING_MODE_FULL
+        if self._state == self.State.RUNNING_EXIT_ONLY:
+            return RUNNING_MODE_EXIT_ONLY
+        return "stopped"
+
+    @property
+    def can_open_positions(self) -> bool:
+        """Whether the strategy may open new positions on ticks."""
+        return self._state == self.State.RUNNING_FULL
+
+    @property
+    def can_close_positions(self) -> bool:
+        """Whether the strategy may close existing positions on ticks."""
+        return self._state in self._active_running_states()
 
     @abstractmethod
     async def process(self) -> Optional[Signal]:
@@ -63,63 +100,63 @@ class BaseStrategy(TickListener):
     def validate_signal(self, signal: Signal) -> bool:
         return True
 
-    def start_listening(self) -> None:
-        """Reset pause level to NONE (ADR-014 D1).
+    async def should_start(self) -> bool:
+        """Demand-driven services (e.g. basket) override to gate arming."""
+        return False
 
-        "start" means "full operation"; the operator picks a
-        partial-pause level via :meth:`set_pause_level` after start
-        if they want one. Subclasses that override this method should
-        call ``super().start_listening()`` first.
-        """
-        self.pause_level = PauseLevel.NONE
-        self._entries_paused = False
-        self._exits_paused = False
+    async def on_start(self) -> None:
+        """Default no-op; event-bus strategies override."""
+
+    async def on_stop(self) -> None:
+        """Default no-op; event-bus strategies override."""
+
+    def start_listening(self) -> None:
+        """Start reacting to ticks in full (entries + exits) mode."""
+        self._mark_running_full()
 
     def stop_listening(self) -> None:
-        pass
+        """Stop reacting to ticks."""
+        self._mark_stopped()
 
-    # ------------------------------------------------------------------
-    # Pause-level API (ADR-014 D1)
-    # ------------------------------------------------------------------
+    def run_full(self) -> None:
+        """Switch to full mode (entries + exits) while running."""
+        if not self.is_running:
+            return
+        previous = self.running_mode
+        self._mark_running_full()
+        if previous != RUNNING_MODE_FULL:
+            logger.info(f"{self.strategy_name} running mode: Full")
 
-    def set_pause_level(self, level: PauseLevel) -> None:
-        """Set the pause level (ADR-014 D1).
+    def run_exit_only(self) -> None:
+        """Switch to exit-only mode while running."""
+        if not self.is_running:
+            return
+        previous = self.running_mode
+        self._mark_running_exit_only()
+        if previous != RUNNING_MODE_EXIT_ONLY:
+            logger.info(f"{self.strategy_name} running mode: Exit only")
 
-        Updates the derived ``_entries_paused`` / ``_exits_paused``
-        booleans used by hot-path gating. The consumer is unaffected:
-        it keeps running in all ``PauseLevel`` values, so price
-        trackers keep accumulating. See ADR-014 D2 for the "consumer
-        stays running" rationale.
-        """
-        if not isinstance(level, PauseLevel):
-            raise TypeError(
-                f"pause_level must be a PauseLevel enum member, "
-                f"got {type(level).__name__}"
-            )
-        previous = self.pause_level
-        self.pause_level = level
-        self._entries_paused = level in (
-            PauseLevel.ENTRIES,
-            PauseLevel.ENTRIES_AND_EXITS,
-        )
-        self._exits_paused = level == PauseLevel.ENTRIES_AND_EXITS
-        if previous != level:
-            logger.info(
-                f"{self.strategy_name} pause_level: "
-                f"{_PAUSE_LABELS[previous]} → {_PAUSE_LABELS[level]}"
-            )
+    def _mark_running(self) -> None:
+        self._mark_running_full()
 
-    def pause_entries(self) -> None:
-        """Convenience wrapper: ``set_pause_level(PauseLevel.ENTRIES)``."""
-        self.set_pause_level(PauseLevel.ENTRIES)
+    def _mark_running_full(self) -> None:
+        self._state = self.State.RUNNING_FULL
+        if self._started_at is None:
+            self._started_at = datetime.now(UTC)
 
-    def pause_entries_and_exits(self) -> None:
-        """Convenience wrapper: ``set_pause_level(PauseLevel.ENTRIES_AND_EXITS)``."""
-        self.set_pause_level(PauseLevel.ENTRIES_AND_EXITS)
-
-    def resume(self) -> None:
-        """Convenience wrapper: ``set_pause_level(PauseLevel.NONE)`` (back to full)."""
-        self.set_pause_level(PauseLevel.NONE)
+    def _mark_running_exit_only(self) -> None:
+        self._state = self.State.RUNNING_EXIT_ONLY
+        if self._started_at is None:
+            self._started_at = datetime.now(UTC)
 
     def load_historical_data(self, ticks_histories: Dict[str, Any]) -> None:
         pass
+
+
+__all__ = [
+    "RUNNING_MODE_EXIT_ONLY",
+    "RUNNING_MODE_FULL",
+    "BaseStrategy",
+    "StrategyState",
+    "running_mode_label",
+]

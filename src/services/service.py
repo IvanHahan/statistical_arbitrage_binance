@@ -32,19 +32,29 @@ class ServiceState(Enum):
     STOPPING = auto()
 
 
-def make_service_state(name: str, *extra: str) -> type[Enum]:
-    """Build a per-service state enum with the four defaults plus ``extra`` names.
+def make_service_state(
+    name: str,
+    *extra: str,
+    running: str | None = "RUNNING",
+) -> type[Enum]:
+    """Build a per-service state enum with core lifecycle names plus ``extra``.
 
     Python's :class:`enum.Enum` cannot be subclassed once members exist, so
     services that need extra states should use this factory::
 
         class TelegramBotService(Service):
             State = make_service_state("TelegramBotState", "RECONNECTING")
+
+    Pass ``running=None`` to omit the default ``RUNNING`` member when a
+    service uses custom running states (e.g. ``RUNNING_FULL``).
     """
-    members = {
-        state_name: auto()
-        for state_name in ("STOPPED", "STARTING", "RUNNING", "STOPPING", *extra)
-    }
+    core = ["STOPPED", "STARTING", "STOPPING"]
+    members_list = [*core[:1], core[1]]
+    if running is not None:
+        members_list.append(running)
+    members_list.extend(extra)
+    members_list.append(core[2])
+    members = {state_name: auto() for state_name in members_list}
     return cast(type[Enum], Enum(name, members))
 
 
@@ -87,6 +97,7 @@ class Service(ABC):
     """
 
     State: ClassVar[type[ServiceState]] = ServiceState
+    _running_states: ClassVar[frozenset[Enum]] = frozenset()
 
     def __init__(self, service_id: str, name: str) -> None:
         self.service_id = service_id
@@ -168,10 +179,17 @@ class Service(ABC):
         """The asyncio task backing this service, or ``None`` if not started."""
         return self._task
 
+    @classmethod
+    def _active_running_states(cls) -> frozenset[Enum]:
+        """Lifecycle states that mean the service has finished starting."""
+        if cls._running_states:
+            return cls._running_states
+        return frozenset({cls.State.RUNNING})
+
     @property
     def is_running(self) -> bool:
-        """``True`` when the service is in ``RUNNING`` state."""
-        return self._state == self.State.RUNNING
+        """``True`` when the service is in an active running state."""
+        return self._state in self._active_running_states()
 
     def snapshot(self) -> ServiceSnapshot:
         """Return a read-only snapshot of the service's state."""
@@ -213,7 +231,7 @@ class Service(ABC):
     async def start(self) -> None:
         """Start this service and its dependencies."""
         async with self._lifecycle_lock:
-            if self._state in (self.State.RUNNING, self.State.STARTING):
+            if self._state in (*self._active_running_states(), self.State.STARTING):
                 return
             self._mark_starting()
             try:

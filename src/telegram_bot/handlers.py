@@ -16,9 +16,8 @@ from src.telegram_bot.utils import TELEGRAM_MAX_MESSAGE_LENGTH, split_message
 from src.utils.visualization import draw_bar_chart, draw_pie_chart
 
 from .keyboards import (
-    PAUSE_LEVEL_ENTRIES,
-    PAUSE_LEVEL_ENTRIES_AND_EXITS,
-    PAUSE_LEVEL_NONE,
+    RUNNING_MODE_EXIT_ONLY,
+    RUNNING_MODE_FULL,
     StrategyState,
     get_baskets_status_keyboard,
     get_close_all_confirm_keyboard,
@@ -35,7 +34,7 @@ from .keyboards import (
     get_strategy_start_submenu,
     get_strategy_status_back_keyboard,
     get_strategy_status_keyboard,
-    pause_level_label,
+    running_mode_label,
 )
 
 
@@ -70,34 +69,20 @@ async def _safe_reply(message: Message, text: str, reply_markup: Any = None) -> 
 
 
 def _strategy_states(runner: Any) -> dict[str, StrategyState]:
-    """Build the ``{strategy_name: StrategyState}`` mapping for the
-    strategies keyboard.
-
-    Reads the live ``runner.strategies`` dict exactly once per call and
-    returns a snapshot of each strategy's ``is_listening`` flag and
-    ``pause_level`` (the new ADR-014 D1/D4 fields). Empty when
-    ``runner`` is None or has no strategies.
-
-    Strategies that do not implement ``set_pause_level`` (i.e. not
-    ``BasketStrategy``) get ``pause_level="none"`` and a normal
-    ``is_listening`` snapshot — the new 3-way button logic
-    (Pause… / Resume / Change pause) only appears for strategies
-    that opted into the pause-level contract.
-
-    Used by all ``get_strategies_keyboard`` call sites in this module
-    to keep the keyboard builder pure (T-022 cleanup + ADR-014 D4
-    invariant).
-    """
+    """Build the ``{strategy_name: StrategyState}`` mapping for the keyboard."""
     strategies = getattr(runner, "strategies", None) or {}
     result: dict[str, StrategyState] = {}
     for name, strat in strategies.items():
-        is_listening = bool(getattr(strat, "is_listening", False))
-        pause_level = getattr(strat, "pause_level", PAUSE_LEVEL_NONE)
-        # PauseLevel is a str Enum; .value is the string form.
-        pause_value = (
-            pause_level.value if hasattr(pause_level, "value") else str(pause_level)
+        is_listening = bool(getattr(strat, "is_running", False))
+        running_mode = (
+            getattr(strat, "running_mode", RUNNING_MODE_FULL)
+            if is_listening
+            else RUNNING_MODE_FULL
         )
-        result[name] = StrategyState(is_listening=is_listening, pause_level=pause_value)
+        result[name] = StrategyState(
+            is_listening=is_listening,
+            running_mode=running_mode,
+        )
     return result
 
 
@@ -137,22 +122,13 @@ def _dry_run_badge() -> str:
     return "🧪 DRY-RUN\n" if _is_dry_run_active() else ""
 
 
-def _read_pause_level(runner: Any, strategy_name: str) -> str:
-    """Read the current ``pause_level`` value for a strategy, with a
-    safe default of ``PAUSE_LEVEL_NONE`` if the strategy is missing
-    or does not implement pause levels.
-
-    Kept as a module-local helper so the submenu-rendering call sites
-    do not duplicate the ``getattr + .value + str()`` chain.
-    """
+def _read_running_mode(runner: Any, strategy_name: str) -> str:
+    """Read the current running mode for a strategy."""
     strategies = getattr(runner, "strategies", None) or {}
     strat = strategies.get(strategy_name)
     if strat is None:
-        return PAUSE_LEVEL_NONE
-    level = getattr(strat, "pause_level", PAUSE_LEVEL_NONE)
-    if hasattr(level, "value"):
-        return str(level.value)
-    return str(level)
+        return RUNNING_MODE_FULL
+    return str(getattr(strat, "running_mode", RUNNING_MODE_FULL))
 
 
 def format_position_message(position: Position) -> str:
@@ -291,7 +267,7 @@ def format_position_concise(position: Position) -> str:
 
 def _format_strategy_status(name: str, strategy: Any) -> str:
     """Format status text for a single strategy."""
-    is_listening = bool(getattr(strategy, "is_listening", False))
+    is_listening = bool(getattr(strategy, "is_running", False))
     status_emoji = "🟢" if is_listening else "🔴"
     lines: list[str] = [f"{status_emoji} {name}"]
 
@@ -559,82 +535,56 @@ async def handle_pause_strategy(client: Client, message: Message) -> None:
     await message.reply_text(f"Strategy '{strategy_name}' paused.")
 
 
-async def handle_pause_level(client: Client, message: Message) -> None:
-    """Set the pause level on a strategy (T-038 / ADR-014 D4).
+async def handle_running_mode(client: Client, message: Message) -> None:
+    """Set the running mode on a listening strategy.
 
-    Usage: ``/pause_level <strategy_name> <level>`` where
-    ``<level>`` is one of:
-
-    - ``entries`` — block new positions; exits + accumulation
-    - ``all`` (alias for ``entries_and_exits``) — block both;
-      accumulation only
-    - ``shut`` — fully stop the strategy (same as
-      ``/pause_strategy <name>``)
-    - ``none`` — back to full operation (alias for ``/start_strategy <name>``)
-
-    The consumer keeps running in ``entries`` and ``all`` modes, so
-    the price trackers keep accumulating. The risk manager stays
-    armed in all levels. See ADR-014 for the binding decisions.
+    Usage: ``/running_mode <strategy_name> <mode>`` where ``<mode>`` is
+    ``full``, ``exit_only``, or ``shut``.
     """
     if len(message.command) < 3:
         await message.reply_text(
-            "Usage: /pause_level <strategy_name> <level>\n"
-            "Levels: entries | all | none | shut"
+            "Usage: /running_mode <strategy_name> <mode>\n"
+            "Modes: full | exit_only | shut"
         )
         return
 
     strategy_name = message.command[1]
-    raw_level = message.command[2].lower()
+    raw_mode = message.command[2].lower()
 
     runner = get_runner()
     if runner is None:
         await message.reply_text("⚠️ Runner is not initialized.")
         return
 
-    if raw_level == "shut":
-        # The "⏹ Shut" path goes through the existing
-        # pause_strategy dispatcher (full stop + basket-discovery
-        # job pause). The new set_pause_level dispatcher is for
-        # the partial-pause levels only.
+    if raw_mode == "shut":
         await message.reply_text(f"Shutting '{strategy_name}'...")
         await runner.pause_strategy(strategy_name)
         await message.reply_text(f"⏹ '{strategy_name}' is now fully shut.")
         return
 
-    if raw_level == "none":
-        from src.strategies.base_strategy import PauseLevel
-
-        await message.reply_text(f"Resuming '{strategy_name}' to full operation...")
-        await runner.set_pause_level(strategy_name, PauseLevel.NONE)
-        await message.reply_text(f"▶️ '{strategy_name}' resumed to full operation.")
+    if raw_mode == "full":
+        await message.reply_text(f"Setting '{strategy_name}' to full operation...")
+        await runner.set_running_mode(strategy_name, RUNNING_MODE_FULL)
+        await message.reply_text(f"▶️ '{strategy_name}' is running full.")
         return
 
-    if raw_level == "entries":
-        from src.strategies.base_strategy import PauseLevel
-
-        await message.reply_text(f"Pausing new entries on '{strategy_name}'...")
-        await runner.set_pause_level(strategy_name, PauseLevel.ENTRIES)
+    if raw_mode in ("exit_only", "exit-only", "entries"):
+        await message.reply_text(f"Setting '{strategy_name}' to exit-only...")
+        await runner.set_running_mode(strategy_name, RUNNING_MODE_EXIT_ONLY)
         await message.reply_text(
-            f"⏸ '{strategy_name}': new entries blocked; exits + "
-            f"accumulation still running."
-        )
-        return
-
-    if raw_level in ("all", "entries_and_exits", "entries-and-exits"):
-        from src.strategies.base_strategy import PauseLevel
-
-        await message.reply_text(f"Pausing entries+exits on '{strategy_name}'...")
-        await runner.set_pause_level(strategy_name, PauseLevel.ENTRIES_AND_EXITS)
-        await message.reply_text(
-            f"⏸ '{strategy_name}': entries + exits blocked; "
-            f"accumulation still running."
+            f"⏸ '{strategy_name}': new entries blocked; exits still running."
         )
         return
 
     await message.reply_text(
-        f"⚠️ Unknown pause level: {raw_level}\n"
-        f"Valid levels: entries | all | none | shut"
+        f"⚠️ Unknown running mode: {raw_mode}\n"
+        f"Valid modes: full | exit_only | shut"
     )
+
+
+async def handle_pause_level(client: Client, message: Message) -> None:
+    """Backward-compatible alias for :func:`handle_running_mode`."""
+    await handle_running_mode(client, message)
 
 
 async def handle_start_all(client: Client, message: Message) -> None:
@@ -666,7 +616,7 @@ async def handle_help(client: Client, message: Message) -> None:
         "/pause_all_strategies - Pause all trading strategies\n"
         "/start_strategy <strategy_name> - Start a specific trading strategy\n"
         "/pause_strategy <strategy_name> - Fully shut a specific trading strategy\n"
-        "/pause_level <strategy_name> <level> - Set a partial pause level\n"
+        "/running_mode <strategy_name> <mode> - Set full or exit-only mode\n"
         "  Levels: entries (no new positions) | all (no decisions) | "
         "none (back to full) | shut (fully stop)\n"
         "/start_all_strategies - Start all trading strategies\n"
@@ -698,7 +648,7 @@ async def handle_list_strategies(client: Client, message: Message) -> None:
 
     lines = ["Available strategies:"]
     for name, strat in runner.strategies.items():
-        status = "Active" if getattr(strat, "is_listening", False) else "Paused"
+        status = "Active" if getattr(strat, "is_running", False) else "Paused"
 
         # Add strategy-specific details
         extra_info = None
@@ -763,7 +713,7 @@ async def handle_strategies_button(client: Client, message: Message) -> None:
 
     lines = ["📋 Available strategies:"]
     for name, strat in runner.strategies.items():
-        status = "🟢 Active" if getattr(strat, "is_listening", False) else "🔴 Paused"
+        status = "🟢 Active" if getattr(strat, "is_running", False) else "🔴 Paused"
         extra_info = None
         if hasattr(strat, "assets"):
             extra_info = f"assets={getattr(strat, 'assets')}"
@@ -909,7 +859,7 @@ async def handle_status_strategy_button(client: Client, message: Message) -> Non
 
     lines = ["📊 Strategy Status — select a strategy:"]
     for name, strategy in runner.strategies.items():
-        is_listening = getattr(strategy, "is_listening", False)
+        is_listening = getattr(strategy, "is_running", False)
         status_emoji = "🟢" if is_listening else "🔴"
         lines.append(f"{status_emoji} {name}")
 
@@ -1229,10 +1179,10 @@ async def handle_callback(client: Client, callback_query: CallbackQuery) -> None
     elif data.startswith("pause_menu:"):
         # T-038 / ADR-014 D4: open the per-strategy pause submenu.
         await _handle_pause_menu_callback(callback_query, data, runner)
+    elif data.startswith("running_mode:"):
+        await _handle_running_mode_callback(callback_query, data, runner)
     elif data.startswith("pause_level:"):
-        # T-038 / ADR-014 D4: apply a partial-pause level
-        # (entries / entries+exits).
-        await _handle_pause_level_callback(callback_query, data, runner)
+        await _handle_running_mode_callback(callback_query, data, runner)
     elif data.startswith("resume:"):
         # T-038 / ADR-014 D4: back to PauseLevel.NONE (full operation).
         await _handle_resume_callback(callback_query, data, runner)
@@ -1710,41 +1660,36 @@ async def _handle_start_menu_callback(
 async def _handle_start_level_callback(
     callback_query: CallbackQuery, data: str, runner: Any
 ) -> None:
-    """Start a strategy in the chosen mode (full or exit-only).
-
-    Callback format: ``start_level:<strategy>:<level>``. Starts the
-    consumer via :meth:`Runner.start_strategy`, then applies
-    :meth:`Runner.set_pause_level` when exit-only is requested
-    (``start_listening`` always resets to ``PauseLevel.NONE`` first).
-    """
+    """Start a strategy in the chosen mode (full or exit-only)."""
     parsed = _parse_start_level_callback(data)
     if parsed is None:
         await callback_query.answer("Invalid start-mode data.")
         return
-    strategy_name, level = parsed
+    strategy_name, mode = parsed
 
-    if level not in (PAUSE_LEVEL_NONE, PAUSE_LEVEL_ENTRIES):
-        await callback_query.answer(f"Unknown start mode: {level}")
+    if mode in ("none", RUNNING_MODE_FULL):
+        normalized_mode = RUNNING_MODE_FULL
+    elif mode in ("entries", RUNNING_MODE_EXIT_ONLY, "exit_only"):
+        normalized_mode = RUNNING_MODE_EXIT_ONLY
+    else:
+        await callback_query.answer(f"Unknown start mode: {mode}")
         return
 
-    from src.strategies.base_strategy import PauseLevel
-
-    level_enum = PauseLevel(level)
     mode_label = (
         "entries + exits"
-        if level == PAUSE_LEVEL_NONE
+        if normalized_mode == RUNNING_MODE_FULL
         else "exit only"
     )
     await callback_query.answer(f"Starting {strategy_name} ({mode_label})...")
 
     try:
         await runner.start_strategy(strategy_name)
-        if level_enum != PauseLevel.NONE:
-            await runner.set_pause_level(strategy_name, level_enum)
+        if normalized_mode == RUNNING_MODE_EXIT_ONLY:
+            await runner.set_running_mode(strategy_name, RUNNING_MODE_EXIT_ONLY)
         status_label = (
             "started (full operation)"
-            if level_enum == PauseLevel.NONE
-            else f"started ({pause_level_label(level)})"
+            if normalized_mode == RUNNING_MODE_FULL
+            else f"started ({running_mode_label(normalized_mode)})"
         )
         await callback_query.edit_message_text(
             f"✅ Strategy '{strategy_name}' {status_label}.",
@@ -1876,20 +1821,23 @@ def _parse_start_level_callback(
     return (name, level)
 
 
-def _parse_pause_level_callback(
+def _parse_running_mode_callback(
     data: str,
 ) -> Optional[tuple[str, str]]:
-    """Parse ``pause_level:<strategy>:<level>`` callback data into a
-    ``(strategy_name, level)`` tuple. Returns ``None`` on format
-    mismatch.
-    """
+    """Parse ``running_mode:<strategy>:<mode>`` or legacy pause callback."""
     parts = data.split(":")
     if len(parts) != 3:
         return None
-    prefix, name, level = parts
-    if prefix != "pause_level" or not name or not level:
+    prefix, name, mode = parts
+    if prefix not in ("running_mode", "pause_level") or not name or not mode:
         return None
-    return (name, level)
+    if mode == "none":
+        mode = RUNNING_MODE_FULL
+    elif mode == "entries":
+        mode = RUNNING_MODE_EXIT_ONLY
+    elif mode == "entries_and_exits":
+        mode = RUNNING_MODE_EXIT_ONLY
+    return (name, mode)
 
 
 def _parse_close_callback_strategy(data: str, prefix: str) -> str:
@@ -1940,89 +1888,65 @@ async def _handle_pause_menu_callback(
         return
 
     await callback_query.answer()
-    current_level = _read_pause_level(runner, strategy_name)
+    current_mode = _read_running_mode(runner, strategy_name)
     text = (
-        f"⏸ Pause options for `{strategy_name}`\n\n"
-        f"The consumer keeps running in all options below — your "
-        f"accumulated prices are preserved. The risk manager still "
-        f"force-closes on SL / TP / timeout in every option."
+        f"⏸ Running mode for `{strategy_name}`\n\n"
+        f"Choose whether the strategy may open new positions."
     )
     try:
         await callback_query.edit_message_text(
             text,
-            reply_markup=get_strategy_pause_submenu(strategy_name, current_level),
+            reply_markup=get_strategy_pause_submenu(strategy_name, current_mode),
         )
     except Exception as e:
         logger.debug(f"edit_message_text noop on pause menu: {e}")
 
 
-async def _handle_pause_level_callback(
+async def _handle_running_mode_callback(
     callback_query: CallbackQuery, data: str, runner
 ) -> None:
-    """Apply a partial-pause level (entries / entries+exits).
-
-    Callback format: ``pause_level:<strategy>:<level>``. Goes
-    through :meth:`Runner.set_pause_level` (the single dispatcher
-    per ADR-014 D3); the handler never reaches into
-    ``strategy.pause_level`` directly.
-    """
-    parsed = _parse_pause_level_callback(data)
+    """Apply a running mode via :meth:`Runner.set_running_mode`."""
+    parsed = _parse_running_mode_callback(data)
     if parsed is None:
-        await callback_query.answer("Invalid pause-level data.")
+        await callback_query.answer("Invalid running-mode data.")
         return
-    strategy_name, level = parsed
+    strategy_name, mode = parsed
 
-    # Validate the level (defensive: a stale callback with an
-    # unknown level should not crash the bot).
-    if level not in (
-        PAUSE_LEVEL_ENTRIES,
-        PAUSE_LEVEL_ENTRIES_AND_EXITS,
-    ):
-        await callback_query.answer(f"Unknown pause level: {level}")
+    if mode not in (RUNNING_MODE_FULL, RUNNING_MODE_EXIT_ONLY):
+        await callback_query.answer(f"Unknown running mode: {mode}")
         return
 
-    # Lazy import the enum class to avoid a top-level cycle between
-    # this module and the strategy module.
-    from src.strategies.base_strategy import PauseLevel
-
-    level_enum = PauseLevel(level)
-    await callback_query.answer(f"Pausing {strategy_name} → {pause_level_label(level)}")
+    await callback_query.answer(
+        f"Setting {strategy_name} → {running_mode_label(mode)}"
+    )
     try:
-        await runner.set_pause_level(strategy_name, level_enum)
+        await runner.set_running_mode(strategy_name, mode)
         await _edit_message_with_strategies_keyboard(
             callback_query,
             runner,
-            f"⏸ `{strategy_name}` → {pause_level_label(level)}\n"
-            f"Consumer keeps running; accumulated prices preserved. "
-            f"Risk manager stays armed.",
+            f"✅ `{strategy_name}` → {running_mode_label(mode)}",
         )
     except Exception as e:
-        logger.error(f"Failed to set pause level on '{strategy_name}': {e}")
+        logger.error(f"Failed to set running mode on '{strategy_name}': {e}")
         await _edit_message_with_strategies_keyboard(
             callback_query,
             runner,
-            f"⚠️ Failed to pause `{strategy_name}`: {e}",
+            f"⚠️ Failed to set mode on `{strategy_name}`: {e}",
         )
 
 
 async def _handle_resume_callback(
     callback_query: CallbackQuery, data: str, runner
 ) -> None:
-    """Back to ``PauseLevel.NONE`` (full operation).
-
-    Callback format: ``resume:<strategy>``. Same dispatcher as the
-    pause-level callbacks; the level is fixed to ``NONE``.
-    """
+    """Back to full operation."""
     strategy_name = _parse_strategy_from_callback(data, "resume")
     if strategy_name is None:
         await callback_query.answer("Invalid strategy.")
         return
 
-    from src.strategies.base_strategy import PauseLevel
-
     await callback_query.answer(f"Resuming {strategy_name}...")
     try:
-        await runner.set_pause_level(strategy_name, PauseLevel.NONE)
+        await runner.set_running_mode(strategy_name, RUNNING_MODE_FULL)
         await _edit_message_with_strategies_keyboard(
             callback_query,
             runner,
@@ -2105,10 +2029,10 @@ async def _handle_pause_shutdown_cancel_callback(
         return
 
     await callback_query.answer(f"Cancelled shut of {strategy_name}")
-    current_level = _read_pause_level(runner, strategy_name)
+    current_mode = _read_running_mode(runner, strategy_name)
     try:
         await callback_query.edit_message_reply_markup(
-            get_strategy_pause_submenu(strategy_name, current_level)
+            get_strategy_pause_submenu(strategy_name, current_mode)
         )
     except Exception as e:
         logger.debug(f"edit_message_reply_markup noop on shut cancel: {e}")
@@ -2163,7 +2087,7 @@ async def _handle_stat_status_back_callback(
 
     lines = ["📊 Strategy Status — select a strategy:"]
     for name, strategy in strategies.items():
-        is_listening = bool(getattr(strategy, "is_listening", False))
+        is_listening = bool(getattr(strategy, "is_running", False))
         status_emoji = "🟢" if is_listening else "🔴"
         lines.append(f"{status_emoji} {name}")
 

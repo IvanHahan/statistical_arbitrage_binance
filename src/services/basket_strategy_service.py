@@ -28,12 +28,7 @@ from src.position_manager import BasePositionManager
 from src.services.event_bus import EventType, get_bus
 from src.services.event_bus.in_memory import Listener
 from src.services.event_bus.service import RedisEventBusService
-from src.services.service import Service
-from src.strategies.base_strategy import (
-    _PAUSE_LABELS,
-    BaseStrategy,
-    PauseLevel,
-)
+from src.strategies.base_strategy import BaseStrategy, running_mode_label
 from src.strategies.basket_manager import BasketManager, BasketState
 from src.streams.listeners import parse_json_data, parse_position, parse_tick_data
 from src.utils.logging import logger
@@ -59,7 +54,7 @@ class BasketStrategyConfig(BaseModel):
     half_life_multiplier: float = 5.0
 
 
-class BasketStrategyService(Service, BaseStrategy):
+class BasketStrategyService(BaseStrategy):
     """Statistical arbitrage strategy for cointegrated asset baskets.
 
     Trades the spread ``w · log(prices)`` where ``w`` is the Johansen
@@ -81,11 +76,6 @@ class BasketStrategyService(Service, BaseStrategy):
         event_bus_service: RedisEventBusService,
         db_pool: Any,
     ) -> None:
-        Service.__init__(
-            self,
-            service_id=strategy_name,
-            name=f"Basket Strategy ({strategy_name})",
-        )
         BaseStrategy.__init__(self, strategy_name=strategy_name)
         self.depends_on(event_bus_service)
 
@@ -95,8 +85,6 @@ class BasketStrategyService(Service, BaseStrategy):
         self._event_bus_service = event_bus_service
         self._listeners: list[Listener] = []
         self._db_pool = db_pool
-        self.is_listening = False
-
         self._armed = False
 
         self.basket_manager = BasketManager(
@@ -186,11 +174,9 @@ class BasketStrategyService(Service, BaseStrategy):
                 self._on_symbols_untradeable_event,
             )
         )
-        self.is_listening = True
         self._mark_running()
 
     async def on_stop(self) -> None:
-        self.is_listening = False
         for listener in list(self._listeners):
             self._event_bus_service.remove_listener(listener)
         self._listeners.clear()
@@ -209,14 +195,9 @@ class BasketStrategyService(Service, BaseStrategy):
     # Strategy lifecycle
     # ========================================================================
 
-    def start_listening(self) -> None:
-        """Reset pause level; ticks arrive via the event bus."""
-        super().start_listening()
-        self.is_listening = True
-
     def stop_listening(self) -> None:
         """Stop reacting to market ticks."""
-        self.is_listening = False
+        super().stop_listening()
         logger.info("BasketStrategyService stopped listening for tick data")
 
     @property
@@ -284,7 +265,7 @@ class BasketStrategyService(Service, BaseStrategy):
     # ========================================================================
 
     async def _on_market_tick_event(self, payload: dict) -> None:
-        if not self.is_listening:
+        if not self.is_running:
             return
         tick = parse_tick_data(payload)
         if tick.symbol in self.prices:
@@ -441,12 +422,7 @@ class BasketStrategyService(Service, BaseStrategy):
 
     async def process_basket(self, basket: DiscoveredBasket) -> None:
         """Process a single basket: compute spread, manage positions."""
-        if self.pause_level == PauseLevel.ENTRIES_AND_EXITS:
-            self._log_throttled(
-                "entry_eval",
-                f"Skipping basket {basket.assets} due to "
-                f"pause_level={self.pause_level}",
-            )
+        if not self.is_running:
             return
 
         try:
@@ -468,10 +444,10 @@ class BasketStrategyService(Service, BaseStrategy):
             active_positions = await self.position_manager.get_active_positions(
                 strategy_type=self.strategy_name
             )
-            if not self._exits_paused:
+            if self.can_close_positions:
                 await self._manage_exits(z, basket, active_positions)
 
-            if not self._entries_paused:
+            if self.can_open_positions:
                 if len(active_positions) >= self.config.max_positions:
                     self._log_throttled(
                         "entry_eval",
@@ -720,11 +696,10 @@ class BasketStrategyService(Service, BaseStrategy):
         metrics.update(
             {
                 "strategy": self.strategy_name,
-                "is_listening": self.is_listening,
-                "pause_level": self.pause_level.value,
-                "pause_label": _PAUSE_LABELS[self.pause_level],
-                "entries_paused": self._entries_paused,
-                "exits_paused": self._exits_paused,
+                "service_state": self.state.name,
+                "running_mode": self.running_mode,
+                "running_mode_label": running_mode_label(self.running_mode),
+                "is_running": self.is_running,
                 "active_baskets": len(self.basket_manager._baskets),
                 "basket_assets": [list(a) for a in self.basket_manager._baskets],
                 "last_tick_per_symbol": last_tick_per_symbol,

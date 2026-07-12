@@ -6,18 +6,18 @@ returns a Telegram inline keyboard. The runner service locator is
 gone; the function is unit-testable without any runner setup.
 
 T-038 expands ``get_strategies_keyboard`` to take a richer
-``StrategyState(is_listening, pause_level)`` shape (ADR-014 D4) and
-adds ``get_strategy_pause_submenu`` + ``get_shutdown_confirm_keyboard``
-for the per-strategy pause submenu and the "⏹ Shut" two-tap confirm.
+``StrategyState(is_listening, running_mode)`` shape and adds
+``get_strategy_pause_submenu`` + ``get_shutdown_confirm_keyboard``
+for the per-strategy running-mode submenu and the "⏹ Shut" two-tap
+confirm.
 """
 
 from src.telegram_bot.keyboards import (
     BTN_DRY_RUN_BADGE,
     BTN_STATUS_BASKETS,
     BTN_STATUS_SCHEDULER,
-    PAUSE_LEVEL_ENTRIES,
-    PAUSE_LEVEL_ENTRIES_AND_EXITS,
-    PAUSE_LEVEL_NONE,
+    RUNNING_MODE_EXIT_ONLY,
+    RUNNING_MODE_FULL,
     StrategyState,
     get_main_keyboard,
     get_shutdown_confirm_keyboard,
@@ -27,6 +27,7 @@ from src.telegram_bot.keyboards import (
     get_strategy_pause_submenu,
     get_strategy_start_submenu,
     pause_level_label,
+    running_mode_label,
 )
 
 
@@ -53,12 +54,12 @@ def _reply_rows(markup):
 # Convenience constructors for the new StrategyState shape.
 
 
-def _active(level: str = PAUSE_LEVEL_NONE) -> StrategyState:
-    return StrategyState(is_listening=True, pause_level=level)
+def _active(mode: str = RUNNING_MODE_FULL) -> StrategyState:
+    return StrategyState(is_listening=True, running_mode=mode)
 
 
 def _shut() -> StrategyState:
-    return StrategyState(is_listening=False, pause_level=PAUSE_LEVEL_NONE)
+    return StrategyState(is_listening=False, running_mode=RUNNING_MODE_FULL)
 
 
 def test_empty_mapping_returns_no_strategies_noop_button():
@@ -98,26 +99,9 @@ def test_single_paused_strategy_renders_start_button():
     assert "▶️ Start trend" in texts
 
 
-def test_entries_paused_strategy_renders_resume_and_change_pause():
-    """T-038 / ADR-014 D4: a strategy in ``PauseLevel.ENTRIES`` gets
-    TWO buttons: ``▶️ Resume <name>`` (callback ``resume:<name>``) and
-    ``🔧 Change pause <name>`` (callback ``pause_menu:<name>``)."""
-    markup = get_strategies_keyboard({"pairs": _active(PAUSE_LEVEL_ENTRIES)})
-    data = _callback_data(markup)
-    texts = _button_texts(markup)
-
-    assert "resume:pairs" in data
-    assert "pause_menu:pairs" in data
-    assert "▶️ Resume pairs" in texts
-    assert "🔧 Change pause pairs" in texts
-
-
-def test_entries_and_exits_paused_strategy_renders_resume_and_change_pause():
-    """T-038 / ADR-014 D4: a strategy in
-    ``PauseLevel.ENTRIES_AND_EXITS`` also gets the Resume + Change
-    pause row (the operator can switch from passive to close-only
-    without first resuming to full)."""
-    markup = get_strategies_keyboard({"pairs": _active(PAUSE_LEVEL_ENTRIES_AND_EXITS)})
+def test_exit_only_strategy_renders_resume_and_change_pause():
+    """A strategy in exit-only mode gets Resume + Change pause buttons."""
+    markup = get_strategies_keyboard({"pairs": _active(RUNNING_MODE_EXIT_ONLY)})
     data = _callback_data(markup)
     texts = _button_texts(markup)
 
@@ -154,7 +138,7 @@ def test_all_active_renders_only_pause_all():
     """If every strategy is active (any pause level), the bulk row
     offers only 'Pause all' (full stop — unchanged from pre-T-038)."""
     markup = get_strategies_keyboard(
-        {"a": _active(), "b": _active(PAUSE_LEVEL_ENTRIES)}
+        {"a": _active(), "b": _active(RUNNING_MODE_EXIT_ONLY)}
     )
     data = _callback_data(markup)
 
@@ -170,7 +154,7 @@ def test_per_strategy_buttons_in_input_order():
         {
             "first": _active(),
             "second": _shut(),
-            "third": _active(PAUSE_LEVEL_ENTRIES),
+            "third": _active(RUNNING_MODE_EXIT_ONLY),
         }
     )
     rows = markup.inline_keyboard
@@ -220,8 +204,8 @@ def test_start_submenu_renders_full_and_exit_only_buttons():
     data = _callback_data(markup)
     texts = _button_texts(markup)
 
-    assert f"start_level:basket_3:{PAUSE_LEVEL_NONE}" in data
-    assert f"start_level:basket_3:{PAUSE_LEVEL_ENTRIES}" in data
+    assert f"start_level:basket_3:{RUNNING_MODE_FULL}" in data
+    assert f"start_level:basket_3:{RUNNING_MODE_EXIT_ONLY}" in data
     assert "strategies_back" in data
     assert "▶️ Entries + exits (full)" in texts
     assert "▶️ Exit only (no new entries)" in texts
@@ -234,35 +218,26 @@ def test_start_submenu_renders_full_and_exit_only_buttons():
 
 
 def test_pause_submenu_renders_current_state_header():
-    """The submenu header always shows the current pause level so
-    the operator can see where they are (ADR-014 D4)."""
-    markup = get_strategy_pause_submenu("pairs", PAUSE_LEVEL_ENTRIES)
+    """The submenu header shows the current running mode."""
+    markup = get_strategy_pause_submenu("pairs", RUNNING_MODE_EXIT_ONLY)
     texts = _button_texts(markup)
 
-    assert "Current: Entries paused" in texts
+    assert "Current: Exit only" in texts
 
 
-def test_pause_submenu_renders_three_explicit_pause_buttons():
-    """The submenu renders the three explicit pause options:
-    pause entries / pause entries+exits / shut. No "Full" / "Resume"
-    row in the submenu (operator's review; the per-strategy Resume
-    button in the strategies keyboard is the "back to Full" surface)."""
+def test_pause_submenu_renders_running_mode_buttons():
+    """The submenu renders full / exit-only / shut options."""
     markup = get_strategy_pause_submenu("pairs")
     data = _callback_data(markup)
     texts = _button_texts(markup)
 
-    # The two partial-pause buttons + the shut button.
-    assert f"pause_level:pairs:{PAUSE_LEVEL_ENTRIES}" in data
-    assert f"pause_level:pairs:{PAUSE_LEVEL_ENTRIES_AND_EXITS}" in data
+    assert f"running_mode:pairs:{RUNNING_MODE_FULL}" in data
+    assert f"running_mode:pairs:{RUNNING_MODE_EXIT_ONLY}" in data
     assert "pause_shutdown:pairs" in data
-    # No "Resume" / "Full" row in the submenu.
     assert "resume:pairs" not in data
-    assert (
-        "pause:pairs" not in data
-    )  # The old "shut" callback is gated by the confirm keyboard.
-    # Button labels.
-    assert "⏸️ Pause new entries" in texts
-    assert "⏸️ Pause entries+exits" in texts
+    assert "pause:pairs" not in data
+    assert "▶️ Full (entries + exits)" in texts
+    assert "⏸️ Exit only (no new entries)" in texts
     assert "⏹  Shut (stop consumer)" in texts
     assert "🔙 Back to strategies" in texts
 
@@ -290,11 +265,17 @@ def test_shutdown_confirm_keyboard_renders_confirm_and_cancel():
     assert "❌ Cancel" in texts
 
 
-def test_pause_level_label_known_levels():
-    """Known pause-level strings map to human-readable labels."""
-    assert pause_level_label(PAUSE_LEVEL_NONE) == "Full"
-    assert pause_level_label(PAUSE_LEVEL_ENTRIES) == "Entries paused"
-    assert pause_level_label(PAUSE_LEVEL_ENTRIES_AND_EXITS) == "Entries+exits paused"
+def test_running_mode_label_known_modes():
+    """Known running-mode strings map to human-readable labels."""
+    assert running_mode_label(RUNNING_MODE_FULL) == "Full"
+    assert running_mode_label(RUNNING_MODE_EXIT_ONLY) == "Exit only"
+
+
+def test_pause_level_label_maps_legacy_strings():
+    """Legacy pause-level strings still map to running-mode labels."""
+    assert pause_level_label("none") == "Full"
+    assert pause_level_label("entries") == "Exit only"
+    assert pause_level_label("entries_and_exits") == "Exit only"
 
 
 def test_pause_level_label_unknown_level_returns_raw_value():

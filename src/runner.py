@@ -38,7 +38,7 @@ from src.utils.config import Settings
 from src.utils.logging import logger
 
 if TYPE_CHECKING:
-    from src.strategies.base_strategy import PauseLevel
+    pass
 
 
 _BASKET_DISCOVERY_FALLBACK_SYMBOLS = [
@@ -493,7 +493,7 @@ class Runner:
             self._enable_basket_discovery(name)
             logger.info(
                 f"Runner.start_strategy: '{name}' "
-                f"is_listening={basket_service.is_listening}"
+                f"is_running={basket_service.is_running}"
             )
             logger.info(f"Strategy '{name}' started.")
             return
@@ -517,7 +517,7 @@ class Runner:
         strategy.start_listening()
         logger.info(
             f"Runner.start_strategy: '{name}' "
-            f"is_listening={strategy.is_listening}"
+            f"is_running={strategy.is_running}"
         )
 
         logger.info(f"Strategy '{name}' started.")
@@ -530,7 +530,7 @@ class Runner:
         for name, strategy in self.strategies.items():
             basket_service = self.basket_strategy_services.get(name)
             if basket_service is not None:
-                if basket_service.is_listening:
+                if basket_service.is_running:
                     logger.info(
                         f"Runner.start_all_strategies: '{name}' "
                         f"already listening; skipping"
@@ -540,7 +540,7 @@ class Runner:
                 self._enable_basket_discovery(name)
                 logger.info(f"Strategy '{name}' started.")
                 continue
-            if strategy.is_listening:
+            if strategy.is_running:
                 logger.info(
                     f"Runner.start_all_strategies: '{name}' "
                     f"already listening; skipping"
@@ -572,39 +572,25 @@ class Runner:
         if strategy:
             strategy.stop_listening()
 
-    async def set_pause_level(self, name: str, level: "PauseLevel") -> None:
-        """Set the pause level on a strategy (ADR-014 D3).
+    async def set_running_mode(self, name: str, mode: str) -> None:
+        """Set the running mode on a listening strategy.
 
-        This is the single dispatcher for the new partial-pause states
-        (``PauseLevel.ENTRIES``, ``PauseLevel.ENTRIES_AND_EXITS``) and
-        the resume-to-full transition (``PauseLevel.NONE``). The
-        existing :meth:`pause_strategy` is the "completely shut"
-        path; it is not affected by this method.
+        Modes:
+        - ``full`` — entries and exits allowed.
+        - ``exit_only`` — close positions only; block new entries.
 
-        Per ADR-014 D3, the dispatcher does **not** touch the
-        consumer or the pair-discovery scheduler: the consumer keeps
-        running in all ``PauseLevel`` values (so the price trackers
-        keep accumulating), and the pair-discovery job keeps running
-        so the operator resumes into a fresh pair set. The risk
-        manager is independent and stays armed in all states.
-
-        ``set_pause_level`` is defined on ``BaseStrategy``, so all
-        strategies accept the call. Hot-path gating (checking
-        ``_entries_paused`` / ``_exits_paused``) is opt-in per
-        strategy: strategies that don't check the flags simply won't
-        act on the level. Re-introducing direct
-        ``strategy.pause_level = ...`` reach-in requires a new ADR
-        that supersedes ADR-014.
+        The fully shut path remains :meth:`pause_strategy`.
         """
         strategy = self.strategies.get(name)
         if strategy is None:
             logger.error(f"Strategy '{name}' not found.")
             return
-        # set_pause_level is defined on BaseStrategy, so all
-        # strategies support it. The hot-path gating is opt-in:
-        # strategies that don't check _entries_paused / _exits_paused
-        # simply won't act on the level (state changes silently).
-        strategy.set_pause_level(level)
+        if mode == "full":
+            strategy.run_full()
+        elif mode == "exit_only":
+            strategy.run_exit_only()
+        else:
+            logger.error(f"Unknown running mode {mode!r} for '{name}'")
 
     async def pause_all_strategies(self) -> None:
         for name, strategy in self.strategies.items():
