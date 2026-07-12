@@ -22,10 +22,6 @@ def _make_basket_service(strategy_name: str = "basket_strategy_3") -> BasketStra
         position_manager=AsyncMock(spec=BasePositionManager),
         event_bus_service=make_mock_event_bus_service(),
         db_pool=MagicMock(),
-        exchange_client=MagicMock(),
-        process_pool=MagicMock(),
-        scheduler=MagicMock(),
-        discovery_config=MagicMock(basket_size=3),
     )
 
 

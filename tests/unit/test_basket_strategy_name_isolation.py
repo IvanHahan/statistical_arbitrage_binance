@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 import pytest_asyncio
 
-from src.basket_discovery.models import BasketDiscoveryConfig, DiscoveredBasket
+from src.basket_discovery.models import DiscoveredBasket
 from src.position_manager import BasePositionManager
 from src.services.basket_strategy_service import (
     BasketStrategyConfig,
@@ -37,10 +37,6 @@ def _make_strategy(name: str) -> BasketStrategyService:
         position_manager=pm,
         event_bus_service=make_mock_event_bus_service(),
         db_pool=None,
-        exchange_client=MagicMock(),
-        process_pool=MagicMock(),
-        scheduler=MagicMock(),
-        discovery_config=BasketDiscoveryConfig(basket_size=3),
     )
 
 

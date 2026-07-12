@@ -41,6 +41,18 @@ if TYPE_CHECKING:
     from src.strategies.base_strategy import PauseLevel
 
 
+_BASKET_DISCOVERY_FALLBACK_SYMBOLS = [
+    "BTCUSDT",
+    "ETHUSDT",
+    "BNBUSDT",
+    "SOLUSDT",
+    "XRPUSDT",
+    "ADAUSDT",
+    "DOGEUSDT",
+    "DOTUSDT",
+]
+
+
 class _CoreResources:
     """Bundle of external-dependency objects owned by ``Runner``.
 
@@ -192,13 +204,19 @@ class Runner:
                     position_manager=self.position_manager,
                     event_bus_service=self.event_bus_service,
                     db_pool=self.db,
-                    exchange_client=self.exchange_client,
-                    process_pool=self.process_pool,
-                    scheduler=self.scheduler,
-                    discovery_config=self._basket_discovery_config(name),
                 )
+                discovery_job = BasketDiscoveryJob(
+                    strategy_name=name,
+                    exchange_client=self.exchange_client,
+                    db_pool=self.db,
+                    process_pool=self.process_pool,
+                    fallback_symbols=_BASKET_DISCOVERY_FALLBACK_SYMBOLS,
+                    discovery_config=self._basket_discovery_config(name),
+                    position_manager=self.position_manager,
+                )
+                self.basket_discovery_jobs[name] = discovery_job
+                self.scheduler.register(discovery_job)
                 self.basket_strategy_services[name] = service
-                self.basket_discovery_jobs[name] = service.discovery_job
                 self.strategies[name] = service
             else:
                 self.strategies[name] = cls(
@@ -251,8 +269,7 @@ class Runner:
         # 1-class change: subclass ``BaseJob``, set the three required
         # attrs, implement ``run()``, register here.
 
-        # 1. Basket discovery jobs are registered by BasketStrategyService
-        #     (ADR-017 D3; one per basket strategy — one per basket size).
+        # 1. Basket discovery jobs (ADR-017 D3; one per basket strategy).
 
         # 2. Position reconciler (detect + alert only; see ADR-004).
         #    Reads via the BasePositionManager (NOT PortfolioManager —
@@ -451,25 +468,29 @@ class Runner:
 
     def _enable_basket_discovery(self, name: str) -> None:
         """Enable + resume + fire-now the basket discovery job for *name*."""
-        service = self.basket_strategy_services.get(name)
-        if service is None:
+        job = self.basket_discovery_jobs.get(name)
+        if job is None:
             logger.warning(
-                f"No basket strategy service for '{name}'; cannot enable discovery"
+                f"No basket discovery job for '{name}'; cannot enable discovery"
             )
             return
-        service.enable_discovery()
+        job.enabled = True
+        self.scheduler.resume_job(job.job_id)
+        self.scheduler.run_job_now(job.job_id)
 
     def _disable_basket_discovery(self, name: str) -> None:
         """Disable + pause the basket discovery job for *name*."""
-        service = self.basket_strategy_services.get(name)
-        if service is None:
+        job = self.basket_discovery_jobs.get(name)
+        if job is None:
             return
-        service.disable_discovery()
+        job.enabled = False
+        self.scheduler.pause_job(job.job_id)
 
     async def start_strategy(self, name: str) -> None:
         basket_service = self.basket_strategy_services.get(name)
         if basket_service is not None:
             await basket_service.arm_and_start()
+            self._enable_basket_discovery(name)
             logger.info(
                 f"Runner.start_strategy: '{name}' "
                 f"is_listening={basket_service.is_listening}"
@@ -516,6 +537,7 @@ class Runner:
                     )
                     continue
                 await basket_service.arm_and_start()
+                self._enable_basket_discovery(name)
                 logger.info(f"Strategy '{name}' started.")
                 continue
             if strategy.is_listening:
@@ -542,6 +564,7 @@ class Runner:
     async def pause_strategy(self, name: str) -> None:
         basket_service = self.basket_strategy_services.get(name)
         if basket_service is not None:
+            self._disable_basket_discovery(name)
             await basket_service.disarm_and_stop()
             return
 
@@ -587,6 +610,7 @@ class Runner:
         for name, strategy in self.strategies.items():
             basket_service = self.basket_strategy_services.get(name)
             if basket_service is not None:
+                self._disable_basket_discovery(name)
                 await basket_service.disarm_and_stop()
                 continue
             strategy.stop_listening()

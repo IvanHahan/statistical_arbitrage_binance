@@ -16,8 +16,7 @@ from uuid import uuid4
 import numpy as np
 from pydantic import BaseModel
 
-from src.basket_discovery.job import BasketDiscoveryJob
-from src.basket_discovery.models import BasketDiscoveryConfig, DiscoveredBasket
+from src.basket_discovery.models import DiscoveredBasket
 from src.domain import (
     INVALIDATING_CLOSE_REASONS,
     Position,
@@ -25,9 +24,7 @@ from src.domain import (
     TickData,
     TradeLeg,
 )
-from src.infra.exchange import BinanceClient
 from src.position_manager import BasePositionManager
-from src.services.scheduler_service import SchedulerService
 from src.services.event_bus import EventType, get_bus
 from src.services.event_bus.in_memory import Listener
 from src.services.event_bus.service import RedisEventBusService
@@ -40,17 +37,6 @@ from src.strategies.base_strategy import (
 from src.strategies.basket_manager import BasketManager, BasketState
 from src.streams.listeners import parse_json_data, parse_position, parse_tick_data
 from src.utils.logging import logger
-
-_DEFAULT_FALLBACK_SYMBOLS = [
-    "BTCUSDT",
-    "ETHUSDT",
-    "BNBUSDT",
-    "SOLUSDT",
-    "XRPUSDT",
-    "ADAUSDT",
-    "DOGEUSDT",
-    "DOTUSDT",
-]
 
 
 class BasketStrategyConfig(BaseModel):
@@ -77,8 +63,8 @@ class BasketStrategyService(Service, BaseStrategy):
     """Statistical arbitrage strategy for cointegrated asset baskets.
 
     Trades the spread ``w · log(prices)`` where ``w`` is the Johansen
-    cointegrating vector discovered by :class:`BasketDiscoveryJob`.
-    Entry when ``|z| > zscore_entry``; exit when ``|z| < zscore_exit``.
+    cointegrating vector from basket discovery. Entry when ``|z| > zscore_entry``;
+    exit when ``|z| < zscore_exit``.
 
     Strategies do not auto-start at boot — the operator arms them via
     :meth:`arm_and_start` (Runner / Telegram).
@@ -94,11 +80,6 @@ class BasketStrategyService(Service, BaseStrategy):
         position_manager: BasePositionManager,
         event_bus_service: RedisEventBusService,
         db_pool: Any,
-        exchange_client: BinanceClient,
-        process_pool: Any,
-        scheduler: SchedulerService,
-        discovery_config: BasketDiscoveryConfig,
-        fallback_symbols: list[str] | None = None,
     ) -> None:
         Service.__init__(
             self,
@@ -109,13 +90,6 @@ class BasketStrategyService(Service, BaseStrategy):
         self.depends_on(event_bus_service)
 
         self.config = config
-        self.zscore_entry = config.zscore_entry
-        self.zscore_exit = config.zscore_exit
-        self.basket_capital_usd = config.basket_capital_usd
-        self.max_positions = config.max_positions
-        self.max_positions_per_basket = config.max_positions_per_basket
-        self.commission_rate = config.commission_rate
-        self.min_profit_margin_pct = config.min_profit_margin_pct
 
         self.position_manager = position_manager
         self._event_bus_service = event_bus_service
@@ -124,7 +98,6 @@ class BasketStrategyService(Service, BaseStrategy):
         self.is_listening = False
 
         self._armed = False
-        self._scheduler = scheduler
 
         self.basket_manager = BasketManager(
             strategy_name=self.strategy_name,
@@ -138,28 +111,12 @@ class BasketStrategyService(Service, BaseStrategy):
         self._cleanup_interval_sec: float = 60.0
         self._last_cleanup_time: float = 0.0
 
-        self._discovery_job = BasketDiscoveryJob(
-            strategy_name=strategy_name,
-            exchange_client=exchange_client,
-            db_pool=db_pool,
-            process_pool=process_pool,
-            fallback_symbols=fallback_symbols or _DEFAULT_FALLBACK_SYMBOLS,
-            discovery_config=discovery_config,
-            position_manager=position_manager,
-        )
-        scheduler.register(self._discovery_job)
-
         logger.info(
             f"BasketStrategyService initialized: {strategy_name} "
-            f"z_entry={self.zscore_entry}, z_exit={self.zscore_exit}, "
-            f"basket_capital={self.basket_capital_usd}USD, "
-            f"max_positions={self.max_positions}"
+            f"z_entry={self.config.zscore_entry}, z_exit={self.config.zscore_exit}, "
+            f"basket_capital={self.config.basket_capital_usd}USD, "
+            f"max_positions={self.config.max_positions}"
         )
-
-    @property
-    def discovery_job(self) -> BasketDiscoveryJob:
-        """The paired basket discovery job for this instance."""
-        return self._discovery_job
 
     def validate_signal(self, signal: Signal) -> bool:
         return True
@@ -230,7 +187,6 @@ class BasketStrategyService(Service, BaseStrategy):
             )
         )
         self.is_listening = True
-        self.enable_discovery()
         self._mark_running()
 
     async def on_stop(self) -> None:
@@ -238,28 +194,16 @@ class BasketStrategyService(Service, BaseStrategy):
         for listener in list(self._listeners):
             self._event_bus_service.remove_listener(listener)
         self._listeners.clear()
-        self.disable_discovery()
 
     async def arm_and_start(self) -> None:
-        """Start listening and enable the paired discovery job."""
+        """Start listening for market and basket events."""
         self._armed = True
         await self.start()
 
     async def disarm_and_stop(self) -> None:
-        """Stop listening and disable the paired discovery job."""
+        """Stop listening for market and basket events."""
         await self.stop()
         self._armed = False
-
-    def enable_discovery(self) -> None:
-        """Resume and immediately run the paired basket discovery job."""
-        self._discovery_job.enabled = True
-        self._scheduler.resume_job(self._discovery_job.job_id)
-        self._scheduler.run_job_now(self._discovery_job.job_id)
-
-    def disable_discovery(self) -> None:
-        """Pause the paired basket discovery job."""
-        self._discovery_job.enabled = False
-        self._scheduler.pause_job(self._discovery_job.job_id)
 
     # ========================================================================
     # Strategy lifecycle
@@ -528,11 +472,11 @@ class BasketStrategyService(Service, BaseStrategy):
                 await self._manage_exits(z, basket, active_positions)
 
             if not self._entries_paused:
-                if len(active_positions) >= self.max_positions:
+                if len(active_positions) >= self.config.max_positions:
                     self._log_throttled(
                         "entry_eval",
                         f"Entry skip: {len(active_positions)} active "
-                        f">= max_positions={self.max_positions} (global)",
+                        f">= max_positions={self.config.max_positions} (global)",
                     )
                     return
                 n_active = len(
@@ -577,19 +521,19 @@ class BasketStrategyService(Service, BaseStrategy):
         n_active: int,
     ) -> None:
         """Evaluate and potentially open a new basket position."""
-        if abs(z) <= self.zscore_entry:
+        if abs(z) <= self.config.zscore_entry:
             self._log_throttled(
                 "entry_eval",
                 f"Entry skip: z={z:.4f} within entry threshold "
-                f"[-{self.zscore_entry}, {self.zscore_entry}]",
+                f"[-{self.config.zscore_entry}, {self.config.zscore_entry}]",
             )
             return
 
-        if n_active >= self.max_positions_per_basket:
+        if n_active >= self.config.max_positions_per_basket:
             self._log_throttled(
                 "entry_eval",
                 f"Entry skip: {n_active} active on {basket.assets} "
-                f">= max_positions_per_basket={self.max_positions_per_basket}",
+                f">= max_positions_per_basket={self.config.max_positions_per_basket}",
             )
             return
 
@@ -614,7 +558,7 @@ class BasketStrategyService(Service, BaseStrategy):
 
     def _is_profitable(self, z: float, basket: DiscoveredBasket) -> bool:
         """Check if expected profit exceeds commission + margin."""
-        z_change = abs(z) - self.zscore_exit
+        z_change = abs(z) - self.config.zscore_exit
         expected_spread_change = z_change * basket.spread_std
 
         w = np.array(basket.cointegrating_vector)
@@ -623,8 +567,8 @@ class BasketStrategyService(Service, BaseStrategy):
             expected_spread_change / total_abs_w if total_abs_w > 0 else 0.0
         )
 
-        total_commission_pct = 2 * self.commission_rate
-        min_required = total_commission_pct + self.min_profit_margin_pct
+        total_commission_pct = 2 * self.config.commission_rate
+        min_required = total_commission_pct + self.config.min_profit_margin_pct
 
         profitable = expected_profit_pct > min_required
 
@@ -680,7 +624,7 @@ class BasketStrategyService(Service, BaseStrategy):
             strategy=self.strategy_name,
             signal_type="OPEN",
             legs=legs,
-            confidence=min(1.0, abs(z) / (2.0 * self.zscore_entry)),
+            confidence=min(1.0, abs(z) / (2.0 * self.config.zscore_entry)),
             metadata={
                 "reason": "COINTEGRATION_MEAN_REVERSION",
                 "basket_assets": list(basket.assets),
@@ -688,7 +632,7 @@ class BasketStrategyService(Service, BaseStrategy):
                 "z_score_at_entry": z,
                 "spread_mean": basket.spread_mean,
                 "spread_std": basket.spread_std,
-                "position_budget_usd": self.basket_capital_usd,
+                "position_budget_usd": self.config.basket_capital_usd,
                 "n_legs": len(legs),
                 "stop_loss_pct": stop_loss_pct,
                 "max_holding_period": max_holding_period,
@@ -720,7 +664,7 @@ class BasketStrategyService(Service, BaseStrategy):
             if pos_assets != list(basket.assets):
                 continue
 
-            if abs(z) < self.zscore_exit:
+            if abs(z) < self.config.zscore_exit:
                 await self._close_position(position, "MEAN_REVERSION")
 
     async def _close_position(

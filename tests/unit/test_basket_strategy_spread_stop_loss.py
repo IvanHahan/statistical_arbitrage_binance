@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import numpy as np
 import pytest
 
-from src.basket_discovery.models import BasketDiscoveryConfig, DiscoveredBasket
+from src.basket_discovery.models import DiscoveredBasket
 from src.position_manager import BasePositionManager
 from src.services.basket_strategy_service import (
     BasketStrategyConfig,
@@ -35,10 +35,6 @@ def _make_strategy(
         position_manager=pm,
         event_bus_service=make_mock_event_bus_service(),
         db_pool=None,
-        exchange_client=MagicMock(),
-        process_pool=MagicMock(),
-        scheduler=MagicMock(),
-        discovery_config=BasketDiscoveryConfig(basket_size=3),
     )
 
 
@@ -105,7 +101,7 @@ async def test_stop_loss_pct_from_discovery_std(
     total_abs_w = float(np.sum(np.abs(w)))  # 0.6 + 0.3 + 0.1 = 1.0
 
     with patch.object(strategy, "_manage_exits", AsyncMock()):
-        strategy.zscore_entry = 2.0
+        strategy.config.zscore_entry = 2.0
         await strategy._manage_entries(z, basket, prices, 0)
 
     signals = published_trade_signals()

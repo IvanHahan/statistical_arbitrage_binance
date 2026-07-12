@@ -181,17 +181,16 @@ async def test_setup_registers_each_job_with_scheduler():
 async def test_enable_basket_discovery_targets_named_instance():
     runner = _build_runner()
     await _setup_jobs(runner)
-    service = runner.basket_strategy_services["basket_strategy_5"]
-    service._scheduler = MagicMock()
+    runner.scheduler = MagicMock()
 
     runner._enable_basket_discovery("basket_strategy_5")
 
     job = runner.basket_discovery_jobs["basket_strategy_5"]
     assert job.enabled is True
-    service._scheduler.resume_job.assert_called_once_with(
+    runner.scheduler.resume_job.assert_called_once_with(
         "basket_discovery:basket_strategy_5"
     )
-    service._scheduler.run_job_now.assert_called_once_with(
+    runner.scheduler.run_job_now.assert_called_once_with(
         "basket_discovery:basket_strategy_5"
     )
     for other_name in ("basket_strategy_3", "basket_strategy_7", "basket_strategy_10"):
@@ -202,15 +201,14 @@ async def test_enable_basket_discovery_targets_named_instance():
 async def test_disable_basket_discovery_targets_named_instance():
     runner = _build_runner()
     await _setup_jobs(runner)
-    service = runner.basket_strategy_services["basket_strategy_7"]
-    service._scheduler = MagicMock()
+    runner.scheduler = MagicMock()
     for name in runner.basket_discovery_jobs:
         runner.basket_discovery_jobs[name].enabled = True
 
     runner._disable_basket_discovery("basket_strategy_7")
 
     assert runner.basket_discovery_jobs["basket_strategy_7"].enabled is False
-    service._scheduler.pause_job.assert_called_once_with(
+    runner.scheduler.pause_job.assert_called_once_with(
         "basket_discovery:basket_strategy_7"
     )
     for other_name in ("basket_strategy_3", "basket_strategy_5", "basket_strategy_10"):
@@ -221,8 +219,8 @@ async def test_disable_basket_discovery_targets_named_instance():
 async def test_pause_all_strategies_pauses_every_basket_job():
     runner = _build_runner()
     await _setup_jobs(runner)
+    runner.scheduler = MagicMock()
     for service in runner.basket_strategy_services.values():
-        service._scheduler = MagicMock()
         service._armed = True
         service._mark_running()
 
@@ -230,9 +228,8 @@ async def test_pause_all_strategies_pauses_every_basket_job():
     await asyncio.sleep(0)
 
     paused_ids = set()
-    for service in runner.basket_strategy_services.values():
-        for c in service._scheduler.pause_job.call_args_list:
-            paused_ids.add(c.args[0])
+    for c in runner.scheduler.pause_job.call_args_list:
+        paused_ids.add(c.args[0])
     for size in (3, 5, 7, 10):
         assert f"basket_discovery:basket_strategy_{size}" in paused_ids
     for job in runner.basket_discovery_jobs.values():
