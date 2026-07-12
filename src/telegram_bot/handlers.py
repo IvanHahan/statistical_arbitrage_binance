@@ -353,7 +353,7 @@ def _collect_active_baskets_by_strategy(
     grouped: dict[str, list[tuple[str, ...]]] = {}
     for name, strategy in _iter_basket_strategies(runner):
         assets_list = [
-            basket.assets for basket in strategy.basket_manager.active_baskets
+            basket.assets for basket in strategy.basket_service.active_baskets
         ]
         if assets_list:
             grouped[name] = assets_list

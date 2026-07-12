@@ -666,7 +666,7 @@ async def test_on_discovered_baskets_updates_state(strategy):
     }
 
     # No DB pool → skip persistence, just update memory
-    await strategy.on_discovered_baskets(event)
+    await strategy.basket_service._handle_discovery_update(event)
 
     assert new_basket.assets in strategy._baskets
     # Non-expired baskets are preserved; new one is added alongside
@@ -680,7 +680,7 @@ async def test_on_discovered_baskets_ignores_other_strategy(strategy):
         "strategy_name": "other_strategy",
         "baskets": [],
     }
-    await strategy.on_discovered_baskets(event)
+    await strategy.basket_service._handle_discovery_update(event)
     # State unchanged
     assert len(strategy.baskets) == 1
 
@@ -692,7 +692,7 @@ async def test_on_baskets_invalidated_removes_basket(strategy, basket):
         "strategy_name": "basket_strategy",
         "invalidated_baskets": [list(basket.assets)],
     }
-    await strategy.on_baskets_invalidated(event)
+    await strategy.basket_service._handle_invalidation(event)
     assert basket.assets not in strategy._baskets
 
 

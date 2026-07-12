@@ -82,7 +82,7 @@ async def test_on_discovered_baskets_ignores_other_strategy_name(strategy_3):
             ).to_dict()
         ],
     }
-    await strategy_3.on_discovered_baskets(event)
+    await strategy_3.basket_service._handle_discovery_update(event)
     assert strategy_3._baskets == {}
 
 
@@ -110,7 +110,7 @@ async def test_on_discovered_baskets_acts_on_matching_name(strategy_3):
             ).to_dict()
         ],
     }
-    await strategy_3.on_discovered_baskets(event)
+    await strategy_3.basket_service._handle_discovery_update(event)
     assert ("BTCUSDT", "ETHUSDT", "BNBUSDT") in strategy_3._baskets
 
 
@@ -135,7 +135,7 @@ async def test_on_baskets_invalidated_ignores_other_strategy_name(strategy_3):
         basket.assets, discovered=basket, expires_at=basket.expires_at
     )
 
-    await strategy_3.on_baskets_invalidated(
+    await strategy_3.basket_service._handle_invalidation(
         {
             "strategy_name": "basket_strategy_5",
             "invalidated_baskets": [["BTCUSDT", "ETHUSDT", "BNBUSDT"]],

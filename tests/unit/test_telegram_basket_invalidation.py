@@ -6,9 +6,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from src.basket_discovery.models import DiscoveredBasket
-from src.strategies.basket_manager import BasketManager
+from src.services.basket_service import BasketService
 from src.services.basket_strategy_service import BasketStrategyService
 from src.services.event_bus import EventType
+from tests.unit.trading_service_helpers import make_mock_event_bus_service
 from src.telegram_bot.handlers import (
     _collect_active_baskets_by_strategy,
     _format_baskets_status_text,
@@ -58,13 +59,21 @@ def _discovered_basket(assets: tuple[str, ...]) -> DiscoveredBasket:
 def _basket_strategy(name: str, assets_groups: list[tuple[str, ...]]) -> MagicMock:
     position_manager = AsyncMock()
     position_manager.get_active_positions = AsyncMock(return_value=[])
-    manager = BasketManager(strategy_name=name, position_manager=position_manager)
+    strategy = MagicMock(spec=BasketStrategyService)
+    strategy._sync_symbol_callbacks = MagicMock()
+    basket_service = BasketService(
+        strategy_name=name,
+        position_manager=position_manager,
+        event_bus_service=make_mock_event_bus_service(),
+        strategy=strategy,
+    )
     for assets in assets_groups:
         basket = _discovered_basket(assets)
-        manager.add_basket(assets, discovered=basket, expires_at=basket.expires_at)
+        basket_service.add_basket(
+            assets, discovered=basket, expires_at=basket.expires_at
+        )
 
-    strategy = MagicMock(spec=BasketStrategyService)
-    strategy.basket_manager = manager
+    strategy.basket_service = basket_service
     return strategy
 
 

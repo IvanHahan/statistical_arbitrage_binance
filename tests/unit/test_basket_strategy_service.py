@@ -34,7 +34,7 @@ async def test_should_start_false_until_armed() -> None:
 @pytest.mark.asyncio
 async def test_arm_and_start_starts_strategy_listeners() -> None:
     service = _make_service()
-    service.basket_manager.bootstrap = AsyncMock()
+    service.basket_service.bootstrap = AsyncMock()
 
     await service.arm_and_start()
 
@@ -45,26 +45,33 @@ async def test_arm_and_start_starts_strategy_listeners() -> None:
         call.args[1] for call in service._event_bus_service.add_listener.call_args_list
     }
     assert EventType.MARKET_TICK in event_types
-    assert EventType.BASKETS_UPDATED in event_types
-    assert EventType.BASKETS_INVALIDATE in event_types
+    assert EventType.POSITION_CLOSED in event_types
+    basket_event_types = {
+        call.args[1]
+        for call in service.basket_service._event_bus_service.add_listener.call_args_list
+    }
+    assert EventType.BASKETS_UPDATED in basket_event_types
+    assert EventType.BASKETS_INVALIDATE in basket_event_types
+    assert EventType.SYMBOLS_UNTRADEABLE in basket_event_types
+    assert service.basket_service.is_running is True
 
 
 @pytest.mark.asyncio
 async def test_disarm_and_stop_stops_strategy_listeners() -> None:
     service = _make_service()
-    service.basket_manager.bootstrap = AsyncMock()
+    service.basket_service.bootstrap = AsyncMock()
 
     await service.arm_and_start()
     await service.disarm_and_stop()
 
     assert service._armed is False
     assert service.is_running is False
+    assert service.basket_service.is_running is False
     assert service._event_bus_service.remove_listener.call_count >= 1
 
 
-def test_on_start_registers_basket_event_listeners() -> None:
+def test_on_start_registers_strategy_event_listeners() -> None:
     service = _make_service()
-    service.basket_manager.bootstrap = AsyncMock()
 
     import asyncio
 
@@ -73,10 +80,11 @@ def test_on_start_registers_basket_event_listeners() -> None:
     event_types = {
         call.args[1] for call in service._event_bus_service.add_listener.call_args_list
     }
-    assert EventType.BASKETS_UPDATED in event_types
-    assert EventType.BASKETS_INVALIDATE in event_types
+    assert EventType.MARKET_TICK in event_types
     assert EventType.POSITION_CLOSED in event_types
-    assert EventType.SYMBOLS_UNTRADEABLE in event_types
+    assert EventType.BASKETS_UPDATED not in event_types
+    assert EventType.BASKETS_INVALIDATE not in event_types
+    assert EventType.SYMBOLS_UNTRADEABLE not in event_types
 
 
 def test_basket_strategy_service_is_manually_started() -> None:

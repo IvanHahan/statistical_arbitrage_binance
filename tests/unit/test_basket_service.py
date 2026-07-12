@@ -1,19 +1,15 @@
-"""Unit tests for BasketManager.
+"""Unit tests for BasketService."""
 
-Tests cover the encapsulated basket lifecycle state and persistence logic
-that was extracted from BasketStrategy.
-"""
-
-from tests.unit.conftest import published_trade_signals, published_trading_unlocks
 from datetime import datetime, timedelta, timezone
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from src.basket_discovery.models import DiscoveredBasket
 from src.domain import Position, PositionLeg
 from src.position_manager import BasePositionManager
-from src.strategies.basket_manager import BasketManager, _default_expiry
+from src.services.basket_service import BasketService, _default_expiry
+from tests.unit.trading_service_helpers import make_mock_event_bus_service
 
 # ============================================================================
 # Helpers
@@ -73,11 +69,23 @@ def mock_position_manager() -> BasePositionManager:
 
 
 @pytest.fixture
-def manager(mock_position_manager: BasePositionManager) -> BasketManager:
-    """BasketManager with no DB pool."""
-    return BasketManager(
+def mock_strategy() -> MagicMock:
+    strategy = MagicMock()
+    strategy._armed = True
+    strategy._sync_symbol_callbacks = MagicMock()
+    return strategy
+
+
+@pytest.fixture
+def manager(
+    mock_position_manager: BasePositionManager, mock_strategy: MagicMock
+) -> BasketService:
+    """BasketService with no DB pool."""
+    return BasketService(
         strategy_name="basket_strategy",
         position_manager=mock_position_manager,
+        event_bus_service=make_mock_event_bus_service(),
+        strategy=mock_strategy,
         db_pool=None,
     )
 
@@ -87,7 +95,7 @@ def manager(mock_position_manager: BasePositionManager) -> BasketManager:
 # ============================================================================
 
 
-def test_add_basket_initializes_state(manager: BasketManager) -> None:
+def test_add_basket_initializes_state(manager: BasketService) -> None:
     """add_basket tracks the basket and initializes timing."""
     assets = ("BTCUSDT", "ETHUSDT", "BNBUSDT")
     manager.add_basket(assets, expires_at=_default_expiry())
@@ -97,7 +105,7 @@ def test_add_basket_initializes_state(manager: BasketManager) -> None:
     assert assets in manager._last_entry_time
 
 
-def test_is_active_false_when_expired(manager: BasketManager) -> None:
+def test_is_active_false_when_expired(manager: BasketService) -> None:
     """is_active returns False for expired baskets."""
     assets = ("BTCUSDT", "ETHUSDT", "BNBUSDT")
     expires_at = datetime.now(timezone.utc) - timedelta(days=1)
@@ -107,7 +115,7 @@ def test_is_active_false_when_expired(manager: BasketManager) -> None:
     assert not manager.is_active(assets)
 
 
-def test_symbols_property(manager: BasketManager) -> None:
+def test_symbols_property(manager: BasketService) -> None:
     """symbols aggregates all symbols from tracked baskets."""
     manager.add_basket(
         ("BTCUSDT", "ETHUSDT", "BNBUSDT"), expires_at=_default_expiry()
@@ -126,7 +134,7 @@ def test_symbols_property(manager: BasketManager) -> None:
 # ============================================================================
 
 
-def test_record_entry_and_seconds_since_entry(manager: BasketManager) -> None:
+def test_record_entry_and_seconds_since_entry(manager: BasketService) -> None:
     """record_entry updates the last entry timestamp."""
     assets = ("BTCUSDT", "ETHUSDT", "BNBUSDT")
     manager.add_basket(assets, expires_at=_default_expiry())
@@ -137,7 +145,7 @@ def test_record_entry_and_seconds_since_entry(manager: BasketManager) -> None:
     assert manager.seconds_since_entry(assets) < 0.1
 
 
-def test_should_log_and_record_log(manager: BasketManager) -> None:
+def test_should_log_and_record_log(manager: BasketService) -> None:
     """should_log respects the configured interval."""
     assert manager.should_log("entry_eval")
     manager.record_log("entry_eval")
@@ -149,7 +157,7 @@ def test_should_log_and_record_log(manager: BasketManager) -> None:
 # ============================================================================
 
 
-def test_position_matches_basket(manager: BasketManager) -> None:
+def test_position_matches_basket(manager: BasketService) -> None:
     """position_matches_basket compares position metadata to assets."""
     position = create_test_position(
         "basket_strategy", ("BTCUSDT", "ETHUSDT", "BNBUSDT")
@@ -175,7 +183,7 @@ def test_position_matches_basket(manager: BasketManager) -> None:
 
 
 @pytest.mark.asyncio
-async def test_expire_basket_updates_expiry(manager: BasketManager) -> None:
+async def test_expire_basket_updates_expiry(manager: BasketService) -> None:
     """expire_basket sets expires_at to now."""
     assets = ("BTCUSDT", "ETHUSDT", "BNBUSDT")
     manager.add_basket(assets, expires_at=_default_expiry())
@@ -189,7 +197,7 @@ async def test_expire_basket_updates_expiry(manager: BasketManager) -> None:
 
 @pytest.mark.asyncio
 async def test_drop_basket_removes_state(
-    manager: BasketManager, mock_position_manager: BasePositionManager
+    manager: BasketService, mock_position_manager: BasePositionManager
 ) -> None:
     """drop_basket removes the basket from memory."""
     assets = ("BTCUSDT", "ETHUSDT", "BNBUSDT")
@@ -202,7 +210,7 @@ async def test_drop_basket_removes_state(
 
 @pytest.mark.asyncio
 async def test_cleanup_drops_expired_basket_without_positions(
-    manager: BasketManager, mock_position_manager: BasePositionManager
+    manager: BasketService, mock_position_manager: BasePositionManager
 ) -> None:
     """cleanup drops expired baskets that have no active positions."""
     assets = ("BTCUSDT", "ETHUSDT", "BNBUSDT")
@@ -218,7 +226,7 @@ async def test_cleanup_drops_expired_basket_without_positions(
 
 @pytest.mark.asyncio
 async def test_cleanup_keeps_expired_basket_with_positions(
-    manager: BasketManager, mock_position_manager: BasePositionManager
+    manager: BasketService, mock_position_manager: BasePositionManager
 ) -> None:
     """cleanup keeps expired baskets that still have active positions."""
     assets = ("BTCUSDT", "ETHUSDT", "BNBUSDT")
@@ -236,7 +244,7 @@ async def test_cleanup_keeps_expired_basket_with_positions(
 
 @pytest.mark.asyncio
 async def test_register_discovered_baskets_adds_to_tracked(
-    manager: BasketManager, mock_position_manager: BasePositionManager
+    manager: BasketService, mock_position_manager: BasePositionManager
 ) -> None:
     """register_discovered_baskets saves and adds to tracked state."""
     discovered = [create_discovered_basket(("SOLUSDT", "ADAUSDT", "DOGEUSDT"))]
@@ -250,7 +258,7 @@ async def test_register_discovered_baskets_adds_to_tracked(
 
 @pytest.mark.asyncio
 async def test_invalidate_baskets_expires_and_drops(
-    manager: BasketManager, mock_position_manager: BasePositionManager
+    manager: BasketService, mock_position_manager: BasePositionManager
 ) -> None:
     """invalidate_baskets expires baskets and cleans up safe ones."""
     assets = ("BTCUSDT", "ETHUSDT", "BNBUSDT")
@@ -265,7 +273,7 @@ async def test_invalidate_baskets_expires_and_drops(
 
 @pytest.mark.asyncio
 async def test_invalidate_baskets_for_symbols_expires_affected(
-    manager: BasketManager, mock_position_manager: BasePositionManager
+    manager: BasketService, mock_position_manager: BasePositionManager
 ) -> None:
     """invalidate_baskets_for_symbols expires baskets containing any symbol."""
     b1 = ("BTCUSDT", "ETHUSDT", "BNBUSDT")
@@ -282,7 +290,7 @@ async def test_invalidate_baskets_for_symbols_expires_affected(
 
 @pytest.mark.asyncio
 async def test_bootstrap_skips_when_baskets_present(
-    manager: BasketManager, mock_position_manager: BasePositionManager
+    manager: BasketService, mock_position_manager: BasePositionManager
 ) -> None:
     """bootstrap is a no-op when the manager already tracks baskets."""
     manager.add_basket(("BTCUSDT", "ETHUSDT", "BNBUSDT"), expires_at=_default_expiry())
@@ -296,7 +304,7 @@ async def test_bootstrap_skips_when_baskets_present(
 
 @pytest.mark.asyncio
 async def test_bootstrap_loads_position_baskets(
-    manager: BasketManager, mock_position_manager: BasePositionManager
+    manager: BasketService, mock_position_manager: BasePositionManager
 ) -> None:
     """bootstrap adds baskets backed by active positions with expired expiry."""
     assets = ("BTCUSDT", "ETHUSDT", "BNBUSDT")
@@ -314,7 +322,7 @@ async def test_bootstrap_loads_position_baskets(
 # ============================================================================
 
 
-def test_get_metrics(manager: BasketManager) -> None:
+def test_get_metrics(manager: BasketService) -> None:
     """get_metrics exposes basket state."""
     manager.add_basket(("BTCUSDT", "ETHUSDT", "BNBUSDT"), expires_at=_default_expiry())
 
