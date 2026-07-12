@@ -2,7 +2,8 @@
 
 The collector is owned by
 :class:`~src.services.market_collector_service.MarketCollectorService`.
-The controller is registered in ``main.py``; ``Runner._bootstrap`` does not
+The controller is registered in ``Runner._build_service_registry``;
+``Runner._bootstrap`` does not
 start the collector directly.
 """
 

@@ -20,6 +20,9 @@ from src.position_manager import BasePositionManager, init_position_manager
 from src.position_reconciler.job import PositionReconcilerJob
 from src.services.position_watcher_service import PositionWatcherService
 from src.services.position_monitor_service import PositionMonitorService
+from src.services.postgres_service import PostgresService
+from src.services.redis_service import RedisService
+from src.services.registry import ServiceRegistry
 from src.services.scheduler_service import SchedulerService
 from src.services.event_bus import EventType
 from src.services.event_bus.in_memory import Listener
@@ -35,7 +38,7 @@ from src.streams.consumer import RedisStreamConsumer
 from src.streams.listeners import parse_tick_data
 from src.streams.publisher import RedisPublisher
 from src.services.trading_service import TradingService
-from src.utils.config import Settings
+from src.utils.config import Settings, TelegramConfig
 from src.utils.logging import logger
 
 if TYPE_CHECKING:
@@ -101,6 +104,7 @@ class Runner:
         self.process_pool = core.process_pool
 
         self._reset_components()
+        self.service_registry = self._build_service_registry()
 
     @property
     def scheduler(self) -> SchedulerService:
@@ -121,9 +125,8 @@ class Runner:
         exchange REST + WS clients, scheduler, process pool).
 
         Returns a small namespace; caller assigns onto ``self``. The
-        returned objects are not yet connected — the service registry
-        opens the DB pool and Redis connection before ``start()`` (see
-        ``main.py``).
+        returned objects are not yet connected — :meth:`start_registry`
+        opens the DB pool and Redis connection before :meth:`start`.
 
         The :class:`~src.services.scheduler_service.SchedulerService` is
         built empty here; jobs are constructed in ``_setup`` and passed
@@ -166,11 +169,57 @@ class Runner:
         # The job's ``job_id`` is ``basket_discovery:{strategy_name}``
         # (unique per instance; the ``Scheduler`` dedupes by job_id).
         self.basket_discovery_jobs: Dict[str, BasketDiscoveryJob] = {}
-        self.service_registry: Any = None
+
+    def _build_service_registry(self) -> ServiceRegistry:
+        """Construct infrastructure services and register them."""
+        from src.services.telegram_bot_service import TelegramBotService
+        from src.services.telegram_notifier_service import TelegramNotifierService
+
+        registry = ServiceRegistry()
+
+        redis_service = RedisService(self.redis)
+        postgres_service = PostgresService(self.db)
+        event_bus_service = RedisEventBusService(redis_service)
+        telegram_bot_service = TelegramBotService(TelegramConfig())
+        market_collector_service = MarketCollectorService(
+            self.config.market_collector,
+            event_bus_service=event_bus_service,
+            exchange_ws_client=self.exchange_ws_client,
+            exchange_client=self.exchange_client,
+        )
+        market_collector_controller = MarketCollectorControllerService(
+            self.config.market_collector,
+            market_collector_service=market_collector_service,
+            postgres_service=postgres_service,
+        )
+
+        self.market_collector_service = market_collector_service
+        self.market_collector_controller = market_collector_controller
+        self.event_bus_service = event_bus_service
+
+        registry.register(postgres_service)
+        registry.register(redis_service)
+        registry.register(event_bus_service)
+        registry.register(self.scheduler_service)
+        registry.register(telegram_bot_service)
+        registry.register(
+            TelegramNotifierService(telegram_bot_service, event_bus_service)
+        )
+        registry.register(market_collector_controller)
+
+        return registry
 
     # ------------------------------------------------------------------
     # Public lifecycle
     # ------------------------------------------------------------------
+
+    async def start_registry(self) -> None:
+        """Start all registered infrastructure services."""
+        await self.service_registry.start_all()
+
+    async def stop_registry(self) -> None:
+        """Stop all registered infrastructure services."""
+        await self.service_registry.stop_all()
 
     async def start(self) -> None:
         """Start everything EXCEPT strategies."""
@@ -362,7 +411,7 @@ class Runner:
     async def _bootstrap(self):
         """Bootstrap downstream components after registry services are up."""
         # Market collector is started by MarketCollectorControllerService
-        # via the service registry (see main.py).
+        # via the service registry.
 
         # PositionMonitorService is started on demand by PositionWatcherService
         # when open positions exist.
