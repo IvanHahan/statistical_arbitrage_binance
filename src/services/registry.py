@@ -2,9 +2,10 @@
 
 The :class:`ServiceRegistry` supervises :class:`~src.services.service.Service`
 instances. It starts only *root* services (those not depended on by another
-registered service); each root pulls its dependency chain up via
-:meth:`Service.start`. Shutdown stops roots in reverse registration order;
-dependency release propagates via :meth:`Service._release_dependent`.
+registered service) that are not :attr:`~src.services.service.Service.manually_started`;
+each root pulls its dependency chain up via :meth:`Service.start`. Shutdown
+stops roots in reverse registration order; dependency release propagates via
+:meth:`Service._release_dependent`.
 """
 
 from __future__ import annotations
@@ -84,6 +85,12 @@ class ServiceRegistry:
         """Start every root service (dependencies are pulled in by each service)."""
         for sid in self._roots():
             svc = self._services[sid]
+            if svc.manually_started:
+                logger.debug(
+                    "Service {} is manually started; skipping registry start",
+                    sid,
+                )
+                continue
             if _is_active(svc.state):
                 logger.debug("Service {} already running; skipping", sid)
                 continue

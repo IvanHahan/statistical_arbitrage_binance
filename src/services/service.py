@@ -67,6 +67,7 @@ class ServiceSnapshot:
     state: str
     last_error: str | None
     started_at: datetime | None
+    manually_started: bool = False
 
 
 class Service(ABC):
@@ -91,6 +92,10 @@ class Service(ABC):
     Point-in-time services (pools, buses) do their work in :meth:`on_start`
     / :meth:`on_stop` and call :meth:`_mark_running` when ready.
 
+    Services with ``manually_started=True`` (e.g. strategies) are started by
+    an operator or orchestrator — :class:`~src.services.registry.ServiceRegistry`
+    skips them in :meth:`~src.services.registry.ServiceRegistry.start_all`.
+
     Loop-owners pass a coroutine to :meth:`_start_background_task` from
     :meth:`on_start`, cancel it via :meth:`_stop_background_task` in
     :meth:`on_stop`, and call :meth:`_mark_running` once work has begun.
@@ -99,9 +104,16 @@ class Service(ABC):
     State: ClassVar[type[ServiceState]] = ServiceState
     _running_states: ClassVar[frozenset[Enum]] = frozenset()
 
-    def __init__(self, service_id: str, name: str) -> None:
+    def __init__(
+        self,
+        service_id: str,
+        name: str,
+        *,
+        manually_started: bool = False,
+    ) -> None:
         self.service_id = service_id
         self.name = name
+        self.manually_started = manually_started
         self._state: ServiceState = self.State.STOPPED
         self._last_error: str | None = None
         self._started_at: datetime | None = None
@@ -199,6 +211,7 @@ class Service(ABC):
             state=self._state.name,
             last_error=self._last_error,
             started_at=self._started_at,
+            manually_started=self.manually_started,
         )
 
     # ------------------------------------------------------------------

@@ -67,7 +67,7 @@ class BaseStrategy(Service, TickListener):
         self.strategy_name = resolved_name
         sid = service_id or resolved_name
         display = service_name or f"Strategy ({resolved_name})"
-        Service.__init__(self, service_id=sid, name=display)
+        Service.__init__(self, service_id=sid, name=display, manually_started=True)
 
     @property
     def running_mode(self) -> str:

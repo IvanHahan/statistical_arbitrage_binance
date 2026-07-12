@@ -84,6 +84,21 @@ class _ConditionalService(Service):
         pass
 
 
+class _ManuallyStartedService(Service):
+    """Operator-armed service; registry must not auto-start it."""
+
+    def __init__(self, service_id: str) -> None:
+        super().__init__(service_id, service_id, manually_started=True)
+        self.start_count = 0
+
+    async def on_start(self) -> None:
+        self.start_count += 1
+        self._mark_running()
+
+    async def on_stop(self) -> None:
+        pass
+
+
 class _LoopOwnerService(Service):
     def __init__(self, service_id: str) -> None:
         super().__init__(service_id, service_id)
@@ -264,6 +279,51 @@ async def test_snapshot_reflects_live_state() -> None:
     assert snap.state == "RUNNING"
     assert snap.last_error is None
     assert snap.started_at is not None
+    assert snap.manually_started is False
+
+
+def test_manually_started_service_flag() -> None:
+    svc = _ManuallyStartedService("basket_strategy_3")
+    assert svc.manually_started is True
+    assert svc.snapshot().manually_started is True
+
+
+@pytest.mark.asyncio
+async def test_registry_start_all_skips_manually_started_roots() -> None:
+    postgres = _ResourceService("postgres")
+    strategy = _ManuallyStartedService("basket_strategy_3")
+
+    registry = ServiceRegistry()
+    registry.register(postgres)
+    registry.register(strategy)
+
+    await registry.start_all()
+
+    assert postgres.state == ServiceState.RUNNING
+    assert strategy.state == ServiceState.STOPPED
+    assert strategy.start_count == 0
+
+
+@pytest.mark.asyncio
+async def test_registry_start_starts_manually_started_service() -> None:
+    strategy = _ManuallyStartedService("basket_strategy_3")
+    registry = ServiceRegistry()
+    registry.register(strategy)
+
+    await registry.start("basket_strategy_3")
+
+    assert strategy.state == ServiceState.RUNNING
+    assert strategy.start_count == 1
+
+
+@pytest.mark.asyncio
+async def test_manually_started_service_starts_when_called_directly() -> None:
+    strategy = _ManuallyStartedService("basket_strategy_3")
+
+    await strategy.start()
+
+    assert strategy.state == ServiceState.RUNNING
+    assert strategy.start_count == 1
 
 
 # ---------------------------------------------------------------------------

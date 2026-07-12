@@ -79,6 +79,11 @@ def test_on_start_registers_basket_event_listeners() -> None:
     assert EventType.SYMBOLS_UNTRADEABLE in event_types
 
 
+def test_basket_strategy_service_is_manually_started() -> None:
+    service = _make_service()
+    assert service.manually_started is True
+
+
 def test_run_exit_only_moves_to_exit_only_mode() -> None:
     service = _make_service()
     service.start_listening()
