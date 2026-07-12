@@ -882,13 +882,13 @@ async def handle_status_risk_button(client: Client, message: Message) -> None:
 
     metrics = runner.risk_manager.get_metrics()
 
-    is_listening = metrics.get("is_listening", False)
+    is_running = metrics.get("is_running", False)
     enabled = metrics.get("enabled", False)
-    status_emoji = "🟢" if is_listening else "🔴"
+    status_emoji = "🟢" if is_running else "🔴"
 
     lines = [
         "🛡 Risk Manager Status",
-        f"{status_emoji} {'Listening' if is_listening else 'Stopped'}",
+        f"{status_emoji} {'Listening' if is_running else 'Stopped'}",
         f"Enabled: {'yes' if enabled else 'no'}",
         f"Stop-loss mode: {metrics.get('stop_loss_mode', 'unknown')}",
         f"Symbols: {metrics.get('total_symbols', 0)}",

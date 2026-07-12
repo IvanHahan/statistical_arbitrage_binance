@@ -18,7 +18,7 @@ from src.infra.redis_client import init_redis
 from src.portfolio_manager import PortfolioManager
 from src.position_manager import BasePositionManager, init_position_manager
 from src.position_reconciler.job import PositionReconcilerJob
-from src.risk_manager import RiskManager
+from src.services.risk_manager_service import RiskManagerService
 from src.services.scheduler_service import SchedulerService
 from src.services.event_bus import EventType
 from src.services.event_bus.in_memory import Listener
@@ -155,7 +155,7 @@ class Runner:
         self._market_tick_listeners: list[Listener] = []
         self.strategies: Dict[str, BaseStrategy] = {}
         self.basket_strategy_services: Dict[str, BasketStrategyService] = {}
-        self.risk_manager: Optional[RiskManager] = None
+        self.risk_manager: Optional[RiskManagerService] = None
         self.trading_service: Optional[TradingService] = None
         self.portfolio_manager: Optional[PortfolioManager] = None
         self.publisher: Optional[RedisPublisher] = None
@@ -228,12 +228,12 @@ class Runner:
                     strategy_name=name,
                 )
 
-        # Risk manager
-        self.risk_manager = RiskManager(
+        if self.event_bus_service is None:
+            raise RuntimeError("event_bus_service must be set before Runner._setup")
+        self.risk_manager = RiskManagerService(
             config=self.config.risk_manager,
             position_manager=self.position_manager,
-            consumer=RedisStreamConsumer(self.redis, process_latest_only=False),
-            publisher=RedisPublisher(self.redis),
+            event_bus_service=self.event_bus_service,
         )
 
         # Trade manager
@@ -306,27 +306,15 @@ class Runner:
         a shared parser.  No wrapper abstractions.
         """
 
-        # RiskManager ticks are delivered via the event bus (MARKET_TICK);
-        # see :meth:`_register_market_tick_listeners`.
+        # RiskManagerService subscribes to MARKET_TICK in its own ``on_start``.
         # Basket strategy services subscribe in their own ``on_start``.
 
     def _register_market_tick_listeners(self) -> None:
-        """Wire MARKET_TICK consumers: risk manager + legacy stream relay."""
-        if self.event_bus_service is None or self.risk_manager is None:
+        """Wire legacy per-symbol market-data stream relay from MARKET_TICK."""
+        if self.event_bus_service is None:
             return
         if self.publisher is None:
             return
-
-        async def on_risk_tick(payload: dict) -> None:
-            await self.risk_manager.on_tick(parse_tick_data(payload))
-
-        self._market_tick_listeners.append(
-            self.event_bus_service.add_listener(
-                "Risk Manager",
-                EventType.MARKET_TICK,
-                on_risk_tick,
-            )
-        )
 
         prefix = self.config.market_collector.stream_prefix
         publish_unified = self.config.market_collector.publish_unified_stream
@@ -374,7 +362,7 @@ class Runner:
         # carries the symbols the first time they tick.
         logger.info("Runner._bootstrap: starting trade and risk managers")
         await self.trading_service.start()
-        self.risk_manager.start_listening()
+        await self.risk_manager.start()
 
     # ------------------------------------------------------------------
     # _schedule: start listeners, schedulers
@@ -402,7 +390,8 @@ class Runner:
         self._unregister_market_tick_listeners()
         if self.market_collector_controller is not None:
             await self.market_collector_controller.stop()
-        self.risk_manager.stop_listening()
+        if self.risk_manager is not None:
+            await self.risk_manager.stop()
         if self.trading_service is not None:
             await self.trading_service.stop()
         logger.info("Core services stopped.")

@@ -35,7 +35,7 @@ from src.services.market_collector_service import MarketCollectorService
 from src.services.redis_service import RedisService
 from src.streams.listeners import parse_tick_data
 from src.position_manager import BasePositionManager, create_position_manager
-from src.risk_manager import RiskManager
+from src.services.risk_manager_service import RiskManagerConfig, RiskManagerService
 from src.strategies import get_strategy_class
 from src.strategies.base_strategy import BaseStrategy
 from src.streams.consumer import RedisStreamConsumer
@@ -60,7 +60,7 @@ class SimulationRunner:
         self.market_collector: Optional[MarketCollectorService] = None
         self.position_manager: Optional[BasePositionManager] = None
         self.execution_engine: Optional[BaseExecutionEngine] = None
-        self.risk_manager: Optional[RiskManager] = None
+        self.risk_manager: Optional[RiskManagerService] = None
         self.event_bus_service: Optional[RedisEventBusService] = None
         self.publisher: Optional[RedisPublisher] = None
         self._market_tick_listeners: list = []
@@ -113,15 +113,6 @@ class SimulationRunner:
             ticks_histories[symbol] = tick_history
             await asyncio.sleep(0.1)  # Avoid rate limits
 
-        # Initialize risk manager
-        self.config.risk_manager.symbols = self.config.market_collector.symbols
-        self.risk_manager = RiskManager(
-            config=self.config.risk_manager,
-            position_manager=self.position_manager,
-            consumer=RedisStreamConsumer(self.redis, process_latest_only=True),
-            publisher=RedisPublisher(self.redis),
-        )
-
         # Initialize market data collector
         self.exchange_ws_client = BinanceWebSocketClient(self.config.binance)
         if self.db_pool is None:
@@ -143,6 +134,13 @@ class SimulationRunner:
             event_bus_service=self.event_bus_service,
             exchange_ws_client=self.exchange_ws_client,
             exchange_client=self.binance_client or BinanceClient(self.config.binance),
+        )
+
+        self.config.risk_manager.symbols = self.config.market_collector.symbols
+        self.risk_manager = RiskManagerService(
+            config=self.config.risk_manager,
+            position_manager=self.position_manager,
+            event_bus_service=self.event_bus_service,
         )
 
         # Initialize strategies
@@ -190,7 +188,7 @@ class SimulationRunner:
         for strategy in self.strategies:
             strategy.start_listening()
         logger.info(f"Started {len(self.strategies)} strategies")
-        self.risk_manager.start_listening()
+        await self.risk_manager.start()
         logger.info("Risk manager started")
 
         self.execution_engine.start_listening()
@@ -201,22 +199,11 @@ class SimulationRunner:
         logger.info("=" * 60)
 
     def _register_market_tick_listeners(self) -> None:
-        """Wire MARKET_TICK consumers: risk manager + legacy stream relay."""
-        if self.event_bus_service is None or self.risk_manager is None:
+        """Wire legacy per-symbol market-data stream relay from MARKET_TICK."""
+        if self.event_bus_service is None:
             return
         if self.publisher is None:
             return
-
-        async def on_risk_tick(payload: dict) -> None:
-            await self.risk_manager.on_tick(parse_tick_data(payload))
-
-        self._market_tick_listeners.append(
-            self.event_bus_service.add_listener(
-                "Risk Manager",
-                EventType.MARKET_TICK,
-                on_risk_tick,
-            )
-        )
 
         prefix = self.config.market_collector.stream_prefix
         publish_unified = self.config.market_collector.publish_unified_stream
@@ -257,7 +244,8 @@ class SimulationRunner:
         for strategy in self.strategies:
             strategy.stop_listening()
 
-        self.risk_manager.stop_listening()
+        if self.risk_manager is not None:
+            await self.risk_manager.stop()
 
         if self.execution_engine:
             self.execution_engine.stop_listening()

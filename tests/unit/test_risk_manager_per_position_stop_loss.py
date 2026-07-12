@@ -12,7 +12,8 @@ import pytest
 
 from src.domain import Position, PositionLeg
 from src.position_manager.base import BasePositionManager
-from src.risk_manager.manager import RiskManager, RiskManagerConfig
+from src.services.risk_manager_service import RiskManagerConfig, RiskManagerService
+from tests.unit.trading_service_helpers import make_mock_event_bus_service
 
 
 def make_position(
@@ -60,20 +61,15 @@ def config() -> RiskManagerConfig:
 
 
 @pytest.fixture
-def risk_manager(config: RiskManagerConfig) -> RiskManager:
+def risk_manager(config: RiskManagerConfig) -> RiskManagerService:
     mock_pm = MagicMock(spec=BasePositionManager)
     mock_pm.get_active_positions = AsyncMock(return_value=[])
     mock_pm.update_active_positions_by_symbol = AsyncMock()
 
-    mock_consumer = MagicMock()
-    mock_publisher = MagicMock()
-    mock_publisher.publish = AsyncMock(return_value="mock-id")
-
-    rm = RiskManager(
+    rm = RiskManagerService(
         config=config,
         position_manager=mock_pm,
-        consumer=mock_consumer,
-        publisher=mock_publisher,
+        event_bus_service=make_mock_event_bus_service(),
     )
     rm._current_prices["BTCUSDT"] = 50000.0
     rm._current_prices["ETHUSDT"] = 3000.0
@@ -86,7 +82,7 @@ def risk_manager(config: RiskManagerConfig) -> RiskManager:
 
 
 @pytest.mark.asyncio
-async def test_stop_loss_pct_from_metadata_used(risk_manager: RiskManager) -> None:
+async def test_stop_loss_pct_from_metadata_used(risk_manager: RiskManagerService) -> None:
     """When metadata has stop_loss_pct, it is used instead of global config."""
     pos = make_position(
         "sl_pos_1",
@@ -113,7 +109,7 @@ async def test_stop_loss_pct_from_metadata_used(risk_manager: RiskManager) -> No
 
 
 @pytest.mark.asyncio
-async def test_stop_loss_pct_from_metadata_triggers(risk_manager: RiskManager) -> None:
+async def test_stop_loss_pct_from_metadata_triggers(risk_manager: RiskManagerService) -> None:
     """When metadata has stop_loss_pct, it triggers close at that threshold."""
     pos = make_position(
         "sl_pos_2",
@@ -139,7 +135,7 @@ async def test_stop_loss_pct_from_metadata_triggers(risk_manager: RiskManager) -
 
 
 @pytest.mark.asyncio
-async def test_stop_loss_pct_fallback_to_global(risk_manager: RiskManager) -> None:
+async def test_stop_loss_pct_fallback_to_global(risk_manager: RiskManagerService) -> None:
     """When metadata has no stop_loss_pct, global config.stop_loss_pct is used."""
     pos = make_position(
         "sl_pos_3",
@@ -171,7 +167,7 @@ async def test_stop_loss_pct_fallback_to_global(risk_manager: RiskManager) -> No
 
 @pytest.mark.asyncio
 async def test_max_holding_period_from_metadata_used(
-    risk_manager: RiskManager,
+    risk_manager: RiskManagerService,
 ) -> None:
     """When metadata has max_holding_period, it overrides global."""
     pos = make_position(
@@ -199,7 +195,7 @@ async def test_max_holding_period_from_metadata_used(
 
 
 @pytest.mark.asyncio
-async def test_max_holding_period_fallback(risk_manager: RiskManager) -> None:
+async def test_max_holding_period_fallback(risk_manager: RiskManagerService) -> None:
     """When metadata has no max_holding_period, global config is used."""
     pos = make_position(
         "hp_pos_2",
@@ -227,7 +223,7 @@ async def test_max_holding_period_fallback(risk_manager: RiskManager) -> None:
 
 
 @pytest.mark.asyncio
-async def test_max_holding_period_not_exceeded(risk_manager: RiskManager) -> None:
+async def test_max_holding_period_not_exceeded(risk_manager: RiskManagerService) -> None:
     """Position under per-position max_holding_period is NOT closed."""
     pos = make_position(
         "hp_pos_3",
@@ -259,7 +255,7 @@ async def test_max_holding_period_not_exceeded(risk_manager: RiskManager) -> Non
 
 
 @pytest.mark.asyncio
-async def test_both_fields_independent(risk_manager: RiskManager) -> None:
+async def test_both_fields_independent(risk_manager: RiskManagerService) -> None:
     """stop_loss_pct and max_holding_period from metadata operate independently."""
     pos = make_position(
         "both_pos",
@@ -298,7 +294,7 @@ async def test_both_fields_independent(risk_manager: RiskManager) -> None:
 
 @pytest.mark.asyncio
 async def test_trailing_stop_uses_global_not_metadata(
-    risk_manager: RiskManager,
+    risk_manager: RiskManagerService,
 ) -> None:
     """Trailing-stop mode still uses global config, not per-position SL."""
     risk_manager.config.stop_loss_mode = "trailing"

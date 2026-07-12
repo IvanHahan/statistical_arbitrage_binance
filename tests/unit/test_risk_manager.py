@@ -8,7 +8,9 @@ import pytest
 
 from tests.unit.conftest import published_trade_signals, published_trading_locks
 from src.domain import Position, PositionCloseReason, PositionLeg, TickData
-from src.risk_manager.manager import RiskManager, RiskManagerConfig
+from src.services.risk_manager_service import RiskManagerConfig, RiskManagerService
+from src.services.event_bus import EventType
+from tests.unit.trading_service_helpers import make_mock_event_bus_service
 from src.strategies.price_tracker import PriceTracker
 
 
@@ -62,15 +64,12 @@ def mock_publisher():
 
 
 @pytest.fixture
-def risk_manager(
-    risk_manager_config, mock_position_manager, mock_consumer, mock_publisher
-):
-    """RiskManager instance with mocked dependencies."""
-    return RiskManager(
+def risk_manager(risk_manager_config, mock_position_manager):
+    """RiskManagerService instance with mocked dependencies."""
+    return RiskManagerService(
         config=risk_manager_config,
         position_manager=mock_position_manager,
-        consumer=mock_consumer,
-        publisher=mock_publisher,
+        event_bus_service=make_mock_event_bus_service(),
     )
 
 
@@ -109,24 +108,18 @@ def sample_position():
 
 
 class TestRiskManagerInitialization:
-    """Test RiskManager initialization."""
+    """Test RiskManagerService initialization."""
 
-    def test_initialization(
-        self, risk_manager_config, mock_position_manager, mock_consumer, mock_publisher
-    ):
-        """Test RiskManager initializes with correct config."""
-        manager = RiskManager(
+    def test_initialization(self, risk_manager_config, mock_position_manager):
+        manager = RiskManagerService(
             config=risk_manager_config,
             position_manager=mock_position_manager,
-            consumer=mock_consumer,
-            publisher=mock_publisher,
+            event_bus_service=make_mock_event_bus_service(),
         )
 
         assert manager.config == risk_manager_config
         assert manager.position_manager == mock_position_manager
-        assert manager.consumer == mock_consumer
-        assert manager.publisher == mock_publisher
-        assert manager.is_listening is False
+        assert manager.is_running is False
 
     def test_price_trackers_created(self, risk_manager):
         """Test price trackers are created for each symbol."""
@@ -137,56 +130,49 @@ class TestRiskManagerInitialization:
         for tracker in risk_manager.price_trackers.values():
             assert isinstance(tracker, PriceTracker)
 
-    def test_consumer_callbacks_not_registered_in_init(
-        self, risk_manager, mock_consumer
+    @pytest.mark.asyncio
+    async def test_disabled_manager_does_not_start(
+        self, risk_manager_config, mock_position_manager
     ):
-        """Callback registration is done in Runner._setup, not __init__."""
-        assert not mock_consumer.register_callback.called
-
-    def test_disabled_manager_not_listening(
-        self, risk_manager_config, mock_position_manager, mock_consumer, mock_publisher
-    ):
-        """Test disabled manager doesn't start listening."""
         config = RiskManagerConfig(enabled=False)
-        manager = RiskManager(
+        manager = RiskManagerService(
             config=config,
             position_manager=mock_position_manager,
-            consumer=mock_consumer,
-            publisher=mock_publisher,
+            event_bus_service=make_mock_event_bus_service(),
         )
 
-        manager.start_listening()
-        assert manager.is_listening is False
-        mock_consumer.start.assert_not_called()
+        await manager.start()
+        assert manager.is_running is False
 
 
-class TestStartStopListening:
-    """Test starting and stopping listening."""
+class TestServiceLifecycle:
+    """Test Service start/stop lifecycle."""
 
-    def test_start_listening(self, risk_manager, mock_consumer):
-        """Test starting listener."""
-        risk_manager.start_listening()
+    @pytest.mark.asyncio
+    async def test_start_registers_market_tick_listener(self, risk_manager):
+        await risk_manager.start()
 
-        assert risk_manager.is_listening is True
-        mock_consumer.start.assert_called_once()
+        assert risk_manager.is_running is True
+        event_types = {
+            call.args[1]
+            for call in risk_manager._event_bus_service.add_listener.call_args_list
+        }
+        assert EventType.MARKET_TICK in event_types
 
-    def test_start_listening_already_listening(self, risk_manager, mock_consumer):
-        """Test starting when already listening."""
-        risk_manager.start_listening()
-        mock_consumer.start.reset_mock()
+    @pytest.mark.asyncio
+    async def test_start_is_idempotent(self, risk_manager):
+        await risk_manager.start()
+        await risk_manager.start()
 
-        risk_manager.start_listening()
+        assert risk_manager._event_bus_service.add_listener.call_count == 1
 
-        # Should not call start again
-        mock_consumer.start.assert_not_called()
+    @pytest.mark.asyncio
+    async def test_stop_removes_listeners(self, risk_manager):
+        await risk_manager.start()
+        await risk_manager.stop()
 
-    def test_stop_listening(self, risk_manager, mock_consumer):
-        """Test stopping listener."""
-        risk_manager.start_listening()
-        risk_manager.stop_listening()
-
-        assert risk_manager.is_listening is False
-        mock_consumer.stop.assert_called_once()
+        assert risk_manager.is_running is False
+        assert risk_manager._event_bus_service.remove_listener.call_count >= 1
 
 
 class TestTickDataProcessing:
@@ -196,7 +182,6 @@ class TestTickDataProcessing:
     async def test_on_tick_disabled_manager(self, risk_manager):
         """Test on_tick does nothing when disabled."""
         risk_manager.config.enabled = False
-        risk_manager.is_listening = False
 
         tick = TickData(
             symbol="BTCUSDT",
@@ -217,7 +202,7 @@ class TestTickDataProcessing:
     @pytest.mark.asyncio
     async def test_on_tick_updates_current_price(self, risk_manager):
         """Test on_tick updates current price."""
-        risk_manager.is_listening = True
+        risk_manager._mark_running()
 
         tick = TickData(
             symbol="BTCUSDT",
@@ -236,7 +221,7 @@ class TestTickDataProcessing:
     @pytest.mark.asyncio
     async def test_on_tick_updates_positions(self, risk_manager, mock_position_manager):
         """Test on_tick updates position PnL."""
-        risk_manager.is_listening = True
+        risk_manager._mark_running()
 
         tick = TickData(
             symbol="BTCUSDT",
@@ -258,7 +243,7 @@ class TestTickDataProcessing:
     @pytest.mark.asyncio
     async def test_on_tick_lazy_tracker_creation(self, risk_manager):
         """Test on_tick lazily creates a tracker for unknown symbols."""
-        risk_manager.is_listening = True
+        risk_manager._mark_running()
         assert "SOLUSDT" not in risk_manager.price_trackers
 
         tick = TickData(
@@ -487,7 +472,7 @@ class TestHoldingPeriodCheck:
         sample_position.legs[1].unrealized_pnl = 50.0
         sample_position.total_unrealized_pnl = 150.0
 
-        risk_manager.is_listening = True
+        risk_manager._mark_running()
         risk_manager._current_prices = {"BTCUSDT": 50100.0, "ETHUSDT": 3010.0}
         mock_position_manager.get_active_positions.return_value = [sample_position]
 
@@ -509,7 +494,7 @@ class TestHoldingPeriodCheck:
         sample_position.legs[1].unrealized_pnl = 50.0
         sample_position.total_unrealized_pnl = 150.0
 
-        risk_manager.is_listening = True
+        risk_manager._mark_running()
         risk_manager._current_prices = {"BTCUSDT": 50100.0, "ETHUSDT": 3010.0}
         mock_position_manager.get_active_positions_with_symbol.return_value = [
             sample_position
@@ -645,7 +630,7 @@ class TestRiskStateTracking:
         mock_position_manager.get_active_positions_with_symbol.return_value = [
             sample_position
         ]
-        risk_manager.is_listening = True
+        risk_manager._mark_running()
 
         # This should be tested in _check_positions_for_symbol
         # The position should be skipped due to is_closing flag
@@ -670,7 +655,7 @@ class TestPositionFiltering:
         sample_position.total_unrealized_pnl = 150.0
 
         mock_position_manager.get_active_positions.return_value = [sample_position]
-        risk_manager.is_listening = True
+        risk_manager._mark_running()
         risk_manager._current_prices = {"BTCUSDT": 50100.0, "ETHUSDT": 3010.0}
 
         await risk_manager._check_positions_for_symbol("BTCUSDT", 50100.0)
@@ -831,7 +816,7 @@ class TestGetMetrics:
         """get_metrics must return dictionary with expected keys."""
         metrics = risk_manager.get_metrics()
         assert isinstance(metrics, dict)
-        assert "is_listening" in metrics
+        assert "is_running" in metrics
         assert "enabled" in metrics
         assert "symbols" in metrics
         assert "total_symbols" in metrics
@@ -847,20 +832,19 @@ class TestGetMetrics:
         assert metrics["total_symbols"] == len(risk_manager.price_trackers)
         assert metrics["symbols"] == list(risk_manager.price_trackers.keys())
 
-    def test_get_metrics_listening_status(self, risk_manager):
-        """is_listening must reflect actual state."""
-        risk_manager.is_listening = False
+    def test_get_metrics_running_status(self, risk_manager):
+        """is_running must reflect actual service state."""
         metrics = risk_manager.get_metrics()
-        assert metrics["is_listening"] is False
+        assert metrics["is_running"] is False
 
-        risk_manager.is_listening = True
+        risk_manager._mark_running()
         metrics = risk_manager.get_metrics()
-        assert metrics["is_listening"] is True
+        assert metrics["is_running"] is True
 
     @pytest.mark.asyncio
     async def test_get_metrics_tracks_last_tick(self, risk_manager):
         """last_tick_per_symbol must be populated after on_tick."""
-        risk_manager.is_listening = True
+        risk_manager._mark_running()
         tick = TickData(
             symbol="BTCUSDT",
             price=50100.0,
@@ -886,7 +870,7 @@ class TestGetMetrics:
     async def test_get_metrics_last_tick_disabled(self, risk_manager):
         """Ticks should not be tracked when risk manager is disabled."""
         risk_manager.config.enabled = False
-        risk_manager.is_listening = True
+        risk_manager._mark_running()
         tick = TickData(
             symbol="BTCUSDT",
             price=50100.0,

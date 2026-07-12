@@ -25,9 +25,7 @@ def mock_runner():
 
         # Mock risk manager
         runner.risk_manager = AsyncMock()
-        runner.risk_manager.consumer = MagicMock()
-        runner.risk_manager.consumer.register_callback = MagicMock()
-        runner.risk_manager.start_listening = MagicMock()
+        runner.risk_manager.start = AsyncMock()
 
         # Mock strategies
         runner.strategies = {}
@@ -74,7 +72,7 @@ async def test_bootstrap_starts_trade_and_risk_managers(mock_runner):
 
     mock_runner.market_collector_service.start.assert_not_called()
     mock_runner.market_collector_controller.start.assert_not_called()
-    mock_runner.risk_manager.start_listening.assert_called_once()
+    mock_runner.risk_manager.start.assert_awaited_once()
     mock_runner.trading_service.start.assert_awaited_once()
 
 
@@ -84,7 +82,7 @@ async def test_bootstrap_starts_trade_and_risk_managers(mock_runner):
 
 
 def test_register_all_callbacks_registers_market_tick_on_event_bus(mock_runner):
-    """Risk manager ticks are delivered via MARKET_TICK event-bus listeners."""
+    """Legacy market-data relay listens on MARKET_TICK via the event bus."""
     from src.runner import Runner
 
     mock_runner.event_bus_service = MagicMock()
@@ -96,8 +94,7 @@ def test_register_all_callbacks_registers_market_tick_on_event_bus(mock_runner):
 
     Runner._register_market_tick_listeners(mock_runner)
 
-    assert mock_runner.event_bus_service.add_listener.call_count == 2
-    mock_runner.risk_manager.consumer.register_callback.assert_not_called()
+    assert mock_runner.event_bus_service.add_listener.call_count == 1
 
 
 def test_register_all_callbacks_does_not_wire_basket_consumers(mock_runner):

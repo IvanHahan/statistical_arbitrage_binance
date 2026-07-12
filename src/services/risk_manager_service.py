@@ -1,7 +1,7 @@
-"""Risk Manager implementation with stop-loss monitoring."""
+"""Risk management as a long-lived :class:`Service`."""
 
-import asyncio
-import json
+from __future__ import annotations
+
 from datetime import datetime, timezone
 from typing import Dict, List, Literal, Optional, Set
 
@@ -17,15 +17,17 @@ from src.domain import (
 )
 from src.position_manager.base import BasePositionManager
 from src.services.event_bus import EventType, get_bus
+from src.services.event_bus.in_memory import Listener
+from src.services.event_bus.service import RedisEventBusService
+from src.services.service import Service
 from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig
-from src.streams.consumer import BaseConsumer
-from src.streams.listeners import TickListener
-from src.streams.publisher import BasePublisher
+from src.streams.listeners import TickListener, parse_tick_data
 from src.utils.logging import logger
+
+SERVICE_ID = "risk_manager"
 
 
 class RiskManagerConfig(BaseModel):
-
     stop_loss_pct: float = 0.02
     trailing_stop_pct: float = 0.01
     trailing_stop_activation_pct: float = 0.005
@@ -42,21 +44,23 @@ class RiskManagerConfig(BaseModel):
     price_tracker: PriceTrackerConfig = PriceTrackerConfig()
 
 
-class RiskManager(TickListener):
+class RiskManagerService(Service, TickListener):
+    """Monitors open positions and emits FORCE_CLOSE signals on risk breaches."""
 
     def __init__(
         self,
         config: RiskManagerConfig,
+        *,
         position_manager: BasePositionManager,
-        consumer: BaseConsumer,
-        publisher: BasePublisher,
-    ):
+        event_bus_service: RedisEventBusService,
+    ) -> None:
+        super().__init__(service_id=SERVICE_ID, name="Risk Manager")
+        self.depends_on(event_bus_service)
         self.config = config
         self.position_manager = position_manager
-        self.consumer = consumer
-        self.publisher = publisher
+        self._event_bus_service = event_bus_service
+        self._listeners: list[Listener] = []
 
-        # Price trackers for each symbol
         self.price_trackers: Dict[str, PriceTracker] = {
             symbol: PriceTracker(config.price_tracker) for symbol in config.symbols
         }
@@ -66,11 +70,9 @@ class RiskManager(TickListener):
         self._position_risk_state: Dict[str, Dict] = {}
         self._leg_risk_state: Dict[str, Dict] = {}
         self._last_tick_per_symbol: Dict[str, datetime] = {}
-        self.is_listening = False
-        self._sync_task: Optional[asyncio.Task] = None
 
         logger.info(
-            f"RiskManager initialized: stop_loss={config.stop_loss_pct}%, "
+            f"RiskManagerService initialized: stop_loss={config.stop_loss_pct}%, "
             f"mode={config.stop_loss_mode}, enabled={config.enabled}"
         )
 
@@ -79,18 +81,28 @@ class RiskManager(TickListener):
         """Return symbols with active price trackers."""
         return set(self.price_trackers.keys())
 
-    def start_listening(self) -> None:
-        """Start listening for market data and monitoring positions."""
+    async def should_start(self) -> bool:
         if not self.config.enabled:
-            logger.info("RiskManager disabled in config, not starting")
-            return
-        if self.is_listening:
-            logger.warning("RiskManager already listening")
-            return
+            logger.info("RiskManagerService disabled in config, not starting")
+            return False
+        return True
 
-        self.is_listening = True
-        self.consumer.start()
-        logger.info("RiskManager started listening")
+    async def on_start(self) -> None:
+        self._listeners.append(
+            self._event_bus_service.add_listener(
+                self.name,
+                EventType.MARKET_TICK,
+                self._on_market_tick_event,
+            )
+        )
+        self._mark_running()
+        logger.info("RiskManagerService started listening")
+
+    async def on_stop(self) -> None:
+        for listener in list(self._listeners):
+            self._event_bus_service.remove_listener(listener)
+        self._listeners.clear()
+        logger.info("RiskManagerService stopped")
 
     def add_symbols(self, symbols: List[str]) -> None:
         """Add symbols — creates price trackers."""
@@ -102,7 +114,7 @@ class RiskManager(TickListener):
             if symbol not in self.price_trackers:
                 self.price_trackers[symbol] = PriceTracker(self.config.price_tracker)
             self._symbols.add(symbol)
-            logger.info(f"RiskManager added symbol: {symbol}")
+            logger.info(f"RiskManagerService added symbol: {symbol}")
 
         self.config.symbols = list(set(self.config.symbols) | set(new_symbols))
 
@@ -123,24 +135,16 @@ class RiskManager(TickListener):
             ]
             for leg_id in legs_to_remove:
                 self._leg_risk_state.pop(leg_id, None)
-            logger.info(f"RiskManager removed symbol: {symbol}")
+            logger.info(f"RiskManagerService removed symbol: {symbol}")
 
         self.config.symbols = [s for s in self.config.symbols if s not in obsolete]
 
-    def stop_listening(self) -> None:
-        """Stop listening for market data."""
-        logger.info("Stopping RiskManager")
-        self.is_listening = False
-        self.consumer.stop()
-        logger.info("RiskManager stopped")
-
-    # ------------------------------------------------------------------
-    # Market data handlers
-    # ------------------------------------------------------------------
+    async def _on_market_tick_event(self, payload: dict) -> None:
+        await self.on_tick(parse_tick_data(payload))
 
     async def on_tick(self, tick: TickData) -> None:
         """Handle incoming tick data."""
-        if not self.config.enabled or not self.is_listening:
+        if not self.config.enabled or not self.is_running:
             return
 
         self._last_tick_per_symbol[tick.symbol] = datetime.now(timezone.utc)
@@ -153,10 +157,11 @@ class RiskManager(TickListener):
 
         tracker = self.price_trackers.get(tick.symbol)
         if not tracker:
-            # Lazy tracker creation for symbols we haven't explicitly registered
             self.price_trackers[tick.symbol] = PriceTracker(self.config.price_tracker)
             tracker = self.price_trackers[tick.symbol]
-            logger.info(f"RiskManager lazily created tracker for {tick.symbol}")
+            logger.info(
+                f"RiskManagerService lazily created tracker for {tick.symbol}"
+            )
 
         candle = tracker.add_tick(tick)
         if candle:
@@ -224,8 +229,6 @@ class RiskManager(TickListener):
                 )
                 continue
 
-            # ADR-018 D1: per-position thresholds from metadata
-            # (fallback to global config)
             per_position_sl = position.metadata.get(
                 "stop_loss_pct", self.config.stop_loss_pct
             )
@@ -328,11 +331,6 @@ class RiskManager(TickListener):
             f"legs={len(position.legs)}"
         )
 
-        # Lock the strategy before publishing the close signal only when
-        # the close is caused by stop-loss / max-holding. Those are the only
-        # reasons that trigger basket/pair invalidation; the strategy releases
-        # the lock after expiry. Take-profit and trailing-stop closes do not
-        # invalidate, so they must not take a lock.
         if reason in {
             PositionCloseReason.STOP_LOSS_HIT,
             PositionCloseReason.HOLDING_PERIOD_EXCEEDED,
@@ -376,7 +374,7 @@ class RiskManager(TickListener):
             for sym in tracked_symbols
         }
         return {
-            "is_listening": self.is_listening,
+            "is_running": self.is_running,
             "enabled": self.config.enabled,
             "symbols": tracked_symbols,
             "total_symbols": len(tracked_symbols),
@@ -391,7 +389,6 @@ class RiskManager(TickListener):
         }
 
     async def _publish_trading_lock(self, strategy: str) -> None:
-        """Publish a trading lock event for the given strategy."""
         await get_bus().publish(
             EventType.TRADING_LOCK,
             {"strategy": strategy},
@@ -407,3 +404,6 @@ class RiskManager(TickListener):
             f"Published {signal.signal_type} signal {signal.id} "
             f"for {signal.strategy}"
         )
+
+
+__all__ = ["SERVICE_ID", "RiskManagerConfig", "RiskManagerService"]
