@@ -24,9 +24,11 @@ from .keyboards import (
     get_close_position_confirm_keyboard,
     get_close_profitable_confirm_keyboard,
     get_invalidate_all_baskets_confirm_keyboard,
+    get_jobs_status_keyboard,
     get_main_keyboard,
     get_positions_keyboard,
     get_positions_strategy_keyboard,
+    get_services_status_keyboard,
     get_shutdown_confirm_keyboard,
     get_status_keyboard,
     get_strategies_keyboard,
@@ -35,6 +37,7 @@ from .keyboards import (
     get_strategy_status_back_keyboard,
     get_strategy_status_keyboard,
     running_mode_label,
+    _service_is_running,
 )
 
 
@@ -251,6 +254,127 @@ def _humanize_seconds(seconds: float) -> str:
     days = int(seconds // 86400)
     hours = int((seconds % 86400) // 3600)
     return f"{days}d {hours}h"
+
+
+    return f"{days}d {hours}h"
+
+
+def _format_scheduled_dt(dt: Optional[datetime]) -> str:
+    """Format a scheduled datetime for operator readouts."""
+    if dt is None:
+        return "n/a"
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def _format_next_run(status) -> str:
+    """Human-readable next-run line for a scheduler job snapshot."""
+    if not status.registered or status.next_run_time is None:
+        return "n/a"
+    try:
+        next_run = status.next_run_time
+        if next_run.tzinfo is None:
+            next_run = next_run.replace(tzinfo=timezone.utc)
+        delta = (next_run - datetime.now(timezone.utc)).total_seconds()
+        when = "overdue" if delta < 0 else f"in {_humanize_seconds(delta)}"
+        return f"{when} ({_format_scheduled_dt(next_run)})"
+    except Exception:
+        return "unknown"
+
+
+def _get_service_registry(runner: Any) -> Any:
+    return getattr(runner, "service_registry", None) if runner is not None else None
+
+
+def _format_services_status_text(snapshots: list[Any]) -> str:
+    lines = ["🧩 Registered Services", ""]
+    if not snapshots:
+        lines.append("No services registered.")
+        return "\n".join(lines)
+
+    for snap in snapshots:
+        running = _service_is_running(snap.state)
+        emoji = "🟢" if running else "🔴"
+        lines.append(f"{emoji} {snap.name} ({snap.service_id})")
+        lines.append(f"  state: {snap.state}")
+        if snap.manually_started:
+            lines.append("  manually started: yes")
+        if snap.started_at is not None:
+            lines.append(f"  started: {_format_scheduled_dt(snap.started_at)}")
+        if snap.last_error:
+            lines.append(f"  last error: {snap.last_error}")
+        lines.append("")
+
+    return "\n".join(lines).rstrip()
+
+
+def _format_jobs_status_text(scheduler: Any) -> str:
+    status_emoji = "🟢" if scheduler.started else "🔴"
+    status_label = "Started" if scheduler.started else "Stopped"
+    lines = [
+        "⏱ Scheduled Jobs",
+        f"{status_emoji} Scheduler {status_label}",
+        "",
+    ]
+
+    statuses = scheduler.get_job_status()
+    if not statuses:
+        lines.append("No jobs configured.")
+        return "\n".join(lines)
+
+    for status in statuses:
+        lines.append(f"• {status.name} ({status.job_id})")
+        lines.append(
+            f"  interval: {status.interval_sec:.0f}s | "
+            f"enabled: {'yes' if status.enabled else 'no'} | "
+            f"paused: {'yes' if status.is_paused else 'no'} | "
+            f"registered: {'yes' if status.registered else 'no'}"
+        )
+        lines.append(f"  next run: {_format_next_run(status)}")
+        last_run = status.last_run_at
+        if last_run is None:
+            lines.append("  last run: never")
+        else:
+            lines.append(
+                f"  last run: {_time_ago_dt(last_run)} "
+                f"({_format_scheduled_dt(last_run)})"
+            )
+        lines.append("")
+
+    return "\n".join(lines).rstrip()
+
+
+async def _render_services_status(
+    client: Client, callback_query: CallbackQuery, runner: Any
+) -> None:
+    registry = _get_service_registry(runner)
+    if registry is None:
+        await callback_query.answer("Service registry not available.", show_alert=True)
+        return
+    snapshots = registry.get_status()
+    await _safe_edit_or_send(
+        client,
+        callback_query,
+        _format_services_status_text(snapshots),
+        reply_markup=get_services_status_keyboard(snapshots),
+    )
+
+
+async def _render_jobs_status(
+    client: Client, callback_query: CallbackQuery, runner: Any
+) -> None:
+    scheduler = getattr(runner, "scheduler", None)
+    if scheduler is None:
+        await callback_query.answer("Scheduler not available.", show_alert=True)
+        return
+    jobs = scheduler.get_job_status()
+    await _safe_edit_or_send(
+        client,
+        callback_query,
+        _format_jobs_status_text(scheduler),
+        reply_markup=get_jobs_status_keyboard(jobs),
+    )
 
 
 def format_position_concise(position: Position) -> str:
@@ -968,6 +1092,44 @@ async def handle_status_scheduler_button(client: Client, message: Message) -> No
     )
 
 
+async def handle_status_services_button(client: Client, message: Message) -> None:
+    """Handle Services status button — list registered services with controls."""
+    runner = get_runner()
+    registry = _get_service_registry(runner)
+    if registry is None:
+        await _safe_reply(
+            message,
+            "⚠️ Service registry not available.",
+            reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
+        )
+        return
+
+    snapshots = registry.get_status()
+    await _safe_reply(
+        message,
+        _format_services_status_text(snapshots),
+        reply_markup=get_services_status_keyboard(snapshots),
+    )
+
+
+async def handle_status_jobs_button(client: Client, message: Message) -> None:
+    """Handle Jobs status button — list scheduler jobs with controls."""
+    runner = get_runner()
+    if not runner or not getattr(runner, "scheduler", None):
+        await _safe_reply(
+            message,
+            "⚠️ Scheduler not available.",
+            reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
+        )
+        return
+
+    await _safe_reply(
+        message,
+        _format_jobs_status_text(runner.scheduler),
+        reply_markup=get_jobs_status_keyboard(runner.scheduler.get_job_status()),
+    )
+
+
 async def handle_status_baskets_button(client: Client, message: Message) -> None:
     """Handle Baskets status button — list active baskets and offer invalidation."""
     runner = get_runner()
@@ -1253,6 +1415,20 @@ async def handle_callback(client: Client, callback_query: CallbackQuery) -> None
     elif data == "stat_status_back":
         # Status → Strategy back — re-render the strategy list.
         await _handle_stat_status_back_callback(callback_query, runner)
+    elif data == "services_status_refresh":
+        await _handle_services_status_refresh_callback(client, callback_query, runner)
+    elif data.startswith("svc_start:"):
+        await _handle_service_start_callback(client, callback_query, data, runner)
+    elif data.startswith("svc_stop:"):
+        await _handle_service_stop_callback(client, callback_query, data, runner)
+    elif data == "jobs_status_refresh":
+        await _handle_jobs_status_refresh_callback(client, callback_query, runner)
+    elif data.startswith("job_pause:"):
+        await _handle_job_pause_callback(client, callback_query, data, runner)
+    elif data.startswith("job_resume:"):
+        await _handle_job_resume_callback(client, callback_query, data, runner)
+    elif data.startswith("job_run:"):
+        await _handle_job_run_callback(client, callback_query, data, runner)
     else:
         await callback_query.answer("Unknown action")
 
@@ -2172,3 +2348,125 @@ async def _handle_baskets_status_refresh_callback(
         await _render_baskets_status(callback_query, runner)
     except Exception as e:
         logger.debug(f"edit_message_text noop on baskets refresh: {e}")
+
+
+async def _handle_services_status_refresh_callback(
+    client: Client, callback_query: CallbackQuery, runner: Any
+) -> None:
+    await callback_query.answer("Refreshed.")
+    try:
+        await _render_services_status(client, callback_query, runner)
+    except Exception as e:
+        logger.debug(f"edit_message_text noop on services refresh: {e}")
+
+
+async def _handle_service_start_callback(
+    client: Client, callback_query: CallbackQuery, data: str, runner: Any
+) -> None:
+    service_id = data[len("svc_start:") :]
+    registry = _get_service_registry(runner)
+    if registry is None:
+        await callback_query.answer("Service registry not available.", show_alert=True)
+        return
+    try:
+        await registry.start(service_id)
+        await callback_query.answer(f"Started {service_id}.")
+    except Exception as exc:
+        logger.exception("Failed to start service {}", service_id)
+        await callback_query.answer(f"Failed to start: {exc}", show_alert=True)
+        return
+    try:
+        await _render_services_status(client, callback_query, runner)
+    except Exception as e:
+        logger.debug(f"edit_message_text noop on service start: {e}")
+
+
+async def _handle_service_stop_callback(
+    client: Client, callback_query: CallbackQuery, data: str, runner: Any
+) -> None:
+    service_id = data[len("svc_stop:") :]
+    registry = _get_service_registry(runner)
+    if registry is None:
+        await callback_query.answer("Service registry not available.", show_alert=True)
+        return
+    try:
+        await registry.stop(service_id)
+        await callback_query.answer(f"Stopped {service_id}.")
+    except Exception as exc:
+        logger.exception("Failed to stop service {}", service_id)
+        await callback_query.answer(f"Failed to stop: {exc}", show_alert=True)
+        return
+    try:
+        await _render_services_status(client, callback_query, runner)
+    except Exception as e:
+        logger.debug(f"edit_message_text noop on service stop: {e}")
+
+
+async def _handle_jobs_status_refresh_callback(
+    client: Client, callback_query: CallbackQuery, runner: Any
+) -> None:
+    await callback_query.answer("Refreshed.")
+    try:
+        await _render_jobs_status(client, callback_query, runner)
+    except Exception as e:
+        logger.debug(f"edit_message_text noop on jobs refresh: {e}")
+
+
+async def _handle_job_pause_callback(
+    client: Client, callback_query: CallbackQuery, data: str, runner: Any
+) -> None:
+    job_id = data[len("job_pause:") :]
+    scheduler = getattr(runner, "scheduler", None)
+    if scheduler is None:
+        await callback_query.answer("Scheduler not available.", show_alert=True)
+        return
+    scheduler.pause_job(job_id)
+    await callback_query.answer(f"Paused {job_id}.")
+    try:
+        await _render_jobs_status(client, callback_query, runner)
+    except Exception as e:
+        logger.debug(f"edit_message_text noop on job pause: {e}")
+
+
+async def _handle_job_resume_callback(
+    client: Client, callback_query: CallbackQuery, data: str, runner: Any
+) -> None:
+    job_id = data[len("job_resume:") :]
+    scheduler = getattr(runner, "scheduler", None)
+    if scheduler is None:
+        await callback_query.answer("Scheduler not available.", show_alert=True)
+        return
+    scheduler.resume_job(job_id)
+    await callback_query.answer(f"Resumed {job_id}.")
+    try:
+        await _render_jobs_status(client, callback_query, runner)
+    except Exception as e:
+        logger.debug(f"edit_message_text noop on job resume: {e}")
+
+
+async def _handle_job_run_callback(
+    client: Client, callback_query: CallbackQuery, data: str, runner: Any
+) -> None:
+    job_id = data[len("job_run:") :]
+    scheduler = getattr(runner, "scheduler", None)
+    if scheduler is None:
+        await callback_query.answer("Scheduler not available.", show_alert=True)
+        return
+    job = next((j for j in scheduler.jobs if j.job_id == job_id), None)
+    if job is not None and job.is_paused:
+        await callback_query.answer("Job is paused; resume first.", show_alert=True)
+        return
+    try:
+        scheduler.run_job_now(job_id)
+        await callback_query.answer(f"Triggered {job_id}.")
+    except KeyError:
+        await callback_query.answer(f"Unknown job: {job_id}", show_alert=True)
+        return
+    except Exception as exc:
+        logger.exception("Failed to run job {}", job_id)
+        await callback_query.answer(f"Failed to run: {exc}", show_alert=True)
+        return
+    try:
+        await _render_jobs_status(client, callback_query, runner)
+    except Exception as e:
+        logger.debug(f"edit_message_text noop on job run: {e}")

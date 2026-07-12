@@ -30,6 +30,8 @@ BTN_STATUS_COLLECTOR = "📡 Collector"
 BTN_STATUS_STRATEGY = "📊 Strategy"
 BTN_STATUS_RISK = "🛡 Risk"
 BTN_STATUS_SCHEDULER = "⏱ Scheduler"
+BTN_STATUS_SERVICES = "🧩 Services"
+BTN_STATUS_JOBS = "⏱ Jobs"
 BTN_STATUS_BASKETS = "📋 Baskets"
 
 # Dry-run badge — pinned as the top row of every reply keyboard when
@@ -486,9 +488,10 @@ def get_status_keyboard(dry_run: bool = False) -> ReplyKeyboardMarkup:
             [KeyboardButton(BTN_STATUS_COLLECTOR)],
             [KeyboardButton(BTN_STATUS_STRATEGY), KeyboardButton(BTN_STATUS_RISK)],
             [
-                KeyboardButton(BTN_STATUS_SCHEDULER),
-                KeyboardButton(BTN_STATUS_BASKETS),
+                KeyboardButton(BTN_STATUS_SERVICES),
+                KeyboardButton(BTN_STATUS_JOBS),
             ],
+            [KeyboardButton(BTN_STATUS_BASKETS)],
         ],
         resize_keyboard=True,
         is_persistent=True,
@@ -599,3 +602,66 @@ def get_invalidate_all_baskets_confirm_keyboard() -> InlineKeyboardMarkup:
             ]
         ]
     )
+
+
+def _service_is_running(state: str) -> bool:
+    return state in {
+        "RUNNING",
+        "STARTING",
+        "RUNNING_FULL",
+        "RUNNING_EXIT_ONLY",
+    }
+
+
+def get_services_status_keyboard(snapshots) -> InlineKeyboardMarkup:
+    """Inline keyboard for Status → Services with per-service start/stop."""
+    rows: list[list[InlineKeyboardButton]] = []
+    for snap in snapshots:
+        running = _service_is_running(snap.state)
+        action = "stop" if running else "start"
+        emoji = "🟢" if running else "🔴"
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    f"{emoji} {snap.name}: {'Stop' if running else 'Start'}",
+                    callback_data=f"svc_{action}:{snap.service_id}",
+                )
+            ]
+        )
+    rows.append(
+        [InlineKeyboardButton("🔄 Refresh", callback_data="services_status_refresh")]
+    )
+    return InlineKeyboardMarkup(rows)
+
+
+def _job_short_label(job_id: str) -> str:
+    if ":" in job_id:
+        return job_id.split(":", 1)[1][:18]
+    return job_id[:18]
+
+
+def get_jobs_status_keyboard(jobs) -> InlineKeyboardMarkup:
+    """Inline keyboard for Status → Jobs with pause/resume/run-now controls."""
+    rows: list[list[InlineKeyboardButton]] = []
+    for job in jobs:
+        label = _job_short_label(job.job_id)
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    f"⏸ {label}",
+                    callback_data=f"job_pause:{job.job_id}",
+                ),
+                InlineKeyboardButton(
+                    f"▶ {label}",
+                    callback_data=f"job_resume:{job.job_id}",
+                ),
+                InlineKeyboardButton(
+                    f"⚡ {label}",
+                    callback_data=f"job_run:{job.job_id}",
+                ),
+            ]
+        )
+    rows.append(
+        [InlineKeyboardButton("🔄 Refresh", callback_data="jobs_status_refresh")]
+    )
+    return InlineKeyboardMarkup(rows)

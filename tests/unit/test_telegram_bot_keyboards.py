@@ -12,14 +12,19 @@ for the per-strategy running-mode submenu and the "⏹ Shut" two-tap
 confirm.
 """
 
+from src.scheduler import SchedulerJobStatus
+from src.services.service import ServiceSnapshot
 from src.telegram_bot.keyboards import (
     BTN_DRY_RUN_BADGE,
     BTN_STATUS_BASKETS,
-    BTN_STATUS_SCHEDULER,
+    BTN_STATUS_JOBS,
+    BTN_STATUS_SERVICES,
     RUNNING_MODE_EXIT_ONLY,
     RUNNING_MODE_FULL,
     StrategyState,
+    get_jobs_status_keyboard,
     get_main_keyboard,
+    get_services_status_keyboard,
     get_shutdown_confirm_keyboard,
     get_statistics_keyboard,
     get_status_keyboard,
@@ -178,12 +183,12 @@ def test_button_text_matches_state():
     assert "▶️ Start paused_one" in texts
 
 
-def test_status_keyboard_includes_scheduler_button():
-    """The status submenu includes the new Scheduler button."""
+def test_status_keyboard_includes_services_and_jobs_buttons():
+    """The status submenu includes Services and Jobs buttons."""
     markup = get_status_keyboard()
     texts = [btn.text for row in markup.keyboard for btn in row]
-    assert BTN_STATUS_SCHEDULER in texts
-
+    assert BTN_STATUS_SERVICES in texts
+    assert BTN_STATUS_JOBS in texts
 
 def test_status_keyboard_includes_baskets_button():
     """The status submenu includes the Baskets button."""
@@ -384,12 +389,10 @@ def test_statistics_keyboard_dry_run_true_prepends_badge_row():
 
 
 def test_status_keyboard_default_omits_dry_run_badge():
-    """The default ``get_status_keyboard()`` (no arg) renders the
-    pre-T-039 layout: no badge row, original 4 rows.
-    """
+    """The default ``get_status_keyboard()`` (no arg) renders without badge."""
     rows = _reply_rows(get_status_keyboard())
     assert BTN_DRY_RUN_BADGE not in [t for row in rows for t in row]
-    assert len(rows) == 4
+    assert len(rows) == 5
 
 
 def test_status_keyboard_dry_run_true_prepends_badge_row():
@@ -398,4 +401,51 @@ def test_status_keyboard_dry_run_true_prepends_badge_row():
     """
     rows = _reply_rows(get_status_keyboard(dry_run=True))
     assert rows[0] == [BTN_DRY_RUN_BADGE]
-    assert len(rows) == 5
+    assert len(rows) == 6
+
+
+def test_services_status_keyboard_toggle_actions():
+    snapshots = [
+        ServiceSnapshot(
+            service_id="redis",
+            name="Redis",
+            state="RUNNING",
+            last_error=None,
+            started_at=None,
+            manually_started=False,
+        ),
+        ServiceSnapshot(
+            service_id="postgres",
+            name="Postgres",
+            state="STOPPED",
+            last_error=None,
+            started_at=None,
+            manually_started=False,
+        ),
+    ]
+    markup = get_services_status_keyboard(snapshots)
+    data = _callback_data(markup)
+    assert "svc_stop:redis" in data
+    assert "svc_start:postgres" in data
+    assert "services_status_refresh" in data
+
+
+def test_jobs_status_keyboard_pause_resume_run_actions():
+    jobs = [
+        SchedulerJobStatus(
+            job_id="basket_discovery:basket_strategy_3",
+            name="discovery_3",
+            interval_sec=900.0,
+            enabled=True,
+            is_paused=False,
+            registered=True,
+            next_run_time=None,
+            last_run_at=None,
+        )
+    ]
+    markup = get_jobs_status_keyboard(jobs)
+    data = _callback_data(markup)
+    assert "job_pause:basket_discovery:basket_strategy_3" in data
+    assert "job_resume:basket_discovery:basket_strategy_3" in data
+    assert "job_run:basket_discovery:basket_strategy_3" in data
+    assert "jobs_status_refresh" in data

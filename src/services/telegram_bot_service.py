@@ -41,6 +41,8 @@ from src.telegram_bot.handlers import (
     handle_status_collector_button,
     handle_status_risk_button,
     handle_status_scheduler_button,
+    handle_status_services_button,
+    handle_status_jobs_button,
     handle_status_strategy_button,
     handle_strategies_button,
     handler_per_strategy_stats_button,
@@ -62,6 +64,8 @@ from src.telegram_bot.keyboards import (
     BTN_STATUS_COLLECTOR,
     BTN_STATUS_RISK,
     BTN_STATUS_SCHEDULER,
+    BTN_STATUS_SERVICES,
+    BTN_STATUS_JOBS,
     BTN_STATUS_STRATEGY,
     BTN_STRATEGIES,
     get_main_keyboard,
@@ -151,6 +155,12 @@ class TelegramBotService(Service):
         )
         self.bot.on_message(filters.regex(f"^{BTN_STATUS_RISK}$"))(
             handle_status_risk_button
+        )
+        self.bot.on_message(filters.regex(f"^{BTN_STATUS_SERVICES}$"))(
+            handle_status_services_button
+        )
+        self.bot.on_message(filters.regex(f"^{BTN_STATUS_JOBS}$"))(
+            handle_status_jobs_button
         )
         self.bot.on_message(filters.regex(f"^{BTN_STATUS_SCHEDULER}$"))(
             handle_status_scheduler_button

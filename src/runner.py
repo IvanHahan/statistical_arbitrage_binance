@@ -166,6 +166,7 @@ class Runner:
         # The job's ``job_id`` is ``basket_discovery:{strategy_name}``
         # (unique per instance; the ``Scheduler`` dedupes by job_id).
         self.basket_discovery_jobs: Dict[str, BasketDiscoveryJob] = {}
+        self.service_registry: Any = None
 
     # ------------------------------------------------------------------
     # Public lifecycle

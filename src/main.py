@@ -52,6 +52,7 @@ market_collector_controller = MarketCollectorControllerService(
 runner.market_collector_service = market_collector_service
 runner.market_collector_controller = market_collector_controller
 runner.event_bus_service = event_bus_service
+runner.service_registry = service_registry
 service_registry.register(postgres_service)
 service_registry.register(redis_service)
 service_registry.register(event_bus_service)
