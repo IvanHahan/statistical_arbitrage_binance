@@ -338,7 +338,7 @@ class BasketStrategyService(BaseStrategy):
         reason = position.metadata.get("reason")
         triggered_by = position.metadata.get("triggered_by")
         risk_close = (
-            triggered_by == "risk_manager"
+            triggered_by == "position_monitor"
             and reason in INVALIDATING_CLOSE_REASONS
         )
         if risk_close:

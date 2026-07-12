@@ -8,7 +8,7 @@ the position by ``signal.id`` and never finds it — the close signal is
 silently dropped.
 
 Affects: every strategy-driven close path (MEAN_REVERSION, future
-partial-exit triggers). RiskManager force-close (SL/TP/timeout) is
+partial-exit triggers). PositionMonitor force-close (SL/TP/timeout) is
 unaffected because it correctly uses ``id=position.id``.
 
 This file tests the bug + the mean-reversion PnL math so you can see

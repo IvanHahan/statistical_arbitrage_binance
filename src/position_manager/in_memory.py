@@ -272,7 +272,7 @@ class InMemoryPositionManager(BasePositionManager):
             position: Position with updated PnL values
         """
         # Defensive check: reject updates for closed positions
-        # This prevents race conditions where RiskManager tries to update a position
+        # This prevents race conditions where PositionMonitor tries to update a position
         # that TradeManager just closed
         if position.status != "OPEN":
             logger.debug(

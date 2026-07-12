@@ -1,4 +1,4 @@
-"""Watches position lifecycle events and drives the risk manager."""
+"""Watches position lifecycle events and drives the position monitor."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from src.position_manager.base import BasePositionManager
 from src.services.event_bus import EventType
 from src.services.event_bus.in_memory import Listener
 from src.services.event_bus.service import RedisEventBusService
-from src.services.risk_manager_service import RiskManagerService
+from src.services.position_monitor_service import PositionMonitorService
 from src.services.service import Service
 from src.utils.logging import logger
 
@@ -14,25 +14,25 @@ SERVICE_ID = "position_watcher"
 
 
 class PositionWatcherService(Service):
-    """Start/stop and refresh :class:`RiskManagerService` from position events.
+    """Start/stop and refresh :class:`PositionMonitorService` from position events.
 
     Listens for ``POSITION_OPENED`` and ``POSITION_CLOSED`` on the event bus.
-    When at least one position is open the risk manager is started (if enabled)
+    When at least one position is open the position monitor is started (if enabled)
     and its symbol set is synced to the open-position universe. When the last
-    position closes the risk manager is stopped.
+    position closes the position monitor is stopped.
     """
 
     def __init__(
         self,
         *,
         position_manager: BasePositionManager,
-        risk_manager_service: RiskManagerService,
+        position_monitor_service: PositionMonitorService,
         event_bus_service: RedisEventBusService,
     ) -> None:
         super().__init__(service_id=SERVICE_ID, name="Position Watcher")
         self.depends_on(event_bus_service)
         self.position_manager = position_manager
-        self._risk_manager = risk_manager_service
+        self._position_monitor = position_monitor_service
         self._event_bus_service = event_bus_service
         self._listeners: list[Listener] = []
 
@@ -48,7 +48,7 @@ class PositionWatcherService(Service):
                     self._on_position_lifecycle_event,
                 )
             )
-        await self.refresh_risk_manager()
+        await self.refresh_position_monitor()
         self._mark_running()
         logger.info("PositionWatcherService started")
 
@@ -59,36 +59,36 @@ class PositionWatcherService(Service):
         logger.info("PositionWatcherService stopped")
 
     async def _on_position_lifecycle_event(self, payload: dict) -> None:
-        await self.refresh_risk_manager()
+        await self.refresh_position_monitor()
 
-    async def refresh_risk_manager(self) -> None:
-        """Sync risk-manager lifecycle and symbols to current open positions."""
-        if not self._risk_manager.config.enabled:
-            logger.debug("Risk manager disabled; skipping refresh")
+    async def refresh_position_monitor(self) -> None:
+        """Sync position-monitor lifecycle and symbols to current open positions."""
+        if not self._position_monitor.config.enabled:
+            logger.debug("Position monitor disabled; skipping refresh")
             return
 
         has_open = await self.position_manager.has_active_positions()
         if not has_open:
-            if self._risk_manager.is_running:
+            if self._position_monitor.is_running:
                 logger.info(
-                    "No open positions; stopping RiskManagerService"
+                    "No open positions; stopping PositionMonitorService"
                 )
-                await self._risk_manager.stop()
+                await self._position_monitor.stop()
             return
 
         symbols = await self.position_manager.get_active_symbols()
-        if not self._risk_manager.is_running:
+        if not self._position_monitor.is_running:
             logger.info(
-                "Open positions detected; starting RiskManagerService "
+                "Open positions detected; starting PositionMonitorService "
                 f"for symbols={sorted(symbols)}"
             )
-            await self._risk_manager.start()
+            await self._position_monitor.start()
 
-        self._risk_manager.sync_symbols(symbols)
-        await self._risk_manager.prune_stale_position_state()
+        self._position_monitor.sync_symbols(symbols)
+        await self._position_monitor.prune_stale_position_state()
         logger.debug(
-            "RiskManagerService refreshed: symbols={}",
-            sorted(self._risk_manager.symbols),
+            "PositionMonitorService refreshed: symbols={}",
+            sorted(self._position_monitor.symbols),
         )
 
 

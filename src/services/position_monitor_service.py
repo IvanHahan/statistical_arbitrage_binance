@@ -1,4 +1,4 @@
-"""Risk management as a long-lived :class:`Service`."""
+"""Position monitoring as a long-lived :class:`Service`."""
 
 from __future__ import annotations
 
@@ -24,10 +24,10 @@ from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig
 from src.streams.listeners import TickListener, parse_tick_data
 from src.utils.logging import logger
 
-SERVICE_ID = "risk_manager"
+SERVICE_ID = "position_monitor"
 
 
-class RiskManagerConfig(BaseModel):
+class PositionMonitorConfig(BaseModel):
     stop_loss_pct: float = 0.02
     trailing_stop_pct: float = 0.01
     trailing_stop_activation_pct: float = 0.005
@@ -44,17 +44,17 @@ class RiskManagerConfig(BaseModel):
     price_tracker: PriceTrackerConfig = PriceTrackerConfig()
 
 
-class RiskManagerService(Service, TickListener):
+class PositionMonitorService(Service, TickListener):
     """Monitors open positions and emits FORCE_CLOSE signals on risk breaches."""
 
     def __init__(
         self,
-        config: RiskManagerConfig,
+        config: PositionMonitorConfig,
         *,
         position_manager: BasePositionManager,
         event_bus_service: RedisEventBusService,
     ) -> None:
-        super().__init__(service_id=SERVICE_ID, name="Risk Manager")
+        super().__init__(service_id=SERVICE_ID, name="Position Monitor")
         self.depends_on(event_bus_service)
         self.config = config
         self.position_manager = position_manager
@@ -72,7 +72,7 @@ class RiskManagerService(Service, TickListener):
         self._last_tick_per_symbol: Dict[str, datetime] = {}
 
         logger.info(
-            f"RiskManagerService initialized: stop_loss={config.stop_loss_pct}%, "
+            f"PositionMonitorService initialized: stop_loss={config.stop_loss_pct}%, "
             f"mode={config.stop_loss_mode}, enabled={config.enabled}"
         )
 
@@ -83,7 +83,7 @@ class RiskManagerService(Service, TickListener):
 
     async def should_start(self) -> bool:
         if not self.config.enabled:
-            logger.info("RiskManagerService disabled in config, not starting")
+            logger.info("PositionMonitorService disabled in config, not starting")
             return False
         return True
 
@@ -96,13 +96,13 @@ class RiskManagerService(Service, TickListener):
             )
         )
         self._mark_running()
-        logger.info("RiskManagerService started listening")
+        logger.info("PositionMonitorService started listening")
 
     async def on_stop(self) -> None:
         for listener in list(self._listeners):
             self._event_bus_service.remove_listener(listener)
         self._listeners.clear()
-        logger.info("RiskManagerService stopped")
+        logger.info("PositionMonitorService stopped")
 
     def add_symbols(self, symbols: List[str]) -> None:
         """Add symbols — creates price trackers."""
@@ -114,7 +114,7 @@ class RiskManagerService(Service, TickListener):
             if symbol not in self.price_trackers:
                 self.price_trackers[symbol] = PriceTracker(self.config.price_tracker)
             self._symbols.add(symbol)
-            logger.info(f"RiskManagerService added symbol: {symbol}")
+            logger.info(f"PositionMonitorService added symbol: {symbol}")
 
         self.config.symbols = list(set(self.config.symbols) | set(new_symbols))
 
@@ -135,7 +135,7 @@ class RiskManagerService(Service, TickListener):
             ]
             for leg_id in legs_to_remove:
                 self._leg_risk_state.pop(leg_id, None)
-            logger.info(f"RiskManagerService removed symbol: {symbol}")
+            logger.info(f"PositionMonitorService removed symbol: {symbol}")
 
         self.config.symbols = [s for s in self.config.symbols if s not in obsolete]
 
@@ -185,7 +185,7 @@ class RiskManagerService(Service, TickListener):
             self.price_trackers[tick.symbol] = PriceTracker(self.config.price_tracker)
             tracker = self.price_trackers[tick.symbol]
             logger.info(
-                f"RiskManagerService lazily created tracker for {tick.symbol}"
+                f"PositionMonitorService lazily created tracker for {tick.symbol}"
             )
 
         candle = tracker.add_tick(tick)
@@ -383,7 +383,7 @@ class RiskManagerService(Service, TickListener):
             confidence=1.0,
             metadata={
                 "reason": reason.value,
-                "triggered_by": "risk_manager",
+                "triggered_by": "position_monitor",
             },
         )
         await self._publish_signal(signal)
@@ -431,4 +431,4 @@ class RiskManagerService(Service, TickListener):
         )
 
 
-__all__ = ["SERVICE_ID", "RiskManagerConfig", "RiskManagerService"]
+__all__ = ["SERVICE_ID", "PositionMonitorConfig", "PositionMonitorService"]

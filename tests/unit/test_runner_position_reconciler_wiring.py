@@ -40,7 +40,7 @@ def _build_runner_with_mocks(
     runner.config.market_collector = MagicMock()
     runner.config.market_collector.rediscover_interval_sec = 300
     runner.config.position_manager = MagicMock()
-    runner.config.risk_manager = MagicMock()
+    runner.config.position_monitor = MagicMock()
     runner.config.execution = MagicMock()
     runner.config.execution.dry_run = dry_run
     runner.config.trade_manager = MagicMock()
@@ -120,7 +120,7 @@ def test_runner_wires_position_manager_not_portfolio_manager_to_reconciler():
         patch("src.runner.RedisStreamConsumer", MagicMock()),
         patch("src.runner.RedisPublisher", MagicMock()),
         patch("src.runner.get_strategy_class", MagicMock()),
-        patch("src.runner.RiskManagerService", MagicMock()),
+        patch("src.runner.PositionMonitorService", MagicMock()),
         patch("src.runner.PositionWatcherService", MagicMock()),
         patch("src.runner.create_execution_engine", MagicMock()),
         patch("src.runner.TradingService", MagicMock()),
@@ -169,7 +169,7 @@ def test_runner_assigns_position_reconciler_attributes():
         patch("src.runner.RedisStreamConsumer", MagicMock()),
         patch("src.runner.RedisPublisher", MagicMock()),
         patch("src.runner.get_strategy_class", MagicMock()),
-        patch("src.runner.RiskManagerService", MagicMock()),
+        patch("src.runner.PositionMonitorService", MagicMock()),
         patch("src.runner.PositionWatcherService", MagicMock()),
         patch("src.runner.create_execution_engine", MagicMock()),
         patch("src.runner.TradingService", MagicMock()),
@@ -238,7 +238,7 @@ def test_runner_does_not_register_reconciler_in_dry_run():
         patch("src.runner.RedisStreamConsumer", MagicMock()),
         patch("src.runner.RedisPublisher", MagicMock()),
         patch("src.runner.get_strategy_class", MagicMock()),
-        patch("src.runner.RiskManagerService", MagicMock()),
+        patch("src.runner.PositionMonitorService", MagicMock()),
         patch("src.runner.PositionWatcherService", MagicMock()),
         patch("src.runner.create_execution_engine", MagicMock()),
         patch("src.runner.TradingService", MagicMock()),
@@ -273,7 +273,7 @@ def test_runner_registers_reconciler_when_dry_run_false():
         patch("src.runner.RedisStreamConsumer", MagicMock()),
         patch("src.runner.RedisPublisher", MagicMock()),
         patch("src.runner.get_strategy_class", MagicMock()),
-        patch("src.runner.RiskManagerService", MagicMock()),
+        patch("src.runner.PositionMonitorService", MagicMock()),
         patch("src.runner.PositionWatcherService", MagicMock()),
         patch("src.runner.create_execution_engine", MagicMock()),
         patch("src.runner.TradingService", MagicMock()),

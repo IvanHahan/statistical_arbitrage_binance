@@ -24,8 +24,8 @@ def mock_runner():
         runner.market_collector_service.start = AsyncMock()
 
         # Mock risk manager
-        runner.risk_manager = AsyncMock()
-        runner.risk_manager.start = AsyncMock()
+        runner.position_monitor = AsyncMock()
+        runner.position_monitor.start = AsyncMock()
         runner.position_watcher = AsyncMock()
         runner.position_watcher.start = AsyncMock()
 
@@ -38,10 +38,10 @@ def mock_runner():
         runner.trading_service.start = AsyncMock()
 
         # Mock risk manager config
-        rm_config = MagicMock()
-        rm_config.symbols = ["BTCUSDT", "ETHUSDT"]
-        rm_config.stream_prefix = "market_data"
-        runner.risk_manager.config = rm_config
+        pm_config = MagicMock()
+        pm_config.symbols = ["BTCUSDT", "ETHUSDT"]
+        pm_config.stream_prefix = "market_data"
+        runner.position_monitor.config = pm_config
 
         # Mock config
         runner.config = MagicMock()
@@ -76,7 +76,7 @@ async def test_bootstrap_starts_trade_manager_and_position_watcher(mock_runner):
     mock_runner.market_collector_controller.start.assert_not_called()
     mock_runner.position_watcher.start.assert_awaited_once()
     mock_runner.trading_service.start.assert_awaited_once()
-    mock_runner.risk_manager.start.assert_not_called()
+    mock_runner.position_monitor.start.assert_not_called()
 
 
 # ============================================================================

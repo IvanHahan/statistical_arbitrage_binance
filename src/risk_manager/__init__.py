@@ -1,15 +1,18 @@
-"""Risk management — re-exports from :mod:`src.services.risk_manager_service`."""
+"""DEPRECATED — moved to :mod:`src.position_monitor`."""
 
-from src.services.risk_manager_service import (
-    RiskManagerConfig,
-    RiskManagerService,
+from src.position_monitor import (
+    PositionMonitorConfig,
+    PositionMonitorService,
 )
 
-# Backward-compatible alias for callers that still import ``RiskManager``.
-RiskManager = RiskManagerService
+RiskManagerConfig = PositionMonitorConfig
+RiskManagerService = PositionMonitorService
+RiskManager = PositionMonitorService
 
 __all__ = [
     "RiskManager",
     "RiskManagerConfig",
     "RiskManagerService",
+    "PositionMonitorConfig",
+    "PositionMonitorService",
 ]

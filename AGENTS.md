@@ -62,7 +62,7 @@ src/
 ├── basket_discovery/    engine + job (ProcessPoolExecutor) + models
 ├── streams/             Redis Streams publisher/consumer + parsers + stream-key constants
 ├── position_manager/    Stateful: hybrid (Redis live + PostgreSQL persist) + in-memory
-├── risk_manager/        Stateful: stop-loss / take-profit / trailing / timeout
+├── position_monitor/        Stateful: stop-loss / take-profit / trailing / timeout
 ├── telegram_bot/        Stateless: operator UI (commands, keyboards, discovery flow)
 ├── infra/               exchange (binance), db (asyncpg pool), redis_client
 ├── data_operations/     DB CRUD: discovered_baskets, positions

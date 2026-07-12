@@ -31,7 +31,7 @@ def _build_runner():
 
         runner = Runner(MagicMock())
     runner.trading_service = MagicMock()
-    runner.risk_manager = MagicMock()
+    runner.position_monitor = MagicMock()
     runner.basket_strategy_services = {}
     return runner
 

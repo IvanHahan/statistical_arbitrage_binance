@@ -19,7 +19,7 @@ from src.portfolio_manager import PortfolioManager
 from src.position_manager import BasePositionManager, init_position_manager
 from src.position_reconciler.job import PositionReconcilerJob
 from src.services.position_watcher_service import PositionWatcherService
-from src.services.risk_manager_service import RiskManagerService
+from src.services.position_monitor_service import PositionMonitorService
 from src.services.scheduler_service import SchedulerService
 from src.services.event_bus import EventType
 from src.services.event_bus.in_memory import Listener
@@ -156,7 +156,7 @@ class Runner:
         self._market_tick_listeners: list[Listener] = []
         self.strategies: Dict[str, BaseStrategy] = {}
         self.basket_strategy_services: Dict[str, BasketStrategyService] = {}
-        self.risk_manager: Optional[RiskManagerService] = None
+        self.position_monitor: Optional[PositionMonitorService] = None
         self.position_watcher: Optional[PositionWatcherService] = None
         self.trading_service: Optional[TradingService] = None
         self.portfolio_manager: Optional[PortfolioManager] = None
@@ -232,14 +232,14 @@ class Runner:
 
         if self.event_bus_service is None:
             raise RuntimeError("event_bus_service must be set before Runner._setup")
-        self.risk_manager = RiskManagerService(
-            config=self.config.risk_manager,
+        self.position_monitor = PositionMonitorService(
+            config=self.config.position_monitor,
             position_manager=self.position_manager,
             event_bus_service=self.event_bus_service,
         )
         self.position_watcher = PositionWatcherService(
             position_manager=self.position_manager,
-            risk_manager_service=self.risk_manager,
+            position_monitor_service=self.position_monitor,
             event_bus_service=self.event_bus_service,
         )
 
@@ -313,7 +313,7 @@ class Runner:
         a shared parser.  No wrapper abstractions.
         """
 
-        # RiskManagerService subscribes to MARKET_TICK in its own ``on_start``.
+        # PositionMonitorService subscribes to MARKET_TICK in its own ``on_start``.
         # Basket strategy services subscribe in their own ``on_start``.
 
     def _register_market_tick_listeners(self) -> None:
@@ -363,7 +363,7 @@ class Runner:
         # Market collector is started by MarketCollectorControllerService
         # via the service registry (see main.py).
 
-        # RiskManagerService is started on demand by PositionWatcherService
+        # PositionMonitorService is started on demand by PositionWatcherService
         # when open positions exist.
         logger.info("Runner._bootstrap: starting trade manager and position watcher")
         await self.trading_service.start()
@@ -397,8 +397,8 @@ class Runner:
             await self.market_collector_controller.stop()
         if self.position_watcher is not None:
             await self.position_watcher.stop()
-        if self.risk_manager is not None and self.risk_manager.is_running:
-            await self.risk_manager.stop()
+        if self.position_monitor is not None and self.position_monitor.is_running:
+            await self.position_monitor.stop()
         if self.trading_service is not None:
             await self.trading_service.stop()
         logger.info("Core services stopped.")

@@ -20,7 +20,7 @@ def _build_runner_with_mocks():
     runner.config.market_collector = MagicMock()
     runner.config.market_collector.rediscover_interval_sec = 300
     runner.config.position_manager = MagicMock()
-    runner.config.risk_manager = MagicMock()
+    runner.config.position_monitor = MagicMock()
     runner.config.execution = MagicMock()
     runner.config.execution.dry_run = True
     runner.config.trade_manager = MagicMock()
@@ -60,9 +60,9 @@ def test_bootstrap_does_not_start_market_collector_directly():
     runner.market_collector_service = fake_collector
     runner.market_collector_controller = fake_controller
 
-    runner.risk_manager = MagicMock()
-    runner.risk_manager.stop = AsyncMock()
-    runner.risk_manager.is_running = False
+    runner.position_monitor = MagicMock()
+    runner.position_monitor.stop = AsyncMock()
+    runner.position_monitor.is_running = False
     runner.position_watcher = MagicMock()
     runner.position_watcher.start = AsyncMock()
     runner.trading_service = MagicMock()
@@ -84,9 +84,9 @@ def test_stop_services_stops_market_collector_controller():
     runner.market_collector_controller = fake_controller
     runner.position_watcher = MagicMock()
     runner.position_watcher.stop = AsyncMock()
-    runner.risk_manager = MagicMock()
-    runner.risk_manager.stop = AsyncMock()
-    runner.risk_manager.is_running = False
+    runner.position_monitor = MagicMock()
+    runner.position_monitor.stop = AsyncMock()
+    runner.position_monitor.is_running = False
     runner.trading_service = MagicMock()
     runner.trading_service.stop = AsyncMock()
 
@@ -107,7 +107,7 @@ def test_setup_does_not_register_market_collector_scheduler_jobs():
         patch("src.runner.RedisStreamConsumer", MagicMock()),
         patch("src.runner.RedisPublisher", MagicMock()),
         patch("src.runner.get_strategy_class", MagicMock()),
-        patch("src.runner.RiskManagerService", MagicMock()),
+        patch("src.runner.PositionMonitorService", MagicMock()),
         patch("src.runner.PositionWatcherService", MagicMock()),
         patch("src.runner.create_execution_engine", MagicMock()),
         patch("src.runner.TradingService", MagicMock()),

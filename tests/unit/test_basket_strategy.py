@@ -704,7 +704,7 @@ async def test_on_position_closed_expires_basket_on_stop_loss(strategy, basket):
     position.legs = []
     position.metadata = {
         "basket_assets": list(basket.assets),
-        "triggered_by": "risk_manager",
+        "triggered_by": "position_monitor",
         "reason": PositionCloseReason.STOP_LOSS_HIT,
     }
 
@@ -725,7 +725,7 @@ async def test_on_position_closed_expires_basket_on_holding_period(strategy, bas
     position.legs = []
     position.metadata = {
         "basket_assets": list(basket.assets),
-        "triggered_by": "risk_manager",
+        "triggered_by": "position_monitor",
         "reason": PositionCloseReason.HOLDING_PERIOD_EXCEEDED,
     }
 
@@ -746,7 +746,7 @@ async def test_on_position_closed_keeps_basket_on_trailing_stop(strategy, basket
     position.legs = []
     position.metadata = {
         "basket_assets": list(basket.assets),
-        "triggered_by": "risk_manager",
+        "triggered_by": "position_monitor",
         "reason": PositionCloseReason.TRAILING_STOP_HIT,
     }
 
@@ -767,7 +767,7 @@ async def test_on_position_closed_keeps_basket_on_take_profit(strategy, basket):
     position.legs = []
     position.metadata = {
         "basket_assets": list(basket.assets),
-        "triggered_by": "risk_manager",
+        "triggered_by": "position_monitor",
         "reason": PositionCloseReason.TAKE_PROFIT_HIT,
     }
 
@@ -809,7 +809,7 @@ async def test_on_position_closed_keeps_basket_when_metadata_missing(
     position.id = "pos_1"
     position.legs = []
     position.metadata = {
-        "triggered_by": "risk_manager",
+        "triggered_by": "position_monitor",
         "reason": PositionCloseReason.STOP_LOSS_HIT,
     }
 
@@ -832,7 +832,7 @@ async def test_on_position_closed_publishes_trading_unlock_on_risk_close(
     position.legs = []
     position.metadata = {
         "basket_assets": list(basket.assets),
-        "triggered_by": "risk_manager",
+        "triggered_by": "position_monitor",
         "reason": PositionCloseReason.STOP_LOSS_HIT,
     }
 

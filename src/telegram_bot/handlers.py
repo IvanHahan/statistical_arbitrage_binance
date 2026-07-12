@@ -871,23 +871,23 @@ async def handle_status_strategy_button(client: Client, message: Message) -> Non
 
 
 async def handle_status_risk_button(client: Client, message: Message) -> None:
-    """Handle Risk Manager status button — show risk manager metrics."""
+    """Handle Position Monitor status button — show position monitor metrics."""
     runner = get_runner()
-    if runner is None or runner.risk_manager is None:
+    if runner is None or runner.position_monitor is None:
         await message.reply_text(
-            "⚠️ Risk manager not available.",
+            "⚠️ Position monitor not available.",
             reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
         )
         return
 
-    metrics = runner.risk_manager.get_metrics()
+    metrics = runner.position_monitor.get_metrics()
 
     is_running = metrics.get("is_running", False)
     enabled = metrics.get("enabled", False)
     status_emoji = "🟢" if is_running else "🔴"
 
     lines = [
-        "🛡 Risk Manager Status",
+        "🛡 Position Monitor Status",
         f"{status_emoji} {'Listening' if is_running else 'Stopped'}",
         f"Enabled: {'yes' if enabled else 'no'}",
         f"Stop-loss mode: {metrics.get('stop_loss_mode', 'unknown')}",
