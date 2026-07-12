@@ -37,7 +37,7 @@ from src.streams.listeners import (
     parse_tick_data,
 )
 from src.streams.publisher import RedisPublisher
-from src.trade_manager import TradeManager, init_trade_manager
+from src.services.trading_service import TradeManagerConfig, TradingService
 from src.utils.config import Settings
 from src.utils.logging import logger
 
@@ -138,7 +138,7 @@ class Runner:
         self.strategies: Dict[str, BaseStrategy] = {}
         self.basket_strategy_services: Dict[str, BasketStrategyService] = {}
         self.risk_manager: Optional[RiskManager] = None
-        self.trade_manager: Optional[TradeManager] = None
+        self.trading_service: Optional[TradingService] = None
         self.portfolio_manager: Optional[PortfolioManager] = None
         self.publisher: Optional[RedisPublisher] = None
         # ADR-017 D3: one basket discovery job per basket strategy (one
@@ -214,14 +214,14 @@ class Runner:
             config=self.config.execution,
             client=self.exchange_client,
         )
-        self.trade_manager = init_trade_manager(
+        self.trading_service = TradingService(
             config=self.config.trade_manager,
             consumer=RedisStreamConsumer(self.redis, process_latest_only=False),
             publisher=RedisPublisher(self.redis),
             position_manager=self.position_manager,
             execution_engine=engine,
         )
-        self.trade_manager.register_strategies(list(self.strategies.keys()))
+        self.trading_service.register_strategies(list(self.strategies.keys()))
 
         # Portfolio manager
         self.portfolio_manager = PortfolioManager(
@@ -278,10 +278,10 @@ class Runner:
         a shared parser.  No wrapper abstractions.
         """
 
-        # --- TradeManager — trade_on_demand signals ---
-        self.trade_manager.consumer.register_callback(
+        # --- TradingService — trade_on_demand signals ---
+        self.trading_service.consumer.register_callback(
             StreamKey.TRADE_ON_DEMAND,
-            self.trade_manager.on_trade_signal,
+            self.trading_service.on_trade_signal,
             parser=parse_signal,
         )
 
@@ -355,7 +355,7 @@ class Runner:
         # stream event needed — the unified market_data:all stream
         # carries the symbols the first time they tick.
         logger.info("Runner._bootstrap: starting trade and risk managers")
-        self.trade_manager.start_listening()
+        await self.trading_service.start()
         self.risk_manager.start_listening()
 
     # ------------------------------------------------------------------
@@ -385,7 +385,8 @@ class Runner:
         if self.market_collector_controller is not None:
             await self.market_collector_controller.stop()
         self.risk_manager.stop_listening()
-        self.trade_manager.stop_listening()
+        if self.trading_service is not None:
+            await self.trading_service.stop()
         logger.info("Core services stopped.")
 
     # ------------------------------------------------------------------

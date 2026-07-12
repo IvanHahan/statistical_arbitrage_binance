@@ -29,7 +29,7 @@ from src.services.basket_strategy_service import (
     BasketStrategyConfig,
     BasketStrategyService,
 )
-from src.trade_manager import TradeManager, TradeManagerConfig
+from src.services.trading_service import TradeManagerConfig, TradingService
 
 
 def _make_strategy(
@@ -271,7 +271,7 @@ async def test_trademanager_executes_close_signal(strategy, basket):
     mock_pub = MagicMock()
     mock_pub.publish = AsyncMock()
 
-    tm = TradeManager(
+    tm = TradingService(
         config=TradeManagerConfig(),
         consumer=mock_consumer,
         publisher=mock_pub,
@@ -367,7 +367,7 @@ async def test_close_signal_with_correct_id(strategy, basket):
     mock_pub = MagicMock()
     mock_pub.publish = AsyncMock()
 
-    tm = TradeManager(
+    tm = TradingService(
         config=TradeManagerConfig(),
         consumer=mock_consumer,
         publisher=mock_pub,

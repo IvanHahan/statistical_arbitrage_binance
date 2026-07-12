@@ -30,7 +30,7 @@ from src.infra.exchange.binance_client import (  # noqa: E402
 )
 from src.position_manager.in_memory import InMemoryPositionManager  # noqa: E402
 from src.streams.publisher import AsyncQueuePublisher  # noqa: E402
-from src.trade_manager import TradeManager, TradeManagerConfig  # noqa: E402
+from src.services.trading_service import TradeManagerConfig, TradingService  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -226,7 +226,7 @@ async def main() -> int:
             position_budget_usd=POSITION_BUDGET_USD,
             max_positions=1,
         )
-        trade_manager = TradeManager(
+        trade_manager = TradingService(
             config=tm_config,
             consumer=None,  # type: ignore[arg-type]
             publisher=publisher,

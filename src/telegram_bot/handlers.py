@@ -14,7 +14,6 @@ from src.runner import get_runner
 from src.services.basket_strategy_service import BasketStrategyService
 from src.streams.listeners import StreamKey
 from src.telegram_bot.utils import TELEGRAM_MAX_MESSAGE_LENGTH, split_message
-from src.trade_manager import get_trade_manager
 from src.utils.visualization import draw_bar_chart, draw_pie_chart
 
 from .keyboards import (
@@ -483,8 +482,12 @@ async def handle_open(client: Client, message: Message) -> None:
         return
 
     try:
-        trade_manager = get_trade_manager()
-        signal = await trade_manager.open_position(symbol, direction)
+        runner = get_runner()
+        trading_service = runner.trading_service if runner else None
+        if trading_service is None:
+            await message.reply_text("Trading service not initialized.")
+            return
+        signal = await trading_service.open_position(symbol, direction)
 
         await message.reply_text(
             f"✅ {direction} position opening signal sent for {symbol}.\n"
@@ -508,8 +511,13 @@ async def handle_close_all(client: Client, message: Message) -> None:
         await message.reply_text("No active positions to close.")
         return
 
+    runner = get_runner()
+    trading_service = runner.trading_service if runner else None
+    if trading_service is None:
+        await message.reply_text("Trading service not initialized.")
+        return
     await message.reply_text("Closing all positions...")
-    await get_trade_manager().close_all_positions()
+    await trading_service.close_all_positions()
     await message.reply_text("All positions have been closed.")
 
 
@@ -806,7 +814,12 @@ async def handle_close_all_button(client: Client, message: Message) -> None:
 
     await message.reply_text(f"Closing {len(active_positions)} position(s)...")
     try:
-        await get_trade_manager().close_all_positions()
+        runner = get_runner()
+        trading_service = runner.trading_service if runner else None
+        if trading_service is None:
+            await message.reply_text("Trading service not initialized.")
+            return
+        await trading_service.close_all_positions()
         await message.reply_text("✅ All positions have been closed.")
     except Exception as e:
         logger.error(f"Failed to close all positions: {e}")
@@ -1327,16 +1340,17 @@ async def _handle_close_position_confirm_callback(
 ) -> None:
     """Second tap on a per-position close button; execute the close."""
     position_id = data.split(":", 1)[1]
-    trade_manager = get_trade_manager()
+    runner = get_runner()
+    trading_service = runner.trading_service if runner else None
     position_manager = get_position_manager()
-    if trade_manager is None or position_manager is None:
+    if trading_service is None or position_manager is None:
         await callback_query.answer("Manager not initialized.")
         return
 
     await callback_query.answer(f"Closing position {position_id[:8]}...")
 
     try:
-        await trade_manager.close_position(position_id)
+        await trading_service.close_position(position_id)
 
         # Refresh — go back to strategy selection
         positions = await position_manager.get_all_active_positions()
@@ -1394,15 +1408,16 @@ async def _handle_close_all_positions_confirm_callback(
     callback_query: CallbackQuery, data: str
 ) -> None:
     """Second tap on close all; execute the close."""
-    trade_manager = get_trade_manager()
-    if trade_manager is None:
-        await callback_query.answer("Trade manager not initialized.")
+    runner = get_runner()
+    trading_service = runner.trading_service if runner else None
+    if trading_service is None:
+        await callback_query.answer("Trading service not initialized.")
         return
 
     await callback_query.answer("Closing all positions...")
 
     try:
-        await trade_manager.close_all_positions()
+        await trading_service.close_all_positions()
 
         await callback_query.edit_message_text(
             "✅ All positions have been closed.",
@@ -1485,16 +1500,17 @@ async def _handle_close_profitable_positions_confirm_callback(
     callback_query: CallbackQuery, data: str
 ) -> None:
     """Second tap on close profitable; execute the close."""
-    trade_manager = get_trade_manager()
+    runner = get_runner()
+    trading_service = runner.trading_service if runner else None
     position_manager = get_position_manager()
-    if trade_manager is None or position_manager is None:
+    if trading_service is None or position_manager is None:
         await callback_query.answer("Manager not initialized.")
         return
 
     await callback_query.answer("Closing profitable positions...")
 
     try:
-        count = await trade_manager.close_profitable_positions()
+        count = await trading_service.close_profitable_positions()
 
         if count == 0:
             await callback_query.answer("No profitable positions to close.")

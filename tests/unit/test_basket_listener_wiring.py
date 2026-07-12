@@ -40,7 +40,7 @@ def _build_runner():
         from src.runner import Runner
 
         runner = Runner(MagicMock())
-    runner.trade_manager = MagicMock()
+    runner.trading_service = MagicMock()
     runner.risk_manager = MagicMock()
     runner.basket_strategy_services = {}
     return runner

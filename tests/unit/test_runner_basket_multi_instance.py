@@ -82,7 +82,7 @@ async def _setup_jobs(runner) -> None:
         patch("src.runner.RedisPublisher", MagicMock()),
         patch("src.runner.RiskManager", MagicMock()),
         patch("src.runner.create_execution_engine", MagicMock()),
-        patch("src.runner.init_trade_manager", MagicMock()),
+        patch("src.runner.TradingService", MagicMock()),
         patch("src.runner.PortfolioManager", MagicMock()),
         patch.object(runner, "_register_all_callbacks", lambda: None),
         patch.object(runner, "_register_market_tick_listeners", lambda: None),

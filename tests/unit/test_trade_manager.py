@@ -31,15 +31,15 @@ from src.position_manager import BasePositionManager
 from src.services.event_bus import EventBus, EventType, reset_bus, set_bus
 from src.streams.consumer import BaseConsumer
 from src.streams.publisher import BasePublisher
-from src.trade_manager import (
+from src.services.trading_service import (
     MAX_LOCK_DURATION_SEC,
     TELEGRAM_MAX_MESSAGE_LENGTH,
     TRADE_MANAGER_STREAM,
     TRADING_LOCK_STREAM,
     TRADING_UNLOCK_STREAM,
     CloseFailureRecord,
-    TradeManager,
     TradeManagerConfig,
+    TradingService,
     _extract_error_code,
 )
 
@@ -107,7 +107,7 @@ async def trade_manager(
         max_close_failures=3,
         close_failure_cooldown_sec=300.0,
     )
-    return TradeManager(
+    return TradingService(
         config=config,
         consumer=mock_consumer,
         publisher=mock_publisher,
@@ -1036,7 +1036,7 @@ class TestOpenFailureUntradeableEvent:
         self, trade_manager, sample_open_signal, mock_execution_engine, mock_publisher
     ):
         """When OPEN fails, symbols:untradeable is published with failed_symbols."""
-        from src.trade_manager import SYMBOLS_UNTRADEABLE_STREAM
+        from src.services.trading_service import SYMBOLS_UNTRADEABLE_STREAM
 
         failed_result = ExecutionResult(
             id=str(uuid4()),
@@ -1066,7 +1066,7 @@ class TestOpenFailureUntradeableEvent:
         self, trade_manager, sample_open_signal, mock_execution_engine, mock_publisher
     ):
         """Backward-compat: if failed_symbols is None, use all leg symbols."""
-        from src.trade_manager import SYMBOLS_UNTRADEABLE_STREAM
+        from src.services.trading_service import SYMBOLS_UNTRADEABLE_STREAM
 
         failed_result = ExecutionResult(
             id=str(uuid4()),
@@ -1102,7 +1102,7 @@ class TestOpenFailureUntradeableEvent:
         mock_publisher,
     ):
         """Successful OPEN must NOT publish symbols:untradeable."""
-        from src.trade_manager import SYMBOLS_UNTRADEABLE_STREAM
+        from src.services.trading_service import SYMBOLS_UNTRADEABLE_STREAM
 
         mock_execution_engine.execute = AsyncMock(return_value=filled_execution_result)
         mock_position_manager.create_position = AsyncMock(
@@ -1140,7 +1140,7 @@ async def test_create_position_refused_does_not_publish(
     mock_publisher,
 ):
     """T-032: create_position None → no stream events."""
-    from src.trade_manager import POSITIONS_OPENED_STREAM
+    from src.services.trading_service import POSITIONS_OPENED_STREAM
 
     mock_execution_engine.execute = AsyncMock(return_value=filled_execution_result)
     mock_position_manager.create_position = AsyncMock(return_value=None)

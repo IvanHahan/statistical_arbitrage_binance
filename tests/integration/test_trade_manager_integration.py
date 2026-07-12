@@ -29,12 +29,12 @@ from src.position_manager import BasePositionManager
 from src.streams.consumer import AsyncQueueConsumer
 from src.streams.listeners import StreamKey
 from src.streams.publisher import AsyncQueuePublisher
-from src.trade_manager import (
+from src.services.trading_service import (
     TELEGRAM_MAX_MESSAGE_LENGTH,
     TRADES_STREAM,
     CloseFailureRecord,
-    TradeManager,
     TradeManagerConfig,
+    TradingService,
 )
 
 
@@ -93,7 +93,7 @@ async def trade_manager(
         max_close_failures=1,
         close_failure_cooldown_sec=900.0,
     )
-    tm = TradeManager(
+    tm = TradingService(
         config=config,
         consumer=signal_consumer,
         publisher=trades_publisher,

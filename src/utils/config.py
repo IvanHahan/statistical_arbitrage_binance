@@ -23,7 +23,7 @@ from src.risk_manager import RiskManagerConfig
 from src.services.basket_strategy_service import BasketStrategyConfig
 from src.strategies.llm_strategy import LLMStrategyConfig
 from src.strategies.trend_strategy import TrendStrategyConfig
-from src.trade_manager import TradeManagerConfig
+from src.services.trading_service import TradeManagerConfig
 
 
 class TelegramConfig(PydanticBaseSettings):

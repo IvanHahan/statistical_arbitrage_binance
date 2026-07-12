@@ -27,7 +27,7 @@ from src.services.redis_service import RedisService
 from src.strategies.price_tracker import PriceTrackerConfig
 from src.streams.consumer import AsyncQueueConsumer
 from src.streams.publisher import AsyncQueuePublisher
-from src.trade_manager import TradeManager, TradeManagerConfig
+from src.services.trading_service import TradeManagerConfig, TradingService
 
 # Load .env from project root so credentials are available
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
@@ -276,7 +276,7 @@ async def trade_manager(
     asyncio_trade_publisher: AsyncQueuePublisher,
 ):
     """Create a TradeManager instance for testing."""
-    manager = TradeManager(
+    manager = TradingService(
         position_manager=position_manager,
         execution_engine=execution_engine,
         consumer=AsyncQueueConsumer(asyncio_strategy_publisher.queues),

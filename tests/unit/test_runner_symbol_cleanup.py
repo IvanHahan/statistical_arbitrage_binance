@@ -33,12 +33,12 @@ def mock_runner():
         runner.strategies = {}
         runner.basket_strategy_services = {}
 
-        # Mock trade manager
-        runner.trade_manager = MagicMock()
-        runner.trade_manager.start_listening = MagicMock()
-        runner.trade_manager.consumer = MagicMock()
-        runner.trade_manager.consumer.register_callback = MagicMock()
-        runner.trade_manager.on_trade_signal = AsyncMock()
+        # Mock trading service
+        runner.trading_service = MagicMock()
+        runner.trading_service.start = AsyncMock()
+        runner.trading_service.consumer = MagicMock()
+        runner.trading_service.consumer.register_callback = MagicMock()
+        runner.trading_service.on_trade_signal = AsyncMock()
 
         # Mock risk manager config
         rm_config = MagicMock()
@@ -78,7 +78,7 @@ async def test_bootstrap_starts_trade_and_risk_managers(mock_runner):
     mock_runner.market_collector_service.start.assert_not_called()
     mock_runner.market_collector_controller.start.assert_not_called()
     mock_runner.risk_manager.start_listening.assert_called_once()
-    mock_runner.trade_manager.start_listening.assert_called_once()
+    mock_runner.trading_service.start.assert_awaited_once()
 
 
 # ============================================================================
@@ -103,14 +103,14 @@ def test_register_all_callbacks_registers_market_tick_on_event_bus(mock_runner):
     mock_runner.risk_manager.consumer.register_callback.assert_not_called()
 
 
-def test_register_all_callbacks_registers_trade_manager(mock_runner):
-    """_register_all_callbacks should register trade_manager on-demand stream."""
+def test_register_all_callbacks_registers_trading_service(mock_runner):
+    """_register_all_callbacks should register trading_service on-demand stream."""
     from src.runner import Runner
 
     Runner._register_all_callbacks(mock_runner)
 
-    mock_runner.trade_manager.consumer.register_callback.assert_called_once()
-    call = mock_runner.trade_manager.consumer.register_callback.call_args
+    mock_runner.trading_service.consumer.register_callback.assert_called_once()
+    call = mock_runner.trading_service.consumer.register_callback.call_args
     assert call[0][0] == "trade_on_demand"
 
 

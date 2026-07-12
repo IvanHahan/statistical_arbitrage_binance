@@ -61,8 +61,8 @@ def test_bootstrap_does_not_start_market_collector_directly():
 
     runner.risk_manager = MagicMock()
     runner.risk_manager.start_listening = MagicMock()
-    runner.trade_manager = MagicMock()
-    runner.trade_manager.start_listening = MagicMock()
+    runner.trading_service = MagicMock()
+    runner.trading_service.start = AsyncMock()
 
     import asyncio
 
@@ -80,8 +80,8 @@ def test_stop_services_stops_market_collector_controller():
     runner.market_collector_controller = fake_controller
     runner.risk_manager = MagicMock()
     runner.risk_manager.stop_listening = MagicMock()
-    runner.trade_manager = MagicMock()
-    runner.trade_manager.stop_listening = MagicMock()
+    runner.trading_service = MagicMock()
+    runner.trading_service.stop = AsyncMock()
 
     import asyncio
 
@@ -102,7 +102,7 @@ def test_setup_does_not_register_market_collector_scheduler_jobs():
         patch("src.runner.get_strategy_class", MagicMock()),
         patch("src.runner.RiskManager", MagicMock()),
         patch("src.runner.create_execution_engine", MagicMock()),
-        patch("src.runner.init_trade_manager", MagicMock()),
+        patch("src.runner.TradingService", MagicMock()),
         patch("src.runner.PortfolioManager", MagicMock()),
         patch.object(runner, "_register_all_callbacks", lambda: None),
         patch.object(runner, "_register_market_tick_listeners", lambda: None),
