@@ -22,11 +22,38 @@ from unittest.mock import AsyncMock, MagicMock
 import numpy as np
 import pytest
 
-from src.basket_discovery.models import DiscoveredBasket
+from src.basket_discovery.models import BasketDiscoveryConfig, DiscoveredBasket
 from src.domain import Position, PositionLeg, Signal, TradeLeg
 from src.position_manager import BasePositionManager
-from src.strategies.basket_strategy import BasketStrategy, BasketStrategyConfig
+from src.services.basket_strategy_service import (
+    BasketStrategyConfig,
+    BasketStrategyService,
+)
 from src.trade_manager import TradeManager, TradeManagerConfig
+
+
+def _make_strategy(
+    config: BasketStrategyConfig,
+    *,
+    position_manager: BasePositionManager | None = None,
+    publisher: MagicMock | None = None,
+    strategy_name: str = "basket_strategy",
+) -> BasketStrategyService:
+    pm = position_manager or MagicMock(spec=BasePositionManager)
+    pub = publisher or MagicMock()
+    pub.publish = AsyncMock(return_value="mock-id")
+    return BasketStrategyService(
+        strategy_name,
+        config,
+        position_manager=pm,
+        consumer=None,  # type: ignore[arg-type]
+        publisher=pub,  # type: ignore[arg-type]
+        db_pool=None,
+        exchange_client=MagicMock(),
+        process_pool=MagicMock(),
+        scheduler=MagicMock(),
+        discovery_config=BasketDiscoveryConfig(basket_size=3),
+    )
 
 # ============================================================================
 # Helpers
@@ -112,13 +139,13 @@ def basket() -> DiscoveredBasket:
 
 
 @pytest.fixture
-def strategy(config, basket) -> BasketStrategy:
+def strategy(config, basket) -> BasketStrategyService:
     mock_pm = MagicMock(spec=BasePositionManager)
     mock_publisher = MagicMock()
     mock_publisher.publish = AsyncMock(return_value="mock-id")
 
-    strat = BasketStrategy(
-        config=config,
+    strat = _make_strategy(
+        config,
         position_manager=mock_pm,
         publisher=mock_publisher,
     )

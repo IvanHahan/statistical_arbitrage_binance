@@ -23,19 +23,16 @@ from src.scheduler.scheduler import Scheduler
 from src.services.event_bus import EventType
 from src.services.event_bus.in_memory import Listener
 from src.services.event_bus.service import RedisEventBusService
+from src.services.basket_strategy_service import BasketStrategyService
 from src.services.market_collector_controller_service import (
     MarketCollectorControllerService,
 )
 from src.services.market_collector_service import MarketCollectorService
-from src.strategies import get_strategy_class
+from src.strategies import get_strategy_class, is_basket_strategy
 from src.strategies.base_strategy import BaseStrategy
-from src.strategies.basket_strategy import BasketStrategy
 from src.streams.consumer import RedisStreamConsumer
 from src.streams.listeners import (
-    BasketDiscoveryListener,
-    BasketInvalidateListener,
     StreamKey,
-    parse_json_data,
     parse_signal,
     parse_tick_data,
 )
@@ -114,12 +111,13 @@ class Runner:
         ``_setup`` and passed via ``Scheduler.add_job``. ADR-008 D5:
         Runner is the only point that knows the job list.
         """
+        scheduler = Scheduler()
         return _CoreResources(
             db=init_db(config.database),
             redis=init_redis(config.redis),
             exchange_client=BinanceClient(config.binance),
             exchange_ws_client=BinanceWebSocketClient(config.binance),
-            scheduler=Scheduler(),
+            scheduler=scheduler,
             process_pool=ProcessPoolExecutor(max_workers=2),
         )
 
@@ -138,6 +136,7 @@ class Runner:
         self.event_bus_service: Optional[RedisEventBusService] = None
         self._market_tick_listeners: list[Listener] = []
         self.strategies: Dict[str, BaseStrategy] = {}
+        self.basket_strategy_services: Dict[str, BasketStrategyService] = {}
         self.risk_manager: Optional[RiskManager] = None
         self.trade_manager: Optional[TradeManager] = None
         self.portfolio_manager: Optional[PortfolioManager] = None
@@ -169,20 +168,38 @@ class Runner:
             self.config.position_manager, db_pool=self.db, redis_client=self.redis
         )
 
-        # Strategies (created before collector so collector can reference them)
+        # Strategies — basket instances are owned by BasketStrategyService.
         self.strategies = {}
+        self.basket_strategy_services = {}
         for name, str_cfg in self.config.strategies.items():
             cls = get_strategy_class(name)
             if cls is None:
                 raise ValueError(f"Unknown strategy class for {name}")
-            self.strategies[name] = cls(
-                config=str_cfg,
-                consumer=RedisStreamConsumer(self.redis),
-                publisher=RedisPublisher(self.redis),
-                position_manager=self.position_manager,
-                db_pool=self.db,
-                strategy_name=name,
-            )
+            if is_basket_strategy(name):
+                service = BasketStrategyService(
+                    name,
+                    str_cfg,
+                    position_manager=self.position_manager,
+                    consumer=RedisStreamConsumer(self.redis),
+                    publisher=RedisPublisher(self.redis),
+                    db_pool=self.db,
+                    exchange_client=self.exchange_client,
+                    process_pool=self.process_pool,
+                    scheduler=self.scheduler,
+                    discovery_config=self._basket_discovery_config(name),
+                )
+                self.basket_strategy_services[name] = service
+                self.basket_discovery_jobs[name] = service.discovery_job
+                self.strategies[name] = service
+            else:
+                self.strategies[name] = cls(
+                    config=str_cfg,
+                    consumer=RedisStreamConsumer(self.redis),
+                    publisher=RedisPublisher(self.redis),
+                    position_manager=self.position_manager,
+                    db_pool=self.db,
+                    strategy_name=name,
+                )
 
         # Risk manager
         self.risk_manager = RiskManager(
@@ -224,43 +241,8 @@ class Runner:
         # 1-class change: subclass ``BaseJob``, set the three required
         # attrs, implement ``run()``, register here.
 
-        # 1. Basket discovery jobs (ADR-017 D3; one per basket
-        #     strategy — one per basket size). Supersedes ADR-016 § D6's
-        #     singleton: the runner now holds a dict of jobs keyed by
-        #     strategy name. Each job is scoped to its strategy's
-        #     ``strategy_name`` (unique ``job_id =
-        #     basket_discovery:{strategy_name}``), gates on its own
-        #     ``discovered_baskets.strategy_type`` rows, and carries its
-        #     own ``BasketDiscoveryConfig`` (from
-        #     ``config.basket_discoveries[name]``) — crucially its own
-        #     ``basket_size`` + ``universe`` (larger k needs a smaller
-        #     universe). All jobs start disabled; the runner enables
-        #     each when its basket strategy starts.
-        for name, strategy in self.strategies.items():
-            if not isinstance(strategy, BasketStrategy):
-                continue
-            discovery_config = self._basket_discovery_config(name)
-            job = BasketDiscoveryJob(
-                strategy_name=name,
-                exchange_client=self.exchange_client,
-                publisher=self.publisher,
-                db_pool=self.db,
-                process_pool=self.process_pool,
-                fallback_symbols=[
-                    "BTCUSDT",
-                    "ETHUSDT",
-                    "BNBUSDT",
-                    "SOLUSDT",
-                    "XRPUSDT",
-                    "ADAUSDT",
-                    "DOGEUSDT",
-                    "DOTUSDT",
-                ],
-                discovery_config=discovery_config,
-                position_manager=self.position_manager,
-            )
-            self.basket_discovery_jobs[name] = job
-            self.scheduler.add_job(job)
+        # 1. Basket discovery jobs are registered by BasketStrategyService
+        #     (ADR-017 D3; one per basket strategy — one per basket size).
 
         # 2. Position reconciler (detect + alert only; see ADR-004).
         #    Reads via the BasePositionManager (NOT PortfolioManager —
@@ -306,39 +288,9 @@ class Runner:
         # RiskManager ticks are delivered via the event bus (MARKET_TICK);
         # see :meth:`_register_market_tick_listeners`.
 
-        # --- Strategies — symbol events + extra streams ---
-        for name, strategy in self.strategies.items():
-            sc = getattr(strategy, "symbol_consumer", None) or getattr(
-                strategy, "consumer", None
-            )
-            if not sc:
-                continue
-
-            # Basket discovery updates (BasketStrategy only; ADR-016 D6 /
-            # ADR-017 D6). The ``BasketDiscoveryJob`` publishes
-            # ``baskets:updated``; each ``BasketStrategy`` consumes it and
-            # filters by ``strategy_name`` (one job per basket instance per
-            # ADR-017 D3, all instances share the stream + early-return on
-            # name mismatch). This wiring was missing in T-040 (a latent
-            # bug: discovery updates never reached the strategy); it is
-            # filled here as the prerequisite for multi-instance baskets.
-            if isinstance(strategy, BasketDiscoveryListener):
-                sc.register_callback(
-                    StreamKey.BASKETS_UPDATED,
-                    strategy.on_discovered_baskets,
-                    parser=parse_json_data,
-                )
-
-            # Basket invalidate events (BasketStrategy only; ADR-016 D6 /
-            # ADR-017 D6 — mirrors the pair invalidate contract). The
-            # Telegram bot is a pure publisher (``baskets:invalidate``);
-            # the strategy owns the DB write + in-memory cleanup.
-            if isinstance(strategy, BasketInvalidateListener):
-                sc.register_callback(
-                    StreamKey.BASKETS_INVALIDATE,
-                    strategy.on_baskets_invalidated,
-                    parser=parse_json_data,
-                )
+        # --- Basket strategy services — discovery stream callbacks ---
+        for service in self.basket_strategy_services.values():
+            service.register_callbacks()
 
     def _register_market_tick_listeners(self) -> None:
         """Wire MARKET_TICK consumers: risk manager + legacy stream relay."""
@@ -497,23 +449,32 @@ class Runner:
 
     def _enable_basket_discovery(self, name: str) -> None:
         """Enable + resume + fire-now the basket discovery job for *name*."""
-        job = self.basket_discovery_jobs.get(name)
-        if job is None:
-            logger.warning(f"No basket discovery job for '{name}'; cannot enable")
+        service = self.basket_strategy_services.get(name)
+        if service is None:
+            logger.warning(
+                f"No basket strategy service for '{name}'; cannot enable discovery"
+            )
             return
-        job.enabled = True
-        self.scheduler.resume_job(f"basket_discovery:{name}")
-        self.scheduler.run_job_now(f"basket_discovery:{name}")
+        service.enable_discovery()
 
     def _disable_basket_discovery(self, name: str) -> None:
         """Disable + pause the basket discovery job for *name*."""
-        job = self.basket_discovery_jobs.get(name)
-        if job is None:
+        service = self.basket_strategy_services.get(name)
+        if service is None:
             return
-        job.enabled = False
-        self.scheduler.pause_job(f"basket_discovery:{name}")
+        service.disable_discovery()
 
     async def start_strategy(self, name: str) -> None:
+        basket_service = self.basket_strategy_services.get(name)
+        if basket_service is not None:
+            await basket_service.arm_and_start()
+            logger.info(
+                f"Runner.start_strategy: '{name}' "
+                f"is_listening={basket_service.is_listening}"
+            )
+            logger.info(f"Strategy '{name}' started.")
+            return
+
         strategy = self.strategies.get(name)
         if not strategy:
             logger.error(f"Strategy '{name}' not found.")
@@ -523,7 +484,7 @@ class Runner:
         # history, so it neither needs nor exposes a ``price_tracker``
         # config (ADR-016) and has no ``load_historical_data``. Skip the
         # OHLCV preload + load for it.
-        if not isinstance(strategy, BasketStrategy):
+        if not isinstance(strategy, BasketStrategyService):
             ticks = await self._preload_ohlcv(
                 list(strategy.symbols),
                 self.config.strategies[name].price_tracker.tick_accumulation_sec,
@@ -536,11 +497,6 @@ class Runner:
             f"is_listening={strategy.is_listening}"
         )
 
-        # ADR-017 D3: enable this basket strategy's discovery job when
-        # it starts (one job per basket instance).
-        if isinstance(strategy, BasketStrategy):
-            self._enable_basket_discovery(name)
-
         logger.info(f"Strategy '{name}' started.")
 
     async def start_all_strategies(self) -> None:
@@ -549,6 +505,17 @@ class Runner:
             f"{len(self.strategies)} strategy(s)"
         )
         for name, strategy in self.strategies.items():
+            basket_service = self.basket_strategy_services.get(name)
+            if basket_service is not None:
+                if basket_service.is_listening:
+                    logger.info(
+                        f"Runner.start_all_strategies: '{name}' "
+                        f"already listening; skipping"
+                    )
+                    continue
+                await basket_service.arm_and_start()
+                logger.info(f"Strategy '{name}' started.")
+                continue
             if strategy.is_listening:
                 logger.info(
                     f"Runner.start_all_strategies: '{name}' "
@@ -558,7 +525,7 @@ class Runner:
             # BasketStrategy reads the latest tick per asset, not a
             # candle history — skip the OHLCV preload + load for it
             # (ADR-016).
-            if not isinstance(strategy, BasketStrategy):
+            if not isinstance(strategy, BasketStrategyService):
                 ticks = await self._preload_ohlcv(
                     list(strategy.symbols),
                     self.config.strategies[name].price_tracker.tick_accumulation_sec,
@@ -567,22 +534,18 @@ class Runner:
                 strategy.load_historical_data(ticks)
             strategy.start_listening()
 
-            # ADR-017 D3: enable each basket strategy's own discovery
-            # job when it starts (one job per basket instance).
-            if isinstance(strategy, BasketStrategy):
-                self._enable_basket_discovery(name)
             logger.info(f"Strategy '{name}' started.")
         logger.info("Runner.start_all_strategies: all strategies started")
 
     async def pause_strategy(self, name: str) -> None:
+        basket_service = self.basket_strategy_services.get(name)
+        if basket_service is not None:
+            await basket_service.disarm_and_stop()
+            return
+
         strategy = self.strategies.get(name)
         if strategy:
             strategy.stop_listening()
-
-        # ADR-017 D3: pause this basket strategy's discovery job when it
-        # stops (one job per basket instance).
-        if strategy is not None and isinstance(strategy, BasketStrategy):
-            self._disable_basket_discovery(name)
 
     async def set_pause_level(self, name: str, level: "PauseLevel") -> None:
         """Set the pause level on a strategy (ADR-014 D3).
@@ -619,13 +582,12 @@ class Runner:
         strategy.set_pause_level(level)
 
     async def pause_all_strategies(self) -> None:
-        for s in self.strategies.values():
-            s.stop_listening()
-
-        # ADR-017 D3: pause every basket discovery job (one per basket
-        # instance) when all strategies stop.
-        for _bname in list(self.basket_discovery_jobs.keys()):
-            self._disable_basket_discovery(_bname)
+        for name, strategy in self.strategies.items():
+            basket_service = self.basket_strategy_services.get(name)
+            if basket_service is not None:
+                await basket_service.disarm_and_stop()
+                continue
+            strategy.stop_listening()
 
     # ------------------------------------------------------------------
     # Full system control

@@ -11,9 +11,36 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import numpy as np
 import pytest
 
-from src.basket_discovery.models import DiscoveredBasket
+from src.basket_discovery.models import BasketDiscoveryConfig, DiscoveredBasket
 from src.position_manager import BasePositionManager
-from src.strategies.basket_strategy import BasketStrategy, BasketStrategyConfig
+from src.services.basket_strategy_service import (
+    BasketStrategyConfig,
+    BasketStrategyService,
+)
+
+
+def _make_strategy(
+    config: BasketStrategyConfig,
+    *,
+    position_manager: BasePositionManager | None = None,
+    publisher: MagicMock | None = None,
+    strategy_name: str = "basket_strategy",
+) -> BasketStrategyService:
+    pm = position_manager or MagicMock(spec=BasePositionManager)
+    pub = publisher or MagicMock()
+    pub.publish = AsyncMock(return_value="mock-id")
+    return BasketStrategyService(
+        strategy_name,
+        config,
+        position_manager=pm,
+        consumer=None,  # type: ignore[arg-type]
+        publisher=pub,  # type: ignore[arg-type]
+        db_pool=None,
+        exchange_client=MagicMock(),
+        process_pool=MagicMock(),
+        scheduler=MagicMock(),
+        discovery_config=BasketDiscoveryConfig(basket_size=3),
+    )
 
 
 @pytest.fixture
@@ -43,13 +70,13 @@ def basket() -> DiscoveredBasket:
 
 
 @pytest.fixture
-def strategy(config: BasketStrategyConfig) -> BasketStrategy:
+def strategy(config: BasketStrategyConfig) -> BasketStrategyService:
     mock_pm = MagicMock(spec=BasePositionManager)
     mock_publisher = MagicMock()
     mock_publisher.publish = AsyncMock(return_value="mock-id")
 
-    strat = BasketStrategy(
-        config=config,
+    strat = _make_strategy(
+        config,
         position_manager=mock_pm,
         publisher=mock_publisher,
     )
@@ -69,7 +96,7 @@ def strategy(config: BasketStrategyConfig) -> BasketStrategy:
 
 @pytest.mark.asyncio
 async def test_stop_loss_pct_from_discovery_std(
-    strategy: BasketStrategy, basket: DiscoveredBasket
+    strategy: BasketStrategyService, basket: DiscoveredBasket
 ) -> None:
     """stop_loss_pct = multiplier * spread_std / Σ|w| (PnL-based formula)."""
     strategy.basket_manager.add_basket(
@@ -102,7 +129,7 @@ async def test_stop_loss_pct_from_discovery_std(
 
 @pytest.mark.asyncio
 async def test_stop_loss_pct_realistic_basket(
-    strategy: BasketStrategy, basket: DiscoveredBasket
+    strategy: BasketStrategyService, basket: DiscoveredBasket
 ) -> None:
     """Realistic values produce sensible stop-loss percentages."""
     # w = (0.6, 0.3, 0.1), Σ|w| = 1.0
@@ -138,7 +165,7 @@ def test_stop_loss_pct_formula_matches_pnl_derivation():
     pm = AsyncMock(spec=BasePositionManager)
     pm.get_active_positions.return_value = []
     publisher = AsyncMock()
-    strat = BasketStrategy(config=config, position_manager=pm, publisher=publisher)
+    strat = _make_strategy(config, position_manager=pm, publisher=publisher)
 
     now = datetime.now(timezone.utc)
 
@@ -180,7 +207,7 @@ def test_stop_loss_pct_formula_matches_pnl_derivation():
 
 @pytest.mark.asyncio
 async def test_stop_loss_pct_zero_avg_price(
-    strategy: BasketStrategy, basket: DiscoveredBasket
+    strategy: BasketStrategyService, basket: DiscoveredBasket
 ) -> None:
     """When avg_basket_price is 0, stop_loss_pct is None (safe fallback)."""
     strategy.basket_manager.add_basket(
@@ -206,7 +233,7 @@ async def test_stop_loss_pct_zero_avg_price(
 
 @pytest.mark.asyncio
 async def test_max_holding_period_from_half_life(
-    strategy: BasketStrategy, basket: DiscoveredBasket
+    strategy: BasketStrategyService, basket: DiscoveredBasket
 ) -> None:
     """max_holding_period is computed from discovery half_life_hours."""
     strategy.basket_manager.add_basket(

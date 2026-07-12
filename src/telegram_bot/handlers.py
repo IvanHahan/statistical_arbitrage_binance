@@ -11,7 +11,7 @@ from pyrogram.types import CallbackQuery, Message
 from src.domain import Position
 from src.position_manager import get_position_manager
 from src.runner import get_runner
-from src.strategies.basket_strategy import BasketStrategy
+from src.services.basket_strategy_service import BasketStrategyService
 from src.streams.listeners import StreamKey
 from src.telegram_bot.utils import TELEGRAM_MAX_MESSAGE_LENGTH, split_message
 from src.trade_manager import get_trade_manager
@@ -302,7 +302,7 @@ def _format_strategy_status(name: str, strategy: Any) -> str:
         pause_label = metrics.get("pause_label", "Full")
         entries_paused = metrics.get("entries_paused", False)
         exits_paused = metrics.get("exits_paused", False)
-        is_basket = isinstance(strategy, BasketStrategy)
+        is_basket = isinstance(strategy, BasketStrategyService)
 
         lines.append(f"  Listening: {'yes' if is_listening else 'no'}")
         if is_listening:
@@ -365,10 +365,10 @@ def _format_strategy_status(name: str, strategy: Any) -> str:
 
 
 def _iter_basket_strategies(runner: Any):
-    """Yield ``(name, BasketStrategy)`` for every basket strategy on the runner."""
+    """Yield basket strategy instances registered on the runner."""
     strategies = getattr(runner, "strategies", None) or {}
     for name, strategy in strategies.items():
-        if isinstance(strategy, BasketStrategy):
+        if isinstance(strategy, BasketStrategyService):
             yield name, strategy
 
 
@@ -975,6 +975,7 @@ async def handle_status_scheduler_button(client: Client, message: Message) -> No
         lines.append(
             f"  interval: {status.interval_sec:.0f}s | "
             f"enabled: {'yes' if status.enabled else 'no'} | "
+            f"paused: {'yes' if status.is_paused else 'no'} | "
             f"registered: {'yes' if status.registered else 'no'}"
         )
 

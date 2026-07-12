@@ -31,6 +31,7 @@ def mock_runner():
 
         # Mock strategies
         runner.strategies = {}
+        runner.basket_strategy_services = {}
 
         # Mock trade manager
         runner.trade_manager = MagicMock()

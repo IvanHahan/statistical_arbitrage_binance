@@ -1,21 +1,11 @@
-"""Basket cointegration strategy (ADR-016).
+"""Basket cointegration strategy as a long-lived :class:`Service` (ADR-016/017).
 
 The N-asset generalization of the pair strategy: Johansen cointegration
 on triples (k=3), one cointegrating vector ``w`` per basket, live spread
 = ``w · log(current_prices)`` z-scored against discovery-time mean/std.
-
-Key differences from the old PCA-on-returns ``MultivariantStrategy``
-(per ADR-016):
-
-- **Price-level spread** (not returns) → no return-horizon mismatch.
-- **One spread per basket** (not per-PC z-scores) → no n_components
-  crash, no profit/entry/exit component inconsistency.
-- **Correct commission** = ``2 × rate × Σ|w_i|`` (not a magic number).
-- **No ``asyncio.sleep`` on the hot path.**
-- **``on_tick`` does not swallow exceptions silently** (the root cause
-  that hid the old ``AttributeError``s — per AGENTS.md anti-pattern).
-- **``ratio``-weighted leg sizing** (ADR-016 D4) via ``TradeManager``.
 """
+
+from __future__ import annotations
 
 import asyncio
 import json
@@ -37,7 +27,8 @@ from uuid import uuid4
 import numpy as np
 from pydantic import BaseModel
 
-from src.basket_discovery.models import DiscoveredBasket
+from src.basket_discovery.job import BasketDiscoveryJob
+from src.basket_discovery.models import BasketDiscoveryConfig, DiscoveredBasket
 from src.domain import (
     INVALIDATING_CLOSE_REASONS,
     Position,
@@ -45,28 +36,43 @@ from src.domain import (
     TickData,
     TradeLeg,
 )
+from src.infra.exchange import BinanceClient
 from src.position_manager import BasePositionManager
+from src.scheduler.scheduler import Scheduler
+from src.services.service import Service
 from src.strategies.base_strategy import (
     _PAUSE_LABELS,
     BaseStrategy,
     PauseLevel,
 )
 from src.strategies.basket_manager import BasketManager, BasketState
-from src.streams.consumer import BaseConsumer
+from src.streams.consumer import RedisStreamConsumer
 from src.streams.listeners import (
     BasketDiscoveryListener,
     BasketInvalidateListener,
     PositionCloseListener,
     StreamKey,
     SymbolUntradeableListener,
+    parse_json_data,
     parse_tick_data,
 )
-from src.streams.publisher import BasePublisher
+from src.streams.publisher import RedisPublisher
 from src.utils.logging import logger
+
+_DEFAULT_FALLBACK_SYMBOLS = [
+    "BTCUSDT",
+    "ETHUSDT",
+    "BNBUSDT",
+    "SOLUSDT",
+    "XRPUSDT",
+    "ADAUSDT",
+    "DOGEUSDT",
+    "DOTUSDT",
+]
 
 
 class BasketStrategyConfig(BaseModel):
-    """Live trading config for BasketStrategy (ADR-016)."""
+    """Live trading config for basket strategy (ADR-016)."""
 
     zscore_entry: float = 2.0
     zscore_exit: float = 0.5
@@ -85,7 +91,8 @@ class BasketStrategyConfig(BaseModel):
     half_life_multiplier: float = 5.0
 
 
-class BasketStrategy(
+class BasketStrategyService(
+    Service,
     BaseStrategy,
     PositionCloseListener,
     BasketDiscoveryListener,
@@ -97,20 +104,34 @@ class BasketStrategy(
     Trades the spread ``w · log(prices)`` where ``w`` is the Johansen
     cointegrating vector discovered by :class:`BasketDiscoveryJob`.
     Entry when ``|z| > zscore_entry``; exit when ``|z| < zscore_exit``.
+
+    Strategies do not auto-start at boot — the operator arms them via
+    :meth:`arm_and_start` (Runner / Telegram).
     """
 
     strategy_name = "basket_strategy"
 
     def __init__(
         self,
+        strategy_name: str,
         config: BasketStrategyConfig,
+        *,
         position_manager: BasePositionManager,
-        publisher: Optional[BasePublisher] = None,
-        consumer: Optional[BaseConsumer] = None,
-        db_pool: Optional[Any] = None,
-        strategy_name: Optional[str] = None,
-    ):
-        super().__init__(strategy_name=strategy_name)
+        consumer: RedisStreamConsumer | None,
+        publisher: RedisPublisher | None,
+        db_pool: Any,
+        exchange_client: BinanceClient,
+        process_pool: Any,
+        scheduler: Scheduler,
+        discovery_config: BasketDiscoveryConfig,
+        fallback_symbols: list[str] | None = None,
+    ) -> None:
+        Service.__init__(
+            self,
+            service_id=strategy_name,
+            name=f"Basket Strategy ({strategy_name})",
+        )
+        BaseStrategy.__init__(self, strategy_name=strategy_name)
 
         self.config = config
         self.zscore_entry = config.zscore_entry
@@ -127,9 +148,9 @@ class BasketStrategy(
         self._db_pool = db_pool
         self.is_listening = False
 
-        # Pause level state is inherited from BaseStrategy (ADR-014 D1).
+        self._armed = False
+        self._scheduler = scheduler
 
-        # Basket lifecycle is delegated to BasketManager.
         self.basket_manager = BasketManager(
             strategy_name=self.strategy_name,
             position_manager=position_manager,
@@ -137,26 +158,34 @@ class BasketStrategy(
             log_interval=config.log_interval,
         )
 
-        # Latest price per symbol (the most recent tick). The basket
-        # spread reads ``w · log(current_prices)`` directly (ADR-016);
-        # no candle aggregation, EMA, or lookback window is needed on
-        # this path (those live on the trend strategy's
-        # ``PriceTracker``). ``None`` until the first tick lands.
         self.prices: Dict[str, Optional[float]] = {}
-
-        # Per-symbol last tick tracking for status queries.
         self._last_tick_per_symbol: Dict[str, datetime] = {}
-
-        # Periodic expired-basket cleanup (avoids DB query on every tick).
         self._cleanup_interval_sec: float = 60.0
         self._last_cleanup_time: float = 0.0
 
+        self._discovery_job = BasketDiscoveryJob(
+            strategy_name=strategy_name,
+            exchange_client=exchange_client,
+            publisher=publisher,
+            db_pool=db_pool,
+            process_pool=process_pool,
+            fallback_symbols=fallback_symbols or _DEFAULT_FALLBACK_SYMBOLS,
+            discovery_config=discovery_config,
+            position_manager=position_manager,
+        )
+        scheduler.register(self._discovery_job)
+
         logger.info(
-            f"BasketStrategy initialized: "
+            f"BasketStrategyService initialized: {strategy_name} "
             f"z_entry={self.zscore_entry}, z_exit={self.zscore_exit}, "
             f"basket_capital={self.basket_capital_usd}USD, "
             f"max_positions={self.max_positions}"
         )
+
+    @property
+    def discovery_job(self) -> BasketDiscoveryJob:
+        """The paired basket discovery job for this instance."""
+        return self._discovery_job
 
     def validate_signal(self, signal: Signal) -> bool:
         return True
@@ -173,11 +202,7 @@ class BasketStrategy(
 
     @property
     def _baskets(self) -> Dict[Tuple[str, ...], BasketState]:
-        """Backward-compat access to the internal basket map.
-
-        Prefer using :meth:`basket_manager` methods over reaching into this
-        dict; exposed primarily for tests and legacy callers.
-        """
+        """Backward-compat access to the internal basket map."""
         return self.basket_manager._baskets
 
     @_baskets.setter
@@ -186,29 +211,73 @@ class BasketStrategy(
         self.basket_manager._baskets = value
 
     # ========================================================================
-    # Lifecycle
+    # Service lifecycle
+    # ========================================================================
+
+    def register_callbacks(self) -> None:
+        """Wire basket discovery/invalidate streams on the strategy consumer."""
+        if self.consumer is None:
+            return
+        self.consumer.register_callback(
+            StreamKey.BASKETS_UPDATED,
+            self.on_discovered_baskets,
+            parser=parse_json_data,
+        )
+        self.consumer.register_callback(
+            StreamKey.BASKETS_INVALIDATE,
+            self.on_baskets_invalidated,
+            parser=parse_json_data,
+        )
+
+    async def should_start(self) -> bool:
+        return self._armed
+
+    async def on_start(self) -> None:
+        self.start_listening()
+        self.enable_discovery()
+        self._mark_running()
+
+    async def on_stop(self) -> None:
+        self.stop_listening()
+        self.disable_discovery()
+
+    async def arm_and_start(self) -> None:
+        """Start listening and enable the paired discovery job."""
+        self._armed = True
+        await self.start()
+
+    async def disarm_and_stop(self) -> None:
+        """Stop listening and disable the paired discovery job."""
+        await self.stop()
+        self._armed = False
+
+    def enable_discovery(self) -> None:
+        """Resume and immediately run the paired basket discovery job."""
+        self._discovery_job.enabled = True
+        self._scheduler.resume_job(self._discovery_job.job_id)
+        self._scheduler.run_job_now(self._discovery_job.job_id)
+
+    def disable_discovery(self) -> None:
+        """Pause the paired basket discovery job."""
+        self._discovery_job.enabled = False
+        self._scheduler.pause_job(self._discovery_job.job_id)
+
+    # ========================================================================
+    # Strategy lifecycle
     # ========================================================================
 
     def start_listening(self) -> None:
-        """Start listening for tick data from consumer.
-
-        Per ADR-014 D1: ``start_listening`` resets the pause level to
-        ``PauseLevel.NONE`` ("start" means "full operation"). The
-        reset is inherited from ``BaseStrategy.start_listening``.
-        """
-        # BaseStrategy resets pause_level to NONE.
+        """Start listening for tick data from consumer."""
         super().start_listening()
 
         if not self.consumer:
             logger.error("Consumer not configured; cannot start listening.")
             return
 
-        # Bootstrap baskets from DB + active positions before starting.
-        # Only run when the in-memory set is empty so that baskets added
-        # via events before start_listening() are not cleared.
         async def _bootstrap() -> None:
             logger.info(
-                f"BasketStrategy '{self.strategy_name}' bootstrapping baskets from DB"
+                f"BasketStrategyService '{self.strategy_name}' "
+                f"bootstrapping baskets from DB"
             )
             await self.basket_manager.bootstrap()
             self._sync_symbol_callbacks()
@@ -218,7 +287,7 @@ class BasketStrategy(
                 else "none"
             )
             logger.info(
-                f"BasketStrategy '{self.strategy_name}' bootstrap complete: "
+                f"BasketStrategyService '{self.strategy_name}' bootstrap complete: "
                 f"baskets={len(self.basket_manager.baskets)} "
                 f"symbols={sym_str}"
             )
@@ -230,7 +299,8 @@ class BasketStrategy(
             logger.warning("No event loop running; skipping basket load")
 
         logger.info(
-            f"BasketStrategy '{self.strategy_name}' starting to listen for tick data; "
+            f"BasketStrategyService '{self.strategy_name}' "
+            f"starting to listen for tick data; "
             f"is_listening={self.is_listening}"
         )
         self.is_listening = True
@@ -241,7 +311,7 @@ class BasketStrategy(
         self.is_listening = False
         if self.consumer:
             self.consumer.stop()
-            logger.info("BasketStrategy stopped listening for tick data")
+            logger.info("BasketStrategyService stopped listening for tick data")
 
     @property
     def db_pool(self) -> Optional[Any]:
@@ -260,7 +330,7 @@ class BasketStrategy(
         current = set(self.prices.keys())
 
         logger.info(
-            f"BasketStrategy '{self.strategy_name}' _sync_symbol_callbacks: "
+            f"BasketStrategyService '{self.strategy_name}' _sync_symbol_callbacks: "
             f"current={sorted(current) if current else 'none'} "
             f"target={sorted(target) if target else 'none'}"
         )
@@ -272,12 +342,7 @@ class BasketStrategy(
             self._unregister_symbol(symbol)
 
     def _register_symbol(self, symbol: str) -> None:
-        """Register a tick callback for a symbol.
-
-        The price itself is stored in ``self.prices`` on the first tick;
-        nothing to preload (no candle history). ``Runner.start_strategy``
-        skips the OHLCV fetch for ``BasketStrategy`` accordingly.
-        """
+        """Register a tick callback for a symbol."""
         if symbol in self.prices:
             return
         self.prices[symbol] = None
@@ -290,13 +355,7 @@ class BasketStrategy(
         logger.info(f"Added tick callback for {symbol}")
 
     def _unregister_symbol(self, symbol: str) -> None:
-        """Drop the stored price and unregister the tick callback.
-
-        Passes the callback to ``unregister_callback`` so
-        ``BaseConsumer`` can match and remove the exact ``on_tick``
-        entry (the callback is a required positional arg; omitting it
-        raised ``TypeError`` on every symbol drop).
-        """
+        """Drop the stored price and unregister the tick callback."""
         if symbol in self.prices:
             self.prices.pop(symbol, None)
         if self.consumer:
@@ -311,29 +370,24 @@ class BasketStrategy(
     # ========================================================================
 
     async def on_discovered_baskets(self, event: dict) -> None:
-        """Handle basket update events from BasketDiscoveryJob.
-
-        The strategy is the owner of the ``discovered_baskets`` table
-        (ADR-009 D2 mirrored for baskets): it persists the incoming
-        discovery results and then updates its in-memory state.
-        """
+        """Handle basket update events from BasketDiscoveryJob."""
         strategy_name = event.get("strategy_name")
         if strategy_name and strategy_name != self.strategy_name:
             logger.debug(
-                f"BasketStrategy '{self.strategy_name}' ignoring basket update "
+                f"BasketStrategyService '{self.strategy_name}' ignoring basket update "
                 f"for strategy '{strategy_name}'"
             )
             return
 
         raw_baskets = event.get("baskets", [])
         logger.info(
-            f"BasketStrategy '{self.strategy_name}' received basket update: "
+            f"BasketStrategyService '{self.strategy_name}' received basket update: "
             f"{len(raw_baskets)} raw basket(s)"
         )
         discovered = [DiscoveredBasket.from_dict(b) for b in raw_baskets]
         if not discovered:
             logger.info(
-                f"BasketStrategy '{self.strategy_name}' no baskets in update"
+                f"BasketStrategyService '{self.strategy_name}' no baskets in update"
             )
             return
 
@@ -341,7 +395,7 @@ class BasketStrategy(
         self._sync_symbol_callbacks()
 
     async def on_baskets_invalidated(self, event: dict) -> None:
-        """Handle operator-driven basket invalidations (ADR-013 D3 mirrored)."""
+        """Handle operator-driven basket invalidations."""
         strategy_name = event.get("strategy_name")
         if strategy_name and strategy_name != self.strategy_name:
             return
@@ -354,19 +408,7 @@ class BasketStrategy(
         self._sync_symbol_callbacks()
 
     async def on_position_closed(self, position: Position) -> None:
-        """Cleanup after a position closes.
-
-        If the Risk Manager closed the position because the stop-loss or
-        max-holding-period was breached, the basket is soft-expired so no
-        new positions can be opened on it. Existing positions on the same
-        basket continue to close normally. Otherwise the basket remains
-        active and may be re-entered by the strategy's normal entry logic.
-
-        The trading lock that the Risk Manager published when triggering the
-        close is released here after the basket has been invalidated and
-        cleaned up, so new OPEN signals for this strategy are no longer
-        blocked.
-        """
+        """Cleanup after a position closes."""
         reason = position.metadata.get("reason")
         triggered_by = position.metadata.get("triggered_by")
         risk_close = (
@@ -385,12 +427,7 @@ class BasketStrategy(
             await self._publish_trading_unlock()
 
     async def _publish_trading_unlock(self) -> None:
-        """Publish a trading:unlock event for this strategy.
-
-        Called after a risk-manager-driven close has been fully processed
-        and the basket has been invalidated. Releasing the lock allows the
-        TradeManager to accept new OPEN signals for this strategy again.
-        """
+        """Publish a trading:unlock event for this strategy."""
         if not self.publisher:
             return
         await self.publisher.publish(
@@ -403,10 +440,6 @@ class BasketStrategy(
         """Handle symbols that failed to open a position."""
         await self.basket_manager.invalidate_baskets_for_symbols(symbols)
         self._sync_symbol_callbacks()
-
-    # ------------------------------------------------------------------
-    # Periodic cleanup (throttled, fire-and-forget when possible)
-    # ------------------------------------------------------------------
 
     async def _maybe_cleanup(self) -> None:
         """Run expired-basket cleanup if enough time has elapsed."""
@@ -428,12 +461,7 @@ class BasketStrategy(
     # ========================================================================
 
     async def on_tick(self, tick: TickData) -> None:
-        """Handle incoming tick data and react immediately.
-
-        Unlike the old MultivariantStrategy, this does NOT swallow
-        exceptions silently (per AGENTS.md anti-pattern: "Catching
-        exceptions broadly in execution without logging and re-raising").
-        """
+        """Handle incoming tick data and react immediately."""
         try:
             if tick.symbol not in self.prices:
                 self._log_throttled(
@@ -441,15 +469,10 @@ class BasketStrategy(
                 )
                 return
 
-            # Track last tick time per symbol for status queries
             self._last_tick_per_symbol[tick.symbol] = datetime.now(timezone.utc)
-
-            # Periodic background cleanup of expired baskets (throttled).
             await self._maybe_cleanup()
-
             self.prices[tick.symbol] = float(tick.price)
 
-            # Process all baskets that contain this symbol
             for basket in self.basket_manager.baskets:
                 if tick.symbol in basket.assets:
                     if self._has_sufficient_data(basket.assets):
@@ -474,25 +497,7 @@ class BasketStrategy(
         return None
 
     async def process_basket(self, basket: DiscoveredBasket) -> None:
-        """Process a single basket: compute spread, manage positions.
-
-        Gated by :attr:`pause_level` (ADR-014 D2):
-
-        - ``PauseLevel.ENTRIES_AND_EXITS`` → short-circuit at the top;
-          the spread analysis, position-manager DB query, and both
-          decision paths are skipped. ``on_tick`` keeps updating
-          ``self.prices`` so the next resume is warm.
-        - ``PauseLevel.ENTRIES`` → run exits (close existing
-          positions), skip entries.
-        - ``PauseLevel.NONE`` → run both (default).
-
-        The risk manager is unaffected: it runs on its own consumer
-        subscription and can still publish ``FORCE_CLOSE`` signals
-        for SL / TP / timeout in all pause levels.
-        """
-        # ADR-014 D2: passive mode short-circuit. Skip the expensive
-        # spread analysis + position-manager DB call + both decision
-        # paths. on_tick still feeds self.prices.
+        """Process a single basket: compute spread, manage positions."""
         if self.pause_level == PauseLevel.ENTRIES_AND_EXITS:
             self._log_throttled(
                 "entry_eval",
@@ -502,15 +507,12 @@ class BasketStrategy(
             return
 
         try:
-            # Step 1: Get current prices for all assets
             prices = self._get_current_prices(basket.assets)
             log_prices = np.log(prices)
 
-            # Step 2: Compute spread = w · log(prices) (price-level, NOT returns)
             w = np.array(basket.cointegrating_vector)
             spread = float(w @ log_prices)
 
-            # Step 3: Z-score against discovery-time mean/std
             if basket.spread_std <= 0:
                 self._log_throttled(
                     "entry_eval",
@@ -520,17 +522,12 @@ class BasketStrategy(
                 return
             z = (spread - basket.spread_mean) / basket.spread_std
 
-            # Step 4: Manage exits (close existing positions if z reverted)
-            # ADR-014 D2: skip if exits_paused. The risk manager is
-            # unaffected and can still FORCE_CLOSE on SL/TP/timeout.
             active_positions = await self.position_manager.get_active_positions(
                 strategy_type=self.strategy_name
             )
             if not self._exits_paused:
                 await self._manage_exits(z, basket, active_positions)
 
-            # Step 5: Manage entries (open new positions if z is extreme)
-            # ADR-014 D2: skip if entries_paused.
             if not self._entries_paused:
                 if len(active_positions) >= self.max_positions:
                     self._log_throttled(
@@ -555,19 +552,8 @@ class BasketStrategy(
             )
             raise
 
-    # ========================================================================
-    # Price Data Access
-    # ========================================================================
-
     def _has_sufficient_data(self, assets: Tuple[str, ...]) -> bool:
-        """Check that every asset has a current price.
-
-        The spread reads the last tick per asset, so "sufficient" is
-        simply "we've seen at least one tick for each leg" — no candle
-        lookback window is required (ADR-016 spread uses
-        ``w · log(current_prices)``, z-scored against discovery-time
-        ``spread_mean`` / ``spread_std``).
-        """
+        """Check that every asset has a current price."""
         for asset in assets:
             price = self.prices.get(asset)
             if price is None:
@@ -583,10 +569,6 @@ class BasketStrategy(
                 raise ValueError(f"Invalid price for {asset}: {price}")
             prices.append(price)
         return np.array(prices)
-
-    # ========================================================================
-    # Entry Logic
-    # ========================================================================
 
     async def _manage_entries(
         self,
@@ -612,7 +594,6 @@ class BasketStrategy(
             )
             return
 
-        # Backoff: avoid re-entering the same basket too soon after closing
         since_entry = self.basket_manager.seconds_since_entry(basket.assets)
         if since_entry < self.config.backoff_entry_sec:
             self._log_throttled(
@@ -622,7 +603,6 @@ class BasketStrategy(
             )
             return
 
-        # Profitability check (commission + margin)
         if not self._is_profitable(z, basket):
             self._log_throttled(
                 "entry_eval",
@@ -665,13 +645,7 @@ class BasketStrategy(
     ) -> None:
         """Open a basket position with N legs from the cointegrating vector."""
         w = np.array(basket.cointegrating_vector)
-
-        # Direction: positive z → spread too high → short the spread
         direction = -1 if z > 0 else 1
-
-        # Uniform sizing contract: ratio = budget fraction (sums to 1).
-        # The cointegrating vector w gives relative log-price exposure;
-        # budget fractions ∝ |w_i| / Σ|w_j|.
         total_abs_w = float(np.sum(np.abs(w)))
 
         legs: List[TradeLeg] = []
@@ -693,7 +667,6 @@ class BasketStrategy(
             logger.warning(f"No valid legs for basket {basket.assets}; skipping")
             return
 
-        # ADR-018 D4: compute per-position risk thresholds from discovery spread_std
         stop_loss_pct = (
             self.config.stop_loss_spread_multiplier * basket.spread_std / total_abs_w
             if total_abs_w > 0
@@ -736,10 +709,6 @@ class BasketStrategy(
             f"assets={basket.assets}, z={z:.4f}, "
             f"confidence={signal.confidence:.2f}"
         )
-
-    # ========================================================================
-    # Exit Logic
-    # ========================================================================
 
     async def _manage_exits(
         self,
@@ -795,22 +764,8 @@ class BasketStrategy(
             f"{len(position.legs)} legs, reason={reason}"
         )
 
-    # ========================================================================
-    # Metrics & Utilities
-    # ========================================================================
-
     def get_metrics(self) -> Dict:
-        """Get strategy state and metrics.
-
-        Emits the pause-level state (``pause_level`` / ``pause_label``
-        / ``entries_paused`` / ``exits_paused``) and
-        ``last_tick_per_symbol`` so the shared operator status view
-        (``_format_strategy_status``) renders the correct pause level
-        and last-tick times for baskets. Without these keys a basket
-        that is paused at ENTRIES / ENTRIES_AND_EXITS still renders as
-        "Pause level: Full".
-        """
-        # Per-symbol last tick times (ISO format, or None if no tick yet)
+        """Get strategy state and metrics."""
         last_tick_per_symbol = {
             asset: (
                 self._last_tick_per_symbol[asset].isoformat()
@@ -829,8 +784,6 @@ class BasketStrategy(
                 "pause_label": _PAUSE_LABELS[self.pause_level],
                 "entries_paused": self._entries_paused,
                 "exits_paused": self._exits_paused,
-                # Override manager's list-form metrics with the scalar/format
-                # that downstream callers (Telegram status view) expect.
                 "active_baskets": len(self.basket_manager._baskets),
                 "basket_assets": [list(a) for a in self.basket_manager._baskets],
                 "last_tick_per_symbol": last_tick_per_symbol,
@@ -843,3 +796,6 @@ class BasketStrategy(
         if self.basket_manager.should_log(key):
             logger.info(message)
             self.basket_manager.record_log(key)
+
+
+__all__ = ["BasketStrategyConfig", "BasketStrategyService"]

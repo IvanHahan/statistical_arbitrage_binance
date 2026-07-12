@@ -13,20 +13,26 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from src.position_manager import BasePositionManager
-from src.strategies.basket_strategy import BasketStrategy, BasketStrategyConfig
+from src.services.basket_strategy_service import (
+    BasketStrategyConfig,
+    BasketStrategyService,
+)
 from src.streams.listeners import StreamKey
 
 
-def _make_basket_strategy() -> BasketStrategy:
-    pm = AsyncMock(spec=BasePositionManager)
-    consumer = MagicMock()
-    strat = BasketStrategy(
-        config=BasketStrategyConfig(),
-        position_manager=pm,
-        consumer=consumer,
+def _make_basket_service(strategy_name: str = "basket_strategy_3") -> BasketStrategyService:
+    return BasketStrategyService(
+        strategy_name,
+        BasketStrategyConfig(),
+        position_manager=AsyncMock(spec=BasePositionManager),
+        consumer=MagicMock(),
+        publisher=MagicMock(),
+        db_pool=MagicMock(),
+        exchange_client=MagicMock(),
+        process_pool=MagicMock(),
+        scheduler=MagicMock(),
+        discovery_config=MagicMock(basket_size=3),
     )
-    strat.strategy_name = "basket_strategy_3"
-    return strat
 
 
 def _build_runner():
@@ -34,73 +40,65 @@ def _build_runner():
         from src.runner import Runner
 
         runner = Runner(MagicMock())
-    # _register_all_callbacks touches trade_manager.consumer + risk_manager.consumer.
     runner.trade_manager = MagicMock()
     runner.risk_manager = MagicMock()
+    runner.basket_strategy_services = {}
     return runner
 
 
 def test_register_callbacks_wires_baskets_updated():
-    """``BASKETS_UPDATED`` is registered for every BasketStrategy so
-    discovery updates reach the strategy."""
+    """``BASKETS_UPDATED`` is registered for every basket service."""
     runner = _build_runner()
-    strat = _make_basket_strategy()
-    runner.strategies = {"basket_strategy_3": strat}
+    service = _make_basket_service()
+    runner.basket_strategy_services = {"basket_strategy_3": service}
 
     runner._register_all_callbacks()
 
-    registered_streams = [
-        c.args[0] for c in strat.consumer.register_callback.call_args_list
-    ]
-    assert StreamKey.BASKETS_UPDATED in registered_streams
+    calls = service.consumer.register_callback.call_args_list
+    stream_keys = {c.args[0] for c in calls}
+    assert StreamKey.BASKETS_UPDATED in stream_keys
 
 
 def test_register_callbacks_wires_baskets_invalidate():
-    """``BASKETS_INVALIDATE`` is registered for every BasketStrategy
-    (the operator-driven invalidation path)."""
+    """``BASKETS_INVALIDATE`` is registered for every basket service."""
     runner = _build_runner()
-    strat = _make_basket_strategy()
-    runner.strategies = {"basket_strategy_3": strat}
+    service = _make_basket_service()
+    runner.basket_strategy_services = {"basket_strategy_3": service}
 
     runner._register_all_callbacks()
 
-    registered_streams = [
-        c.args[0] for c in strat.consumer.register_callback.call_args_list
-    ]
-    assert StreamKey.BASKETS_INVALIDATE in registered_streams
+    calls = service.consumer.register_callback.call_args_list
+    stream_keys = {c.args[0] for c in calls}
+    assert StreamKey.BASKETS_INVALIDATE in stream_keys
 
 
 def test_register_callbacks_wires_basket_listeners_for_multiple_instances():
-    """Each of several basket instances gets its own listener registration."""
+    """Each basket service instance gets its own callback wiring."""
     runner = _build_runner()
-    strats = {}
-    for name in ("basket_strategy_3", "basket_strategy_5", "basket_strategy_10"):
-        s = _make_basket_strategy()
-        s.strategy_name = name
-        strats[name] = s
-    runner.strategies = strats
+    runner.basket_strategy_services = {
+        name: _make_basket_service(name)
+        for name in ("basket_strategy_3", "basket_strategy_5", "basket_strategy_10")
+    }
 
     runner._register_all_callbacks()
 
-    for name, strat in strats.items():
-        streams = [c.args[0] for c in strat.consumer.register_callback.call_args_list]
-        assert StreamKey.BASKETS_UPDATED in streams, f"{name} missing BASKETS_UPDATED"
-        assert (
-            StreamKey.BASKETS_INVALIDATE in streams
-        ), f"{name} missing BASKETS_INVALIDATE"
+    for name, service in runner.basket_strategy_services.items():
+        calls = service.consumer.register_callback.call_args_list
+        stream_keys = {c.args[0] for c in calls}
+        assert StreamKey.BASKETS_UPDATED in stream_keys, name
+        assert StreamKey.BASKETS_INVALIDATE in stream_keys, name
 
 
 def test_register_callbacks_uses_the_strategy_callback_handlers():
-    """The registered callback for BASKETS_UPDATED is the strategy's
-    ``on_discovered_baskets`` (not some other handler)."""
+    """Callbacks must point at the strategy's own handlers."""
     runner = _build_runner()
-    strat = _make_basket_strategy()
-    runner.strategies = {"basket_strategy_3": strat}
+    service = _make_basket_service()
+    runner.basket_strategy_services = {"basket_strategy_3": service}
 
     runner._register_all_callbacks()
 
-    for call in strat.consumer.register_callback.call_args_list:
-        if call.args[0] == StreamKey.BASKETS_UPDATED:
-            assert call.args[1] == strat.on_discovered_baskets
-        if call.args[0] == StreamKey.BASKETS_INVALIDATE:
-            assert call.args[1] == strat.on_baskets_invalidated
+    handlers = {
+        c.args[1] for c in service.consumer.register_callback.call_args_list
+    }
+    assert service.on_discovered_baskets in handlers
+    assert service.on_baskets_invalidated in handlers

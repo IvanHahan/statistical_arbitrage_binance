@@ -10,12 +10,15 @@ ADR-008 § Decision 1. The interface is intentionally minimal:
     from registering the job. Subclasses can override as an instance
     attribute or a ``@property`` (e.g. ``PositionReconcilerJob`` reads
     from its config).
+  - ``is_paused`` — in-memory pause flag; :meth:`Scheduler.pause_job`
+    / :meth:`Scheduler.resume_job` toggle it and add/remove APScheduler
+    triggers.
   - ``async def run(self) -> None`` — abstract; the tick body.
 
 Adding a new scheduled concern is a 1-class change: subclass
 ``BaseJob``, set the three class attrs (or override as ``@property``
 for runtime-derived values), implement ``run()``, register with
-:meth:`Scheduler.add_job`. No new ``scheduler.py`` file. No new
+:meth:`Scheduler.register`. No new ``scheduler.py`` file. No new
 wrapper class. See ADR-008 § Decision 4 — ``MarketCollectorRestartJob``
 is the canonical example.
 """
@@ -23,6 +26,7 @@ is the canonical example.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from datetime import datetime, timezone
 from typing import Any
 
 
@@ -46,6 +50,11 @@ class BaseJob(ABC):
     check is best-effort.
     """
 
+    def __init__(self) -> None:
+        self._is_paused = False
+        self._last_run_at: datetime | None = None
+        self._next_run_at: datetime | None = None
+
     # ------------------------------------------------------------------
     # Required properties (abstract; subclasses must override)
     # ------------------------------------------------------------------
@@ -55,6 +64,11 @@ class BaseJob(ABC):
     def job_id(self) -> str:
         """Unique id used as the APScheduler job id."""
         raise NotImplementedError
+
+    @property
+    def name(self) -> str:
+        """Human-readable job name (defaults to :attr:`job_id`)."""
+        return self.job_id
 
     @property
     @abstractmethod
@@ -74,16 +88,47 @@ class BaseJob(ABC):
         """
         return getattr(self, "_enabled", True)
 
+    @property
+    def is_paused(self) -> bool:
+        """Whether the scheduler has paused this job's triggers."""
+        return self._is_paused
+
+    @property
+    def last_run_at(self) -> datetime | None:
+        """UTC timestamp of the last successful execution, if any."""
+        return self._last_run_at
+
+    @property
+    def next_run_at(self) -> datetime | None:
+        """UTC timestamp of the next scheduled run, if known."""
+        return self._next_run_at
+
+    # ------------------------------------------------------------------
+    # Pause / resume (owned by the job; scheduler adds/removes triggers)
+    # ------------------------------------------------------------------
+
+    def pause(self) -> None:
+        """Mark this job paused (scheduler removes APScheduler triggers)."""
+        self._is_paused = True
+
+    def resume(self) -> None:
+        """Mark this job active (scheduler may re-add APScheduler triggers)."""
+        self._is_paused = False
+
+    def set_next_run(self, value: datetime | None) -> None:
+        """Update the cached next-run timestamp."""
+        self._next_run_at = value
+
+    def record_last_run(self, when: datetime | None = None) -> None:
+        """Record a successful execution timestamp."""
+        self._last_run_at = when or datetime.now(timezone.utc)
+
     # ------------------------------------------------------------------
     # Runtime conformance check
     # ------------------------------------------------------------------
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
-        # Subclasses must provide ``job_id`` and ``interval_sec`` as
-        # ``@property`` (or via the abstract-property inheritance
-        # chain). Runtime check is a belt-and-braces guard against
-        # ``__new__``-based construction in tests.
         for attr in ("job_id", "interval_sec"):
             if attr not in cls.__dict__:
                 for base in cls.__mro__:
@@ -100,13 +145,7 @@ class BaseJob(ABC):
     # ------------------------------------------------------------------
 
     def setup(self) -> None:
-        """Optional one-shot resource allocation at registration time.
-
-        Sync because the existing project jobs (``PositionReconcilerJob``,
-        ``PairDiscoveryJob``, ``MarketCollectorRestartJob``) all have
-        sync lifecycles. Override as a coroutine only if you genuinely
-        need async I/O at registration time.
-        """
+        """Optional one-shot resource allocation at registration time."""
 
     def teardown(self) -> None:
         """Optional one-shot resource cleanup at scheduler stop time."""
@@ -117,11 +156,5 @@ class BaseJob(ABC):
 
     @abstractmethod
     async def run(self) -> Any:
-        """Execute one tick of the job. Must be implemented by subclasses.
-
-        Return type is ``Any`` because some jobs (e.g.
-        :class:`PositionReconcilerJob`) return a report object, while
-        others (e.g. :class:`MarketCollectorRestartJob`) return
-        ``None``. The contract is the side effect, not the return.
-        """
+        """Execute one tick of the job. Must be implemented by subclasses."""
         raise NotImplementedError

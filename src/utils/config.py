@@ -20,7 +20,7 @@ from src.services.market_collector_service import MarketCollectorConfig
 from src.position_manager import PositionManagerConfig
 from src.position_reconciler.config import PositionReconcilerConfig
 from src.risk_manager import RiskManagerConfig
-from src.strategies.basket_strategy import BasketStrategyConfig
+from src.services.basket_strategy_service import BasketStrategyConfig
 from src.strategies.llm_strategy import LLMStrategyConfig
 from src.strategies.trend_strategy import TrendStrategyConfig
 from src.trade_manager import TradeManagerConfig

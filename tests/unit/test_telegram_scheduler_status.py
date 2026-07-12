@@ -42,16 +42,20 @@ async def test_handle_status_scheduler_button_renders_jobs(message):
     scheduler.get_job_status.return_value = [
         SchedulerJobStatus(
             job_id="market_collector_restart",
+            name="market_collector_restart",
             interval_sec=300.0,
             enabled=True,
+            is_paused=False,
             registered=True,
             next_run_time=next_run,
             last_run_at=last_run,
         ),
         SchedulerJobStatus(
             job_id="disabled_job",
+            name="disabled_job",
             interval_sec=900.0,
             enabled=False,
+            is_paused=False,
             registered=False,
             next_run_time=None,
             last_run_at=None,
@@ -109,8 +113,10 @@ async def test_handle_status_scheduler_button_formats_edge_cases(message):
     scheduler.get_job_status.return_value = [
         SchedulerJobStatus(
             job_id="edge_job",
+            name="edge_job",
             interval_sec=60.0,
             enabled=True,
+            is_paused=False,
             registered=True,
             next_run_time=naive_overdue,
             last_run_at=None,

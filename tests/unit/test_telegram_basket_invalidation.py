@@ -7,7 +7,7 @@ import pytest
 
 from src.basket_discovery.models import DiscoveredBasket
 from src.strategies.basket_manager import BasketManager
-from src.strategies.basket_strategy import BasketStrategy
+from src.services.basket_strategy_service import BasketStrategyService
 from src.streams.listeners import StreamKey
 from src.telegram_bot.handlers import (
     _collect_active_baskets_by_strategy,
@@ -63,7 +63,7 @@ def _basket_strategy(name: str, assets_groups: list[tuple[str, ...]]) -> MagicMo
         basket = _discovered_basket(assets)
         manager.add_basket(assets, discovered=basket, expires_at=basket.expires_at)
 
-    strategy = MagicMock(spec=BasketStrategy)
+    strategy = MagicMock(spec=BasketStrategyService)
     strategy.basket_manager = manager
     return strategy
 

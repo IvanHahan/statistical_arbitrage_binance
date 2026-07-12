@@ -4,8 +4,9 @@ Public surface:
     BaseJob            — the contract every scheduled concern implements.
     Scheduler          — owns the shared AsyncIOScheduler privately; the
                          only writer to it in the project.
-    SchedulerJobStatus — read-only snapshot returned by
-                         :meth:`Scheduler.get_job_status`.
+    JobSnapshot        — read-only snapshot returned by
+                         :meth:`Scheduler.get_status`.
+    SchedulerJobStatus — backward-compatible alias for :class:`JobSnapshot`.
 
 New scheduled work subclasses :class:`BaseJob` and is registered with
 a :class:`Scheduler` instance. The runner builds the jobs and the
@@ -17,6 +18,6 @@ D2).
 """
 
 from src.scheduler.base import BaseJob
-from src.scheduler.scheduler import Scheduler, SchedulerJobStatus
+from src.scheduler.scheduler import JobSnapshot, Scheduler, SchedulerJobStatus
 
-__all__ = ["BaseJob", "Scheduler", "SchedulerJobStatus"]
+__all__ = ["BaseJob", "JobSnapshot", "Scheduler", "SchedulerJobStatus"]

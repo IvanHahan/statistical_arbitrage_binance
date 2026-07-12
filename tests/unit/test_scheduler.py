@@ -49,6 +49,7 @@ def _make_job(
 
     class _Job(BaseJob):
         def __init__(self, jid: str, secs: float, en: bool) -> None:
+            super().__init__()
             self._job_id = jid
             self._interval_sec = secs
             self._enabled = en
@@ -168,8 +169,8 @@ def test_start_is_idempotent():
 def test_add_job_is_idempotent_by_job_id():
     """Adding a job with the same id twice does not duplicate it."""
     sched = Scheduler()
-    sched.add_job(_make_job("x", 60.0))
-    sched.add_job(_make_job("x", 120.0))
+    sched.register(_make_job("x", 60.0))
+    sched.register(_make_job("x", 120.0))
     assert [j.job_id for j in sched.jobs] == ["x"]
     assert sched.jobs[0].interval_sec == 60.0  # first wins
 
@@ -237,6 +238,7 @@ def test_start_calls_setup_on_each_job():
 
     class _HookedJob(BaseJob):
         def __init__(self) -> None:
+            super().__init__()
             self._job_id = "hooked"
             self._interval_sec = 60.0
 
@@ -326,7 +328,8 @@ def test_get_job_status_marks_unregistered_when_job_missing_from_aps():
 
 def test_event_listener_records_last_run_at():
     """Firing the APScheduler executed listener records a timestamp."""
-    sched = Scheduler(jobs=[_make_job("a", 60.0)], apscheduler=MagicMock())
+    job = _make_job("a", 60.0)
+    sched = Scheduler(jobs=[job], apscheduler=MagicMock())
     sched.start()
 
     listener = sched._aps.add_listener.call_args[0][0]
@@ -334,10 +337,10 @@ def test_event_listener_records_last_run_at():
     event.job_id = "a"
     listener(event)
 
-    assert "a" in sched._last_run_at
-    last_run = sched._last_run_at["a"]
     from datetime import datetime, timezone
 
+    last_run = job.last_run_at
+    assert last_run is not None
     now = datetime.now(timezone.utc)
     assert (now - last_run).total_seconds() < 1.0
 
@@ -345,16 +348,17 @@ def test_event_listener_records_last_run_at():
     assert status.last_run_at == last_run
 
 
-def test_stop_clears_last_run_at_and_removes_listener():
-    """``stop()`` removes the event listener and drops last-run state."""
-    sched = Scheduler(jobs=[_make_job("a", 60.0)], apscheduler=MagicMock())
+def test_stop_clears_next_run_and_removes_listener():
+    """``stop()`` removes the event listener and clears next-run cache."""
+    job = _make_job("a", 60.0)
+    sched = Scheduler(jobs=[job], apscheduler=MagicMock())
     sched.start()
     listener = sched._aps.add_listener.call_args[0][0]
     listener(MagicMock(job_id="a"))
-    assert "a" in sched._last_run_at
+    assert job.last_run_at is not None
 
     sched.stop()
-    assert sched._last_run_at == {}
+    assert job.next_run_at is None
     sched._aps.remove_listener.assert_called_once_with(listener)
 
 
@@ -416,17 +420,18 @@ def test_resume_job_after_start_registers_paused_job():
 
 
 def test_resume_job_resumes_already_registered_job():
-    """resume_job calls APScheduler.resume_job when the job is registered."""
+    """resume_job re-adds the APScheduler trigger after pause removed it."""
     sched = Scheduler(
         jobs=[_make_job("a", 60.0)],
         apscheduler=MagicMock(),
     )
     sched.start()
     sched.pause_job("a")
-    sched._aps.pause_job.assert_called_once_with("a")
+    sched._aps.remove_job.assert_called_once_with("a")
 
     sched.resume_job("a")
-    sched._aps.resume_job.assert_called_once_with("a")
+    assert sched._aps.add_job.call_count == 2
+    sched._aps.resume_job.assert_not_called()
 
 
 def test_add_job_after_start_registers_when_not_paused():
@@ -456,8 +461,8 @@ def test_pause_job_and_resume_job_are_idempotent():
     sched.pause_job("a")
     sched.resume_job("a")
     sched.resume_job("a")
-    assert sched._aps.pause_job.call_count == 1
-    assert sched._aps.resume_job.call_count == 1
+    sched._aps.remove_job.assert_called_once_with("a")
+    assert sched._aps.add_job.call_count == 2
 
 
 @pytest.mark.asyncio
@@ -467,6 +472,7 @@ async def test_run_job_now_runs_job_and_resets_next_run_time():
 
     class _ImmediateJob(BaseJob):
         def __init__(self) -> None:
+            super().__init__()
             self._job_id = "immediate"
             self._interval_sec = 60.0
             self.ran = False
@@ -507,6 +513,7 @@ async def test_run_job_now_does_not_reset_when_job_not_registered():
 
     class _ImmediateJob(BaseJob):
         def __init__(self) -> None:
+            super().__init__()
             self._job_id = "immediate"
             self._interval_sec = 60.0
 
@@ -544,16 +551,19 @@ def test_pause_job_swallows_joblookuperror():
     aps = MagicMock()
     from apscheduler.jobstores.base import JobLookupError
 
-    aps.pause_job.side_effect = JobLookupError("missing")
+    aps.remove_job.side_effect = JobLookupError("missing")
     sched = Scheduler(jobs=[_make_job("a", 60.0)], apscheduler=aps)
     sched.start()
     sched.pause_job("a")  # must not raise
 
 
 def test_get_job_status_reflects_paused_state():
-    """A paused-but-registered job is reported as registered."""
-    sched = Scheduler(jobs=[_make_job("a", 60.0)], apscheduler=MagicMock())
+    """A paused job is reported with is_paused=True and no APScheduler trigger."""
+    job = _make_job("a", 60.0)
+    sched = Scheduler(jobs=[job], apscheduler=MagicMock())
     sched.start()
     sched.pause_job("a")
     status = sched.get_job_status()[0]
-    assert status.registered is True
+    assert status.is_paused is True
+    assert job.is_paused is True
+    assert status.registered is False

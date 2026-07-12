@@ -23,11 +23,14 @@ import numpy as np
 import pytest
 import pytest_asyncio
 
-from src.basket_discovery.models import DiscoveredBasket
+from src.basket_discovery.models import BasketDiscoveryConfig, DiscoveredBasket
 from src.domain import Position, PositionCloseReason, TickData
 from src.position_manager import BasePositionManager
+from src.services.basket_strategy_service import (
+    BasketStrategyConfig,
+    BasketStrategyService,
+)
 from src.strategies.base_strategy import PauseLevel
-from src.strategies.basket_strategy import BasketStrategy, BasketStrategyConfig
 from src.streams.publisher import BasePublisher
 
 # ============================================================================
@@ -95,16 +98,39 @@ def basket() -> DiscoveredBasket:
     return create_discovered_basket()
 
 
+def _make_strategy(
+    config: BasketStrategyConfig,
+    *,
+    position_manager: BasePositionManager | None = None,
+    publisher: BasePublisher | None = None,
+    strategy_name: str = "basket_strategy",
+) -> BasketStrategyService:
+    """Build a basket strategy service with minimal mocked service deps."""
+    pm = position_manager or AsyncMock(spec=BasePositionManager)
+    return BasketStrategyService(
+        strategy_name,
+        config,
+        position_manager=pm,
+        consumer=None,  # type: ignore[arg-type]
+        publisher=publisher,  # type: ignore[arg-type]
+        db_pool=None,
+        exchange_client=MagicMock(),
+        process_pool=MagicMock(),
+        scheduler=MagicMock(),
+        discovery_config=BasketDiscoveryConfig(basket_size=3),
+    )
+
+
 @pytest_asyncio.fixture
-async def strategy(config, basket) -> BasketStrategy:
+async def strategy(config, basket) -> BasketStrategyService:
     """Create a strategy with one basket loaded and price slots registered."""
     pm = AsyncMock(spec=BasePositionManager)
     pm.get_active_positions.return_value = []
 
     publisher = AsyncMock(spec=BasePublisher)
 
-    strat = BasketStrategy(
-        config=config,
+    strat = _make_strategy(
+        config,
         position_manager=pm,
         publisher=publisher,
     )
@@ -136,7 +162,7 @@ def test_config_defaults():
 def test_strategy_name():
     """Test strategy_name is basket_strategy."""
     pm = AsyncMock(spec=BasePositionManager)
-    strat = BasketStrategy(config=BasketStrategyConfig(), position_manager=pm)
+    strat = _make_strategy(BasketStrategyConfig(), position_manager=pm)
     assert strat.strategy_name == "basket_strategy"
 
 
@@ -525,7 +551,7 @@ def test_is_profitable_different_basket_sizes():
     )
     pm = AsyncMock(spec=BasePositionManager)
     pm.get_active_positions.return_value = []
-    strat = BasketStrategy(config=config, position_manager=pm)
+    strat = _make_strategy(config, position_manager=pm)
 
     z = 3.0
 
@@ -901,7 +927,7 @@ class TestPauseLevel:
         """A freshly-constructed BasketStrategy has pause_level=NONE
         and both derived flags False."""
         pm = AsyncMock(spec=BasePositionManager)
-        s = BasketStrategy(config=config, position_manager=pm)
+        s = _make_strategy(config, position_manager=pm)
         assert s.pause_level == PauseLevel.NONE
         assert s._entries_paused is False
         assert s._exits_paused is False
