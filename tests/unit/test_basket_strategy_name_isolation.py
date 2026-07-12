@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from tests.unit.conftest import published_trade_signals
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -176,14 +177,7 @@ async def test_signals_publish_to_per_instance_stream(strategy_3, strategy_5):
             z=3.0, basket=basket, prices=np.array([100.0, 50.0, 20.0])
         )
 
-    streams_published = {
-        name: [c.args[0] for c in strat.publisher.publish.call_args_list]
-        for name, strat in (
-            ("basket_strategy_3", strategy_3),
-            ("basket_strategy_5", strategy_5),
-        )
-    }
-    assert "signals:basket_strategy_3" in streams_published["basket_strategy_3"]
-    assert "signals:basket_strategy_5" in streams_published["basket_strategy_5"]
-    assert "signals:basket_strategy_5" not in streams_published["basket_strategy_3"]
-    assert "signals:basket_strategy_3" not in streams_published["basket_strategy_5"]
+    all_signals = published_trade_signals()
+    assert len(all_signals) == 2
+    strategies_published = {signal["strategy"] for signal in all_signals}
+    assert strategies_published == {"basket_strategy_3", "basket_strategy_5"}

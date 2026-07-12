@@ -15,6 +15,7 @@ Tests cover:
 - Basket lifecycle (discovery, invalidation, position-closed cleanup)
 """
 
+from tests.unit.conftest import published_trade_signals, published_trading_unlocks
 import json
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
@@ -266,11 +267,9 @@ async def test_entry_opens_position_on_high_zscore(strategy, basket):
     await strategy.process_basket(basket)
 
     # A signal should have been published (OPEN)
-    assert strategy.publisher.publish.called
-    call_args = strategy.publisher.publish.call_args[0]
-    assert "signals:basket_strategy" in call_args[0]
-    signal_json = call_args[1]["data"]
-    signal_dict = json.loads(signal_json)
+    signals = published_trade_signals()
+    assert signals
+    signal_dict = signals[-1]
     assert signal_dict["signal_type"] == "OPEN"
     assert len(signal_dict["legs"]) == 3
 
@@ -286,7 +285,7 @@ async def test_entry_skipped_when_capacity_full(strategy, basket):
     await strategy.process_basket(basket)
 
     # No signal published (capacity full)
-    strategy.publisher.publish.assert_not_called()
+    assert not published_trade_signals()
 
 
 @pytest.mark.asyncio
@@ -305,7 +304,7 @@ async def test_entry_skipped_when_zscore_below_threshold(strategy, basket):
     await strategy.process_basket(basket)
 
     # No signal published (z-score below threshold)
-    strategy.publisher.publish.assert_not_called()
+    assert not published_trade_signals()
 
 
 # ============================================================================
@@ -349,10 +348,9 @@ async def test_exit_closes_position_on_mean_reversion(strategy, basket):
     await strategy.process_basket(basket)
 
     # A CLOSE signal should have been published
-    assert strategy.publisher.publish.called
-    call_args = strategy.publisher.publish.call_args[0]
-    signal_json = call_args[1]["data"]
-    signal_dict = json.loads(signal_json)
+    signals = published_trade_signals()
+    assert signals
+    signal_dict = signals[-1]
     assert signal_dict["signal_type"] == "CLOSE"
 
 
@@ -403,9 +401,8 @@ async def test_exit_uses_entry_basket_z_not_global(strategy, basket):
     await strategy.process_basket(basket_a)
 
     # CLOSE signal for basket_a's position
-    assert strategy.publisher.publish.called
-    signal_json = strategy.publisher.publish.call_args[0][1]["data"]
-    signal_dict = json.loads(signal_json)
+    assert published_trade_signals()
+    signal_dict = published_trade_signals()[-1]
     assert signal_dict["signal_type"] == "CLOSE"
 
 
@@ -429,8 +426,7 @@ async def test_open_position_legs_use_cointegrating_vector(strategy, basket):
 
     await strategy.process_basket(basket)
 
-    signal_json = strategy.publisher.publish.call_args[0][1]["data"]
-    signal_dict = json.loads(signal_json)
+    signal_dict = published_trade_signals()[-1]
 
     # All 3 legs present (w = [1.0, -0.5, -0.5], all non-negligible)
     assert len(signal_dict["legs"]) == 3
@@ -863,12 +859,9 @@ async def test_on_position_closed_publishes_trading_unlock_on_risk_close(
 
     await strategy.on_position_closed(position)
 
-    publisher_calls = [
-        c for c in strategy.publisher.publish.await_args_list if c.args[0] == "trading:unlock"
-    ]
-    assert len(publisher_calls) == 1
-    payload = json.loads(publisher_calls[0].args[1]["data"])
-    assert payload["strategy"] == strategy.strategy_name
+    unlocks = published_trading_unlocks()
+    assert len(unlocks) == 1
+    assert unlocks[0]["strategy"] == strategy.strategy_name
 
 
 @pytest.mark.asyncio
@@ -887,7 +880,7 @@ async def test_on_position_closed_does_not_publish_trading_unlock_on_normal_clos
     await strategy.on_position_closed(position)
 
     publisher_calls = [
-        c for c in strategy.publisher.publish.await_args_list if c.args[0] == "trading:unlock"
+        c for c in published_trading_unlocks()
     ]
     assert len(publisher_calls) == 0
 
@@ -999,7 +992,7 @@ class TestPauseLevel:
 
         # Short-circuit: no DB call, no signal.
         s.position_manager.get_active_positions.assert_not_called()
-        s.publisher.publish.assert_not_called()
+        assert not published_trade_signals()
 
     @pytest.mark.asyncio
     async def test_process_basket_in_entries_skips_open_position(
@@ -1023,7 +1016,7 @@ class TestPauseLevel:
 
         # DB call happened (exits path runs), but no OPEN signal.
         s.position_manager.get_active_positions.assert_called_once()
-        s.publisher.publish.assert_not_called()
+        assert not published_trade_signals()
 
     @pytest.mark.asyncio
     async def test_process_basket_in_entries_still_closes_positions(
@@ -1068,8 +1061,8 @@ class TestPauseLevel:
         await s.process_basket(basket)
 
         # A CLOSE signal should be published (z reverted → exit)
-        s.publisher.publish.assert_called_once()
-        published_data = s.publisher.publish.call_args[0][1]["data"]
+        assert len(published_trade_signals()) == 1
+        published_data = json.dumps(published_trade_signals()[-1])
         signal_dict = json.loads(published_data)
         assert signal_dict["signal_type"] == "CLOSE"
 

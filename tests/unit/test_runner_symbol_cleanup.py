@@ -36,9 +36,6 @@ def mock_runner():
         # Mock trading service
         runner.trading_service = MagicMock()
         runner.trading_service.start = AsyncMock()
-        runner.trading_service.consumer = MagicMock()
-        runner.trading_service.consumer.register_callback = MagicMock()
-        runner.trading_service.on_trade_signal = AsyncMock()
 
         # Mock risk manager config
         rm_config = MagicMock()
@@ -103,15 +100,16 @@ def test_register_all_callbacks_registers_market_tick_on_event_bus(mock_runner):
     mock_runner.risk_manager.consumer.register_callback.assert_not_called()
 
 
-def test_register_all_callbacks_registers_trading_service(mock_runner):
-    """_register_all_callbacks should register trading_service on-demand stream."""
+def test_register_all_callbacks_registers_basket_streams(mock_runner):
+    """_register_all_callbacks wires basket discovery streams on services."""
     from src.runner import Runner
+
+    service = MagicMock()
+    mock_runner.basket_strategy_services = {"basket_strategy_3": service}
 
     Runner._register_all_callbacks(mock_runner)
 
-    mock_runner.trading_service.consumer.register_callback.assert_called_once()
-    call = mock_runner.trading_service.consumer.register_callback.call_args
-    assert call[0][0] == "trade_on_demand"
+    service.register_callbacks.assert_called_once()
 
 
 def test_register_all_callbacks_no_symbol_registry(mock_runner):

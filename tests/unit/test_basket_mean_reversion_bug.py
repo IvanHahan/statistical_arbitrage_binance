@@ -15,7 +15,7 @@ This file tests the bug + the mean-reversion PnL math so you can see
 what PnL a correct exit *would* produce.
 """
 
-import json
+from tests.unit.conftest import published_trade_signals
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
 
@@ -29,6 +29,7 @@ from src.services.basket_strategy_service import (
     BasketStrategyConfig,
     BasketStrategyService,
 )
+from tests.unit.trading_service_helpers import make_mock_event_bus_service
 from src.services.trading_service import TradeManagerConfig, TradingService
 
 
@@ -199,10 +200,9 @@ async def test_close_signal_id_matches_position(strategy, basket):
 
     await strategy._close_position(position, "MEAN_REVERSION")
 
-    assert strategy.publisher.publish.called
-    call_args = strategy.publisher.publish.call_args[0]
-    signal_json = call_args[1]["data"]
-    signal_dict = json.loads(signal_json)
+    signals = published_trade_signals()
+    assert signals
+    signal_dict = signals[-1]
 
     # THE FIX: signal.id == position.id
     assert signal_dict["id"] == position.id, (
@@ -250,9 +250,9 @@ async def test_trademanager_executes_close_signal(strategy, basket):
 
     await strategy._close_position(position, "MEAN_REVERSION")
 
-    call_args = strategy.publisher.publish.call_args[0]
-    signal_json = call_args[1]["data"]
-    signal = Signal(**json.loads(signal_json))
+    signals = published_trade_signals()
+    assert signals
+    signal = Signal(**signals[-1])
 
     # TradeManager finds the position by signal.id (now == position.id)
     mock_execution = AsyncMock()
@@ -273,8 +273,7 @@ async def test_trademanager_executes_close_signal(strategy, basket):
 
     tm = TradingService(
         config=TradeManagerConfig(),
-        consumer=mock_consumer,
-        publisher=mock_pub,
+        event_bus_service=make_mock_event_bus_service(),
         position_manager=mock_pm,
         execution_engine=mock_execution,
     )
@@ -369,8 +368,7 @@ async def test_close_signal_with_correct_id(strategy, basket):
 
     tm = TradingService(
         config=TradeManagerConfig(),
-        consumer=mock_consumer,
-        publisher=mock_pub,
+        event_bus_service=make_mock_event_bus_service(),
         position_manager=mock_pm,
         execution_engine=mock_execution,
     )
@@ -556,9 +554,9 @@ async def test_process_basket_mean_reversion_publishes_signal(strategy, basket):
 
     await strategy.process_basket(basket)
 
-    assert strategy.publisher.publish.called
-    call_args = strategy.publisher.publish.call_args[0]
-    signal_dict = json.loads(call_args[1]["data"])
+    signals = published_trade_signals()
+    assert signals
+    signal_dict = signals[-1]
     assert signal_dict["signal_type"] == "CLOSE"
     # With the fix, signal.id == position.id
     assert signal_dict["id"] == position.id

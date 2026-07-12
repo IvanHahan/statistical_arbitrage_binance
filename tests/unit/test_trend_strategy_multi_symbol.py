@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from tests.unit.conftest import published_trade_signals
 from src.domain import Candlestick, Position, PositionLeg, TickData
 from src.position_manager import BasePositionManager
 from src.strategies.price_tracker import PriceTrackerConfig, TrendAnalysis
@@ -320,14 +321,9 @@ class TestMultiSymbolPositionManagement:
             metadata={"reason": "TEST"},
         )
 
-        multi_symbol_strategy.publisher.publish.assert_called_once()
-
-        call_args = multi_symbol_strategy.publisher.publish.call_args
-        import json
-
-        signal_json = call_args[0][1]["data"]
-        signal_data = json.loads(signal_json)
-        assert signal_data["legs"][0]["symbol"] == "ETHUSDT"
+        signals = published_trade_signals()
+        assert len(signals) == 1
+        assert signals[0]["legs"][0]["symbol"] == "ETHUSDT"
 
 
 class TestMultiSymbolMetrics:

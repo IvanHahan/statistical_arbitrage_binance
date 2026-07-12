@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from tests.unit.conftest import published_trade_signals, published_trading_unlocks
 from unittest.mock import MagicMock
 
 import pytest

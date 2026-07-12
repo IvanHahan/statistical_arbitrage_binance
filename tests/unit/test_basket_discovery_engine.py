@@ -1,5 +1,6 @@
 """Unit tests for BasketDiscoveryEngine (ADR-016)."""
 
+from tests.unit.conftest import published_trade_signals, published_trading_unlocks
 import numpy as np
 import pytest
 

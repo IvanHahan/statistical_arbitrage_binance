@@ -4,6 +4,7 @@ Tests cover the encapsulated basket lifecycle state and persistence logic
 that was extracted from BasketStrategy.
 """
 
+from tests.unit.conftest import published_trade_signals, published_trading_unlocks
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 

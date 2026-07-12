@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock
 import numpy as np
 import pytest
 
+from tests.unit.conftest import published_trade_signals
 from src.domain import Candlestick, Position, PositionLeg
 from src.position_manager import BasePositionManager
 from src.strategies.price_tracker import PriceTrackerConfig, TrendAnalysis
@@ -502,7 +503,7 @@ class TestSignalPublishing:
             metadata={"reason": "TREND_FOLLOWING_ENTRY LONG"},
         )
 
-        strategy_instance.publisher.publish.assert_called_once()
+        assert len(published_trade_signals()) == 1
 
     @pytest.mark.asyncio
     async def test_open_short_position(self, strategy_instance):
@@ -515,7 +516,7 @@ class TestSignalPublishing:
             metadata={"reason": "TREND_FOLLOWING_ENTRY SHORT"},
         )
 
-        strategy_instance.publisher.publish.assert_called_once()
+        assert len(published_trade_signals()) == 1
 
     @pytest.mark.asyncio
     async def test_close_position(self, strategy_instance, long_position):
@@ -526,7 +527,7 @@ class TestSignalPublishing:
             reason="TAKE_PROFIT",
         )
 
-        strategy_instance.publisher.publish.assert_called_once()
+        assert len(published_trade_signals()) == 1
 
 
 # ============================================================================

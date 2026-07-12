@@ -45,6 +45,7 @@ def _build_runner_with_mocks():
     runner.event_bus_service = None
     runner._market_tick_listeners = []
     runner.publisher = None
+    runner.event_bus_service = MagicMock()
 
     return runner
 

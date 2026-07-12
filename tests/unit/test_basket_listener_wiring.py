@@ -10,6 +10,7 @@ test fails if the wiring is removed.
 
 from __future__ import annotations
 
+from tests.unit.conftest import published_trade_signals, published_trading_unlocks
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from src.position_manager import BasePositionManager

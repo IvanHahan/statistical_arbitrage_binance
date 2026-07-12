@@ -27,6 +27,7 @@ from src.services.redis_service import RedisService
 from src.strategies.price_tracker import PriceTrackerConfig
 from src.streams.consumer import AsyncQueueConsumer
 from src.streams.publisher import AsyncQueuePublisher
+from tests.unit.trading_service_helpers import make_mock_event_bus_service
 from src.services.trading_service import TradeManagerConfig, TradingService
 
 # Load .env from project root so credentials are available
@@ -279,8 +280,7 @@ async def trade_manager(
     manager = TradingService(
         position_manager=position_manager,
         execution_engine=execution_engine,
-        consumer=AsyncQueueConsumer(asyncio_strategy_publisher.queues),
-        publisher=asyncio_trade_publisher,
+        event_bus_service=make_mock_event_bus_service(),
         config=TradeManagerConfig(),
     )
     yield manager

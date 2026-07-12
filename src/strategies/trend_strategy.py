@@ -21,6 +21,7 @@ from src.domain import Candlestick, Position, Signal, TickData, TradeLeg
 from src.position_manager import BasePositionManager
 from src.strategies.base_strategy import BaseStrategy
 from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig, TrendAnalysis
+from src.services.event_bus import EventType, get_bus
 from src.streams.consumer import BaseConsumer
 from src.streams.listeners import StreamKey, parse_tick_data
 from src.streams.publisher import BasePublisher
@@ -721,20 +722,14 @@ class TrendStrategy(BaseStrategy):
         await self._publish_signal(signal)
 
     async def _publish_signal(self, signal: Signal) -> None:
-        """Publish signal to Redis stream."""
-        if self.publisher is None:
-            logger.warning("No publisher configured; cannot publish signal")
-            return
-
-        stream_name = f"signals:{self.strategy_name.lower()}"
-        entry_id = await self.publisher.publish(
-            stream_name, {"data": signal.model_dump_json()}
+        """Publish signal on the event bus."""
+        await get_bus().publish(
+            EventType.TRADE_SIGNAL,
+            {"data": signal.model_dump_json()},
         )
-
-        if entry_id:
-            logger.debug(f"Published signal {signal.id} to {stream_name}")
-        else:
-            logger.error(f"Failed to publish signal {signal.id} to {stream_name}")
+        logger.debug(
+            f"Published signal {signal.id} for strategy {self.strategy_name}"
+        )
 
     # ========================================================================
     # Utilities

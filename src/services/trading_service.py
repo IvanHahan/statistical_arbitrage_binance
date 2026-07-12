@@ -6,7 +6,7 @@ import asyncio
 import json
 import re
 import time
-from typing import Any, Dict, List, Literal, Optional, cast
+from typing import Dict, List, Literal, Optional
 
 from loguru import logger
 from pydantic import BaseModel
@@ -14,16 +14,27 @@ from pydantic import BaseModel
 from src.domain import ExecutionResult, Position, Signal, TradeLeg
 from src.execution import BaseExecutionEngine
 from src.position_manager import BasePositionManager
-from src.services.event_bus import EventType, get_bus
+from src.services.event_bus import EventType
+from src.services.event_bus.in_memory import Listener
+from src.services.event_bus.service import RedisEventBusService
 from src.services.service import Service
-from src.streams.consumer import BaseConsumer
-from src.streams.listeners import TradeSignalListener
-from src.streams.publisher import BasePublisher
+from src.streams.listeners import parse_signal
 from src.utils.alerts import publish_alert
 
 SERVICE_ID = "trading"
 
 TELEGRAM_MAX_MESSAGE_LENGTH = 4096
+
+# Legacy stream-key aliases kept for tests and scripts.
+TRADE_MANAGER_STREAM = EventType.TRADE_ON_DEMAND
+TRADES_STREAM = "executed_trades"
+POSITIONS_OPENED_STREAM = EventType.POSITION_OPENED
+POSITIONS_CLOSED_STREAM = EventType.POSITION_CLOSED
+SYMBOLS_UNTRADEABLE_STREAM = EventType.SYMBOLS_UNTRADEABLE
+TRADING_LOCK_STREAM = EventType.TRADING_LOCK
+TRADING_UNLOCK_STREAM = EventType.TRADING_UNLOCK
+
+MAX_LOCK_DURATION_SEC = 60.0
 
 
 def _invert_leg_side(side: str) -> Literal["BUY", "SELL"]:
@@ -67,36 +78,24 @@ class TradeManagerConfig(BaseModel):
     close_failure_cooldown_sec: float = 900.0
 
 
-TRADE_MANAGER_STREAM = "trade_on_demand"
-TRADES_STREAM = "executed_trades"
-POSITIONS_OPENED_STREAM = "positions:opened"
-POSITIONS_CLOSED_STREAM = "positions:closed"
-SYMBOLS_UNTRADEABLE_STREAM = "symbols:untradeable"
-TRADING_LOCK_STREAM = "trading:lock"
-TRADING_UNLOCK_STREAM = "trading:unlock"
-
-MAX_LOCK_DURATION_SEC = 60.0
-
-
-class TradingService(Service, TradeSignalListener):
+class TradingService(Service):
     """Executes strategy signals and syncs positions with the position manager."""
 
     def __init__(
         self,
         config: TradeManagerConfig,
-        consumer: BaseConsumer,
-        publisher: BasePublisher,
+        event_bus_service: RedisEventBusService,
         position_manager: BasePositionManager,
         execution_engine: BaseExecutionEngine,
     ) -> None:
         super().__init__(service_id=SERVICE_ID, name="Trading")
+        self.depends_on(event_bus_service)
         self.config = config
         self.total_trades = 0
         self.execution_engine = execution_engine
         self.position_manager = position_manager
-        self.consumer = consumer
-        self.publisher = publisher
-        self.is_listening = False
+        self._event_bus_service = event_bus_service
+        self._listeners: list[Listener] = []
         self._close_failures: Dict[str, CloseFailureRecord] = {}
         self._locked_strategies: Dict[str, float] = {}
 
@@ -104,31 +103,52 @@ class TradingService(Service, TradeSignalListener):
         return True
 
     async def on_start(self) -> None:
-        self.start_listening()
+        self._listeners.append(
+            self._event_bus_service.add_listener(
+                self.name,
+                EventType.TRADE_SIGNAL,
+                self._on_trade_signal_event,
+            )
+        )
+        self._listeners.append(
+            self._event_bus_service.add_listener(
+                self.name,
+                EventType.TRADE_ON_DEMAND,
+                self._on_trade_signal_event,
+            )
+        )
+        self._listeners.append(
+            self._event_bus_service.add_listener(
+                self.name,
+                EventType.TRADING_LOCK,
+                self._on_trading_lock,
+            )
+        )
+        self._listeners.append(
+            self._event_bus_service.add_listener(
+                self.name,
+                EventType.TRADING_UNLOCK,
+                self._on_trading_unlock,
+            )
+        )
         self._mark_running()
 
     async def on_stop(self) -> None:
-        self.stop_listening()
+        for listener in list(self._listeners):
+            self._event_bus_service.remove_listener(listener)
+        self._listeners.clear()
 
     def register_strategies(self, strategies: List[str]) -> None:
-        """Register strategy streams to listen for signals."""
-        if not self.consumer:
-            logger.error("Consumer not configured; cannot register strategies.")
-            return
+        """Record configured strategy names (signals arrive via the event bus)."""
+        logger.info(
+            f"TradingService ready for strategies: {', '.join(strategies)}"
+        )
 
-        def _parser(data: Any) -> Signal:
-            return Signal(**json.loads(data["data"]))
-
-        for strategy in strategies:
-            self.consumer.register_callback(
-                f"signals:{strategy}", self.on_trade_signal, parser=_parser
-            )
-            logger.info(f"Registered strategy stream: {strategy}")
-
-        self._register_trading_lock_callbacks()
+    async def _on_trade_signal_event(self, payload: dict) -> None:
+        await self.on_trade_signal(parse_signal(payload))
 
     async def on_trade_signal(self, signal: Signal) -> None:
-        """Process incoming signal from stream."""
+        """Process an incoming trade signal."""
         try:
             logger.info(
                 f"Received signal {signal.id} from stream: "
@@ -209,9 +229,9 @@ class TradingService(Service, TradeSignalListener):
                     failed_symbols = result.failed_symbols or [
                         leg.symbol for leg in signal.legs
                     ]
-                    await self.publisher.publish(
-                        SYMBOLS_UNTRADEABLE_STREAM,
-                        {"data": json.dumps({"symbols": failed_symbols})},
+                    await self._event_bus_service.publish(
+                        EventType.SYMBOLS_UNTRADEABLE,
+                        {"symbols": failed_symbols},
                     )
 
             if (
@@ -224,7 +244,7 @@ class TradingService(Service, TradeSignalListener):
             position = await self.sync_position(signal, result)
             if position:
                 position.metadata = signal.metadata
-                await get_bus().publish(
+                await self._event_bus_service.publish(
                     EventType.EXECUTED_TRADE,
                     {"data": position.model_dump_json()},
                 )
@@ -234,22 +254,6 @@ class TradingService(Service, TradeSignalListener):
 
         except Exception as e:
             logger.error(f"Error processing signal from stream: {e}")
-
-    def _register_trading_lock_callbacks(self) -> None:
-        """Register listeners for trading lock/unlock events."""
-        if not self.consumer:
-            return
-
-        def _parse_lock_event(data: Any) -> dict:
-            return cast(dict, json.loads(data["data"]))
-
-        self.consumer.register_callback(
-            TRADING_LOCK_STREAM, self._on_trading_lock, parser=_parse_lock_event
-        )
-        self.consumer.register_callback(
-            TRADING_UNLOCK_STREAM, self._on_trading_unlock, parser=_parse_lock_event
-        )
-        logger.info("Registered trading lock/unlock streams")
 
     async def _on_trading_lock(self, event: dict) -> None:
         """Activate the trading lock for a strategy."""
@@ -284,26 +288,6 @@ class TradingService(Service, TradeSignalListener):
             return False
         return True
 
-    def start_listening(self) -> None:
-        """Start listening for signals from Redis stream."""
-        if not self.consumer:
-            logger.error("Consumer not configured; cannot start listening.")
-            return
-
-        logger.info("TradingService starting to listen for signals")
-        self.is_listening = True
-        self.consumer.start()
-
-    def stop_listening(self) -> None:
-        """Stop listening for signals."""
-        if not self.consumer:
-            logger.error("Consumer not configured; cannot stop listening.")
-            return
-
-        logger.info("TradingService stopping signal listening")
-        self.is_listening = False
-        self.consumer.stop()
-
     async def sync_position(
         self, signal: Signal, execution_result: ExecutionResult
     ) -> Optional[Position]:
@@ -326,11 +310,13 @@ class TradingService(Service, TradeSignalListener):
                         f"required."
                     )
                     return None
-                payload = {"data": position.model_dump_json()}
-                await self.publisher.publish(
-                    f"{POSITIONS_OPENED_STREAM}:{position.strategy_type}", payload
+                payload = {
+                    "data": position.model_dump_json(),
+                    "strategy_type": position.strategy_type,
+                }
+                await self._event_bus_service.publish(
+                    EventType.POSITION_OPENED, payload
                 )
-                await self.publisher.publish(POSITIONS_OPENED_STREAM, payload)
             elif signal.signal_type in ("CLOSE", "FORCE_CLOSE"):
                 exit_prices = {
                     o.client_order_id: o.avg_price for o in execution_result.orders
@@ -358,11 +344,13 @@ class TradingService(Service, TradeSignalListener):
                     )
                     return None
                 self.total_trades += 1
-                payload = {"data": position.model_dump_json()}
-                await self.publisher.publish(
-                    f"{POSITIONS_CLOSED_STREAM}:{position.strategy_type}", payload
+                payload = {
+                    "data": position.model_dump_json(),
+                    "strategy_type": position.strategy_type,
+                }
+                await self._event_bus_service.publish(
+                    EventType.POSITION_CLOSED, payload
                 )
-                await self.publisher.publish(POSITIONS_CLOSED_STREAM, payload)
             if position is not None:
                 logger.info(f"Synchronized position {position.id} to database.")
             return position
@@ -408,8 +396,9 @@ class TradingService(Service, TradeSignalListener):
             confidence=1.0,
             metadata={"reason": "Manual open_position"},
         )
-        await self.publisher.publish(
-            TRADE_MANAGER_STREAM, {"data": signal.model_dump_json()}
+        await self._event_bus_service.publish(
+            EventType.TRADE_ON_DEMAND,
+            {"data": signal.model_dump_json()},
         )
         return signal
 
@@ -436,8 +425,9 @@ class TradingService(Service, TradeSignalListener):
             confidence=1.0,
             metadata={"reason": "Manual close_position"},
         )
-        await self.publisher.publish(
-            TRADE_MANAGER_STREAM, {"data": signal.model_dump_json()}
+        await self._event_bus_service.publish(
+            EventType.TRADE_ON_DEMAND,
+            {"data": signal.model_dump_json()},
         )
         logger.info(f"Published FORCE_CLOSE signal for position {position.id}.")
 

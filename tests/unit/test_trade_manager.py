@@ -28,15 +28,13 @@ from src.domain import (
 )
 from src.execution import BaseExecutionEngine
 from src.position_manager import BasePositionManager
-from src.services.event_bus import EventBus, EventType, reset_bus, set_bus
-from src.streams.consumer import BaseConsumer
-from src.streams.publisher import BasePublisher
+from src.services.event_bus import EventType
+from tests.unit.conftest import CapturingEventBus
+from tests.unit.trading_service_helpers import make_mock_event_bus_service
 from src.services.trading_service import (
     MAX_LOCK_DURATION_SEC,
     TELEGRAM_MAX_MESSAGE_LENGTH,
     TRADE_MANAGER_STREAM,
-    TRADING_LOCK_STREAM,
-    TRADING_UNLOCK_STREAM,
     CloseFailureRecord,
     TradeManagerConfig,
     TradingService,
@@ -45,38 +43,20 @@ from src.services.trading_service import (
 
 
 @pytest.fixture
-def mock_consumer():
-    """Create mock consumer."""
-    consumer = AsyncMock(spec=BaseConsumer)
-    consumer.register_callback = AsyncMock()
-    return consumer
+def mock_event_bus_service():
+    """Create a mock RedisEventBusService for TradingService."""
+    return make_mock_event_bus_service()
 
 
 @pytest.fixture
-def mock_publisher():
-    """Create mock publisher."""
-    publisher = AsyncMock(spec=BasePublisher)
-    publisher.publish = AsyncMock(return_value="test-entry-id")
-    return publisher
+def mock_publisher(mock_event_bus_service):
+    """Backward-compatible alias for tests asserting event-bus publishes."""
+    return mock_event_bus_service
 
 
-class CapturingBus(EventBus):
-    """In-memory bus that records ``publish`` calls."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.publish_calls: list[tuple[str, dict[str, str]]] = []
-
-    async def publish(self, event_type: str, payload: dict[str, str]) -> None:
-        self.publish_calls.append((event_type, payload))
-
-
-@pytest.fixture(autouse=True)
-def mock_bus() -> CapturingBus:
-    bus = CapturingBus()
-    set_bus(bus)
-    yield bus
-    reset_bus()
+@pytest.fixture
+def mock_bus(capturing_event_bus: CapturingEventBus) -> CapturingEventBus:
+    return capturing_event_bus
 
 
 @pytest.fixture
@@ -98,9 +78,9 @@ def mock_execution_engine():
 
 @pytest_asyncio.fixture
 async def trade_manager(
-    mock_consumer, mock_publisher, mock_position_manager, mock_execution_engine
+    mock_event_bus_service, mock_position_manager, mock_execution_engine
 ):
-    """Create a TradeManager with all mocks."""
+    """Create a TradingService with all mocks."""
     config = TradeManagerConfig(
         position_budget_usd=1000.0,
         max_positions=2,
@@ -109,8 +89,7 @@ async def trade_manager(
     )
     return TradingService(
         config=config,
-        consumer=mock_consumer,
-        publisher=mock_publisher,
+        event_bus_service=mock_event_bus_service,
         position_manager=mock_position_manager,
         execution_engine=mock_execution_engine,
     )
@@ -305,8 +284,8 @@ async def test_successful_open_publishes_executed_trade_event(
     # publishes executed_trade on the event bus
     trade_calls = [
         c
-        for c in mock_bus.publish_calls
-        if c[0] == EventType.EXECUTED_TRADE
+        for c in trade_manager._event_bus_service.publish.await_args_list
+        if c.args[0] == EventType.EXECUTED_TRADE
     ]
     assert len(trade_calls) == 1
 
@@ -584,12 +563,12 @@ async def test_open_skipped_when_max_positions_reached(
 # ============================================================================
 
 
-def _alert_calls(bus: CapturingBus) -> list:
+def _alert_calls(bus: CapturingEventBus) -> list:
     """All event-bus ``publish`` calls for ``telegram_notification``."""
     return [
-        c
-        for c in bus.publish_calls
-        if c[0] == EventType.TELEGRAM_NOTIFICATION
+        (event_type, payload)
+        for event_type, payload in bus.published
+        if event_type == EventType.TELEGRAM_NOTIFICATION
     ]
 
 
@@ -1053,12 +1032,11 @@ class TestOpenFailureUntradeableEvent:
 
         untradeable_calls = [
             c
-            for c in mock_publisher.publish.call_args_list
-            if c[0][0] == SYMBOLS_UNTRADEABLE_STREAM
+            for c in mock_publisher.publish.await_args_list
+            if c.args[0] == SYMBOLS_UNTRADEABLE_STREAM
         ]
         assert len(untradeable_calls) == 1
-        _stream, data_dict = untradeable_calls[0][0]
-        payload = json.loads(data_dict["data"])
+        payload = untradeable_calls[0].args[1]
         assert payload["symbols"] == ["GALAUSDT"]
 
     @pytest.mark.asyncio
@@ -1083,12 +1061,11 @@ class TestOpenFailureUntradeableEvent:
 
         untradeable_calls = [
             c
-            for c in mock_publisher.publish.call_args_list
-            if c[0][0] == SYMBOLS_UNTRADEABLE_STREAM
+            for c in mock_publisher.publish.await_args_list
+            if c.args[0] == SYMBOLS_UNTRADEABLE_STREAM
         ]
         assert len(untradeable_calls) == 1
-        _stream, data_dict = untradeable_calls[0][0]
-        payload = json.loads(data_dict["data"])
+        payload = untradeable_calls[0].args[1]
         assert set(payload["symbols"]) == {"BTCUSDT", "ETHUSDT"}
 
     @pytest.mark.asyncio
@@ -1119,8 +1096,8 @@ class TestOpenFailureUntradeableEvent:
 
         untradeable_calls = [
             c
-            for c in mock_publisher.publish.call_args_list
-            if c[0][0] == SYMBOLS_UNTRADEABLE_STREAM
+            for c in mock_publisher.publish.await_args_list
+            if c.args[0] == SYMBOLS_UNTRADEABLE_STREAM
         ]
         assert len(untradeable_calls) == 0
 
@@ -1149,8 +1126,8 @@ async def test_create_position_refused_does_not_publish(
 
     opened_calls = [
         c
-        for c in mock_publisher.publish.call_args_list
-        if POSITIONS_OPENED_STREAM in c[0][0]
+        for c in mock_publisher.publish.await_args_list
+        if c.args[0] == POSITIONS_OPENED_STREAM
     ]
     assert len(opened_calls) == 0
 
@@ -1195,8 +1172,8 @@ async def test_close_position_publishes_force_close_signal(
     await trade_manager.close_position("pos-close-1")
 
     mock_publisher.publish.assert_awaited_once()
-    stream_key, payload = mock_publisher.publish.await_args.args
-    assert stream_key == TRADE_MANAGER_STREAM
+    event_type, payload = mock_publisher.publish.await_args.args
+    assert event_type == TRADE_MANAGER_STREAM
     signal = Signal.model_validate_json(payload["data"])
     assert signal.signal_type == "FORCE_CLOSE"
     assert signal.id == position.id
@@ -1430,7 +1407,7 @@ async def test_partial_close_publishes_lifecycle_events(
     mock_position_manager,
     mock_publisher,
 ):
-    """Partial close should publish positions:closed lifecycle events."""
+    """Partial close should publish position_closed lifecycle event."""
     await _setup_partial_close(
         trade_manager,
         sample_close_signal,
@@ -1444,20 +1421,15 @@ async def test_partial_close_publishes_lifecycle_events(
 
     await trade_manager.on_trade_signal(sample_close_signal)
 
-    # Should publish positions:closed + positions:closed:pairs_strategy
+    from src.services.event_bus import EventType
+
     closed_calls = [
         c
-        for c in mock_publisher.publish.call_args_list
-        if c[0][0] == "positions:closed"
+        for c in mock_publisher.publish.await_args_list
+        if c.args[0] == EventType.POSITION_CLOSED
     ]
     assert len(closed_calls) == 1
-
-    strategy_closed_calls = [
-        c
-        for c in mock_publisher.publish.call_args_list
-        if c[0][0] == "positions:closed:pairs_strategy"
-    ]
-    assert len(strategy_closed_calls) == 1
+    assert closed_calls[0].args[1]["strategy_type"] == "pairs_strategy"
 
 
 @pytest.mark.asyncio
@@ -1497,21 +1469,20 @@ async def test_partial_close_does_not_publish_error_alert(
 
 
 @pytest.mark.asyncio
-async def test_register_strategies_adds_lock_unlock_callbacks(
+async def test_on_start_registers_event_bus_listeners(
     trade_manager,
-    mock_consumer,
+    mock_event_bus_service,
 ):
-    """register_strategies must subscribe to trading:lock and trading:unlock."""
-    trade_manager.register_strategies(["pairs_strategy"])
+    """on_start must subscribe to trade and lock events on the event bus."""
+    await trade_manager.on_start()
 
-    lock_calls = [
-        c for c in mock_consumer.register_callback.call_args_list if c.args[0] == TRADING_LOCK_STREAM
-    ]
-    unlock_calls = [
-        c for c in mock_consumer.register_callback.call_args_list if c.args[0] == TRADING_UNLOCK_STREAM
-    ]
-    assert len(lock_calls) == 1
-    assert len(unlock_calls) == 1
+    event_types = {
+        c.args[1] for c in mock_event_bus_service.add_listener.call_args_list
+    }
+    assert EventType.TRADE_SIGNAL in event_types
+    assert EventType.TRADE_ON_DEMAND in event_types
+    assert EventType.TRADING_LOCK in event_types
+    assert EventType.TRADING_UNLOCK in event_types
 
 
 @pytest.mark.asyncio

@@ -39,6 +39,7 @@ from src.domain import (
 from src.infra.exchange import BinanceClient
 from src.position_manager import BasePositionManager
 from src.scheduler.scheduler import Scheduler
+from src.services.event_bus import EventType, get_bus
 from src.services.service import Service
 from src.strategies.base_strategy import (
     _PAUSE_LABELS,
@@ -427,12 +428,10 @@ class BasketStrategyService(
             await self._publish_trading_unlock()
 
     async def _publish_trading_unlock(self) -> None:
-        """Publish a trading:unlock event for this strategy."""
-        if not self.publisher:
-            return
-        await self.publisher.publish(
-            StreamKey.TRADING_UNLOCK,
-            {"data": json.dumps({"strategy": self.strategy_name})},
+        """Publish a trading unlock event for this strategy."""
+        await get_bus().publish(
+            EventType.TRADING_UNLOCK,
+            {"strategy": self.strategy_name},
         )
         logger.info(f"Published trading:unlock for {self.strategy_name}")
 
@@ -696,11 +695,10 @@ class BasketStrategyService(
             },
         )
 
-        if self.publisher:
-            await self.publisher.publish(
-                f"signals:{self.strategy_name}",
-                {"data": signal.model_dump_json()},
-            )
+        await get_bus().publish(
+            EventType.TRADE_SIGNAL,
+            {"data": signal.model_dump_json()},
+        )
 
         self.basket_manager.record_entry(basket.assets)
 
@@ -753,11 +751,10 @@ class BasketStrategyService(
             },
         )
 
-        if self.publisher:
-            await self.publisher.publish(
-                f"signals:{self.strategy_name}",
-                {"data": signal.model_dump_json()},
-            )
+        await get_bus().publish(
+            EventType.TRADE_SIGNAL,
+            {"data": signal.model_dump_json()},
+        )
 
         logger.info(
             f"Closed basket position {position.id}: "

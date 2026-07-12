@@ -71,6 +71,7 @@ def _build_runner() -> Runner:
     runner.exchange_client = MagicMock()
     runner.exchange_ws_client = MagicMock()
     runner.process_pool = MagicMock()
+    runner.event_bus_service = MagicMock()
     return runner
 
 

@@ -31,11 +31,7 @@ from src.services.market_collector_service import MarketCollectorService
 from src.strategies import get_strategy_class, is_basket_strategy
 from src.strategies.base_strategy import BaseStrategy
 from src.streams.consumer import RedisStreamConsumer
-from src.streams.listeners import (
-    StreamKey,
-    parse_signal,
-    parse_tick_data,
-)
+from src.streams.listeners import parse_tick_data
 from src.streams.publisher import RedisPublisher
 from src.services.trading_service import TradeManagerConfig, TradingService
 from src.utils.config import Settings
@@ -214,10 +210,11 @@ class Runner:
             config=self.config.execution,
             client=self.exchange_client,
         )
+        if self.event_bus_service is None:
+            raise RuntimeError("event_bus_service must be set before Runner._setup")
         self.trading_service = TradingService(
             config=self.config.trade_manager,
-            consumer=RedisStreamConsumer(self.redis, process_latest_only=False),
-            publisher=RedisPublisher(self.redis),
+            event_bus_service=self.event_bus_service,
             position_manager=self.position_manager,
             execution_engine=engine,
         )
@@ -277,13 +274,6 @@ class Runner:
         Every stream subscription is a direct ``register_callback`` call with
         a shared parser.  No wrapper abstractions.
         """
-
-        # --- TradingService — trade_on_demand signals ---
-        self.trading_service.consumer.register_callback(
-            StreamKey.TRADE_ON_DEMAND,
-            self.trading_service.on_trade_signal,
-            parser=parse_signal,
-        )
 
         # RiskManager ticks are delivered via the event bus (MARKET_TICK);
         # see :meth:`_register_market_tick_listeners`.

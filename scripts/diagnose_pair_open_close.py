@@ -29,8 +29,8 @@ from src.infra.exchange.binance_client import (  # noqa: E402
     BinanceRestClientConfig,
 )
 from src.position_manager.in_memory import InMemoryPositionManager  # noqa: E402
-from src.streams.publisher import AsyncQueuePublisher  # noqa: E402
 from src.services.trading_service import TradeManagerConfig, TradingService  # noqa: E402
+from tests.unit.trading_service_helpers import make_mock_event_bus_service  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -218,18 +218,13 @@ async def main() -> int:
         position_manager = InMemoryPositionManager(commission_rate=0.0002)
         print("   PositionManager: InMemoryPositionManager")
 
-        # AsyncQueuePublisher works without Redis
-        publisher = AsyncQueuePublisher()
-        print("   Publisher: AsyncQueuePublisher")
-
         tm_config = TradeManagerConfig(
             position_budget_usd=POSITION_BUDGET_USD,
             max_positions=1,
         )
         trade_manager = TradingService(
             config=tm_config,
-            consumer=None,  # type: ignore[arg-type]
-            publisher=publisher,
+            event_bus_service=make_mock_event_bus_service(),
             position_manager=position_manager,
             execution_engine=execution_engine,
         )

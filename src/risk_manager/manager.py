@@ -16,9 +16,10 @@ from src.domain import (
     TradeLeg,
 )
 from src.position_manager.base import BasePositionManager
+from src.services.event_bus import EventType, get_bus
 from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig
 from src.streams.consumer import BaseConsumer
-from src.streams.listeners import StreamKey, TickListener
+from src.streams.listeners import TickListener
 from src.streams.publisher import BasePublisher
 from src.utils.logging import logger
 
@@ -390,24 +391,19 @@ class RiskManager(TickListener):
         }
 
     async def _publish_trading_lock(self, strategy: str) -> None:
-        """Publish a trading:lock event for the given strategy."""
-        if not self.publisher:
-            logger.warning("No publisher available; cannot publish trading:lock")
-            return
-        await self.publisher.publish(
-            StreamKey.TRADING_LOCK,
-            {"data": json.dumps({"strategy": strategy})},
+        """Publish a trading lock event for the given strategy."""
+        await get_bus().publish(
+            EventType.TRADING_LOCK,
+            {"strategy": strategy},
         )
         logger.info(f"Published trading:lock for {strategy}")
 
     async def _publish_signal(self, signal: Signal) -> None:
-        stream_name = f"signals:{signal.strategy}"
-        entry_id = await self.publisher.publish(
-            stream_name, {"data": signal.model_dump_json()}
+        await get_bus().publish(
+            EventType.TRADE_SIGNAL,
+            {"data": signal.model_dump_json()},
         )
-        if entry_id:
-            pass
-        else:
-            logger.error(
-                f"Failed to publish FORCE_CLOSE signal {signal.id} to {stream_name}"
-            )
+        logger.info(
+            f"Published {signal.signal_type} signal {signal.id} "
+            f"for {signal.strategy}"
+        )

@@ -4,6 +4,7 @@ Tests that BasketStrategy stamps stop_loss_pct and max_holding_period
 on Signal metadata when opening a position.
 """
 
+from tests.unit.conftest import published_trade_signals
 import asyncio
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -112,11 +113,9 @@ async def test_stop_loss_pct_from_discovery_std(
         strategy.zscore_entry = 2.0
         await strategy._manage_entries(z, basket, prices, 0)
 
-    mock_publish = strategy.publisher.publish
-    mock_publish.assert_awaited_once()
-    import json
-
-    data = json.loads(mock_publish.await_args.args[1]["data"])
+    signals = published_trade_signals()
+    assert len(signals) == 1
+    data = signals[0]
     metadata = data.get("metadata", {})
 
     expected_sl = 3.0 * basket.spread_std / total_abs_w  # 3*0.5/1.0 = 1.5
@@ -146,8 +145,7 @@ async def test_stop_loss_pct_realistic_basket(
     with patch.object(strategy, "_manage_exits", AsyncMock()):
         await strategy._manage_entries(-2.5, basket, prices, 0)
 
-    import json
-    data = json.loads(strategy.publisher.publish.await_args.args[1]["data"])
+    data = published_trade_signals()[-1]
     sl = data["metadata"]["stop_loss_pct"]
 
     expected = 3.0 * 0.02 / total_abs_w  # 0.06 / 1.0 = 0.06 (6%)
@@ -191,11 +189,10 @@ def test_stop_loss_pct_formula_matches_pnl_derivation():
     for a in basket2.assets:
         strat._register_symbol(a)
 
-    import json
     with patch.object(strat, "_manage_exits", AsyncMock()):
         asyncio.run(strat._manage_entries(2.5, basket2, np.array([100.0, 100.0]), 0))
 
-    data = json.loads(publisher.publish.await_args.args[1]["data"])
+    data = published_trade_signals()[-1]
     sl_pct = data["metadata"]["stop_loss_pct"]
 
     expected = 3.0 * basket2.spread_std / total_abs_w2  # 0.03 (3%)
@@ -246,12 +243,7 @@ async def test_max_holding_period_from_half_life(
     with patch.object(strategy, "_manage_exits", AsyncMock()):
         await strategy._manage_entries(z, basket, prices, 0)
 
-    mock_publish = strategy.publisher.publish
-    mock_publish.assert_awaited_once()
-    import json
-
-    # publish(stream_name, dict) — args are positional
-    data = json.loads(mock_publish.await_args.args[1]["data"])
+    data = published_trade_signals()[-1]
     metadata = data.get("metadata", {})
 
     expected_hp = int(
