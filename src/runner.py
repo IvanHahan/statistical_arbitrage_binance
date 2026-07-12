@@ -23,6 +23,9 @@ from src.scheduler.scheduler import Scheduler
 from src.services.event_bus import EventType
 from src.services.event_bus.in_memory import Listener
 from src.services.event_bus.service import RedisEventBusService
+from src.services.market_collector_controller_service import (
+    MarketCollectorControllerService,
+)
 from src.services.market_collector_service import MarketCollectorService
 from src.strategies import get_strategy_class
 from src.strategies.base_strategy import BaseStrategy
@@ -129,6 +132,9 @@ class Runner:
         """
         self.position_manager: Optional[BasePositionManager] = None
         self.market_collector_service: Optional[MarketCollectorService] = None
+        self.market_collector_controller: Optional[
+            MarketCollectorControllerService
+        ] = None
         self.event_bus_service: Optional[RedisEventBusService] = None
         self._market_tick_listeners: list[Listener] = []
         self.strategies: Dict[str, BaseStrategy] = {}
@@ -388,10 +394,9 @@ class Runner:
         return self.market_collector_service
 
     async def _bootstrap(self):
-        """Start market collector and bootstrap downstream components."""
-        if self.market_collector_service is not None:
-            logger.info("Runner._bootstrap: starting market collector service")
-            await self.market_collector_service.start()
+        """Bootstrap downstream components after registry services are up."""
+        # Market collector is started by MarketCollectorControllerService
+        # via the service registry (see main.py).
 
         # RiskManager gets its initial symbol set via the lazy tracker
         # creation in on_tick (see RiskManager:on_tick). No bootstrap
@@ -425,8 +430,8 @@ class Runner:
     async def stop_services(self):
         """Stop the non-strategy parts of the system."""
         self._unregister_market_tick_listeners()
-        if self.market_collector_service is not None:
-            await self.market_collector_service.stop()
+        if self.market_collector_controller is not None:
+            await self.market_collector_controller.stop()
         self.risk_manager.stop_listening()
         self.trade_manager.stop_listening()
         logger.info("Core services stopped.")

@@ -8,13 +8,11 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from src.data_operations.positions import PositionCRUD
 from src.domain import TickData
 from src.infra.exchange import BinanceClient, BinanceWebSocketClient
 from src.market_collector.data_model import CollectorMetrics
 from src.services.event_bus import EventType
 from src.services.event_bus.service import RedisEventBusService
-from src.services.postgres_service import PostgresService
 from src.services.service import Service
 from src.utils.logging import logger
 
@@ -29,12 +27,11 @@ class MarketCollectorConfig(BaseModel):
 
 
 class MarketCollectorService(Service):
-    """Collects real-time market data and publishes ticks on the event bus.
+    """Collects real-time market data for a configured symbol list.
 
-    Reads active-position symbols via
-    :class:`~src.data_operations.positions.PositionCRUD`, runs periodic
-    symbol rediscovery while ``RUNNING``, and starts only when
-    :meth:`should_start` finds at least one OPEN position.
+    Publishes ticks on the event bus. Symbol discovery and rediscovery are
+    owned by
+    :class:`~src.services.market_collector_controller_service.MarketCollectorControllerService`.
     """
 
     def __init__(
@@ -42,20 +39,15 @@ class MarketCollectorService(Service):
         config: MarketCollectorConfig,
         *,
         event_bus_service: RedisEventBusService,
-        postgres_service: PostgresService,
         exchange_ws_client: BinanceWebSocketClient,
         exchange_client: BinanceClient,
     ) -> None:
         super().__init__(service_id=SERVICE_ID, name="Market Collector")
         self.depends_on(event_bus_service)
-        self.depends_on(postgres_service)
         self._config = config
         self._event_bus_service = event_bus_service
-        self._postgres_service = postgres_service
-        self._position_crud = PositionCRUD(postgres_service.pool)
         self._exchange_ws_client = exchange_ws_client
         self._exchange_client = exchange_client
-        self._rediscovery_task: asyncio.Task[None] | None = None
 
         self.symbols: list[str] = []
         self.is_collecting = False
@@ -66,25 +58,14 @@ class MarketCollectorService(Service):
 
         logger.info("MarketCollectorService initialized")
 
-    @property
-    def position_crud(self) -> PositionCRUD:
-        """CRUD used for active-position symbol discovery."""
-        return self._position_crud
-
     async def should_start(self) -> bool:
-        return await self._position_crud.has_active_positions()
+        return bool(self.symbols)
 
     async def on_start(self) -> None:
-        await self.restart()
-        self._rediscovery_task = asyncio.create_task(
-            self._rediscovery_loop(),
-            name=f"{self.service_id}:rediscovery",
-        )
+        await self.start_collection()
         self._mark_running()
 
     async def on_stop(self) -> None:
-        await self._cancel_task(self._rediscovery_task)
-        self._rediscovery_task = None
         await self.stop_collection()
 
     async def start_collection(self) -> None:
@@ -153,43 +134,7 @@ class MarketCollectorService(Service):
                 pass
             self._ws_task = None
 
-    async def get_active_symbols(self) -> set[str]:
-        """Return symbols from legs of all OPEN positions."""
-        try:
-            pm_symbols = await self._position_crud.get_symbols_for_active_positions()
-            symbols = set(pm_symbols)
-            logger.info(
-                f"MarketCollectorService active-position symbols: "
-                f"{sorted(symbols) if symbols else 'none'}"
-            )
-            return symbols
-        except Exception as exc:  # noqa: BLE001
-            logger.warning(f"Failed to query active position symbols: {exc}")
-            return set()
-
-    async def restart(self) -> None:
-        """Rediscover active symbols and restart the WebSocket if changed."""
-        new_symbols = sorted(await self.get_active_symbols())
-        current_symbols = sorted(self.symbols)
-
-        logger.info(
-            f"MarketCollectorService.restart: current={current_symbols or 'none'} "
-            f"new={new_symbols or 'none'} "
-            f"changed={new_symbols != current_symbols}"
-        )
-
-        if new_symbols != current_symbols:
-            logger.info(
-                f"Symbol restart: {current_symbols or 'none'} → "
-                f"{new_symbols or 'none'}"
-            )
-            await self.update_symbols(new_symbols)
-        else:
-            logger.debug("Symbol restart: no change")
-
-        self._evict_stale_cache_symbols(set(new_symbols))
-
-    def _evict_stale_cache_symbols(self, active: set[str]) -> None:
+    def evict_stale_cache_symbols(self, active: set[str]) -> None:
         stale = [s for s in self._last_known_tick if s not in active]
         if not stale:
             return
@@ -369,20 +314,6 @@ class MarketCollectorService(Service):
             "last_update_ms": self.metrics.last_update_ms,
             "last_tick_per_symbol": last_tick_per_symbol,
         }
-
-    async def _rediscovery_loop(self) -> None:
-        interval = float(self._config.rediscover_interval_sec)
-        try:
-            while True:
-                await asyncio.sleep(interval)
-                try:
-                    await self.restart()
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning(
-                        "MarketCollectorService rediscovery tick failed: {}", exc
-                    )
-        except asyncio.CancelledError:
-            raise
 
     @staticmethod
     async def _cancel_task(task: asyncio.Task[Any] | None) -> None:

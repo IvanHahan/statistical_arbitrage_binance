@@ -66,17 +66,18 @@ def mock_runner():
 
 
 @pytest.mark.asyncio
-async def test_bootstrap_starts_collector_service(mock_runner):
-    """Runner._bootstrap() should start the market collector service."""
+async def test_bootstrap_starts_trade_and_risk_managers(mock_runner):
+    """Runner._bootstrap() starts trade/risk managers, not the collector."""
+    mock_runner.market_collector_controller = MagicMock()
+    mock_runner.market_collector_controller.start = AsyncMock()
     with patch.object(mock_runner, "_setup", AsyncMock()):
         with patch.object(mock_runner, "_schedule", AsyncMock()):
             await mock_runner._bootstrap()
 
-    mock_runner.market_collector_service.start.assert_awaited_once()
-    # T-024 invariant: bootstrap does not push symbols into
-    # RiskManager; the lazy tracker creation path handles the
-    # first tick.
-    mock_runner.risk_manager.on_symbols_added.assert_not_called()
+    mock_runner.market_collector_service.start.assert_not_called()
+    mock_runner.market_collector_controller.start.assert_not_called()
+    mock_runner.risk_manager.start_listening.assert_called_once()
+    mock_runner.trade_manager.start_listening.assert_called_once()
 
 
 # ============================================================================

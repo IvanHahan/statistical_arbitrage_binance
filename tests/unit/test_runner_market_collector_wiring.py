@@ -2,7 +2,8 @@
 
 The collector is owned by
 :class:`~src.services.market_collector_service.MarketCollectorService`.
-``Runner._bootstrap`` starts the service after ``main.py`` registers it.
+The controller is registered in ``main.py``; ``Runner._bootstrap`` does not
+start the collector directly.
 """
 
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -40,6 +41,7 @@ def _build_runner_with_mocks():
     runner.scheduler._aps = MagicMock()
     runner.process_pool = MagicMock()
     runner.market_collector_service = None
+    runner.market_collector_controller = None
     runner.event_bus_service = None
     runner._market_tick_listeners = []
     runner.publisher = None
@@ -47,37 +49,15 @@ def _build_runner_with_mocks():
     return runner
 
 
-def test_setup_does_not_wire_market_collector_service():
-    """Collector is constructed in main; Runner._setup does not attach it."""
+def test_bootstrap_does_not_start_market_collector_directly():
+    """Collector lifecycle is owned by the controller via the registry."""
     runner = _build_runner_with_mocks()
-    fake_service = MagicMock()
-    runner.market_collector_service = fake_service
-
-    with (
-        patch("src.runner.init_position_manager", MagicMock()),
-        patch("src.runner.RedisStreamConsumer", MagicMock()),
-        patch("src.runner.RedisPublisher", MagicMock()),
-        patch("src.runner.get_strategy_class", MagicMock()),
-        patch("src.runner.RiskManager", MagicMock()),
-        patch("src.runner.create_execution_engine", MagicMock()),
-        patch("src.runner.init_trade_manager", MagicMock()),
-        patch("src.runner.PortfolioManager", MagicMock()),
-        patch.object(runner, "_register_all_callbacks", lambda: None),
-        patch.object(runner, "_register_market_tick_listeners", lambda: None),
-    ):
-        import asyncio
-
-        asyncio.run(runner._setup())
-
-    assert runner.market_collector_service is fake_service
-
-
-def test_bootstrap_starts_market_collector_service():
-    """``Runner._bootstrap`` must start the market collector service."""
-    runner = _build_runner_with_mocks()
-    fake_service = MagicMock()
-    fake_service.start = AsyncMock()
-    runner.market_collector_service = fake_service
+    fake_collector = MagicMock()
+    fake_collector.start = AsyncMock()
+    fake_controller = MagicMock()
+    fake_controller.start = AsyncMock()
+    runner.market_collector_service = fake_collector
+    runner.market_collector_controller = fake_controller
 
     runner.risk_manager = MagicMock()
     runner.risk_manager.start_listening = MagicMock()
@@ -88,15 +68,16 @@ def test_bootstrap_starts_market_collector_service():
 
     asyncio.run(runner._bootstrap())
 
-    fake_service.start.assert_awaited_once()
+    fake_collector.start.assert_not_called()
+    fake_controller.start.assert_not_called()
 
 
-def test_stop_services_stops_market_collector_service():
-    """``Runner.stop_services`` must stop the market collector service."""
+def test_stop_services_stops_market_collector_controller():
+    """``Runner.stop_services`` must stop the market collector controller."""
     runner = _build_runner_with_mocks()
-    fake_service = MagicMock()
-    fake_service.stop = AsyncMock()
-    runner.market_collector_service = fake_service
+    fake_controller = MagicMock()
+    fake_controller.stop = AsyncMock()
+    runner.market_collector_controller = fake_controller
     runner.risk_manager = MagicMock()
     runner.risk_manager.stop_listening = MagicMock()
     runner.trade_manager = MagicMock()
@@ -106,14 +87,13 @@ def test_stop_services_stops_market_collector_service():
 
     asyncio.run(runner.stop_services())
 
-    fake_service.stop.assert_awaited_once()
+    fake_controller.stop.assert_awaited_once()
 
 
 def test_setup_does_not_register_market_collector_scheduler_jobs():
-    """Rediscovery is owned by the service, not Runner scheduler."""
+    """Rediscovery is owned by the controller service, not Runner scheduler."""
     runner = _build_runner_with_mocks()
-    fake_service = MagicMock()
-    runner.market_collector_service = fake_service
+    runner.market_collector_service = MagicMock()
 
     with (
         patch("src.runner.init_position_manager", MagicMock()),

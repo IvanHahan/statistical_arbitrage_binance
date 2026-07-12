@@ -5,7 +5,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from src.services.market_collector_service import MarketCollectorConfig
-from tests.unit.market_collector_helpers import make_market_collector_service
+from tests.unit.market_collector_helpers import (
+    make_market_collector_controller,
+    make_market_collector_service,
+)
 
 
 @pytest.fixture
@@ -28,72 +31,88 @@ def collector(config, exchange_client):
     )
 
 
+@pytest.fixture
+def controller(config, exchange_client):
+    return make_market_collector_controller(
+        config=config,
+        exchange_ws_client=exchange_client,
+    )
+
+
 class TestGetActiveSymbols:
     @pytest.mark.asyncio
-    async def test_get_active_symbols_from_positions(self, collector):
-        collector._position_crud.get_symbols_for_active_positions = AsyncMock(
+    async def test_get_active_symbols_from_positions(self, controller):
+        controller._position_crud.get_symbols_for_active_positions = AsyncMock(
             return_value=["BTCUSDT", "ETHUSDT"]
         )
 
-        symbols = await collector.get_active_symbols()
+        symbols = await controller.get_active_symbols()
 
         assert symbols == {"BTCUSDT", "ETHUSDT"}
 
     @pytest.mark.asyncio
-    async def test_get_active_symbols_empty_when_no_positions(self, collector):
-        collector._position_crud.get_symbols_for_active_positions = AsyncMock(
+    async def test_get_active_symbols_empty_when_no_positions(self, controller):
+        controller._position_crud.get_symbols_for_active_positions = AsyncMock(
             return_value=[]
         )
 
-        symbols = await collector.get_active_symbols()
+        symbols = await controller.get_active_symbols()
 
         assert symbols == set()
 
 
 class TestRestart:
     @pytest.mark.asyncio
-    async def test_restart_calls_update_symbols_when_changed(self, collector):
-        collector.symbols = ["BTCUSDT"]
+    async def test_restart_calls_update_symbols_when_changed(self, controller):
+        controller.market_collector.symbols = ["BTCUSDT"]
 
         with patch.object(
-            collector, "get_active_symbols", return_value={"BTCUSDT", "ETHUSDT"}
+            controller, "get_active_symbols", return_value={"BTCUSDT", "ETHUSDT"}
         ):
-            with patch.object(collector, "update_symbols") as mock_update:
-                await collector.restart()
+            with patch.object(
+                controller.market_collector, "update_symbols", AsyncMock()
+            ) as mock_update:
+                await controller.restart()
 
-        mock_update.assert_called_once_with(["BTCUSDT", "ETHUSDT"])
+        mock_update.assert_awaited_once_with(["BTCUSDT", "ETHUSDT"])
 
     @pytest.mark.asyncio
-    async def test_restart_noop_when_unchanged(self, collector):
-        collector.symbols = ["BTCUSDT", "ETHUSDT"]
+    async def test_restart_noop_when_unchanged(self, controller):
+        controller.market_collector.symbols = ["BTCUSDT", "ETHUSDT"]
 
         with patch.object(
-            collector, "get_active_symbols", return_value={"BTCUSDT", "ETHUSDT"}
+            controller, "get_active_symbols", return_value={"BTCUSDT", "ETHUSDT"}
         ):
-            with patch.object(collector, "update_symbols") as mock_update:
-                await collector.restart()
+            with patch.object(
+                controller.market_collector, "update_symbols", AsyncMock()
+            ) as mock_update:
+                await controller.restart()
 
         mock_update.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_restart_handles_empty_to_nonempty(self, collector):
-        collector.symbols = []
+    async def test_restart_handles_empty_to_nonempty(self, controller):
+        controller.market_collector.symbols = []
 
-        with patch.object(collector, "get_active_symbols", return_value={"BTCUSDT"}):
-            with patch.object(collector, "update_symbols") as mock_update:
-                await collector.restart()
+        with patch.object(controller, "get_active_symbols", return_value={"BTCUSDT"}):
+            with patch.object(
+                controller.market_collector, "update_symbols", AsyncMock()
+            ) as mock_update:
+                await controller.restart()
 
-        mock_update.assert_called_once_with(["BTCUSDT"])
+        mock_update.assert_awaited_once_with(["BTCUSDT"])
 
     @pytest.mark.asyncio
-    async def test_restart_handles_nonempty_to_empty(self, collector):
-        collector.symbols = ["BTCUSDT"]
+    async def test_restart_handles_nonempty_to_empty(self, controller):
+        controller.market_collector.symbols = ["BTCUSDT"]
 
-        with patch.object(collector, "get_active_symbols", return_value=set()):
-            with patch.object(collector, "update_symbols") as mock_update:
-                await collector.restart()
+        with patch.object(controller, "get_active_symbols", return_value=set()):
+            with patch.object(
+                controller.market_collector, "update_symbols", AsyncMock()
+            ) as mock_update:
+                await controller.restart()
 
-        mock_update.assert_called_once_with([])
+        mock_update.assert_awaited_once_with([])
 
 
 class TestStart:

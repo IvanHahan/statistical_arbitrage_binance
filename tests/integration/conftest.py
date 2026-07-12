@@ -139,7 +139,6 @@ async def market_collector(binance_ws_client):
     service = MarketCollectorService(
         config=config,
         event_bus_service=_make_event_bus_service(redis_wrapper),
-        postgres_service=PostgresService(MagicMock()),
         exchange_ws_client=binance_ws_client,
         exchange_client=MagicMock(),
     )
@@ -183,7 +182,6 @@ async def market_collector_with_event_bus(
     service = MarketCollectorService(
         config=config,
         event_bus_service=_make_event_bus_service(redis_wrapper),
-        postgres_service=PostgresService(MagicMock()),
         exchange_ws_client=binance_ws_client,
         exchange_client=MagicMock(),
     )

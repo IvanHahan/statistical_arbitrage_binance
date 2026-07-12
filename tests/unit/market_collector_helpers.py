@@ -5,6 +5,9 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, MagicMock
 
 from src.services.event_bus.service import RedisEventBusService
+from src.services.market_collector_controller_service import (
+    MarketCollectorControllerService,
+)
 from src.services.market_collector_service import (
     MarketCollectorConfig,
     MarketCollectorService,
@@ -31,7 +34,25 @@ def make_market_collector_service(
     return MarketCollectorService(
         config or MarketCollectorConfig(),
         event_bus_service=event_bus_service,
-        postgres_service=PostgresService(MagicMock()),
         exchange_ws_client=exchange_ws_client or MagicMock(),
         exchange_client=MagicMock(),
+    )
+
+
+def make_market_collector_controller(
+    *,
+    config: MarketCollectorConfig | None = None,
+    collector: MarketCollectorService | None = None,
+    exchange_ws_client: MagicMock | None = None,
+    event_bus_service: RedisEventBusService | None = None,
+) -> MarketCollectorControllerService:
+    service = collector or make_market_collector_service(
+        config=config,
+        exchange_ws_client=exchange_ws_client,
+        event_bus_service=event_bus_service,
+    )
+    return MarketCollectorControllerService(
+        config or MarketCollectorConfig(),
+        market_collector_service=service,
+        postgres_service=PostgresService(MagicMock()),
     )

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -12,32 +12,30 @@ from tests.unit.market_collector_helpers import make_market_collector_service
 
 
 @pytest.mark.asyncio
-async def test_should_start_false_when_no_active_positions() -> None:
+async def test_should_start_false_when_symbols_empty() -> None:
     service = make_market_collector_service()
-    service._position_crud.has_active_positions = AsyncMock(return_value=False)
     assert await service.should_start() is False
 
 
 @pytest.mark.asyncio
-async def test_should_start_true_when_active_positions_exist() -> None:
+async def test_should_start_true_when_symbols_present() -> None:
     service = make_market_collector_service()
-    service._position_crud.has_active_positions = AsyncMock(return_value=True)
+    service.symbols = ["BTCUSDT"]
     assert await service.should_start() is True
 
 
 @pytest.mark.asyncio
-async def test_on_start_restarts_collector_and_marks_running() -> None:
+async def test_on_start_starts_collection_and_marks_running() -> None:
     service = make_market_collector_service()
-    service.restart = AsyncMock()
-    service.stop_collection = AsyncMock()
+    service.symbols = ["BTCUSDT"]
+    service.start_collection = AsyncMock()
 
-    with patch.object(service, "_rediscovery_loop", new=AsyncMock()):
-        await service.on_start()
+    await service.on_start()
 
-    service.restart.assert_awaited_once()
+    service.start_collection.assert_awaited_once()
     assert service.state == ServiceState.RUNNING
-    assert service._rediscovery_task is not None
 
+    service.stop_collection = AsyncMock()
     await service.on_stop()
     service.stop_collection.assert_awaited_once()
 
