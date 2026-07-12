@@ -19,7 +19,7 @@ from src.portfolio_manager import PortfolioManager
 from src.position_manager import BasePositionManager, init_position_manager
 from src.position_reconciler.job import PositionReconcilerJob
 from src.risk_manager import RiskManager
-from src.scheduler.scheduler import Scheduler
+from src.services.scheduler_service import SchedulerService
 from src.services.event_bus import EventType
 from src.services.event_bus.in_memory import Listener
 from src.services.event_bus.service import RedisEventBusService
@@ -54,7 +54,7 @@ class _CoreResources:
         "redis",
         "exchange_client",
         "exchange_ws_client",
-        "scheduler",
+        "scheduler_service",
         "process_pool",
     )
 
@@ -64,14 +64,14 @@ class _CoreResources:
         redis: Any,
         exchange_client: Any,
         exchange_ws_client: Any,
-        scheduler: Scheduler,
+        scheduler_service: SchedulerService,
         process_pool: ProcessPoolExecutor,
     ) -> None:
         self.db = db
         self.redis = redis
         self.exchange_client = exchange_client
         self.exchange_ws_client = exchange_ws_client
-        self.scheduler = scheduler
+        self.scheduler_service = scheduler_service
         self.process_pool = process_pool
 
 
@@ -84,10 +84,19 @@ class Runner:
         self.redis = core.redis
         self.exchange_client = core.exchange_client
         self.exchange_ws_client = core.exchange_ws_client
-        self.scheduler = core.scheduler
+        self.scheduler_service = core.scheduler_service
         self.process_pool = core.process_pool
 
         self._reset_components()
+
+    @property
+    def scheduler(self) -> SchedulerService:
+        """Backward-compatible access to the scheduler service."""
+        return self.scheduler_service
+
+    @scheduler.setter
+    def scheduler(self, value: SchedulerService) -> None:
+        self.scheduler_service = value
 
     # ------------------------------------------------------------------
     # Construction helpers
@@ -103,17 +112,18 @@ class Runner:
         opens the DB pool and Redis connection before ``start()`` (see
         ``main.py``).
 
-        The ``Scheduler`` is built empty here; jobs are constructed in
-        ``_setup`` and passed via ``Scheduler.add_job``. ADR-008 D5:
-        Runner is the only point that knows the job list.
+        The :class:`~src.services.scheduler_service.SchedulerService` is
+        built empty here; jobs are constructed in ``_setup`` and passed
+        via :meth:`SchedulerService.add_job`. ADR-008 D5: Runner is the
+        only point that knows the job list.
         """
-        scheduler = Scheduler()
+        scheduler_service = SchedulerService()
         return _CoreResources(
             db=init_db(config.database),
             redis=init_redis(config.redis),
             exchange_client=BinanceClient(config.binance),
             exchange_ws_client=BinanceWebSocketClient(config.binance),
-            scheduler=scheduler,
+            scheduler_service=scheduler_service,
             process_pool=ProcessPoolExecutor(max_workers=2),
         )
 
@@ -270,6 +280,7 @@ class Runner:
         # --- ALL callback registrations happen HERE at the end ---
         self._register_all_callbacks()
         self._register_market_tick_listeners()
+        self.scheduler_service.mark_jobs_ready()
 
     def _register_all_callbacks(self):
         """Register ALL callbacks on each component's consumer.
@@ -362,7 +373,7 @@ class Runner:
         ``start()`` registers each enabled job with APScheduler and
         starts the inner scheduler.
         """
-        self.scheduler.start()
+        await self.scheduler_service.start()
         logger.info("Core services started (no strategies).")
 
     # ------------------------------------------------------------------
@@ -585,7 +596,7 @@ class Runner:
     # ------------------------------------------------------------------
 
     async def stop(self):
-        self.scheduler.stop()
+        await self.scheduler_service.stop()
         self.process_pool.shutdown(wait=True)
         await self.pause_all_strategies()
         await self.stop_services()

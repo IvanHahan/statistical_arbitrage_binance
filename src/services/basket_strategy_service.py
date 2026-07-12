@@ -27,7 +27,7 @@ from src.domain import (
 )
 from src.infra.exchange import BinanceClient
 from src.position_manager import BasePositionManager
-from src.scheduler.scheduler import Scheduler
+from src.services.scheduler_service import SchedulerService
 from src.services.event_bus import EventType, get_bus
 from src.services.event_bus.in_memory import Listener
 from src.services.event_bus.service import RedisEventBusService
@@ -96,7 +96,7 @@ class BasketStrategyService(Service, BaseStrategy):
         db_pool: Any,
         exchange_client: BinanceClient,
         process_pool: Any,
-        scheduler: Scheduler,
+        scheduler: SchedulerService,
         discovery_config: BasketDiscoveryConfig,
         fallback_symbols: list[str] | None = None,
     ) -> None:

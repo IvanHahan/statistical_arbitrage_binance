@@ -34,7 +34,7 @@ from src.domain import (
 )
 from src.position_reconciler.config import PositionReconcilerConfig
 from src.position_reconciler.job import PositionReconcilerJob
-from src.scheduler.scheduler import Scheduler
+from src.services.scheduler_service import Scheduler
 from src.streams.listeners import StreamKey
 from src.streams.publisher import BasePublisher
 
@@ -157,14 +157,14 @@ async def test_scheduler_fires_job_clean_run():
         exchange_positions=[],
         config=PositionReconcilerConfig(interval_sec=1),
     )
-    scheduler.start()
+    scheduler.start_engine()
     # Force the first tick by calling the job directly. The interval
     # path is covered by ``test_scheduler_disabled_does_not_fire``
     # and the design; we want a fast, deterministic test of the
     # wiring chain here.
     await job.check()
     await asyncio.sleep(0.05)
-    scheduler.stop()
+    scheduler.stop_engine()
     publisher.publish.assert_not_awaited()
 
 
@@ -179,10 +179,10 @@ async def test_scheduler_fires_job_and_alerts_on_real_discrepancy():
         config=PositionReconcilerConfig(alert_cooldown_sec=0, interval_sec=1),
     )
 
-    scheduler.start()
+    scheduler.start_engine()
     await job.check()
     await asyncio.sleep(0.05)
-    scheduler.stop()
+    scheduler.stop_engine()
 
     assert publisher.publish.await_count >= 1
     # First (and only) call is the alert; later calls would be the
@@ -214,10 +214,10 @@ async def test_engine_receives_real_db_and_exchange_payloads():
         config=PositionReconcilerConfig(alert_cooldown_sec=0, interval_sec=1),
     )
 
-    scheduler.start()
+    scheduler.start_engine()
     await job.check()
     await asyncio.sleep(0.05)
-    scheduler.stop()
+    scheduler.stop_engine()
 
     assert publisher.publish.await_count >= 1
 
@@ -233,8 +233,8 @@ async def test_scheduler_disabled_does_not_fire():
         ),
     )
 
-    scheduler.start()
+    scheduler.start_engine()
     await asyncio.sleep(0.2)
-    scheduler.stop()
+    scheduler.stop_engine()
     publisher.publish.assert_not_awaited()
     pm.get_all_active_positions.assert_not_awaited()

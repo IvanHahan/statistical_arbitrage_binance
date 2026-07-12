@@ -33,7 +33,7 @@ import pytest
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from src.scheduler.base import BaseJob
-from src.scheduler.scheduler import Scheduler
+from src.services.scheduler_service import Scheduler, SchedulerService
 
 # ----------------------------------------------------------------------
 # Test doubles
@@ -81,7 +81,7 @@ def test_scheduler_builds_default_apscheduler_when_none_passed():
     """``Scheduler()`` builds its own ``AsyncIOScheduler``."""
     sched = Scheduler()
     assert isinstance(sched._aps, AsyncIOScheduler)
-    assert sched._started is False
+    assert sched._engine_started is False
     assert sched.jobs == []
 
 
@@ -111,8 +111,8 @@ def test_start_registers_every_enabled_job_with_expected_args():
         jobs=[_make_job("collector", 300.0), _make_job("reconciler", 60.0)],
         apscheduler=MagicMock(),
     )
-    sched.start()
-    assert sched._started is True
+    sched.start_engine()
+    assert sched._engine_started is True
     # Two jobs registered.
     assert sched._aps.add_job.call_count == 2
     calls = sched._aps.add_job.call_args_list
@@ -132,7 +132,7 @@ def test_start_skips_disabled_jobs():
         jobs=[_make_job("on", 60.0), _make_job("off", 60.0, enabled=False)],
         apscheduler=MagicMock(),
     )
-    sched.start()
+    sched.start_engine()
     registered_ids = [c[1]["id"] for c in sched._aps.add_job.call_args_list]
     assert "on" in registered_ids
     assert "off" not in registered_ids
@@ -144,19 +144,19 @@ def test_start_rejects_invalid_interval_sec():
         jobs=[_make_job("bad", interval_sec=0.0)], apscheduler=MagicMock()
     )
     with pytest.raises(ValueError, match="invalid interval_sec"):
-        sched.start()
+        sched.start_engine()
     sched = Scheduler(
         jobs=[_make_job("bad", interval_sec=-1.0)], apscheduler=MagicMock()
     )
     with pytest.raises(ValueError, match="invalid interval_sec"):
-        sched.start()
+        sched.start_engine()
 
 
 def test_start_is_idempotent():
     """A second ``start()`` call is a no-op (does not re-register jobs)."""
     sched = Scheduler(jobs=[_make_job("once", 60.0)], apscheduler=MagicMock())
-    sched.start()
-    sched.start()
+    sched.start_engine()
+    sched.start_engine()
     assert sched._aps.add_job.call_count == 1
     assert sched._aps.start.call_count == 1
 
@@ -178,7 +178,7 @@ def test_add_job_is_idempotent_by_job_id():
 def test_add_job_after_start_registers_immediately():
     """``add_job`` after ``start()`` registers the job immediately."""
     sched = Scheduler(jobs=[_make_job("a", 60.0)], apscheduler=MagicMock())
-    sched.start()
+    sched.start_engine()
     sched.add_job(_make_job("b", 60.0))
     registered_ids = [c[1]["id"] for c in sched._aps.add_job.call_args_list]
     assert "a" in registered_ids
@@ -204,25 +204,25 @@ def test_remove_job_propagates_unexpected_errors():
 def test_stop_calls_shutdown_when_started():
     """``stop()`` calls ``apscheduler.shutdown(wait=False)``."""
     sched = Scheduler(jobs=[_make_job("a", 60.0)], apscheduler=MagicMock())
-    sched.start()
-    sched.stop()
+    sched.start_engine()
+    sched.stop_engine()
     sched._aps.shutdown.assert_called_once_with(wait=False)
-    assert sched._started is False
+    assert sched._engine_started is False
 
 
 def test_stop_is_noop_when_not_started():
     """``stop()`` on a never-started scheduler does not call shutdown."""
     sched = Scheduler(apscheduler=MagicMock())
-    sched.stop()
+    sched.stop_engine()
     sched._aps.shutdown.assert_not_called()
 
 
 def test_stop_can_be_called_twice_without_error():
     """``stop()`` is idempotent — second call is a no-op."""
     sched = Scheduler(jobs=[_make_job("a", 60.0)], apscheduler=MagicMock())
-    sched.start()
-    sched.stop()
-    sched.stop()  # must not raise
+    sched.start_engine()
+    sched.stop_engine()
+    sched.stop_engine()  # must not raise
     sched._aps.shutdown.assert_called_once()
 
 
@@ -257,7 +257,7 @@ def test_start_calls_setup_on_each_job():
             setup_called.append(self.job_id)
 
     sched = Scheduler(jobs=[_HookedJob()], apscheduler=MagicMock())
-    sched.start()
+    sched.start_engine()
     assert setup_called == ["hooked"]
 
 
@@ -270,9 +270,9 @@ def test_started_property_reflects_lifecycle():
     """``started`` is False before start and True after start."""
     sched = Scheduler(jobs=[_make_job("a", 60.0)], apscheduler=MagicMock())
     assert sched.started is False
-    sched.start()
+    sched.start_engine()
     assert sched.started is True
-    sched.stop()
+    sched.stop_engine()
     assert sched.started is False
 
 
@@ -295,7 +295,7 @@ def test_get_job_status_returns_expected_fields():
         _make_job("disabled_job", 900.0, enabled=False),
     ]
     sched = Scheduler(jobs=jobs, apscheduler=aps)
-    sched.start()
+    sched.start_engine()
     statuses = sched.get_job_status()
 
     assert len(statuses) == 2
@@ -320,7 +320,7 @@ def test_get_job_status_marks_unregistered_when_job_missing_from_aps():
     aps = MagicMock()
     aps.get_job.return_value = None
     sched = Scheduler(jobs=[_make_job("orphan", 60.0)], apscheduler=aps)
-    sched.start()
+    sched.start_engine()
     status = sched.get_job_status()[0]
     assert status.registered is False
     assert status.next_run_time is None
@@ -330,7 +330,7 @@ def test_event_listener_records_last_run_at():
     """Firing the APScheduler executed listener records a timestamp."""
     job = _make_job("a", 60.0)
     sched = Scheduler(jobs=[job], apscheduler=MagicMock())
-    sched.start()
+    sched.start_engine()
 
     listener = sched._aps.add_listener.call_args[0][0]
     event = MagicMock()
@@ -352,12 +352,12 @@ def test_stop_clears_next_run_and_removes_listener():
     """``stop()`` removes the event listener and clears next-run cache."""
     job = _make_job("a", 60.0)
     sched = Scheduler(jobs=[job], apscheduler=MagicMock())
-    sched.start()
+    sched.start_engine()
     listener = sched._aps.add_listener.call_args[0][0]
     listener(MagicMock(job_id="a"))
     assert job.last_run_at is not None
 
-    sched.stop()
+    sched.stop_engine()
     assert job.next_run_at is None
     sched._aps.remove_listener.assert_called_once_with(listener)
 
@@ -372,7 +372,7 @@ def test_inner_apscheduler_is_not_exposed_publicly():
 
     This is the ADR-008 D2 invariant: only ``Scheduler`` writes to it.
     A grep for ``sched.aps`` / ``sched._aps`` in production code must
-    return only ``src/scheduler/scheduler.py`` matches.
+    return only ``src/services/scheduler_service.py`` matches.
     """
     sched = Scheduler()
     # The attribute exists for internal use but is conventionally
@@ -396,7 +396,7 @@ def test_pause_job_before_start_skips_registration():
         apscheduler=MagicMock(),
     )
     sched.pause_job("a")
-    sched.start()
+    sched.start_engine()
     registered_ids = [c[1]["id"] for c in sched._aps.add_job.call_args_list]
     assert "a" not in registered_ids
 
@@ -410,7 +410,7 @@ def test_resume_job_after_start_registers_paused_job():
         apscheduler=aps,
     )
     sched.pause_job("a")
-    sched.start()
+    sched.start_engine()
     assert sched._aps.add_job.call_count == 0
 
     sched.resume_job("a")
@@ -425,7 +425,7 @@ def test_resume_job_resumes_already_registered_job():
         jobs=[_make_job("a", 60.0)],
         apscheduler=MagicMock(),
     )
-    sched.start()
+    sched.start_engine()
     sched.pause_job("a")
     sched._aps.remove_job.assert_called_once_with("a")
 
@@ -437,7 +437,7 @@ def test_resume_job_resumes_already_registered_job():
 def test_add_job_after_start_registers_when_not_paused():
     """add_job after start() registers the job immediately if enabled."""
     sched = Scheduler(jobs=[_make_job("a", 60.0)], apscheduler=MagicMock())
-    sched.start()
+    sched.start_engine()
     sched.add_job(_make_job("b", 120.0))
     registered_ids = [c[1]["id"] for c in sched._aps.add_job.call_args_list]
     assert registered_ids == ["a", "b"]
@@ -446,7 +446,7 @@ def test_add_job_after_start_registers_when_not_paused():
 def test_add_job_after_start_does_not_register_paused_job():
     """add_job after start() does not register a job that is paused."""
     sched = Scheduler(jobs=[_make_job("a", 60.0)], apscheduler=MagicMock())
-    sched.start()
+    sched.start_engine()
     sched.pause_job("b")
     sched.add_job(_make_job("b", 120.0))
     registered_ids = [c[1]["id"] for c in sched._aps.add_job.call_args_list]
@@ -456,7 +456,7 @@ def test_add_job_after_start_does_not_register_paused_job():
 def test_pause_job_and_resume_job_are_idempotent():
     """Calling pause/resume multiple times is safe."""
     sched = Scheduler(jobs=[_make_job("a", 60.0)], apscheduler=MagicMock())
-    sched.start()
+    sched.start_engine()
     sched.pause_job("a")
     sched.pause_job("a")
     sched.resume_job("a")
@@ -492,7 +492,7 @@ async def test_run_job_now_runs_job_and_resets_next_run_time():
     aps = MagicMock()
     aps.get_job.return_value = MagicMock()
     sched = Scheduler(jobs=[job], apscheduler=aps)
-    sched.start()
+    sched.start_engine()
 
     before = datetime.now(timezone.utc)
     task = sched.run_job_now("immediate")
@@ -531,7 +531,7 @@ async def test_run_job_now_does_not_reset_when_job_not_registered():
     aps = MagicMock()
     aps.get_job.return_value = None
     sched = Scheduler(jobs=[_ImmediateJob()], apscheduler=aps)
-    sched.start()
+    sched.start_engine()
 
     task = sched.run_job_now("immediate")
     await task
@@ -553,7 +553,7 @@ def test_pause_job_swallows_joblookuperror():
 
     aps.remove_job.side_effect = JobLookupError("missing")
     sched = Scheduler(jobs=[_make_job("a", 60.0)], apscheduler=aps)
-    sched.start()
+    sched.start_engine()
     sched.pause_job("a")  # must not raise
 
 
@@ -561,7 +561,7 @@ def test_get_job_status_reflects_paused_state():
     """A paused job is reported with is_paused=True and no APScheduler trigger."""
     job = _make_job("a", 60.0)
     sched = Scheduler(jobs=[job], apscheduler=MagicMock())
-    sched.start()
+    sched.start_engine()
     sched.pause_job("a")
     status = sched.get_job_status()[0]
     assert status.is_paused is True

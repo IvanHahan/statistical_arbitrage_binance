@@ -15,6 +15,7 @@ from src.services.market_collector_controller_service import (
 )
 from src.services.market_collector_service import MarketCollectorService
 from src.services.registry import ServiceRegistry
+from src.services.scheduler_service import SchedulerService
 from src.services.telegram_bot_service import TelegramBotService
 from src.services.telegram_notifier_service import TelegramNotifierService
 from src.utils.config import Settings, TelegramConfig
@@ -54,6 +55,7 @@ runner.event_bus_service = event_bus_service
 service_registry.register(postgres_service)
 service_registry.register(redis_service)
 service_registry.register(event_bus_service)
+service_registry.register(runner.scheduler_service)
 service_registry.register(telegram_bot_service)
 service_registry.register(
     TelegramNotifierService(telegram_bot_service, event_bus_service)

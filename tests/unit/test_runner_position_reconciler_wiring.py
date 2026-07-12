@@ -61,10 +61,11 @@ def _build_runner_with_mocks(
     runner.exchange_ws_client = MagicMock()
     # T-025: scheduler is a real ``Scheduler`` instance with a
     # mocked inner ``AsyncIOScheduler``.
-    from src.scheduler.scheduler import Scheduler
+    from src.services.scheduler_service import SchedulerService as Scheduler
 
     runner.scheduler = Scheduler()
     runner.scheduler._aps = MagicMock()
+    runner.scheduler.mark_jobs_ready()
     runner.process_pool = MagicMock()
     runner.market_collector_service = MagicMock()
     runner.event_bus_service = MagicMock()
@@ -186,11 +187,11 @@ def test_runner_assigns_position_reconciler_attributes():
 
 
 def test_runner_schedule_starts_unified_scheduler():
-    """``_schedule()`` must call the unified ``Scheduler.start()``.
+    """``_schedule()`` must start the unified :class:`SchedulerService`.
 
     T-025: the per-job ``PositionReconcilerScheduler`` wrapper is
-    gone. The single ``scheduler.start()`` call registers every
-    enabled ``BaseJob`` and starts the inner ``AsyncIOScheduler``.
+    gone. ``await scheduler_service.start()`` runs the service lifecycle,
+    which calls ``start_engine()`` and starts the inner ``AsyncIOScheduler``.
     """
     runner, _, _, _, _, _ = _build_runner_with_mocks()
 

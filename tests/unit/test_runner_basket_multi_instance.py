@@ -24,7 +24,7 @@ import pytest
 
 from src.basket_discovery.job import BasketDiscoveryJob
 from src.runner import Runner
-from src.scheduler.scheduler import Scheduler
+from src.services.scheduler_service import SchedulerService as Scheduler
 from src.services.basket_strategy_service import BasketStrategyService
 from src.utils.config import Settings
 

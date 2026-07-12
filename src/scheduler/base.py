@@ -6,19 +6,19 @@ ADR-008 § Decision 1. The interface is intentionally minimal:
     :class:`apscheduler.schedulers.asyncio.AsyncIOScheduler` job id.
   - ``interval_sec: float`` — ``> 0``; validated in
     :meth:`__init_subclass__`.
-  - ``enabled: bool = True`` — short-circuits :meth:`Scheduler.start`
+  - ``enabled: bool = True`` — short-circuits :meth:`SchedulerService.start_engine`
     from registering the job. Subclasses can override as an instance
     attribute or a ``@property`` (e.g. ``PositionReconcilerJob`` reads
     from its config).
-  - ``is_paused`` — in-memory pause flag; :meth:`Scheduler.pause_job`
-    / :meth:`Scheduler.resume_job` toggle it and add/remove APScheduler
+  - ``is_paused`` — in-memory pause flag; :meth:`SchedulerService.pause_job`
+    / :meth:`SchedulerService.resume_job` toggle it and add/remove APScheduler
     triggers.
   - ``async def run(self) -> None`` — abstract; the tick body.
 
 Adding a new scheduled concern is a 1-class change: subclass
 ``BaseJob``, set the three class attrs (or override as ``@property``
 for runtime-derived values), implement ``run()``, register with
-:meth:`Scheduler.register`. No new ``scheduler.py`` file. No new
+:meth:`SchedulerService.register`. No new scheduler module. No new
 wrapper class. See ADR-008 § Decision 4 — ``MarketCollectorRestartJob``
 is the canonical example.
 """

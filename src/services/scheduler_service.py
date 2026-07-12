@@ -1,13 +1,9 @@
-"""Global scheduler for the statistical-arbitrage trading engine.
+"""Unified scheduler as a long-lived :class:`Service` (ADR-008).
 
-Manages a registry of domain :class:`BaseJob` objects and uses
-:class:`apscheduler.schedulers.asyncio.AsyncIOScheduler` as the
-underlying trigger engine. Provides in-memory pause/resume per job,
-execution status snapshots, and module-level singleton accessors so
-other parts of the process (e.g. the Telegram operator bot) can
-inspect scheduler state without a database table.
-
-See ADR-008 § Decision 2.
+Manages a registry of domain :class:`~src.scheduler.base.BaseJob` objects
+and uses :class:`apscheduler.schedulers.asyncio.AsyncIOScheduler` as the
+underlying trigger engine. Provides in-memory pause/resume per job and
+execution status snapshots for the Telegram operator UI.
 """
 
 from __future__ import annotations
@@ -29,8 +25,11 @@ from apscheduler.schedulers.asyncio import (
 )
 
 from src.scheduler.base import BaseJob
+from src.services.service import Service
 
 logger = logging.getLogger(__name__)
+
+SERVICE_ID = "scheduler"
 
 
 @dataclass(frozen=True)
@@ -51,8 +50,8 @@ class JobSnapshot:
 SchedulerJobStatus = JobSnapshot
 
 
-class Scheduler:
-    """Unified scheduling façade. See ADR-008 § Decision 2."""
+class SchedulerService(Service):
+    """Unified scheduling façade owned by the service registry."""
 
     def __init__(
         self,
@@ -60,13 +59,29 @@ class Scheduler:
         *,
         apscheduler: Optional[AsyncIOScheduler] = None,
     ) -> None:
+        super().__init__(service_id=SERVICE_ID, name="Scheduler")
         self._aps: AsyncIOScheduler = apscheduler or AsyncIOScheduler()
         self._jobs: Dict[str, BaseJob] = {}
-        self._started: bool = False
+        self._engine_started: bool = False
         self._pending_paused: set[str] = set()
+        self._jobs_ready = False
         if jobs is not None:
             for job in jobs:
                 self.register(job)
+
+    def mark_jobs_ready(self) -> None:
+        """Allow :meth:`start` once ``Runner._setup`` has registered jobs."""
+        self._jobs_ready = True
+
+    async def should_start(self) -> bool:
+        return self._jobs_ready
+
+    async def on_start(self) -> None:
+        self.start_engine()
+        self._mark_running()
+
+    async def on_stop(self) -> None:
+        self.stop_engine()
 
     # ------------------------------------------------------------------
     # Job registry
@@ -85,7 +100,7 @@ class Scheduler:
             job.pause()
             self._pending_paused.discard(job.job_id)
         self._jobs[job.job_id] = job
-        if self._started and self._should_schedule(job):
+        if self._engine_started and self._should_schedule(job):
             self._schedule_job(job)
 
     def add_job(self, job: BaseJob) -> None:
@@ -103,26 +118,26 @@ class Scheduler:
         return list(self._jobs.values())
 
     # ------------------------------------------------------------------
-    # Lifecycle
+    # Engine lifecycle
     # ------------------------------------------------------------------
 
     @property
     def started(self) -> bool:
-        """Return whether the scheduler has been started."""
-        return self._started
+        """Return whether the scheduler engine has been started."""
+        return self._engine_started
 
     @property
     def is_running(self) -> bool:
         """Whether the scheduler engine is active."""
-        return self._started and self._aps.running
+        return self._engine_started and self._aps.running
 
-    def start(self) -> None:
+    def start_engine(self) -> None:
         """Start APScheduler and register every schedulable job.
 
         Idempotent: subsequent calls are no-ops. Jobs that are disabled
         or paused are skipped with a log line.
         """
-        if self._started:
+        if self._engine_started:
             return
         for job in self._jobs.values():
             if not self._should_schedule(job):
@@ -134,25 +149,21 @@ class Scheduler:
             self._schedule_job(job)
         self._aps.add_listener(self._on_job_executed, EVENT_JOB_EXECUTED)
         self._aps.start()
-        self._started = True
+        self._engine_started = True
         for job in self._jobs.values():
             self._update_next_run(job)
         logger.info("Scheduler started with %s job(s)", len(self._jobs))
 
-    def stop(self) -> None:
-        """Shut down APScheduler (one-shot).
-
-        After ``stop()``, construct a new :class:`Scheduler` for a fresh
-        start.
-        """
-        if not self._started:
+    def stop_engine(self) -> None:
+        """Shut down APScheduler (one-shot)."""
+        if not self._engine_started:
             return
         try:
             self._aps.remove_listener(self._on_job_executed)
         except Exception:  # noqa: BLE001
             pass
         self._aps.shutdown(wait=False)
-        self._started = False
+        self._engine_started = False
         for job in self._jobs.values():
             job.set_next_run(None)
             try:
@@ -169,11 +180,7 @@ class Scheduler:
     # ------------------------------------------------------------------
 
     def pause_job(self, job_id: str) -> None:
-        """Pause scheduling for *job_id* without stopping the scheduler.
-
-        Marks the domain job paused and removes its APScheduler trigger.
-        Idempotent.
-        """
+        """Pause scheduling for *job_id* without stopping the scheduler."""
         job = self._jobs.get(job_id)
         if job is None:
             self._pending_paused.add(job_id)
@@ -186,29 +193,18 @@ class Scheduler:
         logger.info("Scheduler: job '%s' paused", job_id)
 
     def resume_job(self, job_id: str) -> None:
-        """Resume scheduling for *job_id*.
-
-        Clears the pause flag and, if the scheduler is started and the
-        job is enabled, re-adds the APScheduler trigger.
-        """
+        """Resume scheduling for *job_id*."""
         job = self._jobs.get(job_id)
         if job is None or not job.is_paused:
             return
         job.resume()
         self._pending_paused.discard(job_id)
-        if self._started and self._should_schedule(job):
+        if self._engine_started and self._should_schedule(job):
             self._schedule_job(job)
         logger.info("Scheduler: job '%s' resumed", job_id)
 
     def run_job_now(self, job_id: str) -> asyncio.Task[None]:
-        """Run *job_id* immediately and reset its interval counter.
-
-        Schedules ``job.run()`` as a background :class:`asyncio.Task`.
-        When the run finishes, the job's next scheduled APScheduler run
-        is pushed to ``now + interval_sec``.
-
-        Raises :class:`KeyError` if *job_id* is not registered.
-        """
+        """Run *job_id* immediately and reset its interval counter."""
         job = self._jobs.get(job_id)
         if job is None:
             raise KeyError(f"Scheduler: no job with id {job_id!r}")
@@ -225,7 +221,7 @@ class Scheduler:
                 await job.run()
             finally:
                 job.record_last_run()
-                if self._started and self._aps.get_job(job_id) is not None:
+                if self._engine_started and self._aps.get_job(job_id) is not None:
                     next_run = datetime.now(timezone.utc) + timedelta(
                         seconds=float(job.interval_sec)
                     )
@@ -267,7 +263,7 @@ class Scheduler:
     @property
     def next_run_time(self) -> datetime | None:
         """UTC datetime of the next scheduled run, or ``None`` if not running."""
-        if not self._started:
+        if not self._engine_started:
             return None
         jobs = self._aps.get_jobs()
         if not jobs:
@@ -315,7 +311,7 @@ class Scheduler:
 
     def _update_next_run(self, job: BaseJob) -> None:
         """Refresh the job's cached next_run from APScheduler."""
-        if not self._started:
+        if not self._engine_started:
             return
         aps_job = self._aps.get_job(job.job_id)
         if aps_job is not None and aps_job.next_run_time is not None:
@@ -332,3 +328,15 @@ class Scheduler:
         if job is not None:
             job.record_last_run()
             self._update_next_run(job)
+
+
+# Backward-compatible alias for code/tests that still refer to ``Scheduler``.
+Scheduler = SchedulerService
+
+__all__ = [
+    "SERVICE_ID",
+    "JobSnapshot",
+    "Scheduler",
+    "SchedulerJobStatus",
+    "SchedulerService",
+]

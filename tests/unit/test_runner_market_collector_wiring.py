@@ -35,7 +35,7 @@ def _build_runner_with_mocks():
     runner.redis = MagicMock()
     runner.exchange_client = MagicMock()
     runner.exchange_ws_client = MagicMock()
-    from src.scheduler.scheduler import Scheduler
+    from src.services.scheduler_service import SchedulerService as Scheduler
 
     runner.scheduler = Scheduler()
     runner.scheduler._aps = MagicMock()
