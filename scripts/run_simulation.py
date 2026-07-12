@@ -35,6 +35,7 @@ from src.services.market_collector_service import MarketCollectorService
 from src.services.redis_service import RedisService
 from src.streams.listeners import parse_tick_data
 from src.position_manager import BasePositionManager, create_position_manager
+from src.services.position_watcher_service import PositionWatcherService
 from src.services.risk_manager_service import RiskManagerConfig, RiskManagerService
 from src.strategies import get_strategy_class
 from src.strategies.base_strategy import BaseStrategy
@@ -61,6 +62,7 @@ class SimulationRunner:
         self.position_manager: Optional[BasePositionManager] = None
         self.execution_engine: Optional[BaseExecutionEngine] = None
         self.risk_manager: Optional[RiskManagerService] = None
+        self.position_watcher: Optional[PositionWatcherService] = None
         self.event_bus_service: Optional[RedisEventBusService] = None
         self.publisher: Optional[RedisPublisher] = None
         self._market_tick_listeners: list = []
@@ -142,6 +144,11 @@ class SimulationRunner:
             position_manager=self.position_manager,
             event_bus_service=self.event_bus_service,
         )
+        self.position_watcher = PositionWatcherService(
+            position_manager=self.position_manager,
+            risk_manager_service=self.risk_manager,
+            event_bus_service=self.event_bus_service,
+        )
 
         # Initialize strategies
         strategy_map = {}
@@ -188,8 +195,8 @@ class SimulationRunner:
         for strategy in self.strategies:
             strategy.start_listening()
         logger.info(f"Started {len(self.strategies)} strategies")
-        await self.risk_manager.start()
-        logger.info("Risk manager started")
+        await self.position_watcher.start()
+        logger.info("Position watcher started")
 
         self.execution_engine.start_listening()
         logger.info("Execution engine started")
@@ -244,7 +251,10 @@ class SimulationRunner:
         for strategy in self.strategies:
             strategy.stop_listening()
 
-        if self.risk_manager is not None:
+        if self.position_watcher is not None:
+            await self.position_watcher.stop()
+
+        if self.risk_manager is not None and self.risk_manager.is_running:
             await self.risk_manager.stop()
 
         if self.execution_engine:

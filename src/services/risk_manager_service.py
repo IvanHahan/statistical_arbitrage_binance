@@ -139,6 +139,31 @@ class RiskManagerService(Service, TickListener):
 
         self.config.symbols = [s for s in self.config.symbols if s not in obsolete]
 
+    def sync_symbols(self, symbols: List[str]) -> None:
+        """Align tracked symbols with the current open-position universe."""
+        desired = set(symbols)
+        current = set(self.price_trackers.keys())
+        to_add = sorted(desired - current)
+        to_remove = sorted(current - desired)
+        if to_add:
+            self.add_symbols(to_add)
+        if to_remove:
+            self.remove_symbols(to_remove)
+
+    async def prune_stale_position_state(self) -> None:
+        """Drop risk state for positions that are no longer open."""
+        active_ids = {
+            position.id
+            for position in await self.position_manager.get_all_active_positions()
+        }
+        stale_ids = [
+            position_id
+            for position_id in self._position_risk_state
+            if position_id not in active_ids
+        ]
+        for position_id in stale_ids:
+            self._position_risk_state.pop(position_id, None)
+
     async def _on_market_tick_event(self, payload: dict) -> None:
         await self.on_tick(parse_tick_data(payload))
 

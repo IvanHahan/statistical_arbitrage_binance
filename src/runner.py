@@ -18,6 +18,7 @@ from src.infra.redis_client import init_redis
 from src.portfolio_manager import PortfolioManager
 from src.position_manager import BasePositionManager, init_position_manager
 from src.position_reconciler.job import PositionReconcilerJob
+from src.services.position_watcher_service import PositionWatcherService
 from src.services.risk_manager_service import RiskManagerService
 from src.services.scheduler_service import SchedulerService
 from src.services.event_bus import EventType
@@ -156,6 +157,7 @@ class Runner:
         self.strategies: Dict[str, BaseStrategy] = {}
         self.basket_strategy_services: Dict[str, BasketStrategyService] = {}
         self.risk_manager: Optional[RiskManagerService] = None
+        self.position_watcher: Optional[PositionWatcherService] = None
         self.trading_service: Optional[TradingService] = None
         self.portfolio_manager: Optional[PortfolioManager] = None
         self.publisher: Optional[RedisPublisher] = None
@@ -233,6 +235,11 @@ class Runner:
         self.risk_manager = RiskManagerService(
             config=self.config.risk_manager,
             position_manager=self.position_manager,
+            event_bus_service=self.event_bus_service,
+        )
+        self.position_watcher = PositionWatcherService(
+            position_manager=self.position_manager,
+            risk_manager_service=self.risk_manager,
             event_bus_service=self.event_bus_service,
         )
 
@@ -356,13 +363,11 @@ class Runner:
         # Market collector is started by MarketCollectorControllerService
         # via the service registry (see main.py).
 
-        # RiskManager gets its initial symbol set via the lazy tracker
-        # creation in on_tick (see RiskManager:on_tick). No bootstrap
-        # stream event needed — the unified market_data:all stream
-        # carries the symbols the first time they tick.
-        logger.info("Runner._bootstrap: starting trade and risk managers")
+        # RiskManagerService is started on demand by PositionWatcherService
+        # when open positions exist.
+        logger.info("Runner._bootstrap: starting trade manager and position watcher")
         await self.trading_service.start()
-        await self.risk_manager.start()
+        await self.position_watcher.start()
 
     # ------------------------------------------------------------------
     # _schedule: start listeners, schedulers
@@ -390,7 +395,9 @@ class Runner:
         self._unregister_market_tick_listeners()
         if self.market_collector_controller is not None:
             await self.market_collector_controller.stop()
-        if self.risk_manager is not None:
+        if self.position_watcher is not None:
+            await self.position_watcher.stop()
+        if self.risk_manager is not None and self.risk_manager.is_running:
             await self.risk_manager.stop()
         if self.trading_service is not None:
             await self.trading_service.stop()
