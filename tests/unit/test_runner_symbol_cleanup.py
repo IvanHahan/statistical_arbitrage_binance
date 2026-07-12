@@ -100,8 +100,8 @@ def test_register_all_callbacks_registers_market_tick_on_event_bus(mock_runner):
     mock_runner.risk_manager.consumer.register_callback.assert_not_called()
 
 
-def test_register_all_callbacks_registers_basket_streams(mock_runner):
-    """_register_all_callbacks wires basket discovery streams on services."""
+def test_register_all_callbacks_does_not_wire_basket_consumers(mock_runner):
+    """Basket services subscribe on the event bus in their own on_start."""
     from src.runner import Runner
 
     service = MagicMock()
@@ -109,7 +109,7 @@ def test_register_all_callbacks_registers_basket_streams(mock_runner):
 
     Runner._register_all_callbacks(mock_runner)
 
-    service.register_callbacks.assert_called_once()
+    service.register_callbacks.assert_not_called()
 
 
 def test_register_all_callbacks_no_symbol_registry(mock_runner):

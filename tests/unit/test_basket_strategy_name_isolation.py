@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from tests.unit.conftest import published_trade_signals
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -14,6 +13,8 @@ from src.services.basket_strategy_service import (
     BasketStrategyConfig,
     BasketStrategyService,
 )
+from tests.unit.conftest import published_trade_signals
+from tests.unit.trading_service_helpers import make_mock_event_bus_service
 
 
 def _config() -> BasketStrategyConfig:
@@ -30,13 +31,11 @@ def _config() -> BasketStrategyConfig:
 def _make_strategy(name: str) -> BasketStrategyService:
     pm = AsyncMock(spec=BasePositionManager)
     pm.get_active_positions.return_value = []
-    publisher = AsyncMock()
     return BasketStrategyService(
         name,
         _config(),
         position_manager=pm,
-        consumer=None,  # type: ignore[arg-type]
-        publisher=publisher,  # type: ignore[arg-type]
+        event_bus_service=make_mock_event_bus_service(),
         db_pool=None,
         exchange_client=MagicMock(),
         process_pool=MagicMock(),
@@ -65,7 +64,7 @@ def test_strategy_name_is_overridable_per_instance(strategy_3, strategy_5):
 
 @pytest.mark.asyncio
 async def test_on_discovered_baskets_ignores_other_strategy_name(strategy_3):
-    """A ``baskets:updated`` event for a different strategy_name is a no-op."""
+    """A baskets-updated event for a different strategy_name is a no-op."""
     event = {
         "strategy_name": "basket_strategy_5",
         "baskets": [
@@ -93,7 +92,7 @@ async def test_on_discovered_baskets_ignores_other_strategy_name(strategy_3):
 
 @pytest.mark.asyncio
 async def test_on_discovered_baskets_acts_on_matching_name(strategy_3):
-    """A ``baskets:updated`` event whose strategy_name matches IS applied."""
+    """A baskets-updated event whose strategy_name matches IS applied."""
     event = {
         "strategy_name": "basket_strategy_3",
         "baskets": [
@@ -121,7 +120,7 @@ async def test_on_discovered_baskets_acts_on_matching_name(strategy_3):
 
 @pytest.mark.asyncio
 async def test_on_baskets_invalidated_ignores_other_strategy_name(strategy_3):
-    """A ``baskets:invalidate`` event for a different name is a no-op."""
+    """A baskets-invalidate event for a different name is a no-op."""
     from datetime import datetime, timedelta, timezone
 
     basket = DiscoveredBasket(
@@ -151,7 +150,7 @@ async def test_on_baskets_invalidated_ignores_other_strategy_name(strategy_3):
 
 @pytest.mark.asyncio
 async def test_signals_publish_to_per_instance_stream(strategy_3, strategy_5):
-    """Each instance publishes on its own ``signals:<strategy_name>`` stream."""
+    """Each instance publishes trade signals with its own strategy name."""
     from datetime import datetime, timedelta, timezone
 
     basket = DiscoveredBasket(

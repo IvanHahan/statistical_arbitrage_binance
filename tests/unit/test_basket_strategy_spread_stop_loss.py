@@ -4,6 +4,8 @@ Tests that BasketStrategy stamps stop_loss_pct and max_holding_period
 on Signal metadata when opening a position.
 """
 
+
+from tests.unit.trading_service_helpers import make_mock_event_bus_service
 from tests.unit.conftest import published_trade_signals
 import asyncio
 from datetime import datetime, timezone
@@ -24,18 +26,14 @@ def _make_strategy(
     config: BasketStrategyConfig,
     *,
     position_manager: BasePositionManager | None = None,
-    publisher: MagicMock | None = None,
     strategy_name: str = "basket_strategy",
 ) -> BasketStrategyService:
     pm = position_manager or MagicMock(spec=BasePositionManager)
-    pub = publisher or MagicMock()
-    pub.publish = AsyncMock(return_value="mock-id")
     return BasketStrategyService(
         strategy_name,
         config,
         position_manager=pm,
-        consumer=None,  # type: ignore[arg-type]
-        publisher=pub,  # type: ignore[arg-type]
+        event_bus_service=make_mock_event_bus_service(),
         db_pool=None,
         exchange_client=MagicMock(),
         process_pool=MagicMock(),
@@ -73,13 +71,10 @@ def basket() -> DiscoveredBasket:
 @pytest.fixture
 def strategy(config: BasketStrategyConfig) -> BasketStrategyService:
     mock_pm = MagicMock(spec=BasePositionManager)
-    mock_publisher = MagicMock()
-    mock_publisher.publish = AsyncMock(return_value="mock-id")
 
     strat = _make_strategy(
         config,
         position_manager=mock_pm,
-        publisher=mock_publisher,
     )
 
     # Register price trackers (tick data not needed — tests call
@@ -162,8 +157,7 @@ def test_stop_loss_pct_formula_matches_pnl_derivation():
     )
     pm = AsyncMock(spec=BasePositionManager)
     pm.get_active_positions.return_value = []
-    publisher = AsyncMock()
-    strat = _make_strategy(config, position_manager=pm, publisher=publisher)
+    strat = _make_strategy(config, position_manager=pm)
 
     now = datetime.now(timezone.utc)
 
@@ -217,7 +211,6 @@ async def test_stop_loss_pct_zero_avg_price(
     with patch.object(strategy, "_manage_exits", AsyncMock()):
         await strategy._manage_entries(z, basket, prices, 0)
 
-    _ = strategy.publisher.publish
     # With zero prices, spread will be None/zero, and profitable check will fail
     # so the position may not open. Let's just verify nothing crashes
     pass

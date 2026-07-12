@@ -13,6 +13,9 @@ def make_mock_event_bus_service() -> MagicMock:
     service = MagicMock(spec=RedisEventBusService)
     service._dependencies = set()
     service._dependents = set()
+    service.start = AsyncMock()
+    service.stop = AsyncMock()
+    service._release_dependent = AsyncMock()
     service.publish = AsyncMock()
     service.add_listener = MagicMock(
         side_effect=lambda name, event_type, handler: Listener(

@@ -25,7 +25,7 @@ from src.infra.db import DatabasePool
 from src.infra.exchange import BinanceClient
 from src.position_manager.base import BasePositionManager
 from src.scheduler.base import BaseJob
-from src.streams.publisher import BasePublisher
+from src.services.event_bus import EventType, get_bus
 from src.utils.alerts import publish_alert
 from src.utils.logging import logger
 
@@ -53,7 +53,6 @@ class BasketDiscoveryJob(BaseJob):
         self,
         strategy_name: str = "basket_strategy",
         exchange_client: Optional[BinanceClient] = None,
-        publisher: Optional[BasePublisher] = None,
         db_pool: Optional[DatabasePool] = None,
         process_pool: Optional[ProcessPoolExecutor] = None,
         crud: Optional[DiscoveredBasketCRUD] = None,
@@ -64,7 +63,6 @@ class BasketDiscoveryJob(BaseJob):
         super().__init__()
         self.strategy_name = strategy_name
         self.exchange_client = exchange_client
-        self.publisher = publisher
         self.db_pool = db_pool
         self.process_pool = process_pool
         self.crud = crud
@@ -105,7 +103,6 @@ class BasketDiscoveryJob(BaseJob):
             return
 
         async with self._lock:
-            assert self.publisher is not None
             assert self.exchange_client is not None
             assert self.db_pool is not None
             assert self.process_pool is not None
@@ -284,10 +281,8 @@ class BasketDiscoveryJob(BaseJob):
 
     async def publish_results(self, selected: List[Dict]) -> None:
         """Publish basket update and discovery completion events."""
-        assert self.publisher is not None
-
-        await self.publisher.publish(
-            "baskets:updated",
+        await get_bus().publish(
+            EventType.BASKETS_UPDATED,
             {
                 "data": json.dumps(
                     {
@@ -298,8 +293,8 @@ class BasketDiscoveryJob(BaseJob):
                 )
             },
         )
-        await self.publisher.publish(
-            "discovery:completed",
+        await get_bus().publish(
+            EventType.DISCOVERY_COMPLETED,
             {
                 "data": json.dumps(
                     {"strategy_names": [self.strategy_name]},

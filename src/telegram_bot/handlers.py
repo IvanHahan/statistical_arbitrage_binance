@@ -12,7 +12,6 @@ from src.domain import Position
 from src.position_manager import get_position_manager
 from src.runner import get_runner
 from src.services.basket_strategy_service import BasketStrategyService
-from src.streams.listeners import StreamKey
 from src.telegram_bot.utils import TELEGRAM_MAX_MESSAGE_LENGTH, split_message
 from src.utils.visualization import draw_bar_chart, draw_pie_chart
 
@@ -412,13 +411,15 @@ async def _publish_baskets_invalidate(
     strategy_name: str,
     invalidated_baskets: list[tuple[str, ...]],
 ) -> None:
-    """Publish a ``baskets:invalidate`` event for one basket strategy."""
-    publisher = getattr(runner, "publisher", None)
-    if publisher is None or not invalidated_baskets:
+    """Publish a basket-invalidate event for one basket strategy."""
+    bus_service = getattr(runner, "event_bus_service", None)
+    if bus_service is None or not invalidated_baskets:
         return
 
-    await publisher.publish(
-        StreamKey.BASKETS_INVALIDATE,
+    from src.services.event_bus import EventType
+
+    await bus_service.publish(
+        EventType.BASKETS_INVALIDATE,
         {
             "data": json.dumps(
                 {

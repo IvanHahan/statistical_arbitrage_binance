@@ -37,18 +37,14 @@ def _make_strategy(
     config: BasketStrategyConfig,
     *,
     position_manager: BasePositionManager | None = None,
-    publisher: MagicMock | None = None,
     strategy_name: str = "basket_strategy",
 ) -> BasketStrategyService:
     pm = position_manager or MagicMock(spec=BasePositionManager)
-    pub = publisher or MagicMock()
-    pub.publish = AsyncMock(return_value="mock-id")
     return BasketStrategyService(
         strategy_name,
         config,
         position_manager=pm,
-        consumer=None,  # type: ignore[arg-type]
-        publisher=pub,  # type: ignore[arg-type]
+        event_bus_service=make_mock_event_bus_service(),
         db_pool=None,
         exchange_client=MagicMock(),
         process_pool=MagicMock(),
@@ -142,13 +138,10 @@ def basket() -> DiscoveredBasket:
 @pytest.fixture
 def strategy(config, basket) -> BasketStrategyService:
     mock_pm = MagicMock(spec=BasePositionManager)
-    mock_publisher = MagicMock()
-    mock_publisher.publish = AsyncMock(return_value="mock-id")
 
     strat = _make_strategy(
         config,
         position_manager=mock_pm,
-        publisher=mock_publisher,
     )
     for asset in basket.assets:
         strat._register_symbol(asset)

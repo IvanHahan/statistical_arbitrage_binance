@@ -33,7 +33,7 @@ from src.strategies.base_strategy import BaseStrategy
 from src.streams.consumer import RedisStreamConsumer
 from src.streams.listeners import parse_tick_data
 from src.streams.publisher import RedisPublisher
-from src.services.trading_service import TradeManagerConfig, TradingService
+from src.services.trading_service import TradingService
 from src.utils.config import Settings
 from src.utils.logging import logger
 
@@ -172,12 +172,15 @@ class Runner:
             if cls is None:
                 raise ValueError(f"Unknown strategy class for {name}")
             if is_basket_strategy(name):
+                if self.event_bus_service is None:
+                    raise RuntimeError(
+                        "event_bus_service must be set before Runner._setup"
+                    )
                 service = BasketStrategyService(
                     name,
                     str_cfg,
                     position_manager=self.position_manager,
-                    consumer=RedisStreamConsumer(self.redis),
-                    publisher=RedisPublisher(self.redis),
+                    event_bus_service=self.event_bus_service,
                     db_pool=self.db,
                     exchange_client=self.exchange_client,
                     process_pool=self.process_pool,
@@ -277,10 +280,7 @@ class Runner:
 
         # RiskManager ticks are delivered via the event bus (MARKET_TICK);
         # see :meth:`_register_market_tick_listeners`.
-
-        # --- Basket strategy services — discovery stream callbacks ---
-        for service in self.basket_strategy_services.values():
-            service.register_callbacks()
+        # Basket strategy services subscribe in their own ``on_start``.
 
     def _register_market_tick_listeners(self) -> None:
         """Wire MARKET_TICK consumers: risk manager + legacy stream relay."""

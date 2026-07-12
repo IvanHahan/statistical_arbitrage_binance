@@ -1,24 +1,18 @@
-"""``Runner._register_all_callbacks`` wires the basket listeners (ADR-017 D6).
-
-This is the **binding test for the prerequisite bug fix**: in T-040 the
-runner never registered ``BASKETS_UPDATED`` / ``BASKETS_INVALIDATE`` callbacks
-for ``BasketDiscoveryListener`` / ``BasketInvalidateListener``. So a
-``BasketStrategy`` only ever saw DB-loaded baskets at startup, never
-fresh ``BasketDiscoveryJob`` results. ADR-017 D6 fills that gap. This
-test fails if the wiring is removed.
-"""
+"""BasketStrategyService registers basket events on the event bus (ADR-017 D6)."""
 
 from __future__ import annotations
 
-from tests.unit.conftest import published_trade_signals, published_trading_unlocks
 from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 
 from src.position_manager import BasePositionManager
 from src.services.basket_strategy_service import (
     BasketStrategyConfig,
     BasketStrategyService,
 )
-from src.streams.listeners import StreamKey
+from src.services.event_bus import EventType
+from tests.unit.trading_service_helpers import make_mock_event_bus_service
 
 
 def _make_basket_service(strategy_name: str = "basket_strategy_3") -> BasketStrategyService:
@@ -26,8 +20,7 @@ def _make_basket_service(strategy_name: str = "basket_strategy_3") -> BasketStra
         strategy_name,
         BasketStrategyConfig(),
         position_manager=AsyncMock(spec=BasePositionManager),
-        consumer=MagicMock(),
-        publisher=MagicMock(),
+        event_bus_service=make_mock_event_bus_service(),
         db_pool=MagicMock(),
         exchange_client=MagicMock(),
         process_pool=MagicMock(),
@@ -47,59 +40,74 @@ def _build_runner():
     return runner
 
 
-def test_register_callbacks_wires_baskets_updated():
-    """``BASKETS_UPDATED`` is registered for every basket service."""
-    runner = _build_runner()
+@pytest.mark.asyncio
+async def test_on_start_registers_baskets_updated_listener():
     service = _make_basket_service()
-    runner.basket_strategy_services = {"basket_strategy_3": service}
+    service.basket_manager.bootstrap = AsyncMock()
 
-    runner._register_all_callbacks()
+    await service.on_start()
 
-    calls = service.consumer.register_callback.call_args_list
-    stream_keys = {c.args[0] for c in calls}
-    assert StreamKey.BASKETS_UPDATED in stream_keys
+    event_types = {
+        call.args[1] for call in service._event_bus_service.add_listener.call_args_list
+    }
+    assert EventType.BASKETS_UPDATED in event_types
 
 
-def test_register_callbacks_wires_baskets_invalidate():
-    """``BASKETS_INVALIDATE`` is registered for every basket service."""
-    runner = _build_runner()
+@pytest.mark.asyncio
+async def test_on_start_registers_baskets_invalidate_listener():
     service = _make_basket_service()
-    runner.basket_strategy_services = {"basket_strategy_3": service}
+    service.basket_manager.bootstrap = AsyncMock()
 
-    runner._register_all_callbacks()
+    await service.on_start()
 
-    calls = service.consumer.register_callback.call_args_list
-    stream_keys = {c.args[0] for c in calls}
-    assert StreamKey.BASKETS_INVALIDATE in stream_keys
+    event_types = {
+        call.args[1] for call in service._event_bus_service.add_listener.call_args_list
+    }
+    assert EventType.BASKETS_INVALIDATE in event_types
 
 
-def test_register_callbacks_wires_basket_listeners_for_multiple_instances():
-    """Each basket service instance gets its own callback wiring."""
-    runner = _build_runner()
-    runner.basket_strategy_services = {
+@pytest.mark.asyncio
+async def test_on_start_registers_basket_listeners_for_multiple_instances():
+    services = {
         name: _make_basket_service(name)
         for name in ("basket_strategy_3", "basket_strategy_5", "basket_strategy_10")
     }
+    for service in services.values():
+        service.basket_manager.bootstrap = AsyncMock()
+        await service.on_start()
 
-    runner._register_all_callbacks()
+    for name, service in services.items():
+        event_types = {
+            call.args[1]
+            for call in service._event_bus_service.add_listener.call_args_list
+        }
+        assert EventType.BASKETS_UPDATED in event_types, name
+        assert EventType.BASKETS_INVALIDATE in event_types, name
 
-    for name, service in runner.basket_strategy_services.items():
-        calls = service.consumer.register_callback.call_args_list
-        stream_keys = {c.args[0] for c in calls}
-        assert StreamKey.BASKETS_UPDATED in stream_keys, name
-        assert StreamKey.BASKETS_INVALIDATE in stream_keys, name
 
-
-def test_register_callbacks_uses_the_strategy_callback_handlers():
-    """Callbacks must point at the strategy's own handlers."""
-    runner = _build_runner()
+@pytest.mark.asyncio
+async def test_on_start_uses_the_strategy_callback_handlers():
     service = _make_basket_service()
-    runner.basket_strategy_services = {"basket_strategy_3": service}
+    service.basket_manager.bootstrap = AsyncMock()
 
-    runner._register_all_callbacks()
+    await service.on_start()
 
     handlers = {
-        c.args[1] for c in service.consumer.register_callback.call_args_list
+        call.args[2]
+        for call in service._event_bus_service.add_listener.call_args_list
     }
-    assert service.on_discovered_baskets in handlers
-    assert service.on_baskets_invalidated in handlers
+    assert service._on_baskets_updated_event in handlers
+    assert service._on_baskets_invalidate_event in handlers
+
+
+def test_register_all_callbacks_is_noop_for_basket_services():
+    """Runner no longer wires basket streams via Redis consumers."""
+    runner = _build_runner()
+    runner.basket_strategy_services = {
+        "basket_strategy_3": _make_basket_service(),
+    }
+
+    runner._register_all_callbacks()
+
+    # No exception and no consumer wiring expected on the service.
+    assert not hasattr(runner.basket_strategy_services["basket_strategy_3"], "consumer")

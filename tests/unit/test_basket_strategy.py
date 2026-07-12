@@ -15,6 +15,8 @@ Tests cover:
 - Basket lifecycle (discovery, invalidation, position-closed cleanup)
 """
 
+
+from tests.unit.trading_service_helpers import make_mock_event_bus_service
 from tests.unit.conftest import published_trade_signals, published_trading_unlocks
 import json
 from datetime import datetime, timedelta, timezone
@@ -32,7 +34,6 @@ from src.services.basket_strategy_service import (
     BasketStrategyService,
 )
 from src.strategies.base_strategy import PauseLevel
-from src.streams.publisher import BasePublisher
 
 # ============================================================================
 # Helpers
@@ -103,7 +104,6 @@ def _make_strategy(
     config: BasketStrategyConfig,
     *,
     position_manager: BasePositionManager | None = None,
-    publisher: BasePublisher | None = None,
     strategy_name: str = "basket_strategy",
 ) -> BasketStrategyService:
     """Build a basket strategy service with minimal mocked service deps."""
@@ -112,8 +112,7 @@ def _make_strategy(
         strategy_name,
         config,
         position_manager=pm,
-        consumer=None,  # type: ignore[arg-type]
-        publisher=publisher,  # type: ignore[arg-type]
+        event_bus_service=make_mock_event_bus_service(),
         db_pool=None,
         exchange_client=MagicMock(),
         process_pool=MagicMock(),
@@ -128,12 +127,9 @@ async def strategy(config, basket) -> BasketStrategyService:
     pm = AsyncMock(spec=BasePositionManager)
     pm.get_active_positions.return_value = []
 
-    publisher = AsyncMock(spec=BasePublisher)
-
     strat = _make_strategy(
         config,
         position_manager=pm,
-        publisher=publisher,
     )
 
     # Manually inject the basket + price slots
@@ -650,23 +646,12 @@ def test_get_metrics_reflects_pause_level(strategy):
 # ============================================================================
 
 
-def test_unregister_symbol_passes_callback(strategy):
-    """_unregister_symbol must pass on_tick to unregister_callback.
-
-    Regression: basket called unregister_callback(stream_key) without
-    the callback, but BaseConsumer.unregister_callback requires it as a
-    positional arg -- so every symbol drop raised TypeError at runtime.
-    """
-    consumer = MagicMock()
-    strategy.consumer = consumer
+def test_unregister_symbol_drops_price_slot(strategy):
+    """_unregister_symbol removes the symbol from the tracked price map."""
     symbol = next(iter(strategy.prices))
 
     strategy._unregister_symbol(symbol)
 
-    consumer.unregister_callback.assert_called_once()
-    args, _ = consumer.unregister_callback.call_args
-    assert args[0] == f"market_data:{symbol}"
-    assert args[1] == strategy.on_tick
     assert symbol not in strategy.prices
 
 
@@ -1070,9 +1055,6 @@ class TestPauseLevel:
         """``start_listening`` resets pause_level to NONE."""
         s = strategy
         s.set_pause_level(PauseLevel.ENTRIES_AND_EXITS)
-        # start_listening needs a consumer mock; set one
-        s.consumer = MagicMock()
-        s.consumer.start = MagicMock()
         s.start_listening()
         assert s.pause_level == PauseLevel.NONE
         assert s._entries_paused is False

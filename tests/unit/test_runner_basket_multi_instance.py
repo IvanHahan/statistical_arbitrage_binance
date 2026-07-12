@@ -18,7 +18,7 @@ Supersedes ADR-016 § D6's singleton statement.
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -71,7 +71,11 @@ def _build_runner() -> Runner:
     runner.exchange_client = MagicMock()
     runner.exchange_ws_client = MagicMock()
     runner.process_pool = MagicMock()
-    runner.event_bus_service = MagicMock()
+    bus_service = MagicMock()
+    bus_service.start = AsyncMock()
+    bus_service.stop = AsyncMock()
+    bus_service._release_dependent = AsyncMock()
+    runner.event_bus_service = bus_service
     return runner
 
 

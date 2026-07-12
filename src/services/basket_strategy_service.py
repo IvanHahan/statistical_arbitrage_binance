@@ -8,20 +8,9 @@ on triples (k=3), one cointegrating vector ``w`` per basket, live spread
 from __future__ import annotations
 
 import asyncio
-import json
 import time
 from datetime import datetime, timezone
-from typing import (
-    Any,
-    Awaitable,
-    Callable,
-    Dict,
-    List,
-    Optional,
-    Set,
-    Tuple,
-    cast,
-)
+from typing import Any, Dict, List, Optional, Set, Tuple
 from uuid import uuid4
 
 import numpy as np
@@ -40,6 +29,8 @@ from src.infra.exchange import BinanceClient
 from src.position_manager import BasePositionManager
 from src.scheduler.scheduler import Scheduler
 from src.services.event_bus import EventType, get_bus
+from src.services.event_bus.in_memory import Listener
+from src.services.event_bus.service import RedisEventBusService
 from src.services.service import Service
 from src.strategies.base_strategy import (
     _PAUSE_LABELS,
@@ -47,17 +38,7 @@ from src.strategies.base_strategy import (
     PauseLevel,
 )
 from src.strategies.basket_manager import BasketManager, BasketState
-from src.streams.consumer import RedisStreamConsumer
-from src.streams.listeners import (
-    BasketDiscoveryListener,
-    BasketInvalidateListener,
-    PositionCloseListener,
-    StreamKey,
-    SymbolUntradeableListener,
-    parse_json_data,
-    parse_tick_data,
-)
-from src.streams.publisher import RedisPublisher
+from src.streams.listeners import parse_json_data, parse_position, parse_tick_data
 from src.utils.logging import logger
 
 _DEFAULT_FALLBACK_SYMBOLS = [
@@ -92,14 +73,7 @@ class BasketStrategyConfig(BaseModel):
     half_life_multiplier: float = 5.0
 
 
-class BasketStrategyService(
-    Service,
-    BaseStrategy,
-    PositionCloseListener,
-    BasketDiscoveryListener,
-    BasketInvalidateListener,
-    SymbolUntradeableListener,
-):
+class BasketStrategyService(Service, BaseStrategy):
     """Statistical arbitrage strategy for cointegrated asset baskets.
 
     Trades the spread ``w · log(prices)`` where ``w`` is the Johansen
@@ -118,8 +92,7 @@ class BasketStrategyService(
         config: BasketStrategyConfig,
         *,
         position_manager: BasePositionManager,
-        consumer: RedisStreamConsumer | None,
-        publisher: RedisPublisher | None,
+        event_bus_service: RedisEventBusService,
         db_pool: Any,
         exchange_client: BinanceClient,
         process_pool: Any,
@@ -133,6 +106,7 @@ class BasketStrategyService(
             name=f"Basket Strategy ({strategy_name})",
         )
         BaseStrategy.__init__(self, strategy_name=strategy_name)
+        self.depends_on(event_bus_service)
 
         self.config = config
         self.zscore_entry = config.zscore_entry
@@ -144,8 +118,8 @@ class BasketStrategyService(
         self.min_profit_margin_pct = config.min_profit_margin_pct
 
         self.position_manager = position_manager
-        self.publisher = publisher
-        self.consumer = consumer
+        self._event_bus_service = event_bus_service
+        self._listeners: list[Listener] = []
         self._db_pool = db_pool
         self.is_listening = False
 
@@ -167,7 +141,6 @@ class BasketStrategyService(
         self._discovery_job = BasketDiscoveryJob(
             strategy_name=strategy_name,
             exchange_client=exchange_client,
-            publisher=publisher,
             db_pool=db_pool,
             process_pool=process_pool,
             fallback_symbols=fallback_symbols or _DEFAULT_FALLBACK_SYMBOLS,
@@ -215,31 +188,56 @@ class BasketStrategyService(
     # Service lifecycle
     # ========================================================================
 
-    def register_callbacks(self) -> None:
-        """Wire basket discovery/invalidate streams on the strategy consumer."""
-        if self.consumer is None:
-            return
-        self.consumer.register_callback(
-            StreamKey.BASKETS_UPDATED,
-            self.on_discovered_baskets,
-            parser=parse_json_data,
-        )
-        self.consumer.register_callback(
-            StreamKey.BASKETS_INVALIDATE,
-            self.on_baskets_invalidated,
-            parser=parse_json_data,
-        )
-
     async def should_start(self) -> bool:
         return self._armed
 
     async def on_start(self) -> None:
-        self.start_listening()
+        super().start_listening()
+        await self._bootstrap_baskets()
+        self._listeners.append(
+            self._event_bus_service.add_listener(
+                self.name,
+                EventType.MARKET_TICK,
+                self._on_market_tick_event,
+            )
+        )
+        self._listeners.append(
+            self._event_bus_service.add_listener(
+                self.name,
+                EventType.BASKETS_UPDATED,
+                self._on_baskets_updated_event,
+            )
+        )
+        self._listeners.append(
+            self._event_bus_service.add_listener(
+                self.name,
+                EventType.BASKETS_INVALIDATE,
+                self._on_baskets_invalidate_event,
+            )
+        )
+        self._listeners.append(
+            self._event_bus_service.add_listener(
+                self.name,
+                EventType.POSITION_CLOSED,
+                self._on_position_closed_event,
+            )
+        )
+        self._listeners.append(
+            self._event_bus_service.add_listener(
+                self.name,
+                EventType.SYMBOLS_UNTRADEABLE,
+                self._on_symbols_untradeable_event,
+            )
+        )
+        self.is_listening = True
         self.enable_discovery()
         self._mark_running()
 
     async def on_stop(self) -> None:
-        self.stop_listening()
+        self.is_listening = False
+        for listener in list(self._listeners):
+            self._event_bus_service.remove_listener(listener)
+        self._listeners.clear()
         self.disable_discovery()
 
     async def arm_and_start(self) -> None:
@@ -268,51 +266,14 @@ class BasketStrategyService(
     # ========================================================================
 
     def start_listening(self) -> None:
-        """Start listening for tick data from consumer."""
+        """Reset pause level; ticks arrive via the event bus."""
         super().start_listening()
-
-        if not self.consumer:
-            logger.error("Consumer not configured; cannot start listening.")
-            return
-
-        async def _bootstrap() -> None:
-            logger.info(
-                f"BasketStrategyService '{self.strategy_name}' "
-                f"bootstrapping baskets from DB"
-            )
-            await self.basket_manager.bootstrap()
-            self._sync_symbol_callbacks()
-            sym_str = (
-                sorted(self.basket_manager.symbols)
-                if self.basket_manager.symbols
-                else "none"
-            )
-            logger.info(
-                f"BasketStrategyService '{self.strategy_name}' bootstrap complete: "
-                f"baskets={len(self.basket_manager.baskets)} "
-                f"symbols={sym_str}"
-            )
-
-        try:
-            loop = asyncio.get_running_loop()
-            loop.create_task(_bootstrap())
-        except RuntimeError:
-            logger.warning("No event loop running; skipping basket load")
-
-        logger.info(
-            f"BasketStrategyService '{self.strategy_name}' "
-            f"starting to listen for tick data; "
-            f"is_listening={self.is_listening}"
-        )
         self.is_listening = True
-        self.consumer.start()
 
     def stop_listening(self) -> None:
-        """Stop listening for tick data."""
+        """Stop reacting to market ticks."""
         self.is_listening = False
-        if self.consumer:
-            self.consumer.stop()
-            logger.info("BasketStrategyService stopped listening for tick data")
+        logger.info("BasketStrategyService stopped listening for tick data")
 
     @property
     def db_pool(self) -> Optional[Any]:
@@ -325,8 +286,27 @@ class BasketStrategyService(
         self._db_pool = value
         self.basket_manager.db_pool = value
 
+    async def _bootstrap_baskets(self) -> None:
+        """Load baskets from DB and sync tracked symbols."""
+        logger.info(
+            f"BasketStrategyService '{self.strategy_name}' "
+            f"bootstrapping baskets from DB"
+        )
+        await self.basket_manager.bootstrap()
+        self._sync_symbol_callbacks()
+        sym_str = (
+            sorted(self.basket_manager.symbols)
+            if self.basket_manager.symbols
+            else "none"
+        )
+        logger.info(
+            f"BasketStrategyService '{self.strategy_name}' bootstrap complete: "
+            f"baskets={len(self.basket_manager.baskets)} "
+            f"symbols={sym_str}"
+        )
+
     def _sync_symbol_callbacks(self) -> None:
-        """Sync price trackers and tick callbacks with current symbols."""
+        """Sync price slots with current basket symbols."""
         target = self.symbols
         current = set(self.prices.keys())
 
@@ -343,32 +323,52 @@ class BasketStrategyService(
             self._unregister_symbol(symbol)
 
     def _register_symbol(self, symbol: str) -> None:
-        """Register a tick callback for a symbol."""
+        """Track a symbol for incoming market ticks."""
         if symbol in self.prices:
             return
         self.prices[symbol] = None
-        if self.consumer:
-            self.consumer.register_callback(
-                StreamKey.market_data(symbol),
-                cast(Callable[[Any], Awaitable[None]], self.on_tick),
-                parser=parse_tick_data,
-            )
-        logger.info(f"Added tick callback for {symbol}")
+        logger.info(f"Added tick slot for {symbol}")
 
     def _unregister_symbol(self, symbol: str) -> None:
-        """Drop the stored price and unregister the tick callback."""
+        """Drop the stored price for a symbol."""
         if symbol in self.prices:
             self.prices.pop(symbol, None)
-        if self.consumer:
-            self.consumer.unregister_callback(
-                StreamKey.market_data(symbol),
-                cast(Callable[[Any], Awaitable[None]], self.on_tick),
-            )
-        logger.info(f"Removed tick callback for {symbol}")
+        logger.info(f"Removed tick slot for {symbol}")
 
     # ========================================================================
-    # Event handlers (listener mixins)
+    # Event bus handlers
     # ========================================================================
+
+    async def _on_market_tick_event(self, payload: dict) -> None:
+        if not self.is_listening:
+            return
+        tick = parse_tick_data(payload)
+        if tick.symbol in self.prices:
+            await self.on_tick(tick)
+
+    async def _on_baskets_updated_event(self, payload: dict) -> None:
+        event = (
+            parse_json_data(payload) if "data" in payload else payload
+        )
+        await self.on_discovered_baskets(event)
+
+    async def _on_baskets_invalidate_event(self, payload: dict) -> None:
+        event = (
+            parse_json_data(payload) if "data" in payload else payload
+        )
+        await self.on_baskets_invalidated(event)
+
+    async def _on_position_closed_event(self, payload: dict) -> None:
+        strategy_type = payload.get("strategy_type")
+        if strategy_type and strategy_type != self.strategy_name:
+            return
+        position = parse_position(payload)
+        await self.on_position_closed(position)
+
+    async def _on_symbols_untradeable_event(self, payload: dict) -> None:
+        symbols = set(payload.get("symbols", []))
+        if symbols:
+            await self.on_symbols_untradeable(symbols)
 
     async def on_discovered_baskets(self, event: dict) -> None:
         """Handle basket update events from BasketDiscoveryJob."""
