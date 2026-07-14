@@ -94,7 +94,6 @@ async def _setup_jobs(runner) -> None:
         patch("src.runner.PositionMonitorService", MagicMock()),
         patch("src.runner.create_execution_engine", MagicMock()),
         patch("src.runner.TradingService", MagicMock()),
-        patch("src.runner.PortfolioManagerService", MagicMock()),
         patch.object(runner, "_register_all_callbacks", lambda: None),
         # NOTE: get_strategy_class is NOT patched → real BasketStrategy
         # instances are built for each basket_strategy_* name.

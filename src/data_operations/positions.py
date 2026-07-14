@@ -376,6 +376,12 @@ class PositionCRUD:
         """Return all OPEN positions, with live PnL merged from Redis."""
         return await self.get_positions(status="OPEN")
 
+    async def get_all_closed_positions(
+        self, lookback_days: Optional[int] = None
+    ) -> List[Position]:
+        """Return all CLOSED positions, with live PnL merged from Redis."""
+        return await self.get_positions(status="CLOSED", lookback_days=lookback_days)
+
     async def get_active_positions(
         self,
         strategy_type: Optional[str] = None,

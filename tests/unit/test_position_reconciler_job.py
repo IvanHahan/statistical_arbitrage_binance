@@ -8,8 +8,6 @@ Covers:
 - Error containment: ``BinanceClientError`` and arbitrary exceptions
   must not propagate; no alert is sent.
 - Re-entrancy: concurrent ``check()`` calls are coalesced.
-- ADR-004 § Decision 2: ``__init__`` refuses a ``PortfolioManagerService`` to
-  prevent silent regression of the read path.
 - ADR-007: alerts are published on the event bus via
   ``src.utils.alerts.publish_alert``; the job no longer calls the
   Telegram bot directly.
@@ -186,39 +184,8 @@ def _published_notification(call_index: int = 0) -> TelegramNotification:
 
 
 # ---------------------------------------------------------------------------
-# ADR-004 § Decision 2 — refuse PortfolioManagerService injection
+# Acceptance
 # ---------------------------------------------------------------------------
-
-
-def test_init_refuses_portfolio_manager():
-    """The job's ``__init__`` must reject a ``PortfolioManagerService`` injection."""
-    from src.services.portfolio_manager_service import PortfolioManagerService
-
-    pm = MagicMock(spec=PortfolioManagerService)
-    exchange = MagicMock()
-    with pytest.raises(TypeError, match="PortfolioManagerService"):
-        PositionReconcilerJob(
-            position_manager=pm,
-            exchange_client=exchange,
-            config=PositionReconcilerConfig(),
-        )
-
-
-def test_init_refuses_portfolio_manager_subclass():
-    """Subclasses of ``PortfolioManagerService`` are also rejected."""
-    from src.services.portfolio_manager_service import PortfolioManagerService
-
-    class _SubPortfolioManager(PortfolioManagerService):
-        pass
-
-    pm = MagicMock(spec=_SubPortfolioManager)
-    exchange = MagicMock()
-    with pytest.raises(TypeError, match="PortfolioManagerService"):
-        PositionReconcilerJob(
-            position_manager=pm,
-            exchange_client=exchange,
-            config=PositionReconcilerConfig(),
-        )
 
 
 def test_init_accepts_base_position_manager():

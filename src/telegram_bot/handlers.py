@@ -9,7 +9,7 @@ from pyrogram import Client
 from pyrogram.types import CallbackQuery, Message
 
 from src.domain import Position
-from src.services.portfolio_manager_service import get_portfolio_manager
+from src.services.portfolio import get_portfolio_statistics
 from src.services.position_manager_service import get_position_manager
 from src.runner import get_runner
 from src.services.basket_strategy_service import BasketStrategyService
@@ -1192,12 +1192,11 @@ async def handle_main_stats_button(client: Client, message: Message) -> None:
     """Handle Main Statistics button."""
     from .keyboards import get_statistics_keyboard
 
-    portfolio_manager = get_portfolio_manager()
-    if portfolio_manager is None:
+    try:
+        stats = await get_portfolio_statistics()
+    except RuntimeError:
         await message.reply_text("⚠️ Portfolio manager not available.")
         return
-
-    stats = await portfolio_manager.get_statistics()
 
     # Format and display main statistics
     stats_text = (
@@ -1232,12 +1231,11 @@ async def handler_per_strategy_stats_button(client: Client, message: Message) ->
     """Handle Per Strategy Statistics button."""
     from .keyboards import get_statistics_keyboard
 
-    portfolio_manager = get_portfolio_manager()
-    if portfolio_manager is None:
+    try:
+        stats = await get_portfolio_statistics()
+    except RuntimeError:
         await message.reply_text("⚠️ Portfolio manager not available.")
         return
-
-    stats = await portfolio_manager.get_statistics()
 
     # Format and display per-strategy statistics
     lines = ["📊 Per Strategy Statistics\n"]
@@ -1283,12 +1281,11 @@ async def handler_per_symbol_stats_button(client: Client, message: Message) -> N
     """Handle Per Symbol Statistics button."""
     from .keyboards import get_statistics_keyboard
 
-    portfolio_manager = get_portfolio_manager()
-    if portfolio_manager is None:
+    try:
+        stats = await get_portfolio_statistics()
+    except RuntimeError:
         await message.reply_text("⚠️ Portfolio manager not available.")
         return
-
-    stats = await portfolio_manager.get_statistics()
 
     # Format and display per-symbol statistics
     lines = ["📈 Per Symbol Statistics\n"]

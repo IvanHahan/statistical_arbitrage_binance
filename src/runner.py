@@ -14,7 +14,7 @@ from src.execution import create_execution_engine
 from src.infra.db import init_db
 from src.infra.exchange import BinanceClient, BinanceWebSocketClient
 from src.infra.redis_client import init_redis
-from src.services.portfolio_manager_service import PortfolioManagerService
+from src.services.portfolio import configure_portfolio
 from src.services.position_manager_service import PositionManagerService
 from src.data_operations.positions import PositionCRUD
 from src.services.position_monitor_service import PositionMonitorService
@@ -182,11 +182,10 @@ class Runner:
         self.service_registry.register(self.position_monitor)
         self.service_registry.register(self.trading_service)
 
-        self.portfolio_manager = PortfolioManagerService(
+        configure_portfolio(
             client=self.exchange_client,
-            position_manager=self.position_manager,
+            position_crud=self.position_crud,
         )
-        self.service_registry.register(self.portfolio_manager)
 
         self._setup_scheduler_jobs()
 
@@ -285,7 +284,6 @@ class Runner:
         logger.info("Runner._bootstrap: starting trade manager and position monitor")
         await self.trading_service.start()
         await self.position_monitor.start()
-        await self.portfolio_manager.start()
 
     # ------------------------------------------------------------------
     # _schedule: start listeners, schedulers
