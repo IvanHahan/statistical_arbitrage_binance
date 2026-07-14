@@ -11,20 +11,6 @@ from tests.unit.market_collector_helpers import make_market_collector_controller
 
 
 @pytest.mark.asyncio
-async def test_should_start_false_when_no_active_positions() -> None:
-    controller = make_market_collector_controller()
-    controller._position_crud.has_active_positions = AsyncMock(return_value=False)
-    assert await controller.should_start() is False
-
-
-@pytest.mark.asyncio
-async def test_should_start_true_when_active_positions_exist() -> None:
-    controller = make_market_collector_controller()
-    controller._position_crud.has_active_positions = AsyncMock(return_value=True)
-    assert await controller.should_start() is True
-
-
-@pytest.mark.asyncio
 async def test_on_start_restarts_collector_and_marks_running() -> None:
     controller = make_market_collector_controller()
     controller.restart = AsyncMock()

@@ -50,9 +50,6 @@ class MarketCollectorControllerService(Service):
         """CRUD used for active-position symbol discovery."""
         return self._position_crud
 
-    async def should_start(self) -> bool:
-        return await self._position_crud.has_active_positions()
-
     async def on_start(self) -> None:
         await self.restart()
         self._rediscovery_task = asyncio.create_task(
