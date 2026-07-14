@@ -96,52 +96,48 @@ class TestParseRunningModeCallback:
 
 
 class TestStrategyStates:
-    def test_empty_runner_returns_empty(self):
-        runner = MagicMock()
-        runner.strategies = {}
-        assert _strategy_states(runner) == {}
+    @patch("src.telegram_bot.handlers._iter_registry_strategies", return_value={})
+    def test_no_strategies_returns_empty(self, _mock_iter):
+        assert _strategy_states() == {}
 
-    def test_none_runner_returns_empty(self):
-        assert _strategy_states(None) == {}
-
-    def test_active_strategy_with_full_mode(self):
-        runner = MagicMock()
+    @patch("src.telegram_bot.handlers._iter_registry_strategies")
+    def test_active_strategy_with_full_mode(self, mock_iter):
         strategy = MagicMock()
         strategy.is_running = True
         strategy.running_mode = RUNNING_MODE_FULL
-        runner.strategies = {"pairs_strategy": strategy}
-        result = _strategy_states(runner)
+        mock_iter.return_value = {"pairs_strategy": strategy}
+        result = _strategy_states()
         assert result == {
             "pairs_strategy": StrategyState(
                 is_listening=True, running_mode=KB_FULL
             )
         }
 
-    def test_active_strategy_with_exit_only_mode(self):
-        runner = MagicMock()
+    @patch("src.telegram_bot.handlers._iter_registry_strategies")
+    def test_active_strategy_with_exit_only_mode(self, mock_iter):
         strategy = MagicMock()
         strategy.is_running = True
         strategy.running_mode = RUNNING_MODE_EXIT_ONLY
-        runner.strategies = {"pairs_strategy": strategy}
-        result = _strategy_states(runner)
+        mock_iter.return_value = {"pairs_strategy": strategy}
+        result = _strategy_states()
         assert result["pairs_strategy"].running_mode == KB_EXIT_ONLY
 
-    def test_shut_strategy(self):
-        runner = MagicMock()
+    @patch("src.telegram_bot.handlers._iter_registry_strategies")
+    def test_shut_strategy(self, mock_iter):
         strategy = MagicMock()
         strategy.is_running = False
         strategy.running_mode = RUNNING_MODE_FULL
-        runner.strategies = {"pairs_strategy": strategy}
-        result = _strategy_states(runner)
+        mock_iter.return_value = {"pairs_strategy": strategy}
+        result = _strategy_states()
         assert result["pairs_strategy"].is_listening is False
         assert result["pairs_strategy"].running_mode == KB_FULL
 
-    def test_strategy_without_running_mode_defaults_to_full(self):
-        runner = MagicMock()
+    @patch("src.telegram_bot.handlers._iter_registry_strategies")
+    def test_strategy_without_running_mode_defaults_to_full(self, mock_iter):
         strategy = MagicMock(spec=["is_running"])
         strategy.is_running = True
-        runner.strategies = {"trend_strategy": strategy}
-        result = _strategy_states(runner)
+        mock_iter.return_value = {"trend_strategy": strategy}
+        result = _strategy_states()
         assert result["trend_strategy"].running_mode == KB_FULL
 
 

@@ -209,6 +209,7 @@ class Runner:
             self.basket_strategy_services[name] = service
             self.basket_discovery_jobs[name] = discovery_job
             self.strategies[name] = service
+            self.service_registry.register(service)
             logger.info(
                 "Basket instance registered: {} (basket_size={}, job_id={})",
                 name,
@@ -225,13 +226,15 @@ class Runner:
             cls = get_strategy_class(name)
             if cls is None:
                 raise ValueError(f"Unknown strategy class for {name}")
-            self.strategies[name] = cls(
+            strategy = cls(
                 config=str_cfg,
                 position_manager=self.position_manager,
                 event_bus_service=event_bus,
                 db_pool=self.db,
                 strategy_name=name,
             )
+            self.strategies[name] = strategy
+            self.service_registry.register(strategy)
 
     def _setup_scheduler_jobs(self) -> None:
         """Register scheduled jobs; each starts blocked until ``should_run`` passes."""
