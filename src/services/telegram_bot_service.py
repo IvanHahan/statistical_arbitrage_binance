@@ -27,7 +27,6 @@ from src.telegram_bot.handlers import (
     handle_menu,
     handle_open,
     handle_pause_all,
-    handle_pause_all_button,
     handle_pause_level,
     handle_pause_strategy,
     handle_ping,
@@ -52,7 +51,6 @@ from src.telegram_bot.keyboards import (
     BTN_CLOSE_ALL,
     BTN_HELP,
     BTN_MAIN_STATS,
-    BTN_PAUSE_ALL,
     BTN_PER_STRATEGY_PNL,
     BTN_PER_SYMBOL_PNL,
     BTN_POSITIONS,
@@ -120,9 +118,6 @@ class TelegramBotService(Service):
         )
         self.bot.on_message(filters.regex(f"^{BTN_START_ALL}$"))(
             handle_start_all_button
-        )
-        self.bot.on_message(filters.regex(f"^{BTN_PAUSE_ALL}$"))(
-            handle_pause_all_button
         )
         self.bot.on_message(filters.regex(f"^{BTN_CLOSE_ALL}$"))(
             handle_close_all_button

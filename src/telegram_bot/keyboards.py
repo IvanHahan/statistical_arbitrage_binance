@@ -16,7 +16,6 @@ BTN_POSITIONS = "📊 Positions"
 BTN_STRATEGIES = "📋 Strategies"
 BTN_STATISTICS = "📈 Statistics"
 BTN_START_ALL = "▶️ Start All"
-BTN_PAUSE_ALL = "⏸️ Pause All"
 BTN_CLOSE_ALL = "❌ Close All"
 BTN_HELP = "❓ Help"
 BTN_BACK = "🔙 Back"
@@ -119,7 +118,7 @@ def get_main_keyboard(dry_run: bool = False) -> ReplyKeyboardMarkup:
             [KeyboardButton(BTN_POSITIONS)],
             [KeyboardButton(BTN_STATISTICS)],
             [KeyboardButton(BTN_STATUS), KeyboardButton(BTN_START_ALL)],
-            [KeyboardButton(BTN_PAUSE_ALL), KeyboardButton(BTN_CLOSE_ALL)],
+            [KeyboardButton(BTN_CLOSE_ALL)],
             [KeyboardButton(BTN_HELP)],
         ],
         resize_keyboard=True,
@@ -156,10 +155,9 @@ def get_strategies_keyboard(
       ``pause_level=NONE``) and ``🔧 Change pause <name>`` (reopens
       the submenu).
 
-    The bulk row at the bottom keeps its existing semantic
-    ("Start all" / "Pause all" = full start / full stop) and is
-    unchanged by ADR-014. Future work could expand the bulk row
-    to a submenu; out of scope for T-038.
+    The bulk row at the bottom offers "Start all strategies" when
+    at least one strategy is fully shut. Per-strategy pause/stop
+    is handled via each strategy's own row.
     """
     if not strategy_states:
         return InlineKeyboardMarkup(
@@ -169,12 +167,10 @@ def get_strategies_keyboard(
         )
 
     rows = []
-    any_active = False
     any_paused = False
 
     for name, state in strategy_states.items():
         is_listening = bool(state.is_listening)
-        any_active = any_active or is_listening
         any_paused = any_paused or (not is_listening)
 
         if not is_listening:
@@ -208,19 +204,14 @@ def get_strategies_keyboard(
                 ]
             )
 
-    # Bulk row: unchanged from pre-T-038 (full start / full stop).
-    control_buttons = []
     if any_paused:
-        control_buttons.append(
-            InlineKeyboardButton("Start all strategies", callback_data="start_all")
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    "Start all strategies", callback_data="start_all"
+                )
+            ]
         )
-    if any_active:
-        control_buttons.append(
-            InlineKeyboardButton("Pause all strategies", callback_data="pause_all")
-        )
-
-    if control_buttons:
-        rows.append(control_buttons)
     return InlineKeyboardMarkup(rows)
 
 

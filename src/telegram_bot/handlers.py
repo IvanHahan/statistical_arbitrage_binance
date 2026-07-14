@@ -914,19 +914,6 @@ async def handle_start_all_button(client: Client, message: Message) -> None:
         await message.reply_text(f"⚠️ Failed to start all strategies: {e}")
 
 
-async def handle_pause_all_button(client: Client, message: Message) -> None:
-    """Handle Pause All button from persistent keyboard."""
-    await message.reply_text("Pausing all strategies...")
-    try:
-        runner = get_runner()
-        if runner is not None:
-            await runner.pause_all_strategies()
-        await message.reply_text("🛑 All strategies paused.")
-    except Exception as e:
-        logger.error(f"Failed to pause all strategies: {e}")
-        await message.reply_text(f"⚠️ Failed to pause all strategies: {e}")
-
-
 async def handle_close_all_button(client: Client, message: Message) -> None:
     """Handle Close All button from persistent keyboard."""
     active_positions = await get_position_manager().get_all_active_positions()
@@ -1402,15 +1389,12 @@ async def handle_callback(client: Client, callback_query: CallbackQuery) -> None
     elif data == "strategies_back" or data == "stat_status_back":
         await _handle_stat_status_back_callback(callback_query, runner)
     elif data.startswith("pause:"):
-        # Pre-T-038 path: the bulk "Pause all" callback or any
-        # legacy ``pause:<name>`` caller (preserves muscle-memory
+        # Legacy ``pause:<name>`` callback (preserves muscle-memory
         # for the "/pause_strategy" slash command and any external
         # script that still issues the old callback).
         await _handle_pause_strategy_callback(callback_query, data, runner)
     elif data == "start_all":
         await _handle_start_all_callback(callback_query, runner)
-    elif data == "pause_all":
-        await _handle_pause_all_callback(callback_query, runner)
     elif data == "noop":
         await callback_query.answer("No strategies available.")
     elif data == "get_positions_menu":
@@ -1971,26 +1955,6 @@ async def _handle_start_all_callback(
         logger.error(f"Failed to start all strategies: {e}")
         await callback_query.edit_message_text(
             f"⚠️ Failed to start all strategies: {e}",
-            reply_markup=get_strategy_status_keyboard(_strategy_states(runner)),
-        )
-
-
-async def _handle_pause_all_callback(
-    callback_query: CallbackQuery, runner: Any
-) -> None:
-    """Handle callback to pause all strategies."""
-    await callback_query.answer("Pausing all strategies...")
-
-    try:
-        await runner.pause_all_strategies()
-        await callback_query.edit_message_text(
-            "🛑 All strategies paused.",
-            reply_markup=get_strategy_status_keyboard(_strategy_states(runner)),
-        )
-    except Exception as e:
-        logger.error(f"Failed to pause all strategies: {e}")
-        await callback_query.edit_message_text(
-            f"⚠️ Failed to pause all strategies: {e}",
             reply_markup=get_strategy_status_keyboard(_strategy_states(runner)),
         )
 
