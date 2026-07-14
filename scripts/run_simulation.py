@@ -35,7 +35,7 @@ from src.services.market_collector_service import MarketCollectorService
 from src.services.redis_service import RedisService
 from src.services.trading_service import TradingService
 from src.services.postgres_service import PostgresService
-from src.services.position_manager_service import PositionManagerService
+from src.data_operations.positions import PositionCRUD
 from src.services.position_monitor_service import PositionMonitorService
 from src.strategies import get_strategy_class
 from src.strategies.base_strategy import BaseStrategy
@@ -57,7 +57,7 @@ class SimulationRunner:
         self.db_pool: Optional[DatabasePool] = None
         self.binance_client: Optional[BinanceClient] = None
         self.market_collector: Optional[MarketCollectorService] = None
-        self.position_manager: Optional[PositionManagerService] = None
+        self.position_crud: Optional[PositionCRUD] = None
         self.execution_engine: Optional[BaseExecutionEngine] = None
         self.trading_service: Optional[TradingService] = None
         self.position_monitor: Optional[PositionMonitorService] = None
@@ -97,13 +97,11 @@ class SimulationRunner:
         postgres_service = PostgresService(self.db_pool)
         redis_service = RedisService(self.redis)
         await redis_service.start()
-        self.position_manager = PositionManagerService(
-            self.config.position_manager,
-            postgres_service,
-            redis_service,
+        self.position_crud = PositionCRUD(
+            postgres_service.pool,
+            redis_service.client,
         )
-        await self.position_manager.start()
-        logger.info("Position manager service initialized")
+        logger.info("Position CRUD initialized")
 
         ticks_histories = dict()
         for symbol in self.config.market_collector.symbols:
@@ -128,7 +126,7 @@ class SimulationRunner:
         self.config.position_monitor.symbols = self.config.market_collector.symbols
         self.position_monitor = PositionMonitorService(
             config=self.config.position_monitor,
-            position_manager=self.position_manager,
+            position_crud=self.position_crud,
             event_bus_service=self.event_bus_service,
         )
         await self.position_monitor.start()
@@ -144,7 +142,7 @@ class SimulationRunner:
 
             strategy = strategy_class(
                 config=strategy_config,
-                position_manager=self.position_manager,
+                position_crud=self.position_crud,
                 event_bus_service=self.event_bus_service,
             )
             strategy.load_historical_data(ticks_histories)
@@ -162,7 +160,7 @@ class SimulationRunner:
         self.trading_service = TradingService(
             config=self.config.trade_manager,
             event_bus_service=self.event_bus_service,
-            position_manager=self.position_manager,
+            position_crud=self.position_crud,
             execution_engine=self.execution_engine,
         )
         await self.trading_service.start()
@@ -195,9 +193,6 @@ class SimulationRunner:
         if self.trading_service is not None:
             await self.trading_service.stop()
 
-        if self.position_manager is not None and self.position_manager.is_running:
-            await self.position_manager.stop()
-
         # Print final report
         await self._print_final_report()
 
@@ -216,7 +211,7 @@ class SimulationRunner:
         runtime = datetime.now(timezone.utc) - self.start_time
         runtime_str = str(runtime).split(".")[0]
 
-        active_positions = await self.position_manager.get_all_active_positions()
+        active_positions = await self.position_crud.get_all_active_positions()
         total_trades = (
             self.execution_engine.total_trades if self.execution_engine else 0
         )

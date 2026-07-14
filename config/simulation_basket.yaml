@@ -43,7 +43,7 @@ execution:
   position_budget_usd: 1000.0
   max_positions: 10
 
-position_manager:
+position_monitor:
   commission_rate: 0.0002
 
 strategies:

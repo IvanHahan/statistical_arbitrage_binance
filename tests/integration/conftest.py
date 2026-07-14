@@ -22,7 +22,6 @@ from src.services.market_collector_service import (
     MarketCollectorConfig,
     MarketCollectorService,
 )
-from src.services.postgres_service import PostgresService
 from src.services.redis_service import RedisService
 
 # Load .env from project root so credentials are available
@@ -166,36 +165,20 @@ async def market_collector_with_event_bus(
 
 
 @pytest_asyncio.fixture
-async def position_manager(db_pool):
-    """Create a PositionManagerService for testing (DB-only fallback)."""
-    from src.services.postgres_service import PostgresService
-    from src.services.position_manager_service import (
-        PositionManagerConfig,
-        PositionManagerService,
-    )
+async def position_crud(db_pool):
+    """Create a PositionCRUD for testing (DB-only fallback)."""
+    from src.data_operations.positions import PositionCRUD
 
-    yield PositionManagerService(
-        PositionManagerConfig(),
-        PostgresService(db_pool),
-        None,
-    )
+    yield PositionCRUD(db_pool, None)
 
 
 @pytest_asyncio.fixture
-async def hybrid_position_manager(db_pool, redis_client):
-    """Create a PositionManagerService instance for testing."""
-    from src.services.postgres_service import PostgresService
+async def hybrid_position_crud(db_pool, redis_client):
+    """Create a PositionCRUD with Redis live-PnL for testing."""
+    from src.data_operations.positions import PositionCRUD
     from src.services.redis_service import RedisService
-    from src.services.position_manager_service import (
-        PositionManagerConfig,
-        PositionManagerService,
-    )
 
-    yield PositionManagerService(
-        PositionManagerConfig(),
-        PostgresService(db_pool),
-        RedisService(redis_client),
-    )
+    yield PositionCRUD(db_pool, RedisService(redis_client).client)
 
 
 @pytest_asyncio.fixture

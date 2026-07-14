@@ -176,7 +176,7 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
 
         # Belt-and-braces: if avgPrice is still 0 after _poll_order_status's
         # recovery, log a loud error so the operator knows. The defensive
-        # guard in PositionManagerService.create_position refuses to persist
+        # guard in TradingService._persist_open_position refuses to persist
         # positions with entry_price=0.
         if filled_order.avg_price == 0 and filled_order.filled_qty > 0:
             logger.error(

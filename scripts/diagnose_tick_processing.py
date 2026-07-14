@@ -26,7 +26,7 @@ async def main():
     mock_pm = MagicMock()
     mock_pm.get_active_positions = AsyncMock(return_value=[])
 
-    strategy = PairsStrategy(config=config, position_manager=mock_pm)
+    strategy = PairsStrategy(config=config, position_crud=mock_pm)
 
     # Simulate the real-world drift: pair exists but RVNUSDT has no PriceTracker.
     # This happens when _load_pairs() or update_pairs() adds a pair whose symbols

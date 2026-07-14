@@ -20,7 +20,6 @@ def _build_runner_with_mocks():
     runner.config = MagicMock()
     runner.config.market_collector = MagicMock()
     runner.config.market_collector.rediscover_interval_sec = 300
-    runner.config.position_manager = MagicMock()
     runner.config.position_monitor = MagicMock()
     runner.config.execution = MagicMock()
     runner.config.execution.dry_run = True

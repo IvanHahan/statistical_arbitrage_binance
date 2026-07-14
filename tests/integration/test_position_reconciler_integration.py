@@ -4,7 +4,7 @@ End-to-end run of:
 
     Scheduler (real, owns a private AsyncIOScheduler)
     └── PositionReconcilerJob.run (real)
-        ├── PositionManagerService.get_all_active_positions (mocked)
+        ├── PositionCRUD.get_all_active_positions (mocked)
         ├── BinanceClient.account_info (mocked)
         ├── reconcile() (real, from T-018a)
         └── publish_alert() (event bus)
@@ -137,7 +137,7 @@ def _build(
 
     cfg = config or PositionReconcilerConfig()
     job = PositionReconcilerJob(
-        position_manager=pm,
+        position_crud=pm,
         exchange_client=exchange,
         config=cfg,
     )

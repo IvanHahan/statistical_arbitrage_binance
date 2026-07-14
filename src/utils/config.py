@@ -17,7 +17,6 @@ from src.infra.db import DatabaseConfig
 from src.infra.exchange.binance_client import BinanceClientConfig
 from src.infra.redis_client import RedisConfig
 from src.services.market_collector_service import MarketCollectorConfig
-from src.services.position_manager_service import PositionManagerConfig
 from src.position_reconciler.config import PositionReconcilerConfig
 from src.services.position_monitor_service import PositionMonitorConfig
 from src.services.basket_strategy_service import BasketStrategyConfig
@@ -96,7 +95,6 @@ class Settings(PydanticBaseSettings):
         "llm_strategy": LLMStrategyConfig(),
     }
     execution: ExecutionConfig = ExecutionConfig()
-    position_manager: PositionManagerConfig = PositionManagerConfig()
     trade_manager: TradeManagerConfig = TradeManagerConfig()
     position_monitor: PositionMonitorConfig = PositionMonitorConfig()
     # ADR-017 D4: per-name basket discovery config (one entry per
