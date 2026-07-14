@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-from abc import abstractmethod
+from abc import ABC, abstractmethod
 from datetime import UTC, datetime
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Set
 
 from src.domain import Signal, TickData
 from src.services.service import Service, make_service_state
-from src.streams.listeners import TickListener
 from src.utils.logging import logger
 
 StrategyState = make_service_state(
@@ -30,6 +29,20 @@ _RUNNING_MODE_LABELS: Dict[str, str] = {
 def running_mode_label(mode: str) -> str:
     """Human-readable label for a running-mode string."""
     return _RUNNING_MODE_LABELS.get(mode, str(mode))
+
+
+class TickListener(ABC):
+    """Mixin for components that consume parsed :class:`TickData`."""
+
+    @property
+    @abstractmethod
+    def symbols(self) -> Set[str]:
+        """Symbols this listener wants tick data for."""
+        ...
+
+    async def on_tick(self, tick: TickData) -> None:
+        """Called with a parsed tick. Override to handle ticks."""
+        pass
 
 
 class BaseStrategy(Service, TickListener):
@@ -158,5 +171,6 @@ __all__ = [
     "RUNNING_MODE_FULL",
     "BaseStrategy",
     "StrategyState",
+    "TickListener",
     "running_mode_label",
 ]

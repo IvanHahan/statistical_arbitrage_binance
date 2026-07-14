@@ -96,8 +96,6 @@ def test_setup_does_not_register_market_collector_scheduler_jobs():
 
     with (
         patch("src.runner.init_position_manager", MagicMock()),
-        patch("src.runner.RedisStreamConsumer", MagicMock()),
-        patch("src.runner.RedisPublisher", MagicMock()),
         patch("src.runner.get_strategy_class", MagicMock()),
         patch("src.runner.PositionMonitorService", MagicMock()),
         patch("src.runner.PositionMonitorService", MagicMock()),

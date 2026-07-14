@@ -22,7 +22,8 @@ from src.services.event_bus.market_symbols import publish_market_symbols_updated
 from src.services.event_bus.service import RedisEventBusService
 from src.services.service import Service, make_service_state
 from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig
-from src.streams.listeners import TickListener, parse_tick_data
+from src.services.event_bus.payloads import parse_tick_data
+from src.strategies.base_strategy import TickListener
 from src.utils.logging import logger
 
 SERVICE_ID = "position_monitor"

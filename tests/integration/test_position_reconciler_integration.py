@@ -7,12 +7,7 @@ End-to-end run of:
         ├── BasePositionManager.get_all_active_positions (mocked)
         ├── BinanceClient.account_info (mocked)
         ├── reconcile() (real, from T-018a)
-        └── publisher.publish (mocked; ADR-007 stream)
-
-Binance is the only network boundary the reconciler touches; we mock
-it with realistic ``AccountInfo`` payloads and assert the full chain
-behaves correctly: the scheduler fires the job, the engine produces
-the right report, and the alert path fires only on real discrepancies.
+        └── publish_alert() (event bus)
 
 Gated by the ``integration`` marker per DESIGN § 13.5.4.
 """
@@ -34,16 +29,41 @@ from src.domain import (
 )
 from src.position_reconciler.config import PositionReconcilerConfig
 from src.jobs import PositionReconcilerJob
+from src.services.event_bus import EventBus, EventType, reset_bus, set_bus
 from src.services.scheduler_service import Scheduler
-from src.streams.listeners import StreamKey
-from src.streams.publisher import BasePublisher
 
 pytestmark = pytest.mark.integration
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
+class CapturingBus(EventBus):
+    def __init__(self) -> None:
+        super().__init__()
+        self.publish_calls: list[tuple[str, dict[str, str]]] = []
+
+    async def publish(self, event_type: str, payload: dict[str, str]) -> None:
+        self.publish_calls.append((event_type, payload))
+
+
+@pytest.fixture(autouse=True)
+def event_bus() -> CapturingBus:
+    bus = CapturingBus()
+    set_bus(bus)
+    yield bus
+    reset_bus()
+
+
+def _alert_count(bus: CapturingBus) -> int:
+    return len(
+        [c for c in bus.publish_calls if c[0] == EventType.TELEGRAM_NOTIFICATION]
+    )
+
+
+def _decode_alert(bus: CapturingBus, call_index: int = 0) -> TelegramNotification:
+    alert_calls = [
+        c for c in bus.publish_calls if c[0] == EventType.TELEGRAM_NOTIFICATION
+    ]
+    _event_type, payload = alert_calls[call_index]
+    return TelegramNotification(**json.loads(payload["data"]))
 
 
 def _make_account(positions: List[PositionInfo]) -> AccountInfo:
@@ -103,23 +123,12 @@ def _pos(symbol: str, side: str, qty: float) -> Position:
     )
 
 
-def _build_publisher() -> MagicMock:
-    publisher = MagicMock(spec=BasePublisher)
-    publisher.publish = AsyncMock(return_value="test-entry-id")
-    return publisher
-
-
 def _build(
     *,
     db_positions: List[Position],
     exchange_positions: List[PositionInfo],
     config: PositionReconcilerConfig | None = None,
-    publisher: object | None = None,
 ):
-    """Build a real (job, scheduler) pair with mocked exchange + PM.
-
-    Returns ``(aps, job, scheduler, position_manager, exchange, publisher)``.
-    """
     pm = MagicMock()
     pm.get_all_active_positions = AsyncMock(return_value=db_positions)
 
@@ -127,53 +136,37 @@ def _build(
     exchange.account_info = AsyncMock(return_value=_make_account(exchange_positions))
 
     cfg = config or PositionReconcilerConfig()
-    pub = publisher if publisher is not None else _build_publisher()
     job = PositionReconcilerJob(
         position_manager=pm,
         exchange_client=exchange,
         config=cfg,
-        publisher=pub,
     )
     aps = AsyncIOScheduler()
     scheduler = Scheduler(jobs=[job], apscheduler=aps)
-    return aps, job, scheduler, pm, exchange, pub
-
-
-def _decode_publish(publisher: MagicMock, call_index: int = 0) -> TelegramNotification:
-    payload = publisher.publish.await_args_list[call_index].args[1]
-    return TelegramNotification(**json.loads(payload["data"]))
-
-
-# ---------------------------------------------------------------------------
-# Tests
-# ---------------------------------------------------------------------------
+    return aps, job, scheduler, pm, exchange
 
 
 @pytest.mark.asyncio
-async def test_scheduler_fires_job_clean_run():
-    """Full chain: scheduler fires, job runs, no alert on clean state."""
-    _aps, job, scheduler, _pm, _exchange, publisher = _build(
+async def test_scheduler_fires_job_clean_run(event_bus: CapturingBus):
+    _aps, job, scheduler, _pm, _exchange = _build(
         db_positions=[],
         exchange_positions=[],
         config=PositionReconcilerConfig(interval_sec=1),
     )
     scheduler.start_engine()
-    # Force the first tick by calling the job directly. The interval
-    # path is covered by ``test_scheduler_disabled_does_not_fire``
-    # and the design; we want a fast, deterministic test of the
-    # wiring chain here.
     await job.check()
     await asyncio.sleep(0.05)
     scheduler.stop_engine()
-    publisher.publish.assert_not_awaited()
+    assert _alert_count(event_bus) == 0
 
 
 @pytest.mark.asyncio
-async def test_scheduler_fires_job_and_alerts_on_real_discrepancy():
-    """Full chain: scheduler fires, job runs, alert is published on a real mismatch."""
+async def test_scheduler_fires_job_and_alerts_on_real_discrepancy(
+    event_bus: CapturingBus,
+):
     db = [_pos("BTCUSDT", "LONG", 1.0)]
     ex = [_pi("BTCUSDT", 0.5)]
-    _aps, job, scheduler, _pm, _exchange, publisher = _build(
+    _aps, job, scheduler, _pm, _exchange = _build(
         db_positions=db,
         exchange_positions=ex,
         config=PositionReconcilerConfig(alert_cooldown_sec=0, interval_sec=1),
@@ -184,31 +177,27 @@ async def test_scheduler_fires_job_and_alerts_on_real_discrepancy():
     await asyncio.sleep(0.05)
     scheduler.stop_engine()
 
-    assert publisher.publish.await_count >= 1
-    # First (and only) call is the alert; later calls would be the
-    # scheduled "clean" check, which we don't care about.
-    first_call = publisher.publish.await_args_list[0]
-    assert first_call.args[0] == StreamKey.TELEGRAM_NOTIFY
-    n = _decode_publish(publisher, call_index=0)
+    assert _alert_count(event_bus) >= 1
+    n = _decode_alert(event_bus)
     assert n.level == "warning"
-    body = n.text
-    assert "[mismatch]" in body
-    assert "BTCUSDT" in body
+    assert "[mismatch]" in n.text
+    assert "BTCUSDT" in n.text
 
 
 @pytest.mark.asyncio
-async def test_engine_receives_real_db_and_exchange_payloads():
-    """Engine input shape matches a real HybridPositionManager + AccountInfo."""
+async def test_engine_receives_real_db_and_exchange_payloads(
+    event_bus: CapturingBus,
+):
     db = [
         _pos("BTCUSDT", "LONG", 0.5),
         _pos("ETHUSDT", "SHORT", 0.25),
     ]
     ex = [
-        _pi("BTCUSDT", 0.5),  # match
-        _pi("ETHUSDT", 0.0),  # missing on exchange (flat)
-        _pi("XRPUSDT", 100.0),  # orphan
+        _pi("BTCUSDT", 0.5),
+        _pi("ETHUSDT", 0.0),
+        _pi("XRPUSDT", 100.0),
     ]
-    _aps, job, scheduler, _pm, _exchange, publisher = _build(
+    _aps, job, scheduler, _pm, _exchange = _build(
         db_positions=db,
         exchange_positions=ex,
         config=PositionReconcilerConfig(alert_cooldown_sec=0, interval_sec=1),
@@ -219,13 +208,12 @@ async def test_engine_receives_real_db_and_exchange_payloads():
     await asyncio.sleep(0.05)
     scheduler.stop_engine()
 
-    assert publisher.publish.await_count >= 1
+    assert _alert_count(event_bus) >= 1
 
 
 @pytest.mark.asyncio
-async def test_scheduler_disabled_does_not_fire():
-    """``config.enabled=False`` short-circuits the scheduler; no runs."""
-    _aps, job, scheduler, pm, _exchange, publisher = _build(
+async def test_scheduler_disabled_does_not_fire(event_bus: CapturingBus):
+    _aps, job, scheduler, pm, _exchange = _build(
         db_positions=[_pos("BTCUSDT", "LONG", 1.0)],
         exchange_positions=[_pi("BTCUSDT", 0.5)],
         config=PositionReconcilerConfig(
@@ -236,5 +224,5 @@ async def test_scheduler_disabled_does_not_fire():
     scheduler.start_engine()
     await asyncio.sleep(0.2)
     scheduler.stop_engine()
-    publisher.publish.assert_not_awaited()
+    assert _alert_count(event_bus) == 0
     pm.get_all_active_positions.assert_not_awaited()

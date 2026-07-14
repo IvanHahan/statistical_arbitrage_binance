@@ -21,7 +21,6 @@ from src.strategies.trend_strategy import (
     TrendStrategy,
     TrendStrategyConfig,
 )
-from src.streams.publisher import BasePublisher
 
 
 @pytest.fixture
@@ -51,13 +50,9 @@ def multi_symbol_strategy(multi_symbol_config):
     position_manager = AsyncMock(spec=BasePositionManager)
     position_manager.get_active_positions.return_value = []
 
-    publisher = AsyncMock(spec=BasePublisher)
-    publisher.publish.return_value = "test_entry_id"
-
     strategy = TrendStrategy(
         config=multi_symbol_config,
         position_manager=position_manager,
-        publisher=publisher,
     )
 
     return strategy

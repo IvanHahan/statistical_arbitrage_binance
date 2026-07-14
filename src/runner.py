@@ -30,8 +30,6 @@ from src.services.basket_strategy_service import BasketStrategyService
 from src.services.market_collector_service import MarketCollectorService
 from src.strategies import get_strategy_class, is_basket_strategy, iter_basket_strategy_entries
 from src.strategies.base_strategy import BaseStrategy
-from src.streams.consumer import RedisStreamConsumer
-from src.streams.publisher import RedisPublisher
 from src.services.trading_service import TradingService
 from src.utils.config import Settings, TelegramConfig
 from src.utils.logging import logger
@@ -175,9 +173,6 @@ class Runner:
             position_manager=self.position_manager,
         )
 
-        # Publisher (shared)
-        self.publisher = RedisPublisher(self.redis)
-
         self._setup_scheduler_jobs()
 
         # --- ALL callback registrations happen HERE at the end ---
@@ -223,6 +218,7 @@ class Runner:
 
     def _setup_non_basket_strategies(self) -> None:
         """Build trend/LLM/other strategies that are not basket instances."""
+        event_bus = self._event_bus()
         for name, str_cfg in self.config.strategies.items():
             if is_basket_strategy(name):
                 continue
@@ -231,9 +227,8 @@ class Runner:
                 raise ValueError(f"Unknown strategy class for {name}")
             self.strategies[name] = cls(
                 config=str_cfg,
-                consumer=RedisStreamConsumer(self.redis),
-                publisher=RedisPublisher(self.redis),
                 position_manager=self.position_manager,
+                event_bus_service=event_bus,
                 db_pool=self.db,
                 strategy_name=name,
             )
@@ -247,16 +242,14 @@ class Runner:
             position_manager=self.position_manager,
             exchange_client=self.exchange_client,
             config=self.config.position_reconciler,
-            publisher=self.publisher,
             dry_run=self.config.execution.dry_run,
         )
         self.scheduler.add_job(position_reconciler_job)
 
     def _register_all_callbacks(self):
-        """Register ALL callbacks on each component's consumer.
+        """Register ALL callbacks on each component.
 
-        Every stream subscription is a direct ``register_callback`` call with
-        a shared parser.  No wrapper abstractions.
+        Event-bus services subscribe in their own ``on_start`` handlers.
         """
 
         # PositionMonitorService subscribes to MARKET_TICK only while monitoring.

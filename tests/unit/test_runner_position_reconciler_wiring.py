@@ -73,8 +73,6 @@ def _build_runner_with_mocks(
     runner.scheduler = Scheduler()
     runner.scheduler._aps = MagicMock()
     runner.scheduler.mark_jobs_ready()
-    runner.publisher = None
-
     # Return a factory that captures the kwargs of the constructed job.
     captured: dict = {}
     captured_job: list = []
@@ -120,8 +118,6 @@ def test_runner_wires_position_manager_not_portfolio_manager_to_reconciler():
         pm_factory,
         pf_factory,
         job_factory,
-        patch("src.runner.RedisStreamConsumer", MagicMock()),
-        patch("src.runner.RedisPublisher", MagicMock()),
         patch("src.runner.get_strategy_class", MagicMock()),
         patch("src.runner.PositionMonitorService", MagicMock()),
         patch("src.runner.PositionMonitorService", MagicMock()),
@@ -168,8 +164,6 @@ def test_runner_assigns_position_reconciler_attributes():
         pm_factory,
         pf_factory,
         job_factory,
-        patch("src.runner.RedisStreamConsumer", MagicMock()),
-        patch("src.runner.RedisPublisher", MagicMock()),
         patch("src.runner.get_strategy_class", MagicMock()),
         patch("src.runner.PositionMonitorService", MagicMock()),
         patch("src.runner.PositionMonitorService", MagicMock()),
@@ -224,8 +218,6 @@ def test_runner_registers_reconciler_in_dry_run_with_gate():
         pm_factory,
         pf_factory,
         job_factory,
-        patch("src.runner.RedisStreamConsumer", MagicMock()),
-        patch("src.runner.RedisPublisher", MagicMock()),
         patch("src.runner.get_strategy_class", MagicMock()),
         patch("src.runner.PositionMonitorService", MagicMock()),
         patch("src.runner.PositionMonitorService", MagicMock()),
@@ -252,8 +244,6 @@ def test_runner_registers_reconciler_when_dry_run_false():
         pm_factory,
         pf_factory,
         job_factory,
-        patch("src.runner.RedisStreamConsumer", MagicMock()),
-        patch("src.runner.RedisPublisher", MagicMock()),
         patch("src.runner.get_strategy_class", MagicMock()),
         patch("src.runner.PositionMonitorService", MagicMock()),
         patch("src.runner.PositionMonitorService", MagicMock()),

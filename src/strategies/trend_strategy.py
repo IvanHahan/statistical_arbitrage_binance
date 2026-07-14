@@ -11,7 +11,7 @@ This module implements a trend-following strategy that:
 import asyncio
 import time
 import warnings
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, cast
+from typing import Any, Dict, List, Optional, Set, cast
 from uuid import uuid4
 
 import numpy as np
@@ -22,9 +22,10 @@ from src.position_manager import BasePositionManager
 from src.strategies.base_strategy import BaseStrategy
 from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig, TrendAnalysis
 from src.services.event_bus import EventType, get_bus
-from src.streams.consumer import BaseConsumer
-from src.streams.listeners import StreamKey, parse_tick_data
-from src.streams.publisher import BasePublisher
+from src.services.event_bus.in_memory import Listener
+from src.services.event_bus.market_symbols import publish_market_symbols_updated
+from src.services.event_bus.payloads import parse_tick_data
+from src.services.event_bus.service import RedisEventBusService
 from src.utils.logging import logger
 
 warnings.filterwarnings("ignore", category=np.exceptions.RankWarning)
@@ -89,8 +90,8 @@ class TrendStrategy(BaseStrategy):
         self,
         config: TrendStrategyConfig,
         position_manager: BasePositionManager,
-        publisher: Optional[BasePublisher] = None,
-        consumer: Optional[BaseConsumer] = None,
+        *,
+        event_bus_service: Optional[RedisEventBusService] = None,
         db_pool: Optional[Any] = None,
         strategy_name: Optional[str] = None,
     ):
@@ -111,8 +112,8 @@ class TrendStrategy(BaseStrategy):
         self.config = config
         # Components
         self.position_manager = position_manager
-        self.publisher = publisher
-        self.consumer = consumer
+        self._event_bus_service = event_bus_service
+        self._listeners: list[Listener] = []
 
         # Per-symbol state tracking
         self._last_entry_time: Dict[str, float] = {
@@ -178,35 +179,56 @@ class TrendStrategy(BaseStrategy):
     # ========================================================================
 
     def start_listening(self) -> None:
-        """Start listening for tick data from consumer."""
-        if not self.consumer:
-            logger.error("Consumer not configured; cannot start listening.")
+        """Subscribe to market ticks on the event bus."""
+        if not self._event_bus_service:
+            logger.error("Event bus not configured; cannot start listening.")
             return
 
         for symbol in self._configured_symbols:
             if symbol not in self.price_trackers:
                 self.price_trackers[symbol] = PriceTracker(self.config.price_tracker)
-            self.consumer.register_callback(
-                StreamKey.market_data(symbol),
-                cast(Callable[[Any], Awaitable[None]], self.on_tick),
-                parser=parse_tick_data,
+
+        self._listeners.append(
+            self._event_bus_service.add_listener(
+                self.name,
+                EventType.MARKET_TICK,
+                self._on_market_tick_event,
             )
+        )
 
         logger.info("TrendStrategy starting to listen for tick data")
         super().start_listening()
-        self.consumer.start()
+        self._schedule_market_symbols(self._configured_symbols)
 
     def stop_listening(self) -> None:
         """Stop listening for tick data."""
         super().stop_listening()
-        if self.consumer:
-            for symbol in self._configured_symbols:
-                self.consumer.unregister_callback(
-                    StreamKey.market_data(symbol),
-                    cast(Callable[[Any], Awaitable[None]], self.on_tick),
-                )
-            self.consumer.stop()
-            logger.info("TrendStrategy stopped listening for tick data")
+        if self._event_bus_service:
+            for listener in list(self._listeners):
+                self._event_bus_service.remove_listener(listener)
+            self._listeners.clear()
+            self._schedule_market_symbols([])
+        logger.info("TrendStrategy stopped listening for tick data")
+
+    def _schedule_market_symbols(self, symbols: list[str]) -> None:
+        if self._event_bus_service is None:
+            return
+        coro = publish_market_symbols_updated(
+            self._event_bus_service,
+            source=self.strategy_name,
+            symbols=symbols,
+        )
+        try:
+            asyncio.get_running_loop().create_task(coro)
+        except RuntimeError:
+            pass
+
+    async def _on_market_tick_event(self, payload: dict) -> None:
+        if not self.is_running:
+            return
+        tick = parse_tick_data(payload)
+        if tick.symbol in self._configured_symbols:
+            await self.on_tick(tick)
 
     def load_historical_data(
         self, ticks_histories: Dict[str, List[Candlestick]]

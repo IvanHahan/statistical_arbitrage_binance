@@ -30,7 +30,6 @@ from src.position_reconciler.engine import (
 )
 from src.position_reconciler.models import ReconciliationReport
 from src.jobs.base import BaseJob
-from src.streams.publisher import BasePublisher
 from src.utils.alerts import publish_alert
 from src.utils.logging import logger
 
@@ -68,14 +67,12 @@ class PositionReconcilerJob(BaseJob):
         exchange_client: BinanceClient,
         config: PositionReconcilerConfig,
         *,
-        publisher: BasePublisher,
         dry_run: bool = False,
     ) -> None:
         super().__init__()
         self._position_manager = position_manager
         self._exchange_client = exchange_client
         self._config = config
-        self._publisher = publisher
         self._dry_run = dry_run
         self._lock = asyncio.Lock()
         self._last_alert_ts: Dict[Tuple[str, str, str], float] = {}
@@ -219,7 +216,7 @@ class PositionReconcilerJob(BaseJob):
                 level="warning",
             )
         except Exception:  # noqa: BLE001
-            # The publish to Redis Streams failed (bus down). The
+            # The publish to the event bus failed (bus down). The
             # alert is not in the stream; the consumer never sees
             # it. The T-018 binding decision still holds: credit
             # the cooldown on failure so we don't immediately retry

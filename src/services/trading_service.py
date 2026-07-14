@@ -18,7 +18,7 @@ from src.services.event_bus import EventType
 from src.services.event_bus.in_memory import Listener
 from src.services.event_bus.service import RedisEventBusService
 from src.services.service import Service
-from src.streams.listeners import parse_signal
+from src.services.event_bus.payloads import parse_signal
 from src.utils.alerts import publish_alert
 
 SERVICE_ID = "trading"

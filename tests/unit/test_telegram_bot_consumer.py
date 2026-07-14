@@ -14,7 +14,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from src.domain import TelegramNotification
-from src.streams.listeners import parse_telegram_notification
+from src.services.event_bus.payloads import parse_telegram_notification
 from src.services.telegram_bot_service import TelegramBotService
 
 

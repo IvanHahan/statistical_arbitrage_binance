@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from src.services.event_bus.in_memory import EventType
-from src.streams.listeners import parse_json_data
+from src.services.event_bus.payloads import parse_json_data
 
 if TYPE_CHECKING:
     from src.services.event_bus.service import RedisEventBusService

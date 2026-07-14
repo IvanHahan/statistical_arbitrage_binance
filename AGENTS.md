@@ -13,7 +13,7 @@
 ## Stack
 - **Language / runtime:** Python 3.11+
 - **Concurrency:** asyncio (single event loop; no sync I/O on the hot path)
-- **Event bus:** Redis Streams (`src/streams/`)
+- **Event bus:** Redis Streams transport via `src/services/event_bus/` (in-process API + Redis backend)
 - **Storage:** PostgreSQL 15 via asyncpg (source of truth) + Redis (live PnL, ephemeral state)
 - **Exchange:** Binance Futures via `python-binance` `AsyncClient` + custom WS client
 - **Scheduling:** APScheduler `AsyncIOScheduler` owned by `src/services/scheduler_service.py` (`SchedulerService`; Runner is the only point that registers jobs; new scheduled work subclasses `BaseJob` in `src/jobs/`); `ProcessPoolExecutor` for CPU-bound analysis
@@ -40,8 +40,8 @@
 - setup:          `make setup`          (install-dev + docker-up)
 
 After any code change run `make lint && make type-check && make test-unit` at minimum.
-Run `make test-integration` if you touched `src/streams/`, `src/execution/`,
-`src/market_collector/`, `src/position_manager/`, `src/basket_discovery/`, or `src/trade_manager.py`.
+Run `make test-integration` if you touched `src/services/event_bus/`, `src/execution/`,
+`src/services/market_collector_service.py`, `src/position_manager/`, `src/basket_discovery/`, or `src/trade_manager.py`.
 
 ## Repo layout
 ```
@@ -56,11 +56,10 @@ src/
 ├── domain.py            Pydantic models (Signal, Position, Order, TickData, …)
 ├── trade_manager.py     Signal → execution → position sync
 ├── portfolio_manager.py PnL aggregation per strategy/symbol
-├── market_collector/    Stateless: Binance WS ingestion, tick validation, publishing
+├── services/            Long-lived services (event bus, market collector, trading, …)
 ├── strategies/          Stateless: basket (Johansen cointegration), trend, llm, price_tracker
 ├── execution/           Stateless: atomic multi-leg orders (exchange + paper)
-├── basket_discovery/    engine + job (ProcessPoolExecutor) + models
-├── streams/             Redis Streams publisher/consumer + parsers + stream-key constants
+├── basket_discovery/    engine + models (jobs live in `src/jobs/`)
 ├── position_manager/    Stateful: hybrid (Redis live + PostgreSQL persist) + in-memory
 ├── position_monitor/        Stateful: stop-loss / take-profit / trailing / timeout
 ├── telegram_bot/        Stateless: operator UI (commands, keyboards, discovery flow)

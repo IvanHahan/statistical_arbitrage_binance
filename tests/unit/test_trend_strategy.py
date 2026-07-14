@@ -23,7 +23,6 @@ from src.strategies.trend_strategy import (
     TrendStrategy,
     TrendStrategyConfig,
 )
-from src.streams.publisher import BasePublisher
 
 # ============================================================================
 # Fixtures
@@ -60,13 +59,9 @@ def strategy_instance(default_config):
     position_manager = AsyncMock(spec=BasePositionManager)
     position_manager.get_active_positions.return_value = []
 
-    publisher = AsyncMock(spec=BasePublisher)
-    publisher.publish.return_value = "test_entry_id"
-
     return TrendStrategy(
         config=default_config,
         position_manager=position_manager,
-        publisher=publisher,
     )
 
 

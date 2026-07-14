@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 from datetime import UTC, datetime, timezone
-from typing import Any
+from typing import Any, Optional
 
 from pydantic import BaseModel
 
 from src.domain import TickData
 from src.infra.exchange import BinanceClient, BinanceWebSocketClient
-from src.market_collector.data_model import CollectorMetrics
 from src.services.event_bus import EventType
 from src.services.event_bus.in_memory import Listener
 from src.services.event_bus.market_symbols import MarketSymbolsUpdatedEvent
@@ -36,6 +36,16 @@ _COLLECTOR_STATE_LABELS: dict[str, str] = {
 def collector_state_label(state: str) -> str:
     """Human-readable label for a collector lifecycle state."""
     return _COLLECTOR_STATE_LABELS.get(state, state.replace("_", " ").title())
+
+
+@dataclass
+class CollectorMetrics:
+    """Metrics for collector health and performance."""
+
+    last_update_timestamp: Optional[datetime] = None
+    last_update_ms: int = 0
+    connection_state: str = "disconnected"
+    uptime_seconds: float = 0.0
 
 
 class MarketCollectorConfig(BaseModel):

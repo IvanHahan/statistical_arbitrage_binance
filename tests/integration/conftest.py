@@ -24,11 +24,6 @@ from src.services.market_collector_service import (
 )
 from src.services.postgres_service import PostgresService
 from src.services.redis_service import RedisService
-from src.strategies.price_tracker import PriceTrackerConfig
-from src.streams.consumer import AsyncQueueConsumer
-from src.streams.publisher import AsyncQueuePublisher
-from tests.unit.trading_service_helpers import make_mock_event_bus_service
-from src.services.trading_service import TradeManagerConfig, TradingService
 
 # Load .env from project root so credentials are available
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
@@ -150,27 +145,6 @@ async def market_collector(binance_ws_client):
 
 
 @pytest_asyncio.fixture
-async def asyncio_market_publisher():
-    """Create an AsyncQueuePublisher instance for testing."""
-    publisher = AsyncQueuePublisher()
-    yield publisher
-
-
-@pytest_asyncio.fixture
-async def asyncio_strategy_publisher():
-    """Create an AsyncQueuePublisher instance for testing."""
-    publisher = AsyncQueuePublisher()
-    yield publisher
-
-
-@pytest_asyncio.fixture
-async def asyncio_trade_publisher():
-    """Create an AsyncQueuePublisher instance for testing."""
-    publisher = AsyncQueuePublisher()
-    yield publisher
-
-
-@pytest_asyncio.fixture
 async def market_collector_with_event_bus(
     binance_ws_client,
 ):
@@ -216,72 +190,6 @@ async def hybrid_position_manager(
     manager = HybridPositionManager(
         db_pool=db_pool,
         redis_client=redis_client,
-    )
-    yield manager
-
-
-@pytest_asyncio.fixture
-async def pair_strategy(
-    asyncio_market_publisher: AsyncQueuePublisher,
-    asyncio_strategy_publisher: AsyncQueuePublisher,
-    position_manager,
-):
-    """Create a PairsStrategy instance for testing."""
-    from datetime import datetime, timedelta, timezone
-
-    from src.pair_discovery.models import DiscoveredPair
-    from src.strategies.pair_strategy import PairsStrategy, PairsStrategyConfig
-
-    config = PairsStrategyConfig(
-        zscore_entry=0.01,
-        zscore_exit=-1.0,
-        min_correlation=-1.0,
-        min_spread_pct=0.0,
-        price_tracker=PriceTrackerConfig(lookback_period=3, tick_accumulation_sec=0.1),
-    )
-    strategy = PairsStrategy(
-        config=config,
-        consumer=AsyncQueueConsumer(asyncio_market_publisher.queues),
-        publisher=asyncio_strategy_publisher,
-        position_manager=position_manager,
-    )
-    now = datetime.now(timezone.utc)
-    discovered = [
-        DiscoveredPair(
-            pair=("BTCUSDT", "ETHUSDT"),
-            correlation=0.9,
-            adf_pvalue=0.01,
-            half_life_hours=10.0,
-            current_zscore=0.0,
-            hedge_ratio=1.0,
-            avg_spread=0.0,
-            discovered_at=now,
-            expires_at=now + timedelta(hours=24),
-            lookback_days=1,
-        )
-    ]
-    event = {
-        "strategy_name": "pairs_strategy",
-        "pairs": [dp.to_dict() for dp in discovered],
-    }
-    await strategy.on_discovered_pairs(event)
-    yield strategy
-    strategy.stop_listening()
-
-
-@pytest_asyncio.fixture
-async def trade_manager(
-    position_manager,
-    execution_engine,
-    asyncio_strategy_publisher: AsyncQueuePublisher,
-    asyncio_trade_publisher: AsyncQueuePublisher,
-):
-    """Create a TradeManager instance for testing."""
-    manager = TradingService(
-        position_manager=position_manager,
-        execution_engine=execution_engine,
-        event_bus_service=make_mock_event_bus_service(),
-        config=TradeManagerConfig(),
     )
     yield manager
 

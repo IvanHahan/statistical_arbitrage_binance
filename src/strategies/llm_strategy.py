@@ -7,13 +7,12 @@ from pydantic import BaseModel
 from src.llm.openai_client import OpenAIClient
 from src.llm.parsers import parse_json, parse_output_with_thinking
 from src.position_manager import BasePositionManager
+from src.services.event_bus.service import RedisEventBusService
 from src.strategies.trend_strategy import (
     TrendAnalysis,
     TrendStrategy,
     TrendStrategyConfig,
 )
-from src.streams.consumer import BaseConsumer
-from src.streams.publisher import BasePublisher
 
 
 class LLMStrategyConfig(TrendStrategyConfig):
@@ -44,13 +43,16 @@ class LLMStrategy(TrendStrategy):
         config: LLMStrategyConfig,
         position_manager: BasePositionManager,
         openai_client: Optional[OpenAIClient] = None,
-        publisher: Optional[BasePublisher] = None,
-        consumer: Optional[BaseConsumer] = None,
+        *,
+        event_bus_service: Optional[RedisEventBusService] = None,
         db_pool: Optional[Any] = None,
         strategy_name: Optional[str] = None,
     ) -> None:
         super().__init__(
-            config, position_manager, publisher, consumer, db_pool,
+            config,
+            position_manager,
+            event_bus_service=event_bus_service,
+            db_pool=db_pool,
             strategy_name=strategy_name,
         )
         self.openai_client = openai_client or OpenAIClient()

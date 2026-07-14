@@ -30,7 +30,7 @@ from src.services.event_bus.in_memory import Listener
 from src.services.event_bus.market_symbols import publish_market_symbols_updated
 from src.services.event_bus.service import RedisEventBusService
 from src.strategies.base_strategy import BaseStrategy, running_mode_label
-from src.streams.listeners import parse_json_data, parse_position, parse_tick_data
+from src.services.event_bus.payloads import parse_json_data, parse_position, parse_tick_data
 from src.utils.logging import logger
 
 

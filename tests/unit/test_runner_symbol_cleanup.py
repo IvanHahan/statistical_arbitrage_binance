@@ -42,7 +42,6 @@ def mock_runner():
         # Mock config
         runner.config = MagicMock()
         runner.service_registry = ServiceRegistry()
-        runner.publisher = None
         pt_config = MagicMock()
         pt_config.tick_accumulation_sec = 60
         pt_config.lookback_period = 50
