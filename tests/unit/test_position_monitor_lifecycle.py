@@ -103,6 +103,62 @@ async def test_position_opened_event_triggers_refresh() -> None:
 
 
 @pytest.mark.asyncio
+async def test_begin_monitoring_publishes_open_position_symbols() -> None:
+    monitor, position_manager = _make_monitor(
+        has_open=True, symbols=["BTCUSDT", "ETHUSDT"]
+    )
+
+    await monitor._begin_monitoring(["BTCUSDT", "ETHUSDT"])
+
+    monitor._event_bus_service.publish.assert_awaited()
+    publish_calls = [
+        call
+        for call in monitor._event_bus_service.publish.await_args_list
+        if call.args[0] == EventType.MARKET_SYMBOLS_UPDATED
+    ]
+    assert publish_calls
+    _, payload = publish_calls[-1].args
+    assert '"source": "position_monitor"' in payload["data"]
+    assert "BTCUSDT" in payload["data"]
+    assert "ETHUSDT" in payload["data"]
+
+
+@pytest.mark.asyncio
+async def test_publish_market_symbols_fetches_open_positions_when_unspecified() -> None:
+    monitor, position_manager = _make_monitor(
+        has_open=True, symbols=["SOLUSDT"]
+    )
+
+    await monitor._publish_market_symbols()
+
+    position_manager.get_active_symbols.assert_awaited_once()
+    publish_calls = [
+        call
+        for call in monitor._event_bus_service.publish.await_args_list
+        if call.args[0] == EventType.MARKET_SYMBOLS_UPDATED
+    ]
+    assert publish_calls
+    _, payload = publish_calls[-1].args
+    assert "SOLUSDT" in payload["data"]
+
+
+@pytest.mark.asyncio
+async def test_refresh_publishes_empty_symbols_when_no_positions() -> None:
+    monitor, _ = _make_monitor(has_open=False)
+
+    await monitor.refresh_from_open_positions()
+
+    publish_calls = [
+        call
+        for call in monitor._event_bus_service.publish.await_args_list
+        if call.args[0] == EventType.MARKET_SYMBOLS_UPDATED
+    ]
+    assert publish_calls
+    _, payload = publish_calls[-1].args
+    assert '"symbols": []' in payload["data"]
+
+
+@pytest.mark.asyncio
 async def test_begin_monitoring_registers_market_tick_listener() -> None:
     monitor, _ = _make_monitor()
 

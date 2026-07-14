@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from datetime import UTC, datetime, timezone
 from typing import Dict, List, Literal, Optional, Set
 
@@ -164,6 +163,8 @@ class PositionMonitorService(Service, TickListener):
             if self.is_monitoring:
                 logger.info("No open positions; entering standby")
                 await self._end_monitoring()
+            else:
+                await self._publish_market_symbols(symbols=set())
             return
 
         symbols = await self.position_manager.get_active_symbols()
@@ -177,9 +178,10 @@ class PositionMonitorService(Service, TickListener):
 
         self.sync_symbols(symbols)
         await self.prune_stale_position_state()
+        await self._publish_market_symbols(symbols=set(symbols))
         logger.debug(
             "PositionMonitorService refreshed: symbols={}",
-            sorted(self.symbols),
+            sorted(symbols),
         )
 
     async def _begin_monitoring(self, symbols: List[str]) -> None:
@@ -193,7 +195,7 @@ class PositionMonitorService(Service, TickListener):
 
         self.sync_symbols(symbols)
         await self.prune_stale_position_state()
-        await self._publish_market_symbols()
+        await self._publish_market_symbols(symbols=set(symbols))
         self._mark_running_monitoring()
         logger.info("PositionMonitorService monitoring open positions")
 
@@ -266,27 +268,21 @@ class PositionMonitorService(Service, TickListener):
             self.add_symbols(to_add)
         if to_remove:
             self.remove_symbols(to_remove)
-        self._schedule_market_symbols_publish()
-
-    def _schedule_market_symbols_publish(self) -> None:
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            return
-        loop.create_task(self._publish_market_symbols())
 
     async def _publish_market_symbols(
         self, *, symbols: set[str] | None = None
     ) -> None:
-        target = self.symbols if symbols is None else symbols
+        """Publish open-position symbol demand for the market collector."""
+        if symbols is None:
+            symbols = set(await self.position_manager.get_active_symbols())
         await publish_market_symbols_updated(
             self._event_bus_service,
             source=self.service_id,
-            symbols=target,
+            symbols=symbols,
         )
         logger.info(
             "PositionMonitorService published market symbol demand: "
-            f"{sorted(target) if target else 'none'}"
+            f"{sorted(symbols) if symbols else 'none'}"
         )
 
     async def prune_stale_position_state(self) -> None:
