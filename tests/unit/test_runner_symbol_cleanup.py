@@ -10,6 +10,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from src.services.registry import ServiceRegistry
+
 
 @pytest.fixture
 def mock_runner():
@@ -18,10 +20,6 @@ def mock_runner():
         from src.runner import Runner
 
         runner = Runner(MagicMock())
-
-        # Mock market collector service
-        runner.market_collector_service = MagicMock()
-        runner.market_collector_service.start = AsyncMock()
 
         # Mock risk manager
         runner.position_monitor = AsyncMock()
@@ -45,7 +43,7 @@ def mock_runner():
 
         # Mock config
         runner.config = MagicMock()
-        runner.event_bus_service = None
+        runner.service_registry = ServiceRegistry()
         runner.publisher = None
         pt_config = MagicMock()
         pt_config.tick_accumulation_sec = 60
@@ -65,14 +63,14 @@ def mock_runner():
 @pytest.mark.asyncio
 async def test_bootstrap_starts_trade_manager_and_position_watcher(mock_runner):
     """Runner._bootstrap() starts trade manager and position watcher."""
-    mock_runner.market_collector_controller = MagicMock()
-    mock_runner.market_collector_controller.start = AsyncMock()
+    fake_controller = MagicMock()
+    fake_controller.start = AsyncMock()
+    fake_controller.service_id = "market_collector_controller"
+    mock_runner.service_registry.register(fake_controller)
     with patch.object(mock_runner, "_setup", AsyncMock()):
         with patch.object(mock_runner, "_schedule", AsyncMock()):
             await mock_runner._bootstrap()
 
-    mock_runner.market_collector_service.start.assert_not_called()
-    mock_runner.market_collector_controller.start.assert_not_called()
     mock_runner.position_watcher.start.assert_awaited_once()
     mock_runner.trading_service.start.assert_awaited_once()
     mock_runner.position_monitor.start.assert_not_called()

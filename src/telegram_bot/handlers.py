@@ -287,6 +287,13 @@ def _get_service_registry(runner: Any) -> Any:
     return getattr(runner, "service_registry", None) if runner is not None else None
 
 
+def _get_registered_service(runner: Any, service_id: str) -> Any | None:
+    registry = _get_service_registry(runner)
+    if registry is None or service_id not in registry:
+        return None
+    return registry.get(service_id)
+
+
 def _format_services_status_text(snapshots: list[Any]) -> str:
     lines = ["🧩 Registered Services", ""]
     if not snapshots:
@@ -512,7 +519,7 @@ async def _publish_baskets_invalidate(
     invalidated_baskets: list[tuple[str, ...]],
 ) -> None:
     """Publish a basket-invalidate event for one basket strategy."""
-    bus_service = getattr(runner, "event_bus_service", None)
+    bus_service = _get_registered_service(runner, "event_bus")
     if bus_service is None or not invalidated_baskets:
         return
 
@@ -927,14 +934,16 @@ async def handle_status_button(client: Client, message: Message) -> None:
 async def handle_status_collector_button(client: Client, message: Message) -> None:
     """Handle Collector status button — show market collector metrics."""
     runner = get_runner()
-    if runner is None or runner.market_collector is None:
+    controller = _get_registered_service(runner, "market_collector_controller")
+    collector = getattr(controller, "market_collector", None) if controller else None
+    if runner is None or collector is None:
         await message.reply_text(
             "⚠️ Market collector not available.",
             reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
         )
         return
 
-    metrics = runner.market_collector.get_metrics()
+    metrics = collector.get_metrics()
 
     running = metrics.get("running", False)
     connection = metrics.get("connection_state", "unknown")

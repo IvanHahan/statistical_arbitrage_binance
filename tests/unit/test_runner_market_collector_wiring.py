@@ -12,6 +12,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 def _build_runner_with_mocks():
     """Build a Runner-shaped object with all heavy deps stubbed."""
+    from src.services.registry import ServiceRegistry
+    from src.services.scheduler_service import SchedulerService as Scheduler
+
     with patch("src.runner.Runner.__init__", lambda self, config: None):
         from src.runner import Runner
 
@@ -36,14 +39,13 @@ def _build_runner_with_mocks():
     runner.redis = MagicMock()
     runner.exchange_client = MagicMock()
     runner.exchange_ws_client = MagicMock()
-    from src.services.scheduler_service import SchedulerService as Scheduler
-
+    runner.process_pool = MagicMock()
+    runner.service_registry = ServiceRegistry()
+    event_bus = MagicMock()
+    event_bus.service_id = "event_bus"
+    runner.service_registry.register(event_bus)
     runner.scheduler = Scheduler()
     runner.scheduler._aps = MagicMock()
-    runner.process_pool = MagicMock()
-    runner.market_collector_service = None
-    runner.market_collector_controller = None
-    runner.event_bus_service = MagicMock()
 
     return runner
 
@@ -55,8 +57,8 @@ def test_bootstrap_does_not_start_market_collector_directly():
     fake_collector.start = AsyncMock()
     fake_controller = MagicMock()
     fake_controller.start = AsyncMock()
-    runner.market_collector_service = fake_collector
-    runner.market_collector_controller = fake_controller
+    fake_controller.service_id = "market_collector_controller"
+    runner.service_registry.register(fake_controller)
 
     runner.position_monitor = MagicMock()
     runner.position_monitor.stop = AsyncMock()
@@ -79,7 +81,8 @@ def test_stop_services_stops_market_collector_controller():
     runner = _build_runner_with_mocks()
     fake_controller = MagicMock()
     fake_controller.stop = AsyncMock()
-    runner.market_collector_controller = fake_controller
+    fake_controller.service_id = "market_collector_controller"
+    runner.service_registry.register(fake_controller)
     runner.position_watcher = MagicMock()
     runner.position_watcher.stop = AsyncMock()
     runner.position_monitor = MagicMock()
@@ -98,7 +101,6 @@ def test_stop_services_stops_market_collector_controller():
 def test_setup_does_not_register_market_collector_scheduler_jobs():
     """Rediscovery is owned by the controller service, not Runner scheduler."""
     runner = _build_runner_with_mocks()
-    runner.market_collector_service = MagicMock()
 
     with (
         patch("src.runner.init_position_manager", MagicMock()),

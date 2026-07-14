@@ -10,6 +10,7 @@ from src.services.basket_service import BasketService
 from src.services.basket_strategy_service import BasketStrategyService
 from src.services.event_bus import EventType
 from tests.unit.trading_service_helpers import make_mock_event_bus_service
+from src.services.registry import ServiceRegistry
 from src.telegram_bot.handlers import (
     _collect_active_baskets_by_strategy,
     _format_baskets_status_text,
@@ -90,7 +91,10 @@ def _runner_with_baskets() -> MagicMock:
         ),
         "trend_strategy": MagicMock(),
     }
-    runner.event_bus_service = AsyncMock()
+    runner.service_registry = ServiceRegistry()
+    event_bus = AsyncMock()
+    event_bus.service_id = "event_bus"
+    runner.service_registry.register(event_bus)
     return runner
 
 
@@ -194,16 +198,17 @@ async def test_invalidate_all_baskets_confirm_publishes_per_strategy():
 
     await _handle_invalidate_all_baskets_confirm_callback(callback_query, runner)
 
-    assert runner.event_bus_service.publish.await_count == 2
+    event_bus = runner.service_registry.get("event_bus")
+    assert event_bus.publish.await_count == 2
     event_types = [
-        call.args[0] for call in runner.event_bus_service.publish.await_args_list
+        call.args[0] for call in event_bus.publish.await_args_list
     ]
     assert event_types == [
         EventType.BASKETS_INVALIDATE,
         EventType.BASKETS_INVALIDATE,
     ]
 
-    publish_calls = runner.event_bus_service.publish.await_args_list
+    publish_calls = event_bus.publish.await_args_list
     payloads = [call.args[1]["data"] for call in publish_calls]
     assert '"strategy_name": "basket_strategy_3"' in payloads[0]
     assert '"strategy_name": "basket_strategy_5"' in payloads[1]

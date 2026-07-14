@@ -24,6 +24,7 @@ import pytest
 
 from src.basket_discovery.job import BasketDiscoveryJob
 from src.runner import Runner
+from src.services.registry import ServiceRegistry
 from src.services.scheduler_service import SchedulerService as Scheduler
 from src.services.basket_strategy_service import BasketStrategyService
 from src.utils.config import Settings
@@ -64,7 +65,7 @@ def _build_runner() -> Runner:
     with patch.object(Runner, "__init__", lambda self, config: None):
         runner = Runner(MagicMock())
     runner.config = _settings()
-    runner._reset_components()
+    runner.service_registry = ServiceRegistry()
     runner.scheduler = Scheduler()
     runner.db = MagicMock()
     runner.redis = MagicMock()
@@ -75,12 +76,12 @@ def _build_runner() -> Runner:
     bus_service.start = AsyncMock()
     bus_service.stop = AsyncMock()
     bus_service._release_dependent = AsyncMock()
-    runner.event_bus_service = bus_service
+    bus_service.service_id = "event_bus"
+    runner.service_registry.register(bus_service)
     return runner
 
 
 async def _setup_jobs(runner) -> None:
-    runner.market_collector_service = MagicMock()
     with (
         patch("src.runner.init_position_manager", MagicMock()),
         patch("src.runner.RedisStreamConsumer", MagicMock()),
@@ -182,7 +183,9 @@ async def test_setup_registers_each_job_with_scheduler():
 async def test_enable_basket_discovery_targets_named_instance():
     runner = _build_runner()
     await _setup_jobs(runner)
-    runner.scheduler = MagicMock()
+    scheduler = MagicMock()
+    scheduler.service_id = "scheduler"
+    runner.scheduler = scheduler
 
     runner._enable_basket_discovery("basket_strategy_5")
 
@@ -196,7 +199,9 @@ async def test_enable_basket_discovery_targets_named_instance():
 async def test_disable_basket_discovery_is_noop():
     runner = _build_runner()
     await _setup_jobs(runner)
-    runner.scheduler = MagicMock()
+    scheduler = MagicMock()
+    scheduler.service_id = "scheduler"
+    runner.scheduler = scheduler
 
     runner._disable_basket_discovery("basket_strategy_7")
 
@@ -207,7 +212,9 @@ async def test_disable_basket_discovery_is_noop():
 async def test_pause_all_strategies_stops_basket_services_without_pausing_jobs():
     runner = _build_runner()
     await _setup_jobs(runner)
-    runner.scheduler = MagicMock()
+    scheduler = MagicMock()
+    scheduler.service_id = "scheduler"
+    runner.scheduler = scheduler
     for service in runner.basket_strategy_services.values():
         service.disarm_and_stop = AsyncMock()
 

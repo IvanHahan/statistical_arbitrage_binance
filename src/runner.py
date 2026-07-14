@@ -7,7 +7,7 @@ on ``Runner`` — to change modes, restart the other image.
 """
 
 from concurrent.futures import ProcessPoolExecutor
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional, cast
 
 from src.basket_discovery.job import BasketDiscoveryJob
 from src.execution import create_execution_engine
@@ -53,117 +53,33 @@ _BASKET_DISCOVERY_FALLBACK_SYMBOLS = [
 ]
 
 
-class _CoreResources:
-    """Bundle of external-dependency objects owned by ``Runner``.
-
-    Returned by ``Runner._build_core_resources``; fields are plain
-    attributes with no behaviour. Keeps the construction site
-    (the only place these are built) in one place.
-    """
-
-    __slots__ = (
-        "db",
-        "redis",
-        "exchange_client",
-        "exchange_ws_client",
-        "scheduler_service",
-        "process_pool",
-    )
-
-    def __init__(
-        self,
-        db: Any,
-        redis: Any,
-        exchange_client: Any,
-        exchange_ws_client: Any,
-        scheduler_service: SchedulerService,
-        process_pool: ProcessPoolExecutor,
-    ) -> None:
-        self.db = db
-        self.redis = redis
-        self.exchange_client = exchange_client
-        self.exchange_ws_client = exchange_ws_client
-        self.scheduler_service = scheduler_service
-        self.process_pool = process_pool
-
-
 class Runner:
     def __init__(self, config: Settings):
         self.config = config
-
-        core = self._build_core_resources(config)
-        self.db = core.db
-        self.redis = core.redis
-        self.exchange_client = core.exchange_client
-        self.exchange_ws_client = core.exchange_ws_client
-        self.scheduler_service = core.scheduler_service
-        self.process_pool = core.process_pool
-
-        self._reset_components()
+        self.db = init_db(config.database)
+        self.redis = init_redis(config.redis)
+        self.exchange_client = BinanceClient(config.binance)
+        self.exchange_ws_client = BinanceWebSocketClient(config.binance)
+        self.process_pool = ProcessPoolExecutor(max_workers=2)
         self.service_registry = self._build_service_registry()
 
     @property
     def scheduler(self) -> SchedulerService:
         """Backward-compatible access to the scheduler service."""
-        return self.scheduler_service
+        return cast(SchedulerService, self.service_registry.get("scheduler"))
 
     @scheduler.setter
     def scheduler(self, value: SchedulerService) -> None:
-        self.scheduler_service = value
+        if "scheduler" in self.service_registry:
+            self.service_registry.unregister("scheduler")
+        self.service_registry.register(value)
+
+    def _event_bus(self) -> RedisEventBusService:
+        return cast(RedisEventBusService, self.service_registry.get("event_bus"))
 
     # ------------------------------------------------------------------
     # Construction helpers
     # ------------------------------------------------------------------
-
-    @staticmethod
-    def _build_core_resources(config: Settings) -> _CoreResources:
-        """Construct the external-dependency objects (DB pool, Redis,
-        exchange REST + WS clients, scheduler, process pool).
-
-        Returns a small namespace; caller assigns onto ``self``. The
-        returned objects are not yet connected — :meth:`start_registry`
-        opens the DB pool and Redis connection before :meth:`start`.
-
-        The :class:`~src.services.scheduler_service.SchedulerService` is
-        built empty here; jobs are constructed in ``_setup`` and passed
-        via :meth:`SchedulerService.add_job`. ADR-008 D5: Runner is the
-        only point that knows the job list.
-        """
-        scheduler_service = SchedulerService()
-        return _CoreResources(
-            db=init_db(config.database),
-            redis=init_redis(config.redis),
-            exchange_client=BinanceClient(config.binance),
-            exchange_ws_client=BinanceWebSocketClient(config.binance),
-            scheduler_service=scheduler_service,
-            process_pool=ProcessPoolExecutor(max_workers=2),
-        )
-
-    def _reset_components(self) -> None:
-        """Reset all component-level attributes to their pre-``_setup`` state.
-
-        ``_setup`` is the single creator of these objects. Calling this
-        before re-running ``_setup`` (e.g. in a future restart path)
-        guarantees a clean rebuild.
-        """
-        self.position_manager: Optional[BasePositionManager] = None
-        self.market_collector_service: Optional[MarketCollectorService] = None
-        self.market_collector_controller: Optional[
-            MarketCollectorControllerService
-        ] = None
-        self.event_bus_service: Optional[RedisEventBusService] = None
-        self.strategies: Dict[str, BaseStrategy] = {}
-        self.basket_strategy_services: Dict[str, BasketStrategyService] = {}
-        self.position_monitor: Optional[PositionMonitorService] = None
-        self.position_watcher: Optional[PositionWatcherService] = None
-        self.trading_service: Optional[TradingService] = None
-        self.portfolio_manager: Optional[PortfolioManager] = None
-        self.publisher: Optional[RedisPublisher] = None
-        # ADR-017 D3: one basket discovery job per basket strategy (one
-        # per basket size). Supersedes ADR-016 § D6's singleton statement.
-        # The job's ``job_id`` is ``basket_discovery:{strategy_name}``
-        # (unique per instance; the ``Scheduler`` dedupes by job_id).
-        self.basket_discovery_jobs: Dict[str, BasketDiscoveryJob] = {}
 
     def _build_service_registry(self) -> ServiceRegistry:
         """Construct infrastructure services and register them."""
@@ -172,6 +88,7 @@ class Runner:
 
         registry = ServiceRegistry()
 
+        scheduler_service = SchedulerService()
         redis_service = RedisService(self.redis)
         postgres_service = PostgresService(self.db)
         event_bus_service = RedisEventBusService(redis_service)
@@ -188,14 +105,10 @@ class Runner:
             postgres_service=postgres_service,
         )
 
-        self.market_collector_service = market_collector_service
-        self.market_collector_controller = market_collector_controller
-        self.event_bus_service = event_bus_service
-
         registry.register(postgres_service)
         registry.register(redis_service)
         registry.register(event_bus_service)
-        registry.register(self.scheduler_service)
+        registry.register(scheduler_service)
         registry.register(telegram_bot_service)
         registry.register(
             TelegramNotifierService(telegram_bot_service, event_bus_service)
@@ -240,17 +153,16 @@ class Runner:
         self._setup_basket_strategy_instances()
         self._setup_non_basket_strategies()
 
-        if self.event_bus_service is None:
-            raise RuntimeError("event_bus_service must be set before Runner._setup")
+        event_bus = self._event_bus()
         self.position_monitor = PositionMonitorService(
             config=self.config.position_monitor,
             position_manager=self.position_manager,
-            event_bus_service=self.event_bus_service,
+            event_bus_service=event_bus,
         )
         self.position_watcher = PositionWatcherService(
             position_manager=self.position_manager,
             position_monitor_service=self.position_monitor,
-            event_bus_service=self.event_bus_service,
+            event_bus_service=event_bus,
         )
 
         # Trade manager
@@ -258,11 +170,9 @@ class Runner:
             config=self.config.execution,
             client=self.exchange_client,
         )
-        if self.event_bus_service is None:
-            raise RuntimeError("event_bus_service must be set before Runner._setup")
         self.trading_service = TradingService(
             config=self.config.trade_manager,
-            event_bus_service=self.event_bus_service,
+            event_bus_service=event_bus,
             position_manager=self.position_manager,
             execution_engine=engine,
         )
@@ -281,7 +191,7 @@ class Runner:
 
         # --- ALL callback registrations happen HERE at the end ---
         self._register_all_callbacks()
-        self.scheduler_service.mark_jobs_ready()
+        self.scheduler.mark_jobs_ready()
 
     def _setup_basket_strategy_instances(self) -> None:
         """Build one ``BasketStrategyService`` + ``BasketDiscoveryJob`` per basket YAML entry.
@@ -290,8 +200,7 @@ class Runner:
         its own instance. Basket size and universe live on the matching
         ``basket_discoveries:<name>`` entry — not on ``BasketStrategyConfig``.
         """
-        if self.event_bus_service is None:
-            raise RuntimeError("event_bus_service must be set before Runner._setup")
+        event_bus = self._event_bus()
 
         for name, str_cfg in iter_basket_strategy_entries(self.config.strategies):
             discovery_config = self._basket_discovery_config(name)
@@ -299,7 +208,7 @@ class Runner:
                 name,
                 str_cfg,
                 position_manager=self.position_manager,
-                event_bus_service=self.event_bus_service,
+                event_bus_service=event_bus,
                 db_pool=self.db,
             )
             discovery_job = BasketDiscoveryJob(
@@ -367,11 +276,6 @@ class Runner:
     # _bootstrap: build registry, init symbols, start collector
     # ------------------------------------------------------------------
 
-    @property
-    def market_collector(self) -> Optional[MarketCollectorService]:
-        """Backward-compatible access to the market collector service."""
-        return self.market_collector_service
-
     async def _bootstrap(self):
         """Bootstrap downstream components after registry services are up."""
         # Market collector is started by MarketCollectorControllerService
@@ -397,7 +301,7 @@ class Runner:
         ``start()`` registers each enabled job with APScheduler and
         starts the inner scheduler.
         """
-        await self.scheduler_service.start()
+        await self.scheduler.start()
         logger.info("Core services started (no strategies).")
 
     # ------------------------------------------------------------------
@@ -406,8 +310,8 @@ class Runner:
 
     async def stop_services(self):
         """Stop the non-strategy parts of the system."""
-        if self.market_collector_controller is not None:
-            await self.market_collector_controller.stop()
+        if "market_collector_controller" in self.service_registry:
+            await self.service_registry.stop("market_collector_controller")
         if self.position_watcher is not None:
             await self.position_watcher.stop()
         if self.position_monitor is not None and self.position_monitor.is_running:
@@ -561,7 +465,7 @@ class Runner:
     # ------------------------------------------------------------------
 
     async def stop(self):
-        await self.scheduler_service.stop()
+        await self.scheduler.stop()
         self.process_pool.shutdown(wait=True)
         await self.pause_all_strategies()
         await self.stop_services()

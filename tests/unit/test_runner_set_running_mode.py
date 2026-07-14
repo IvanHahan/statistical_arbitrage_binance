@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from src.services.registry import ServiceRegistry
 from src.strategies.base_strategy import RUNNING_MODE_EXIT_ONLY, RUNNING_MODE_FULL
 
 
@@ -14,7 +15,10 @@ def _build_runner_with_mocks():
         runner = Runner(MagicMock())
 
     runner.strategies = {}
-    runner.scheduler = MagicMock()
+    runner.service_registry = ServiceRegistry()
+    scheduler = MagicMock()
+    scheduler.service_id = "scheduler"
+    runner.service_registry.register(scheduler)
     return runner
 
 

@@ -9,6 +9,8 @@ surface). The correct read path is the ``BasePositionManager`` — see
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from src.services.registry import ServiceRegistry
+
 
 def _build_runner_with_mocks(
     position_manager=None, portfolio_manager=None, dry_run=False
@@ -59,6 +61,11 @@ def _build_runner_with_mocks(
     runner.redis = MagicMock()
     runner.exchange_client = MagicMock()
     runner.exchange_ws_client = MagicMock()
+    runner.process_pool = MagicMock()
+    runner.service_registry = ServiceRegistry()
+    event_bus = MagicMock()
+    event_bus.service_id = "event_bus"
+    runner.service_registry.register(event_bus)
     # T-025: scheduler is a real ``Scheduler`` instance with a
     # mocked inner ``AsyncIOScheduler``.
     from src.services.scheduler_service import SchedulerService as Scheduler
@@ -66,9 +73,6 @@ def _build_runner_with_mocks(
     runner.scheduler = Scheduler()
     runner.scheduler._aps = MagicMock()
     runner.scheduler.mark_jobs_ready()
-    runner.process_pool = MagicMock()
-    runner.market_collector_service = MagicMock()
-    runner.event_bus_service = MagicMock()
     runner.publisher = None
 
     # Return a factory that captures the kwargs of the constructed job.
