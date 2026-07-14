@@ -2,7 +2,7 @@
 
 import json
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any, Optional, cast
 
 from loguru import logger
 from pyrogram import Client
@@ -12,6 +12,10 @@ from src.domain import Position
 from src.position_manager import get_position_manager
 from src.runner import get_runner
 from src.services.basket_strategy_service import BasketStrategyService
+from src.services.position_monitor_service import PositionMonitorService
+from src.services.registry import get_service_registry
+from src.services.scheduler_service import SchedulerService
+from src.services.trading_service import TradingService
 from src.telegram_bot.utils import TELEGRAM_MAX_MESSAGE_LENGTH, split_message
 from src.utils.visualization import draw_bar_chart, draw_pie_chart
 
@@ -38,6 +42,29 @@ from .keyboards import (
     running_mode_label,
     _service_is_running,
 )
+
+
+def _registry_service(service_id: str) -> Any | None:
+    """Return a registered service by id, or ``None`` when unavailable."""
+    registry = get_service_registry()
+    if registry is None or service_id not in registry:
+        return None
+    return registry.get(service_id)
+
+
+def _scheduler() -> SchedulerService | None:
+    service = _registry_service("scheduler")
+    return cast(SchedulerService, service) if service is not None else None
+
+
+def _trading_service() -> TradingService | None:
+    service = _registry_service("trading")
+    return cast(TradingService, service) if service is not None else None
+
+
+def _position_monitor() -> PositionMonitorService | None:
+    service = _registry_service("position_monitor")
+    return cast(PositionMonitorService, service) if service is not None else None
 
 
 async def _safe_edit_or_send(
@@ -255,9 +282,6 @@ def _humanize_seconds(seconds: float) -> str:
     return f"{days}d {hours}h"
 
 
-    return f"{days}d {hours}h"
-
-
 def _format_scheduled_dt(dt: Optional[datetime]) -> str:
     """Format a scheduled datetime for operator readouts."""
     if dt is None:
@@ -282,15 +306,8 @@ def _format_next_run(status) -> str:
         return "unknown"
 
 
-def _get_service_registry(runner: Any) -> Any:
-    return getattr(runner, "service_registry", None) if runner is not None else None
-
-
-def _get_registered_service(runner: Any, service_id: str) -> Any | None:
-    registry = _get_service_registry(runner)
-    if registry is None or service_id not in registry:
-        return None
-    return registry.get(service_id)
+def _get_registered_service(service_id: str) -> Any | None:
+    return _registry_service(service_id)
 
 
 def _format_services_status_text(snapshots: list[Any]) -> str:
@@ -352,9 +369,9 @@ def _format_jobs_status_text(scheduler: Any) -> str:
 
 
 async def _render_services_status(
-    client: Client, callback_query: CallbackQuery, runner: Any
+    client: Client, callback_query: CallbackQuery
 ) -> None:
-    registry = _get_service_registry(runner)
+    registry = get_service_registry()
     if registry is None:
         await callback_query.answer("Service registry not available.", show_alert=True)
         return
@@ -368,9 +385,9 @@ async def _render_services_status(
 
 
 async def _render_jobs_status(
-    client: Client, callback_query: CallbackQuery, runner: Any
+    client: Client, callback_query: CallbackQuery
 ) -> None:
-    scheduler = getattr(runner, "scheduler", None)
+    scheduler = _scheduler()
     if scheduler is None:
         await callback_query.answer("Scheduler not available.", show_alert=True)
         return
@@ -564,12 +581,11 @@ def _format_baskets_status_text(runner: Any) -> str:
 
 
 async def _publish_baskets_invalidate(
-    runner: Any,
     strategy_name: str,
     invalidated_baskets: list[tuple[str, ...]],
 ) -> None:
     """Publish a basket-invalidate event for one basket strategy."""
-    bus_service = _get_registered_service(runner, "event_bus")
+    bus_service = _get_registered_service("event_bus")
     if bus_service is None or not invalidated_baskets:
         return
 
@@ -640,8 +656,7 @@ async def handle_open(client: Client, message: Message) -> None:
         return
 
     try:
-        runner = get_runner()
-        trading_service = runner.trading_service if runner else None
+        trading_service = _trading_service()
         if trading_service is None:
             await message.reply_text("Trading service not initialized.")
             return
@@ -669,8 +684,7 @@ async def handle_close_all(client: Client, message: Message) -> None:
         await message.reply_text("No active positions to close.")
         return
 
-    runner = get_runner()
-    trading_service = runner.trading_service if runner else None
+    trading_service = _trading_service()
     if trading_service is None:
         await message.reply_text("Trading service not initialized.")
         return
@@ -920,8 +934,7 @@ async def handle_close_all_button(client: Client, message: Message) -> None:
 
     await message.reply_text(f"Closing {len(active_positions)} position(s)...")
     try:
-        runner = get_runner()
-        trading_service = runner.trading_service if runner else None
+        trading_service = _trading_service()
         if trading_service is None:
             await message.reply_text("Trading service not initialized.")
             return
@@ -958,7 +971,7 @@ async def handle_status_button(client: Client, message: Message) -> None:
 async def handle_status_collector_button(client: Client, message: Message) -> None:
     """Handle Collector status button — show market collector metrics."""
     runner = get_runner()
-    controller = _get_registered_service(runner, "market_collector_controller")
+    controller = _get_registered_service("market_collector_controller")
     collector = getattr(controller, "market_collector", None) if controller else None
     if runner is None or collector is None:
         await message.reply_text(
@@ -1019,15 +1032,15 @@ async def handle_status_strategy_button(client: Client, message: Message) -> Non
 
 async def handle_status_risk_button(client: Client, message: Message) -> None:
     """Handle Position Monitor status button — show position monitor metrics."""
-    runner = get_runner()
-    if runner is None or runner.position_monitor is None:
+    position_monitor = _position_monitor()
+    if position_monitor is None:
         await message.reply_text(
             "⚠️ Position monitor not available.",
             reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
         )
         return
 
-    metrics = runner.position_monitor.get_metrics()
+    metrics = position_monitor.get_metrics()
 
     is_running = metrics.get("is_running", False)
     enabled = metrics.get("enabled", False)
@@ -1058,15 +1071,14 @@ async def handle_status_risk_button(client: Client, message: Message) -> None:
 
 async def handle_status_scheduler_button(client: Client, message: Message) -> None:
     """Handle Scheduler status button — show scheduled jobs and run times."""
-    runner = get_runner()
-    if not runner or not getattr(runner, "scheduler", None):
+    scheduler = _scheduler()
+    if not scheduler:
         await message.reply_text(
             "⚠️ Scheduler not available.",
             reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
         )
         return
 
-    scheduler = runner.scheduler
     status_emoji = "🟢" if scheduler.started else "🔴"
     status_label = "Started" if scheduler.started else "Stopped"
     lines = [
@@ -1117,8 +1129,7 @@ async def handle_status_scheduler_button(client: Client, message: Message) -> No
 
 async def handle_status_services_button(client: Client, message: Message) -> None:
     """Handle Services status button — list registered services with controls."""
-    runner = get_runner()
-    registry = _get_service_registry(runner)
+    registry = get_service_registry()
     if registry is None:
         await _safe_reply(
             message,
@@ -1137,8 +1148,8 @@ async def handle_status_services_button(client: Client, message: Message) -> Non
 
 async def handle_status_jobs_button(client: Client, message: Message) -> None:
     """Handle Jobs status button — list scheduler jobs with controls."""
-    runner = get_runner()
-    if not runner or not getattr(runner, "scheduler", None):
+    scheduler = _scheduler()
+    if not scheduler:
         await _safe_reply(
             message,
             "⚠️ Scheduler not available.",
@@ -1148,8 +1159,8 @@ async def handle_status_jobs_button(client: Client, message: Message) -> None:
 
     await _safe_reply(
         message,
-        _format_jobs_status_text(runner.scheduler),
-        reply_markup=get_jobs_status_keyboard(runner.scheduler.get_job_status()),
+        _format_jobs_status_text(scheduler),
+        reply_markup=get_jobs_status_keyboard(scheduler.get_job_status()),
     )
 
 
@@ -1436,19 +1447,19 @@ async def handle_callback(client: Client, callback_query: CallbackQuery) -> None
     elif data == "strategies_status_refresh":
         await _handle_strategies_status_refresh_callback(callback_query, runner)
     elif data == "services_status_refresh":
-        await _handle_services_status_refresh_callback(client, callback_query, runner)
+        await _handle_services_status_refresh_callback(client, callback_query)
     elif data.startswith("svc_start:"):
-        await _handle_service_start_callback(client, callback_query, data, runner)
+        await _handle_service_start_callback(client, callback_query, data)
     elif data.startswith("svc_stop:"):
-        await _handle_service_stop_callback(client, callback_query, data, runner)
+        await _handle_service_stop_callback(client, callback_query, data)
     elif data == "jobs_status_refresh":
-        await _handle_jobs_status_refresh_callback(client, callback_query, runner)
+        await _handle_jobs_status_refresh_callback(client, callback_query)
     elif data.startswith("job_pause:"):
-        await _handle_job_pause_callback(client, callback_query, data, runner)
+        await _handle_job_pause_callback(client, callback_query, data)
     elif data.startswith("job_resume:"):
-        await _handle_job_resume_callback(client, callback_query, data, runner)
+        await _handle_job_resume_callback(client, callback_query, data)
     elif data.startswith("job_run:"):
-        await _handle_job_run_callback(client, callback_query, data, runner)
+        await _handle_job_run_callback(client, callback_query, data)
     else:
         await callback_query.answer("Unknown action")
 
@@ -1487,8 +1498,7 @@ async def _handle_close_position_confirm_callback(
 ) -> None:
     """Second tap on a per-position close button; execute the close."""
     position_id = data.split(":", 1)[1]
-    runner = get_runner()
-    trading_service = runner.trading_service if runner else None
+    trading_service = _trading_service()
     position_manager = get_position_manager()
     if trading_service is None or position_manager is None:
         await callback_query.answer("Manager not initialized.")
@@ -1555,8 +1565,7 @@ async def _handle_close_all_positions_confirm_callback(
     callback_query: CallbackQuery, data: str
 ) -> None:
     """Second tap on close all; execute the close."""
-    runner = get_runner()
-    trading_service = runner.trading_service if runner else None
+    trading_service = _trading_service()
     if trading_service is None:
         await callback_query.answer("Trading service not initialized.")
         return
@@ -1647,8 +1656,7 @@ async def _handle_close_profitable_positions_confirm_callback(
     callback_query: CallbackQuery, data: str
 ) -> None:
     """Second tap on close profitable; execute the close."""
-    runner = get_runner()
-    trading_service = runner.trading_service if runner else None
+    trading_service = _trading_service()
     position_manager = get_position_manager()
     if trading_service is None or position_manager is None:
         await callback_query.answer("Manager not initialized.")
@@ -2317,7 +2325,7 @@ async def _handle_invalidate_all_baskets_confirm_callback(
 
     total = 0
     for strategy_name, baskets in grouped.items():
-        await _publish_baskets_invalidate(runner, strategy_name, baskets)
+        await _publish_baskets_invalidate(strategy_name, baskets)
         total += len(baskets)
 
     await callback_query.answer(f"Invalidated {total} basket(s).")
@@ -2355,20 +2363,20 @@ async def _handle_baskets_status_refresh_callback(
 
 
 async def _handle_services_status_refresh_callback(
-    client: Client, callback_query: CallbackQuery, runner: Any
+    client: Client, callback_query: CallbackQuery
 ) -> None:
     await callback_query.answer("Refreshed.")
     try:
-        await _render_services_status(client, callback_query, runner)
+        await _render_services_status(client, callback_query)
     except Exception as e:
         logger.debug(f"edit_message_text noop on services refresh: {e}")
 
 
 async def _handle_service_start_callback(
-    client: Client, callback_query: CallbackQuery, data: str, runner: Any
+    client: Client, callback_query: CallbackQuery, data: str
 ) -> None:
     service_id = data[len("svc_start:") :]
-    registry = _get_service_registry(runner)
+    registry = get_service_registry()
     if registry is None:
         await callback_query.answer("Service registry not available.", show_alert=True)
         return
@@ -2380,16 +2388,16 @@ async def _handle_service_start_callback(
         await callback_query.answer(f"Failed to start: {exc}", show_alert=True)
         return
     try:
-        await _render_services_status(client, callback_query, runner)
+        await _render_services_status(client, callback_query)
     except Exception as e:
         logger.debug(f"edit_message_text noop on service start: {e}")
 
 
 async def _handle_service_stop_callback(
-    client: Client, callback_query: CallbackQuery, data: str, runner: Any
+    client: Client, callback_query: CallbackQuery, data: str
 ) -> None:
     service_id = data[len("svc_stop:") :]
-    registry = _get_service_registry(runner)
+    registry = get_service_registry()
     if registry is None:
         await callback_query.answer("Service registry not available.", show_alert=True)
         return
@@ -2401,58 +2409,58 @@ async def _handle_service_stop_callback(
         await callback_query.answer(f"Failed to stop: {exc}", show_alert=True)
         return
     try:
-        await _render_services_status(client, callback_query, runner)
+        await _render_services_status(client, callback_query)
     except Exception as e:
         logger.debug(f"edit_message_text noop on service stop: {e}")
 
 
 async def _handle_jobs_status_refresh_callback(
-    client: Client, callback_query: CallbackQuery, runner: Any
+    client: Client, callback_query: CallbackQuery
 ) -> None:
     await callback_query.answer("Refreshed.")
     try:
-        await _render_jobs_status(client, callback_query, runner)
+        await _render_jobs_status(client, callback_query)
     except Exception as e:
         logger.debug(f"edit_message_text noop on jobs refresh: {e}")
 
 
 async def _handle_job_pause_callback(
-    client: Client, callback_query: CallbackQuery, data: str, runner: Any
+    client: Client, callback_query: CallbackQuery, data: str
 ) -> None:
     job_id = data[len("job_pause:") :]
-    scheduler = getattr(runner, "scheduler", None)
+    scheduler = _scheduler()
     if scheduler is None:
         await callback_query.answer("Scheduler not available.", show_alert=True)
         return
     scheduler.pause_job(job_id)
     await callback_query.answer(f"Paused {job_id}.")
     try:
-        await _render_jobs_status(client, callback_query, runner)
+        await _render_jobs_status(client, callback_query)
     except Exception as e:
         logger.debug(f"edit_message_text noop on job pause: {e}")
 
 
 async def _handle_job_resume_callback(
-    client: Client, callback_query: CallbackQuery, data: str, runner: Any
+    client: Client, callback_query: CallbackQuery, data: str
 ) -> None:
     job_id = data[len("job_resume:") :]
-    scheduler = getattr(runner, "scheduler", None)
+    scheduler = _scheduler()
     if scheduler is None:
         await callback_query.answer("Scheduler not available.", show_alert=True)
         return
     scheduler.resume_job(job_id)
     await callback_query.answer(f"Resumed {job_id}.")
     try:
-        await _render_jobs_status(client, callback_query, runner)
+        await _render_jobs_status(client, callback_query)
     except Exception as e:
         logger.debug(f"edit_message_text noop on job resume: {e}")
 
 
 async def _handle_job_run_callback(
-    client: Client, callback_query: CallbackQuery, data: str, runner: Any
+    client: Client, callback_query: CallbackQuery, data: str
 ) -> None:
     job_id = data[len("job_run:") :]
-    scheduler = getattr(runner, "scheduler", None)
+    scheduler = _scheduler()
     if scheduler is None:
         await callback_query.answer("Scheduler not available.", show_alert=True)
         return
@@ -2471,6 +2479,6 @@ async def _handle_job_run_callback(
         await callback_query.answer(f"Failed to run: {exc}", show_alert=True)
         return
     try:
-        await _render_jobs_status(client, callback_query, runner)
+        await _render_jobs_status(client, callback_query)
     except Exception as e:
         logger.debug(f"edit_message_text noop on job run: {e}")

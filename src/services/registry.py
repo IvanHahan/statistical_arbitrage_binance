@@ -11,6 +11,7 @@ stops roots in reverse registration order; dependency release propagates via
 from __future__ import annotations
 
 from enum import Enum
+from typing import Optional
 
 from loguru import logger
 
@@ -140,4 +141,29 @@ class ServiceRegistry:
         return [self._services[sid].snapshot() for sid in self._order]
 
 
-__all__ = ["ServiceRegistry"]
+_service_registry: Optional[ServiceRegistry] = None
+
+
+def get_service_registry() -> Optional[ServiceRegistry]:
+    """Return the process-global :class:`ServiceRegistry` instance."""
+    return _service_registry
+
+
+def init_service_registry(registry: ServiceRegistry) -> None:
+    """Bind the process-global registry singleton."""
+    global _service_registry
+    _service_registry = registry
+
+
+def reset_service_registry() -> None:
+    """Clear the process-global registry singleton (tests / shutdown)."""
+    global _service_registry
+    _service_registry = None
+
+
+__all__ = [
+    "ServiceRegistry",
+    "get_service_registry",
+    "init_service_registry",
+    "reset_service_registry",
+]

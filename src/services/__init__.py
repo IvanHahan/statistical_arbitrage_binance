@@ -2,7 +2,12 @@
 
 from src.services.postgres_service import PostgresService
 from src.services.redis_service import RedisService
-from src.services.registry import ServiceRegistry
+from src.services.registry import (
+    ServiceRegistry,
+    get_service_registry,
+    init_service_registry,
+    reset_service_registry,
+)
 from src.services.service import Service, ServiceSnapshot, ServiceState, make_service_state
 
 __all__ = [
@@ -10,6 +15,9 @@ __all__ = [
     "RedisService",
     "Service",
     "ServiceRegistry",
+    "get_service_registry",
+    "init_service_registry",
+    "reset_service_registry",
     "ServiceSnapshot",
     "ServiceState",
     "make_service_state",

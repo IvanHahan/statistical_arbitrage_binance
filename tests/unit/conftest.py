@@ -7,6 +7,12 @@ import json
 import pytest
 
 from src.services.event_bus import EventBus, EventType, get_bus, reset_bus, set_bus
+from src.services.registry import (
+    ServiceRegistry,
+    get_service_registry,
+    init_service_registry,
+    reset_service_registry,
+)
 
 
 class CapturingEventBus(EventBus):
@@ -19,6 +25,27 @@ class CapturingEventBus(EventBus):
     async def publish(self, event_type: str, payload: object) -> None:
         self.published.append((event_type, payload))
         await super().publish(event_type, payload)
+
+
+@pytest.fixture(autouse=True)
+def reset_global_service_registry():
+    """Clear the process-global service registry between unit tests."""
+    reset_service_registry()
+    yield
+    reset_service_registry()
+
+
+def register_test_service(service_id: str, service: object) -> ServiceRegistry:
+    """Register *service* on the global registry for handler unit tests."""
+    registry = get_service_registry()
+    if registry is None:
+        registry = ServiceRegistry()
+        init_service_registry(registry)
+    if service_id in registry:
+        registry.unregister(service_id)
+    setattr(service, "service_id", service_id)
+    registry.register(service)  # type: ignore[arg-type]
+    return registry
 
 
 @pytest.fixture(autouse=True)

@@ -17,6 +17,7 @@ from src.telegram_bot.handlers import (
     handle_status_jobs_button,
     handle_status_services_button,
 )
+from tests.unit.conftest import register_test_service
 
 
 @pytest.fixture
@@ -87,7 +88,7 @@ def test_format_jobs_status_text_includes_next_and_last_run():
 
 @pytest.mark.asyncio
 async def test_handle_status_services_button_warns_when_missing_registry(message):
-    with patch("src.telegram_bot.handlers.get_runner", return_value=MagicMock(service_registry=None)):
+    with patch("src.telegram_bot.handlers.get_service_registry", return_value=None):
         await handle_status_services_button(MagicMock(), message)
 
     assert "Service registry not available" in message.reply_text.await_args[0][0]
@@ -106,9 +107,7 @@ async def test_handle_status_services_button_renders_inline_keyboard(message):
             manually_started=False,
         )
     ]
-    runner = MagicMock(service_registry=registry)
-
-    with patch("src.telegram_bot.handlers.get_runner", return_value=runner):
+    with patch("src.telegram_bot.handlers.get_service_registry", return_value=registry):
         await handle_status_services_button(MagicMock(), message)
 
     text = message.reply_text.await_args[0][0]
@@ -138,10 +137,9 @@ async def test_handle_status_jobs_button_renders_controls(message):
             last_run_at=None,
         )
     ]
-    runner = MagicMock(scheduler=scheduler)
+    register_test_service("scheduler", scheduler)
 
-    with patch("src.telegram_bot.handlers.get_runner", return_value=runner):
-        await handle_status_jobs_button(MagicMock(), message)
+    await handle_status_jobs_button(MagicMock(), message)
 
     markup = message.reply_text.await_args[1]["reply_markup"]
     callback_data = [
@@ -157,17 +155,17 @@ async def test_service_stop_callback_stops_and_refreshes(callback_query):
     registry = MagicMock()
     registry.get_status.return_value = []
     registry.stop = AsyncMock()
-    runner = MagicMock(service_registry=registry)
-
-    with patch(
-        "src.telegram_bot.handlers._render_services_status",
-        AsyncMock(),
-    ) as render:
+    with (
+        patch("src.telegram_bot.handlers.get_service_registry", return_value=registry),
+        patch(
+            "src.telegram_bot.handlers._render_services_status",
+            AsyncMock(),
+        ) as render,
+    ):
         await _handle_service_stop_callback(
             MagicMock(),
             callback_query,
             "svc_stop:redis",
-            runner,
         )
 
     registry.stop.assert_awaited_once_with("redis")
@@ -178,14 +176,13 @@ async def test_service_stop_callback_stops_and_refreshes(callback_query):
 async def test_job_pause_callback_pauses_and_refreshes(callback_query):
     scheduler = MagicMock()
     scheduler.get_job_status.return_value = []
-    runner = MagicMock(scheduler=scheduler)
+    register_test_service("scheduler", scheduler)
 
     with patch("src.telegram_bot.handlers._render_jobs_status", AsyncMock()) as render:
         await _handle_job_pause_callback(
             MagicMock(),
             callback_query,
             "job_pause:basket_discovery:basket_strategy_3",
-            runner,
         )
 
     scheduler.pause_job.assert_called_once_with("basket_discovery:basket_strategy_3")

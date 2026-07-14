@@ -29,6 +29,7 @@ from src.telegram_bot.handlers import (
     _parse_close_callback_strategy,
     handle_callback,
 )
+from tests.unit.conftest import register_test_service
 from src.telegram_bot.keyboards import (
     get_close_all_confirm_keyboard,
     get_close_position_confirm_keyboard,
@@ -231,16 +232,14 @@ async def test_close_position_first_tap_missing_position():
 async def test_close_position_confirm_executes_close():
     trading_service = MagicMock()
     trading_service.close_position = AsyncMock()
-    runner = MagicMock()
-    runner.trading_service = trading_service
+    register_test_service("trading", trading_service)
     position_manager = MagicMock()
     position_manager.get_all_active_positions = AsyncMock(return_value=[])
 
     callback_query = MagicMock()
     callback_query.answer = AsyncMock()
 
-    with patch("src.telegram_bot.handlers.get_runner", return_value=runner), \
-         patch("src.telegram_bot.handlers.get_position_manager", return_value=position_manager), \
+    with patch("src.telegram_bot.handlers.get_position_manager", return_value=position_manager), \
          patch("src.telegram_bot.handlers._render_positions_strategy_list", new=AsyncMock()) as render:
         await _handle_close_position_confirm_callback(callback_query, "close_pos_confirm:pos-1")
 
@@ -310,15 +309,13 @@ async def test_close_all_first_tap_no_positions():
 async def test_close_all_confirm_executes_close():
     trading_service = MagicMock()
     trading_service.close_all_positions = AsyncMock()
-    runner = MagicMock()
-    runner.trading_service = trading_service
-    runner.strategies = {}
+    register_test_service("trading", trading_service)
 
     callback_query = MagicMock()
     callback_query.answer = AsyncMock()
     callback_query.edit_message_text = AsyncMock()
 
-    with patch("src.telegram_bot.handlers.get_runner", return_value=runner):
+    with patch("src.telegram_bot.handlers.get_runner", return_value=MagicMock(strategies={})):
         await _handle_close_all_positions_confirm_callback(callback_query, "close_all_positions_confirm:all")
 
     trading_service.close_all_positions.assert_awaited_once()
@@ -410,16 +407,14 @@ async def test_close_profitable_first_tap_no_profitable():
 async def test_close_profitable_confirm_executes_close():
     trading_service = MagicMock()
     trading_service.close_profitable_positions = AsyncMock(return_value=3)
-    runner = MagicMock()
-    runner.trading_service = trading_service
+    register_test_service("trading", trading_service)
     position_manager = MagicMock()
     position_manager.get_all_active_positions = AsyncMock(return_value=[])
 
     callback_query = MagicMock()
     callback_query.answer = AsyncMock()
 
-    with patch("src.telegram_bot.handlers.get_runner", return_value=runner), \
-         patch("src.telegram_bot.handlers.get_position_manager", return_value=position_manager), \
+    with patch("src.telegram_bot.handlers.get_position_manager", return_value=position_manager), \
          patch("src.telegram_bot.handlers._render_positions_strategy_list", new=AsyncMock()) as render:
         await _handle_close_profitable_positions_confirm_callback(callback_query, "close_profitable_positions_confirm:all")
 
@@ -461,8 +456,8 @@ async def test_handle_callback_routes_close_position_confirm():
 
     trading_service = MagicMock()
     trading_service.close_position = AsyncMock()
+    register_test_service("trading", trading_service)
     runner = MagicMock()
-    runner.trading_service = trading_service
     runner.strategies = {}
     position_manager = MagicMock()
     position_manager.get_all_active_positions = AsyncMock(return_value=[])

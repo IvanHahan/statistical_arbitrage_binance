@@ -21,7 +21,11 @@ from src.services.position_watcher_service import PositionWatcherService
 from src.services.position_monitor_service import PositionMonitorService
 from src.services.postgres_service import PostgresService
 from src.services.redis_service import RedisService
-from src.services.registry import ServiceRegistry
+from src.services.registry import (
+    ServiceRegistry,
+    init_service_registry,
+    reset_service_registry,
+)
 from src.services.scheduler_service import SchedulerService
 from src.services.event_bus.service import RedisEventBusService
 from src.services.basket_strategy_service import BasketStrategyService
@@ -62,6 +66,7 @@ class Runner:
         self.exchange_ws_client = BinanceWebSocketClient(config.binance)
         self.process_pool = ProcessPoolExecutor(max_workers=2)
         self.service_registry = self._build_service_registry()
+        init_service_registry(self.service_registry)
 
     @property
     def scheduler(self) -> SchedulerService:
@@ -176,6 +181,9 @@ class Runner:
             position_manager=self.position_manager,
             execution_engine=engine,
         )
+        self.service_registry.register(self.position_monitor)
+        self.service_registry.register(self.position_watcher)
+        self.service_registry.register(self.trading_service)
 
         # Portfolio manager
         self.portfolio_manager = PortfolioManager(
@@ -468,6 +476,7 @@ class Runner:
         self.process_pool.shutdown(wait=True)
         await self.pause_all_strategies()
         await self.stop_services()
+        reset_service_registry()
 
         logger.info("Runner fully stopped.")
 
