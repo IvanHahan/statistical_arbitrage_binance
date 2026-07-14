@@ -2,8 +2,8 @@
 
 Catches the bug where the runner instantiates ``PositionReconcilerJob``
 with the wrong position-read object. The correct read path is the
-``PositionManagerService`` (until it is dissolved into ``PositionCRUD``)
-— see [ADR-004 § Decision 2](../adrs/adr-004-position-reconciler-policy.md).
+shared ``PositionCRUD`` (the reconciler must not be coupled to a
+heavy service that re-fetches Binance state).
 """
 
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from src.services.registry import ServiceRegistry
 
 
-def _build_runner_with_mocks(position_manager=None, dry_run=False):
+def _build_runner_with_mocks(position_crud=None, dry_run=False):
     """Build a Runner-shaped object with all heavy deps stubbed.
 
     The reconciler wiring is what we are testing, so we let the real
@@ -19,10 +19,10 @@ def _build_runner_with_mocks(position_manager=None, dry_run=False):
     inspect the resulting ``position_reconciler`` and
     ``position_reconciler_scheduler`` attributes.
     """
-    pm = (
-        position_manager
-        if position_manager is not None
-        else MagicMock(name="position_manager")
+    crud = (
+        position_crud
+        if position_crud is not None
+        else MagicMock(name="position_crud")
     )
 
     with patch("src.runner.Runner.__init__", lambda self, config: None):
@@ -82,31 +82,32 @@ def _build_runner_with_mocks(position_manager=None, dry_run=False):
         captured_job.append(job)
         return job
 
-    pm_factory = patch("src.runner.PositionManagerService", return_value=pm)
+    crud_factory = patch("src.runner.PositionCRUD", return_value=crud)
     job_factory = patch(
         "src.runner.PositionReconcilerJob", side_effect=fake_job_factory
     )
 
     return (
         runner,
-        pm,
+        crud,
         captured,
         captured_job,
         (
-            pm_factory,
+            crud_factory,
             job_factory,
         ),
     )
 
 
-def test_runner_wires_position_manager_to_reconciler():
-    """ADR-004 § Decision 2: the reconciler must receive the position manager."""
-    runner, pm, captured, captured_job, factories = _build_runner_with_mocks()
+def test_runner_wires_position_crud_to_reconciler():
+    """The reconciler must receive the shared ``PositionCRUD``."""
+    runner, crud, captured, captured_job, factories = _build_runner_with_mocks()
 
-    pm_factory, job_factory = factories
+    crud_factory, job_factory = factories
     with (
-        pm_factory,
+        crud_factory,
         job_factory,
+        patch("src.runner.PositionManagerService", MagicMock()),
         patch("src.runner.get_strategy_class", MagicMock()),
         patch("src.runner.PositionMonitorService", MagicMock()),
         patch("src.runner.PositionMonitorService", MagicMock()),
@@ -118,14 +119,12 @@ def test_runner_wires_position_manager_to_reconciler():
 
         asyncio.run(runner._setup())
 
-    assert "position_manager" in captured, (
-        "Runner._setup() did not pass position_manager to "
-        "PositionReconcilerJob (ADR-004 § Decision 2)"
+    assert "position_crud" in captured, (
+        "Runner._setup() did not pass position_crud to PositionReconcilerJob"
     )
-    assert captured["position_manager"] is pm, (
-        "PositionReconcilerJob was passed the wrong object as "
-        "position_manager; expected the PositionManagerService-shaped object. "
-        "See ADR-004 § Decision 2."
+    assert captured["position_crud"] is crud, (
+        "PositionReconcilerJob was passed the wrong object as position_crud; "
+        "expected the shared PositionCRUD."
     )
     assert "exchange_client" in captured
     assert "config" in captured
@@ -139,11 +138,12 @@ def test_runner_assigns_position_reconciler_attributes():
     ``PositionReconcilerJob`` is registered with the unified
     ``Scheduler`` instead.
     """
-    runner, pm, captured, captured_job, factories = _build_runner_with_mocks()
-    pm_factory, job_factory = factories
+    runner, crud, captured, captured_job, factories = _build_runner_with_mocks()
+    crud_factory, job_factory = factories
     with (
-        pm_factory,
+        crud_factory,
         job_factory,
+        patch("src.runner.PositionManagerService", MagicMock()),
         patch("src.runner.get_strategy_class", MagicMock()),
         patch("src.runner.PositionMonitorService", MagicMock()),
         patch("src.runner.PositionMonitorService", MagicMock()),
@@ -159,7 +159,7 @@ def test_runner_assigns_position_reconciler_attributes():
     # (the job is the test's MagicMock stand-in, not a real
     # PositionReconcilerJob — that's why we don't use isinstance).
     assert len(captured_job) == 1
-    assert captured["position_manager"] is pm
+    assert captured["position_crud"] is crud
     assert captured_job[0] in runner.scheduler.jobs
 
 
@@ -190,13 +190,14 @@ def test_runner_schedule_starts_unified_scheduler():
 
 def test_runner_registers_reconciler_in_dry_run_with_gate():
     """``dry_run=True`` still registers the job; execution is gated."""
-    runner, pm, captured, captured_job, factories = _build_runner_with_mocks(
+    runner, crud, captured, captured_job, factories = _build_runner_with_mocks(
         dry_run=True
     )
-    pm_factory, job_factory = factories
+    crud_factory, job_factory = factories
     with (
-        pm_factory,
+        crud_factory,
         job_factory,
+        patch("src.runner.PositionManagerService", MagicMock()),
         patch("src.runner.get_strategy_class", MagicMock()),
         patch("src.runner.PositionMonitorService", MagicMock()),
         patch("src.runner.PositionMonitorService", MagicMock()),
@@ -215,13 +216,14 @@ def test_runner_registers_reconciler_in_dry_run_with_gate():
 
 def test_runner_registers_reconciler_when_dry_run_false():
     """Regression: ``dry_run=False`` registers the reconciler as before."""
-    runner, pm, captured, captured_job, factories = _build_runner_with_mocks(
+    runner, crud, captured, captured_job, factories = _build_runner_with_mocks(
         dry_run=False
     )
-    pm_factory, job_factory = factories
+    crud_factory, job_factory = factories
     with (
-        pm_factory,
+        crud_factory,
         job_factory,
+        patch("src.runner.PositionManagerService", MagicMock()),
         patch("src.runner.get_strategy_class", MagicMock()),
         patch("src.runner.PositionMonitorService", MagicMock()),
         patch("src.runner.PositionMonitorService", MagicMock()),

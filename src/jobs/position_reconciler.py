@@ -1,6 +1,6 @@
 """Position reconciler job.
 
-Pulls positions from :class:`PositionManagerService` and Binance Futures, runs
+Pulls positions from :class:`PositionCRUD` and Binance Futures, runs
 the pure-function engine, and (on discrepancies) sends a deduped
 Telegram alert.
 
@@ -20,8 +20,8 @@ from typing import Dict, List, Optional, Tuple
 
 from src.domain import AccountInfo, PositionInfo
 from src.infra.exchange.binance_client import BinanceClient, BinanceClientError
+from src.data_operations.positions import PositionCRUD
 from src.position_reconciler.config import PositionReconcilerConfig
-from src.services.position_manager_service import PositionManagerService
 from src.position_reconciler.engine import (
     Discrepancy,
     DiscrepancyType,
@@ -50,7 +50,7 @@ class PositionReconcilerJob(BaseJob):
                                        # with the pre-T-025 test surface
 
     ``run()`` is the ``BaseJob`` entry point — it is what the
-    ``Scheduler`` calls. ``check()`` is retained as a thin alias so
+    ``Scheduler`` calls.  ``check()`` is retained as a thin alias so
     the pre-T-025 unit tests + the planned Telegram ``/reconcile``
     command keep working without churn. Concurrent invocations are
     coalesced via an :class:`asyncio.Lock` (second caller is a no-op).
@@ -62,14 +62,14 @@ class PositionReconcilerJob(BaseJob):
 
     def __init__(
         self,
-        position_manager: PositionManagerService,
+        position_crud: PositionCRUD,
         exchange_client: BinanceClient,
         config: PositionReconcilerConfig,
         *,
         dry_run: bool = False,
     ) -> None:
         super().__init__()
-        self._position_manager = position_manager
+        self._position_crud = position_crud
         self._exchange_client = exchange_client
         self._config = config
         self._dry_run = dry_run
@@ -89,8 +89,8 @@ class PositionReconcilerJob(BaseJob):
         return self._config
 
     @property
-    def position_manager(self) -> PositionManagerService:
-        return self._position_manager
+    def position_crud(self) -> PositionCRUD:
+        return self._position_crud
 
     async def should_run(self) -> bool:
         """Run only in live mode when the reconciler config is enabled."""
@@ -109,7 +109,7 @@ class PositionReconcilerJob(BaseJob):
 
         Side effects:
             - Sends at most one Telegram message per tick, only if
-              the report has ≥ 1 discrepancy and at least one
+              the report has >= 1 discrepancy and at least one
               signature is outside the cooldown window.
         """
         if self._lock.locked():
@@ -118,7 +118,7 @@ class PositionReconcilerJob(BaseJob):
 
         async with self._lock:
             try:
-                db_positions = await self._position_manager.get_all_active_positions()
+                db_positions = await self._position_crud.get_all_active_positions()
                 account = await self._exchange_client.account_info()
                 exchange_positions = self._extract_exchange_positions(account)
             except (BinanceClientError, asyncio.TimeoutError) as e:

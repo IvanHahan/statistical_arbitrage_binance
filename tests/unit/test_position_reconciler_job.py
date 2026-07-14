@@ -112,13 +112,13 @@ def _build_job(
     exchange_positions: List[PositionInfo] | None = None,
     exchange_error: Exception | None = None,
     config: PositionReconcilerConfig | None = None,
-    position_manager: object | None = None,
+    position_crud: object | None = None,
 ) -> tuple:
-    """Construct a job with mocked ``PositionManagerService`` + ``BinanceClient``.
+    """Construct a job with mocked ``PositionCRUD`` + ``BinanceClient``.
 
-    Returns ``(job, position_manager_mock, exchange_client_mock)``.
+    Returns ``(job, position_crud_mock, exchange_client_mock)``.
     """
-    pm = position_manager if position_manager is not None else MagicMock()
+    pm = position_crud if position_crud is not None else MagicMock()
     pm.get_all_active_positions = AsyncMock(return_value=db_positions or [])
 
     exchange = MagicMock()
@@ -131,7 +131,7 @@ def _build_job(
 
     cfg = config or PositionReconcilerConfig()
     job = PositionReconcilerJob(
-        position_manager=pm,
+        position_crud=pm,
         exchange_client=exchange,
         config=cfg,
     )
@@ -188,18 +188,18 @@ def _published_notification(call_index: int = 0) -> TelegramNotification:
 # ---------------------------------------------------------------------------
 
 
-def test_init_accepts_base_position_manager():
-    """A ``PositionManagerService`` is accepted without error."""
-    from src.services.position_manager_service import PositionManagerService
+def test_init_accepts_position_crud():
+    """A ``PositionCRUD`` is accepted without error."""
+    from src.data_operations.positions import PositionCRUD
 
-    pm = MagicMock(spec=PositionManagerService)
+    pm = MagicMock(spec=PositionCRUD)
     exchange = MagicMock()
     job = PositionReconcilerJob(
-        position_manager=pm,
+        position_crud=pm,
         exchange_client=exchange,
         config=PositionReconcilerConfig(),
     )
-    assert job.position_manager is pm
+    assert job.position_crud is pm
     assert job.config is not None
 
 
@@ -262,7 +262,7 @@ def test_check_handles_none_account_positions():
     pm.get_all_active_positions = AsyncMock(return_value=[])
 
     job = PositionReconcilerJob(
-        position_manager=pm,
+        position_crud=pm,
         exchange_client=exchange,
         config=PositionReconcilerConfig(),
     )
@@ -463,7 +463,7 @@ def test_check_generic_exception_is_contained():
     pm = MagicMock()
     pm.get_all_active_positions = AsyncMock(side_effect=RuntimeError("DB down"))
     job = PositionReconcilerJob(
-        position_manager=pm,
+        position_crud=pm,
         exchange_client=MagicMock(),
         config=PositionReconcilerConfig(),
     )
@@ -498,7 +498,7 @@ def test_check_concurrent_call_is_skipped():
     exchange.account_info = AsyncMock(return_value=_make_account([]))
 
     job = PositionReconcilerJob(
-        position_manager=pm,
+        position_crud=pm,
         exchange_client=exchange,
         config=PositionReconcilerConfig(),
     )

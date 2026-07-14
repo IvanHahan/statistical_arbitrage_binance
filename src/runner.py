@@ -256,7 +256,7 @@ class Runner:
             self.scheduler.register(job)
 
         position_reconciler_job = PositionReconcilerJob(
-            position_manager=self.position_manager,
+            position_crud=self.position_crud,
             exchange_client=self.exchange_client,
             config=self.config.position_reconciler,
             dry_run=self.config.execution.dry_run,
