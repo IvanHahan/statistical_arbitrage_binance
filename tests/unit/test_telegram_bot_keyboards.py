@@ -118,38 +118,17 @@ def test_exit_only_strategy_renders_resume_and_change_pause():
     assert "🔧 Change pause pairs" in texts
 
 
-def test_mixed_active_and_paused_renders_start_all():
-    """When at least one strategy is shut, the bulk row offers
-    'Start all strategies'."""
-    markup = get_strategies_keyboard(
-        {"pairs": _active(), "trend": _shut(), "llm": _active()}
-    )
-    data = _callback_data(markup)
-
-    assert "start_all" in data
-    assert "pause_all" not in data
-
-
-def test_all_paused_renders_only_start_all():
-    """If every strategy is fully shut, the bulk row offers only
-    'Start all' (no 'Pause all' button — would be a no-op)."""
-    markup = get_strategies_keyboard({"a": _shut(), "b": _shut()})
-    data = _callback_data(markup)
-
-    assert "start_all" in data
-    assert "pause_all" not in data
-
-
-def test_all_active_renders_no_bulk_row():
-    """If every strategy is active, there is no bulk row."""
-    markup = get_strategies_keyboard(
-        {"a": _active(), "b": _active(RUNNING_MODE_EXIT_ONLY)}
-    )
-    data = _callback_data(markup)
-
-    assert "pause_all" not in data
-    assert "start_all" not in data
-    assert len(markup.inline_keyboard) == 2
+def test_never_renders_bulk_start_all():
+    """There is no bulk 'Start all strategies' row."""
+    mappings = [
+        {"pairs": _active(), "trend": _shut()},
+        {"a": _shut(), "b": _shut()},
+        {"a": _active(), "b": _active(RUNNING_MODE_EXIT_ONLY)},
+    ]
+    for mapping in mappings:
+        data = _callback_data(get_strategies_keyboard(mapping))
+        assert "start_all" not in data
+        assert "pause_all" not in data
 
 
 def test_per_strategy_buttons_in_input_order():
@@ -165,13 +144,10 @@ def test_per_strategy_buttons_in_input_order():
     )
     rows = markup.inline_keyboard
 
-    # Last row is the bulk row (Start all). The first three rows are
-    # per-strategy.
-    per_strategy_rows = rows[:-1]
-    assert len(per_strategy_rows) == 3
-    assert len(per_strategy_rows[0]) == 1
-    assert len(per_strategy_rows[1]) == 1
-    assert len(per_strategy_rows[2]) == 2  # Resume + Change pause
+    assert len(rows) == 3
+    assert len(rows[0]) == 1
+    assert len(rows[1]) == 1
+    assert len(rows[2]) == 2  # Resume + Change pause
 
 
 def test_button_text_matches_state():
@@ -382,7 +358,7 @@ def test_dry_run_badge_constant_is_known_label():
 def test_main_keyboard_default_omits_dry_run_badge():
     """The default ``get_main_keyboard()`` (no arg) renders the
     pre-T-039 layout: no badge row, original 5 rows of action
-    buttons (Positions, Statistics, Status/Start All, Close All, Help).
+    buttons (Positions, Statistics, Status, Close All, Help).
     """
     rows = _reply_rows(get_main_keyboard())
     assert rows[0] != [BTN_DRY_RUN_BADGE]

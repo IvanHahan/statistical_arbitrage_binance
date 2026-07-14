@@ -15,7 +15,6 @@ from src.domain import Position
 BTN_POSITIONS = "📊 Positions"
 BTN_STRATEGIES = "📋 Strategies"
 BTN_STATISTICS = "📈 Statistics"
-BTN_START_ALL = "▶️ Start All"
 BTN_CLOSE_ALL = "❌ Close All"
 BTN_HELP = "❓ Help"
 BTN_BACK = "🔙 Back"
@@ -117,7 +116,7 @@ def get_main_keyboard(dry_run: bool = False) -> ReplyKeyboardMarkup:
             *_dry_run_header_row(dry_run),
             [KeyboardButton(BTN_POSITIONS)],
             [KeyboardButton(BTN_STATISTICS)],
-            [KeyboardButton(BTN_STATUS), KeyboardButton(BTN_START_ALL)],
+            [KeyboardButton(BTN_STATUS)],
             [KeyboardButton(BTN_CLOSE_ALL)],
             [KeyboardButton(BTN_HELP)],
         ],
@@ -155,9 +154,7 @@ def get_strategies_keyboard(
       ``pause_level=NONE``) and ``🔧 Change pause <name>`` (reopens
       the submenu).
 
-    The bulk row at the bottom offers "Start all strategies" when
-    at least one strategy is fully shut. Per-strategy pause/stop
-    is handled via each strategy's own row.
+    Per-strategy start/pause/stop is handled via each strategy's own row.
     """
     if not strategy_states:
         return InlineKeyboardMarkup(
@@ -167,11 +164,9 @@ def get_strategies_keyboard(
         )
 
     rows = []
-    any_paused = False
 
     for name, state in strategy_states.items():
         is_listening = bool(state.is_listening)
-        any_paused = any_paused or (not is_listening)
 
         if not is_listening:
             # Fully shut: "Start" opens the start-mode submenu.
@@ -204,14 +199,6 @@ def get_strategies_keyboard(
                 ]
             )
 
-    if any_paused:
-        rows.append(
-            [
-                InlineKeyboardButton(
-                    "Start all strategies", callback_data="start_all"
-                )
-            ]
-        )
     return InlineKeyboardMarkup(rows)
 
 

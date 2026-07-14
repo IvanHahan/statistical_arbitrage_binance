@@ -784,15 +784,6 @@ async def handle_pause_level(client: Client, message: Message) -> None:
     await handle_running_mode(client, message)
 
 
-async def handle_start_all(client: Client, message: Message) -> None:
-    """Start all trading strategies."""
-    await message.reply_text("Starting trading...")
-    runner = get_runner()
-    if runner is not None:
-        await runner.start_all_strategies()
-    await message.reply_text("Trading started.")
-
-
 async def handle_stop(client: Client, message: Message) -> None:
     """Stop the trading bot and all its components."""
     await message.reply_text("Stopping bot...")
@@ -816,7 +807,6 @@ async def handle_help(client: Client, message: Message) -> None:
         "/running_mode <strategy_name> <mode> - Set full or exit-only mode\n"
         "  Levels: entries (no new positions) | all (no decisions) | "
         "none (back to full) | shut (fully stop)\n"
-        "/start_all_strategies - Start all trading strategies\n"
         "/start - Start the trading bot\n"
         "/stop - Stop the trading bot\n"
         "/help - Show this help message\n"
@@ -899,19 +889,6 @@ async def handle_positions_button(client: Client, message: Message) -> None:
     in :func:`_handle_positions_strategy_callback`.
     """
     await handle_get_positions(client, message)
-
-
-async def handle_start_all_button(client: Client, message: Message) -> None:
-    """Handle Start All button from persistent keyboard."""
-    await message.reply_text("Starting all strategies...")
-    try:
-        runner = get_runner()
-        if runner is not None:
-            await runner.start_all_strategies()
-        await message.reply_text("✅ All strategies started.")
-    except Exception as e:
-        logger.error(f"Failed to start all strategies: {e}")
-        await message.reply_text(f"⚠️ Failed to start all strategies: {e}")
 
 
 async def handle_close_all_button(client: Client, message: Message) -> None:
@@ -1393,8 +1370,6 @@ async def handle_callback(client: Client, callback_query: CallbackQuery) -> None
         # for the "/pause_strategy" slash command and any external
         # script that still issues the old callback).
         await _handle_pause_strategy_callback(callback_query, data, runner)
-    elif data == "start_all":
-        await _handle_start_all_callback(callback_query, runner)
     elif data == "noop":
         await callback_query.answer("No strategies available.")
     elif data == "get_positions_menu":
@@ -1935,26 +1910,6 @@ async def _handle_pause_strategy_callback(
         logger.error(f"Failed to pause strategy '{name}': {e}")
         await callback_query.edit_message_text(
             f"⚠️ Failed to pause '{name}': {e}",
-            reply_markup=get_strategy_status_keyboard(_strategy_states(runner)),
-        )
-
-
-async def _handle_start_all_callback(
-    callback_query: CallbackQuery, runner: Any
-) -> None:
-    """Handle callback to start all strategies."""
-    await callback_query.answer("Starting all strategies...")
-
-    try:
-        await runner.start_all_strategies()
-        await callback_query.edit_message_text(
-            "✅ All strategies started.",
-            reply_markup=get_strategy_status_keyboard(_strategy_states(runner)),
-        )
-    except Exception as e:
-        logger.error(f"Failed to start all strategies: {e}")
-        await callback_query.edit_message_text(
-            f"⚠️ Failed to start all strategies: {e}",
             reply_markup=get_strategy_status_keyboard(_strategy_states(runner)),
         )
 

@@ -375,35 +375,6 @@ class Runner:
 
         logger.info(f"Strategy '{name}' started.")
 
-    async def start_all_strategies(self) -> None:
-        logger.info(
-            f"Runner.start_all_strategies: starting "
-            f"{len(self.strategies)} strategy(s)"
-        )
-        for name, strategy in self.strategies.items():
-            basket_service = self.basket_strategy_services.get(name)
-            if basket_service is not None:
-                if basket_service.is_running:
-                    logger.info(
-                        f"Runner.start_all_strategies: '{name}' "
-                        f"already listening; skipping"
-                    )
-                    continue
-                await basket_service.arm_and_start()
-                self._enable_basket_discovery(name)
-                logger.info(f"Strategy '{name}' started.")
-                continue
-            if strategy.is_running:
-                logger.info(
-                    f"Runner.start_all_strategies: '{name}' "
-                    f"already listening; skipping"
-                )
-                continue
-            strategy.start_listening()
-
-            logger.info(f"Strategy '{name}' started.")
-        logger.info("Runner.start_all_strategies: all strategies started")
-
     async def pause_strategy(self, name: str) -> None:
         basket_service = self.basket_strategy_services.get(name)
         if basket_service is not None:
