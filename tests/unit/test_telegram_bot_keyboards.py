@@ -28,6 +28,7 @@ from src.telegram_bot.keyboards import (
     get_shutdown_confirm_keyboard,
     get_statistics_keyboard,
     get_status_keyboard,
+    get_strategy_status_keyboard,
     get_strategies_keyboard,
     get_strategy_pause_submenu,
     get_strategy_start_submenu,
@@ -198,6 +199,42 @@ def test_status_keyboard_includes_baskets_button():
 
 
 # ---------------------------------------------------------------------------
+# Status → Strategy controls
+# ---------------------------------------------------------------------------
+
+
+def test_strategy_status_keyboard_stopped_strategy_offers_start_buttons():
+    markup = get_strategy_status_keyboard({"trend": _shut()})
+    data = _callback_data(markup)
+    texts = _button_texts(markup)
+
+    assert "start_level:trend:full" in data
+    assert "start_level:trend:exit_only" in data
+    assert "▶ Start" in texts
+    assert "▶ Exit only" in texts
+    assert "strategies_status_refresh" in data
+
+
+def test_strategy_status_keyboard_running_full_offers_stop_and_exit_only():
+    markup = get_strategy_status_keyboard({"pairs": _active()})
+    data = _callback_data(markup)
+
+    assert "pause:pairs" in data
+    assert "running_mode:pairs:exit_only" in data
+    assert "start_level:pairs:full" not in data
+
+
+def test_strategy_status_keyboard_running_exit_only_offers_stop_and_full():
+    markup = get_strategy_status_keyboard(
+        {"pairs": _active(RUNNING_MODE_EXIT_ONLY)}
+    )
+    data = _callback_data(markup)
+
+    assert "pause:pairs" in data
+    assert "running_mode:pairs:full" in data
+
+
+# ---------------------------------------------------------------------------
 # Start submenu
 # ---------------------------------------------------------------------------
 
@@ -211,7 +248,7 @@ def test_start_submenu_renders_full_and_exit_only_buttons():
 
     assert f"start_level:basket_3:{RUNNING_MODE_FULL}" in data
     assert f"start_level:basket_3:{RUNNING_MODE_EXIT_ONLY}" in data
-    assert "strategies_back" in data
+    assert "stat_status_back" in data
     assert "▶️ Entries + exits (full)" in texts
     assert "▶️ Exit only (no new entries)" in texts
     assert "🔙 Back to strategies" in texts
@@ -345,12 +382,13 @@ def test_dry_run_badge_constant_is_known_label():
 def test_main_keyboard_default_omits_dry_run_badge():
     """The default ``get_main_keyboard()`` (no arg) renders the
     pre-T-039 layout: no badge row, original 5 rows of action
-    buttons (Positions/Strategies, Discover Pairs/Statistics,
-    Status/Start All, Pause All/Close All, Help).
+    buttons (Positions, Statistics, Status/Start All,
+    Pause All/Close All, Help).
     """
     rows = _reply_rows(get_main_keyboard())
     assert rows[0] != [BTN_DRY_RUN_BADGE]
     assert BTN_DRY_RUN_BADGE not in [t for row in rows for t in row]
+    assert "📋 Strategies" not in [t for row in rows for t in row]
     # Sanity: the original 5 rows are still there.
     assert len(rows) == 5
 
@@ -364,9 +402,7 @@ def test_main_keyboard_dry_run_true_prepends_badge_row():
     assert rows[0] == [BTN_DRY_RUN_BADGE]
     # Original 5 rows + 1 badge row.
     assert len(rows) == 6
-    # The "📊 Positions" / "📋 Strategies" pair (was the first row
-    # pre-T-039) is now the second row.
-    assert rows[1] == ["📊 Positions", "📋 Strategies"]
+    assert rows[1] == ["📊 Positions"]
 
 
 def test_statistics_keyboard_default_omits_dry_run_badge():

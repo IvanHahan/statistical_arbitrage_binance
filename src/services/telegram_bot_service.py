@@ -44,7 +44,6 @@ from src.telegram_bot.handlers import (
     handle_status_services_button,
     handle_status_jobs_button,
     handle_status_strategy_button,
-    handle_strategies_button,
     handler_per_strategy_stats_button,
     handler_per_symbol_stats_button,
 )
@@ -67,7 +66,6 @@ from src.telegram_bot.keyboards import (
     BTN_STATUS_SERVICES,
     BTN_STATUS_JOBS,
     BTN_STATUS_STRATEGY,
-    BTN_STRATEGIES,
     get_main_keyboard,
 )
 from src.telegram_bot.utils import split_message
@@ -119,9 +117,6 @@ class TelegramBotService(Service):
 
         self.bot.on_message(filters.regex(f"^{BTN_POSITIONS}$"))(
             handle_positions_button
-        )
-        self.bot.on_message(filters.regex(f"^{BTN_STRATEGIES}$"))(
-            handle_strategies_button
         )
         self.bot.on_message(filters.regex(f"^{BTN_START_ALL}$"))(
             handle_start_all_button
