@@ -34,7 +34,7 @@ async def test_should_start_false_until_armed() -> None:
 @pytest.mark.asyncio
 async def test_arm_and_start_starts_strategy_listeners() -> None:
     service = _make_service()
-    service.basket_service.bootstrap = AsyncMock()
+    service.reload_baskets = AsyncMock()
 
     await service.arm_and_start()
 
@@ -46,45 +46,39 @@ async def test_arm_and_start_starts_strategy_listeners() -> None:
     }
     assert EventType.MARKET_TICK in event_types
     assert EventType.POSITION_CLOSED in event_types
-    basket_event_types = {
-        call.args[1]
-        for call in service.basket_service._event_bus_service.add_listener.call_args_list
-    }
-    assert EventType.BASKETS_UPDATED in basket_event_types
-    assert EventType.BASKETS_INVALIDATE in basket_event_types
-    assert EventType.SYMBOLS_UNTRADEABLE in basket_event_types
-    assert service.basket_service.is_running is True
+    assert EventType.BASKETS_UPDATED in event_types
+    assert EventType.BASKETS_INVALIDATE in event_types
+    assert EventType.SYMBOLS_UNTRADEABLE in event_types
 
 
 @pytest.mark.asyncio
 async def test_disarm_and_stop_stops_strategy_listeners() -> None:
     service = _make_service()
-    service.basket_service.bootstrap = AsyncMock()
+    service.reload_baskets = AsyncMock()
 
     await service.arm_and_start()
     await service.disarm_and_stop()
 
     assert service._armed is False
     assert service.is_running is False
-    assert service.basket_service.is_running is False
     assert service._event_bus_service.remove_listener.call_count >= 1
 
 
-def test_on_start_registers_strategy_event_listeners() -> None:
+@pytest.mark.asyncio
+async def test_on_start_registers_all_event_listeners() -> None:
     service = _make_service()
+    service.reload_baskets = AsyncMock()
 
-    import asyncio
-
-    asyncio.run(service.on_start())
+    await service.on_start()
 
     event_types = {
         call.args[1] for call in service._event_bus_service.add_listener.call_args_list
     }
     assert EventType.MARKET_TICK in event_types
     assert EventType.POSITION_CLOSED in event_types
-    assert EventType.BASKETS_UPDATED not in event_types
-    assert EventType.BASKETS_INVALIDATE not in event_types
-    assert EventType.SYMBOLS_UNTRADEABLE not in event_types
+    assert EventType.BASKETS_UPDATED in event_types
+    assert EventType.BASKETS_INVALIDATE in event_types
+    assert EventType.SYMBOLS_UNTRADEABLE in event_types
 
 
 def test_basket_strategy_service_is_manually_started() -> None:
@@ -98,25 +92,18 @@ def test_run_exit_only_moves_to_exit_only_mode() -> None:
 
     service.run_exit_only()
 
-    assert service.state == StrategyState.RUNNING_EXIT_ONLY
+    assert service.running_mode == "exit_only"
     assert service.can_open_positions is False
     assert service.can_close_positions is True
 
 
-def test_run_full_moves_back_to_full_mode() -> None:
+def test_run_full_restores_full_mode() -> None:
     service = _make_service()
     service.start_listening()
     service.run_exit_only()
 
     service.run_full()
 
-    assert service.state == StrategyState.RUNNING_FULL
+    assert service.running_mode == "full"
     assert service.can_open_positions is True
-
-
-def test_run_exit_only_noop_when_stopped() -> None:
-    service = _make_service()
-
-    service.run_exit_only()
-
-    assert service.state == StrategyState.STOPPED
+    assert service.can_close_positions is True

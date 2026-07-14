@@ -189,14 +189,16 @@ async def test_enable_basket_discovery_targets_named_instance():
 
     runner._enable_basket_discovery("basket_strategy_5")
 
+    runner.scheduler.resume_job.assert_called_once_with(
+        "basket_discovery:basket_strategy_5"
+    )
     runner.scheduler.run_job_now.assert_called_once_with(
         "basket_discovery:basket_strategy_5"
     )
-    runner.scheduler.resume_job.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_disable_basket_discovery_is_noop():
+async def test_disable_basket_discovery_pauses_job():
     runner = _build_runner()
     await _setup_jobs(runner)
     scheduler = MagicMock()
@@ -205,11 +207,13 @@ async def test_disable_basket_discovery_is_noop():
 
     runner._disable_basket_discovery("basket_strategy_7")
 
-    runner.scheduler.pause_job.assert_not_called()
+    runner.scheduler.pause_job.assert_called_once_with(
+        "basket_discovery:basket_strategy_7"
+    )
 
 
 @pytest.mark.asyncio
-async def test_pause_all_strategies_stops_basket_services_without_pausing_jobs():
+async def test_pause_all_strategies_stops_basket_services_and_pauses_jobs():
     runner = _build_runner()
     await _setup_jobs(runner)
     scheduler = MagicMock()
@@ -221,7 +225,9 @@ async def test_pause_all_strategies_stops_basket_services_without_pausing_jobs()
     await runner.pause_all_strategies()
     await asyncio.sleep(0)
 
-    runner.scheduler.pause_job.assert_not_called()
+    assert runner.scheduler.pause_job.call_count == len(
+        runner.basket_discovery_jobs
+    )
     for service in runner.basket_strategy_services.values():
         service.disarm_and_stop.assert_awaited()
 

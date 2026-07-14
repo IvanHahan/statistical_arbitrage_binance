@@ -1,12 +1,7 @@
-"""DEPRECATED — moved to :mod:`src.services.basket_service`."""
+"""DEPRECATED — basket state lives on :class:`BasketStrategyService`."""
 
-from src.services.basket_service import BasketService, BasketState, _default_expiry
+from src.services.basket_strategy_service import BasketStrategyService
 
-BasketManager = BasketService
+BasketManager = BasketStrategyService
 
-__all__ = [
-    "BasketManager",
-    "BasketService",
-    "BasketState",
-    "_default_expiry",
-]
+__all__ = ["BasketManager", "BasketStrategyService"]

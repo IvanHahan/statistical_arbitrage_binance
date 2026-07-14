@@ -226,7 +226,6 @@ class Runner:
                 fallback_symbols=_BASKET_DISCOVERY_FALLBACK_SYMBOLS,
                 discovery_config=discovery_config,
                 position_manager=self.position_manager,
-                strategy_service=service,
             )
             self.basket_strategy_services[name] = service
             self.basket_discovery_jobs[name] = discovery_job
@@ -361,17 +360,22 @@ class Runner:
         return BasketDiscoveryConfig()
 
     def _enable_basket_discovery(self, name: str) -> None:
-        """Fire the basket discovery job now that its strategy is listening."""
+        """Resume and trigger the basket discovery job for a listening strategy."""
         job = self.basket_discovery_jobs.get(name)
         if job is None:
             logger.warning(
                 f"No basket discovery job for '{name}'; cannot enable discovery"
             )
             return
+        self.scheduler.resume_job(job.job_id)
         self.scheduler.run_job_now(job.job_id)
 
     def _disable_basket_discovery(self, name: str) -> None:
-        """No-op: discovery is gated by ``BasketDiscoveryJob.should_run``."""
+        """Pause the basket discovery job while the strategy is shut."""
+        job = self.basket_discovery_jobs.get(name)
+        if job is None:
+            return
+        self.scheduler.pause_job(job.job_id)
 
     async def start_strategy(self, name: str) -> None:
         basket_service = self.basket_strategy_services.get(name)

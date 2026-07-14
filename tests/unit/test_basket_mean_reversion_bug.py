@@ -536,8 +536,8 @@ async def test_process_basket_mean_reversion_publishes_signal(strategy, basket):
     w = np.array(basket.cointegrating_vector)
     log_prices = np.log([40000.0, 2500.0, 150.0])
     state = strategy._baskets[basket.assets]
-    state.metadata.spread_mean = float(w @ log_prices)
-    state.metadata.spread_std = 0.01
+    state.spread_mean = float(w @ log_prices)
+    state.spread_std = 0.01
 
     for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("SOLUSDT", 150.0)]:
         strategy.prices[asset] = price

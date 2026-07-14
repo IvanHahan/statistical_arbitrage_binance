@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -59,59 +60,27 @@ def test_strategy_name_is_overridable_per_instance(strategy_3, strategy_5):
 
 
 @pytest.mark.asyncio
-async def test_on_discovered_baskets_ignores_other_strategy_name(strategy_3):
+async def test_on_baskets_updated_ignores_other_strategy_name(strategy_3):
     """A baskets-updated event for a different strategy_name is a no-op."""
-    event = {
-        "strategy_name": "basket_strategy_5",
-        "baskets": [
-            DiscoveredBasket(
-                assets=("BTCUSDT", "ETHUSDT", "BNBUSDT"),
-                cointegrating_vector=(1.0, -0.5, -0.5),
-                spread_mean=0.0,
-                spread_std=0.01,
-                half_life_hours=5.0,
-                trace_pvalue=0.03,
-                correlation=0.85,
-                discovered_at=__import__("datetime").datetime.now(
-                    __import__("datetime").timezone.utc
-                ),
-                expires_at=__import__("datetime").datetime.now(
-                    __import__("datetime").timezone.utc
-                ),
-                lookback_days=30,
-            ).to_dict()
-        ],
-    }
-    await strategy_3.basket_service._handle_discovery_update(event)
-    assert strategy_3._baskets == {}
+    strategy_3.reload_baskets = AsyncMock()
+
+    await strategy_3._on_baskets_updated_event(
+        {"data": json.dumps({"strategy_name": "basket_strategy_5"})}
+    )
+
+    strategy_3.reload_baskets.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_on_discovered_baskets_acts_on_matching_name(strategy_3):
-    """A baskets-updated event whose strategy_name matches IS applied."""
-    event = {
-        "strategy_name": "basket_strategy_3",
-        "baskets": [
-            DiscoveredBasket(
-                assets=("BTCUSDT", "ETHUSDT", "BNBUSDT"),
-                cointegrating_vector=(1.0, -0.5, -0.5),
-                spread_mean=0.0,
-                spread_std=0.01,
-                half_life_hours=5.0,
-                trace_pvalue=0.03,
-                correlation=0.85,
-                discovered_at=__import__("datetime").datetime.now(
-                    __import__("datetime").timezone.utc
-                ),
-                expires_at=__import__("datetime").datetime.now(
-                    __import__("datetime").timezone.utc
-                ),
-                lookback_days=30,
-            ).to_dict()
-        ],
-    }
-    await strategy_3.basket_service._handle_discovery_update(event)
-    assert ("BTCUSDT", "ETHUSDT", "BNBUSDT") in strategy_3._baskets
+async def test_on_baskets_updated_reloads_matching_name(strategy_3):
+    """A baskets-updated event whose strategy_name matches triggers reload."""
+    strategy_3.reload_baskets = AsyncMock()
+
+    await strategy_3._on_baskets_updated_event(
+        {"data": json.dumps({"strategy_name": "basket_strategy_3"})}
+    )
+
+    strategy_3.reload_baskets.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -134,13 +103,20 @@ async def test_on_baskets_invalidated_ignores_other_strategy_name(strategy_3):
     strategy_3.basket_manager.add_basket(
         basket.assets, discovered=basket, expires_at=basket.expires_at
     )
+    strategy_3.expire_basket = AsyncMock()
 
-    await strategy_3.basket_service._handle_invalidation(
+    await strategy_3._on_baskets_invalidate_event(
         {
-            "strategy_name": "basket_strategy_5",
-            "invalidated_baskets": [["BTCUSDT", "ETHUSDT", "BNBUSDT"]],
+            "data": json.dumps(
+                {
+                    "strategy_name": "basket_strategy_5",
+                    "invalidated_baskets": [["BTCUSDT", "ETHUSDT", "BNBUSDT"]],
+                }
+            )
         }
     )
+
+    strategy_3.expire_basket.assert_not_awaited()
     assert basket.assets in strategy_3._baskets
 
 

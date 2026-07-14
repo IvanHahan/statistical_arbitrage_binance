@@ -249,8 +249,8 @@ async def test_entry_opens_position_on_high_zscore(strategy, basket):
 
     # Set spread_std small so a small price deviation → large z
     state = strategy._baskets[basket.assets]
-    state.metadata.spread_std = 0.001  # type: ignore[union-attr]
-    state.metadata.spread_mean = 0.0  # type: ignore[union-attr]
+    state.spread_std = 0.001
+    state.spread_mean = 0.0
 
     for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("BNBUSDT", 300.0)]:
         strategy.prices[asset] = price
@@ -289,8 +289,8 @@ async def test_entry_skipped_when_zscore_below_threshold(strategy, basket):
     w = np.array(basket.cointegrating_vector)
     log_prices = np.log([40000.0, 2500.0, 300.0])
     state = strategy._baskets[basket.assets]
-    state.metadata.spread_mean = float(w @ log_prices)  # type: ignore[union-attr]
-    state.metadata.spread_std = 0.01  # type: ignore[union-attr]
+    state.spread_mean = float(w @ log_prices)
+    state.spread_std = 0.01
 
     for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("BNBUSDT", 300.0)]:
         strategy.prices[asset] = price
@@ -333,8 +333,8 @@ async def test_exit_closes_position_on_mean_reversion(strategy, basket):
     w = np.array(basket.cointegrating_vector)
     log_prices = np.log([40000.0, 2500.0, 300.0])
     state = strategy._baskets[basket.assets]
-    state.metadata.spread_mean = float(w @ log_prices)  # type: ignore[union-attr]
-    state.metadata.spread_std = 0.01  # type: ignore[union-attr]
+    state.spread_mean = float(w @ log_prices)
+    state.spread_std = 0.01
 
     for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("BNBUSDT", 300.0)]:
         strategy.prices[asset] = price
@@ -386,8 +386,8 @@ async def test_exit_uses_entry_basket_z_not_global(strategy, basket):
     w_a = np.array(basket_a.cointegrating_vector)
     log_prices_a = np.log([40000.0, 2500.0, 300.0])
     state = strategy._baskets[basket_a.assets]
-    state.metadata.spread_mean = float(w_a @ log_prices_a)  # type: ignore[union-attr]
-    state.metadata.spread_std = 0.01  # type: ignore[union-attr]
+    state.spread_mean = float(w_a @ log_prices_a)
+    state.spread_std = 0.01
 
     for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("BNBUSDT", 300.0)]:
         strategy.prices[asset] = price
@@ -410,8 +410,8 @@ async def test_open_position_legs_use_cointegrating_vector(strategy, basket):
     """Legs are sized by |w_i| (cointegrating vector weights)."""
 
     state = strategy._baskets[basket.assets]
-    state.metadata.spread_std = 0.001  # type: ignore[union-attr]
-    state.metadata.spread_mean = 0.0  # type: ignore[union-attr]
+    state.spread_std = 0.001
+    state.spread_mean = 0.0
 
     for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("BNBUSDT", 300.0)]:
         strategy.prices[asset] = price
@@ -655,45 +655,46 @@ def test_unregister_symbol_drops_price_slot(strategy):
 
 
 @pytest.mark.asyncio
-async def test_on_discovered_baskets_updates_state(strategy):
-    """on_discovered_baskets persists + updates in-memory state."""
-    new_basket = create_discovered_basket(
-        assets=("SOLUSDT", "ADAUSDT", "DOGEUSDT"),
+async def test_on_baskets_updated_reloads_matching_strategy(strategy):
+    """A baskets-updated event for this strategy triggers a DB reload."""
+    strategy.reload_baskets = AsyncMock()
+
+    await strategy._on_baskets_updated_event(
+        {"data": json.dumps({"strategy_name": "basket_strategy"})}
     )
-    event = {
-        "strategy_name": "basket_strategy",
-        "baskets": [new_basket.to_dict()],
-    }
 
-    # No DB pool → skip persistence, just update memory
-    await strategy.basket_service._handle_discovery_update(event)
-
-    assert new_basket.assets in strategy._baskets
-    # Non-expired baskets are preserved; new one is added alongside
-    assert len(strategy.baskets) == 2
+    strategy.reload_baskets.assert_awaited_once()
 
 
 @pytest.mark.asyncio
-async def test_on_discovered_baskets_ignores_other_strategy(strategy):
+async def test_on_baskets_updated_ignores_other_strategy(strategy):
     """Events for other strategies are ignored."""
-    event = {
-        "strategy_name": "other_strategy",
-        "baskets": [],
-    }
-    await strategy.basket_service._handle_discovery_update(event)
-    # State unchanged
-    assert len(strategy.baskets) == 1
+    strategy.reload_baskets = AsyncMock()
+
+    await strategy._on_baskets_updated_event(
+        {"data": json.dumps({"strategy_name": "other_strategy"})}
+    )
+
+    strategy.reload_baskets.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_on_baskets_invalidated_removes_basket(strategy, basket):
-    """on_baskets_invalidated removes the basket from in-memory state."""
-    event = {
-        "strategy_name": "basket_strategy",
-        "invalidated_baskets": [list(basket.assets)],
-    }
-    await strategy.basket_service._handle_invalidation(event)
-    assert basket.assets not in strategy._baskets
+async def test_on_baskets_invalidated_expires_basket(strategy, basket):
+    """A baskets-invalidate event soft-expires the named basket."""
+    strategy.expire_basket = AsyncMock()
+
+    await strategy._on_baskets_invalidate_event(
+        {
+            "data": json.dumps(
+                {
+                    "strategy_name": "basket_strategy",
+                    "invalidated_baskets": [list(basket.assets)],
+                }
+            )
+        }
+    )
+
+    strategy.expire_basket.assert_awaited_once_with(basket.assets)
 
 
 @pytest.mark.asyncio
@@ -935,8 +936,8 @@ class TestRunningMode:
         w = np.array(basket.cointegrating_vector)
         log_prices = np.log([40000.0, 2500.0, 300.0])
         state = s._baskets[basket.assets]
-        state.metadata.spread_mean = float(w @ log_prices)  # type: ignore[union-attr]
-        state.metadata.spread_std = 0.01  # type: ignore[union-attr]
+        state.spread_mean = float(w @ log_prices)
+        state.spread_std = 0.01
 
         def _mock_leg(symbol, side):
             leg = MagicMock(symbol=symbol, side=side)

@@ -1,4 +1,4 @@
-"""BasketService registers basket events on the event bus (ADR-017 D6)."""
+"""BasketStrategyService registers basket events on the event bus (ADR-017 D6)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from src.position_manager import BasePositionManager
-from src.services.basket_service import BasketService
 from src.services.basket_strategy_service import (
     BasketStrategyConfig,
     BasketStrategyService,
@@ -30,13 +29,13 @@ def _make_basket_strategy(strategy_name: str = "basket_strategy_3") -> BasketStr
 async def test_on_start_registers_baskets_updated_listener():
     strategy = _make_basket_strategy()
     strategy._armed = True
-    strategy.basket_service.bootstrap = AsyncMock()
+    strategy.reload_baskets = AsyncMock()
 
-    await strategy.basket_service.on_start()
+    await strategy.on_start()
 
     event_types = {
         call.args[1]
-        for call in strategy.basket_service._event_bus_service.add_listener.call_args_list
+        for call in strategy._event_bus_service.add_listener.call_args_list
     }
     assert EventType.BASKETS_UPDATED in event_types
 
@@ -45,13 +44,13 @@ async def test_on_start_registers_baskets_updated_listener():
 async def test_on_start_registers_baskets_invalidate_listener():
     strategy = _make_basket_strategy()
     strategy._armed = True
-    strategy.basket_service.bootstrap = AsyncMock()
+    strategy.reload_baskets = AsyncMock()
 
-    await strategy.basket_service.on_start()
+    await strategy.on_start()
 
     event_types = {
         call.args[1]
-        for call in strategy.basket_service._event_bus_service.add_listener.call_args_list
+        for call in strategy._event_bus_service.add_listener.call_args_list
     }
     assert EventType.BASKETS_INVALIDATE in event_types
 
@@ -64,33 +63,33 @@ async def test_on_start_registers_basket_listeners_for_multiple_instances():
     }
     for strategy in strategies.values():
         strategy._armed = True
-        strategy.basket_service.bootstrap = AsyncMock()
-        await strategy.basket_service.on_start()
+        strategy.reload_baskets = AsyncMock()
+        await strategy.on_start()
 
     for name, strategy in strategies.items():
         event_types = {
             call.args[1]
-            for call in strategy.basket_service._event_bus_service.add_listener.call_args_list
+            for call in strategy._event_bus_service.add_listener.call_args_list
         }
         assert EventType.BASKETS_UPDATED in event_types, name
         assert EventType.BASKETS_INVALIDATE in event_types, name
 
 
 @pytest.mark.asyncio
-async def test_on_start_uses_basket_service_event_handlers():
+async def test_on_start_uses_strategy_event_handlers():
     strategy = _make_basket_strategy()
     strategy._armed = True
-    strategy.basket_service.bootstrap = AsyncMock()
+    strategy.reload_baskets = AsyncMock()
 
-    await strategy.basket_service.on_start()
+    await strategy.on_start()
 
     handlers = {
         call.args[2]
-        for call in strategy.basket_service._event_bus_service.add_listener.call_args_list
+        for call in strategy._event_bus_service.add_listener.call_args_list
     }
-    assert strategy.basket_service._on_baskets_updated_event in handlers
-    assert strategy.basket_service._on_baskets_invalidate_event in handlers
-    assert strategy.basket_service._on_symbols_untradeable_event in handlers
+    assert strategy._on_baskets_updated_event in handlers
+    assert strategy._on_baskets_invalidate_event in handlers
+    assert strategy._on_symbols_untradeable_event in handlers
 
 
 def test_register_all_callbacks_is_noop_for_basket_services():

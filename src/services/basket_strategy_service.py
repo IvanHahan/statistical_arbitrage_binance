@@ -7,7 +7,6 @@ on triples (k=3), one cointegrating vector ``w`` per basket, live spread
 
 from __future__ import annotations
 
-import asyncio
 import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -17,6 +16,7 @@ import numpy as np
 from pydantic import BaseModel
 
 from src.basket_discovery.models import DiscoveredBasket
+from src.data_operations.discovered_baskets import DiscoveredBasketCRUD
 from src.domain import (
     INVALIDATING_CLOSE_REASONS,
     Position,
@@ -29,8 +29,7 @@ from src.services.event_bus import EventType, get_bus
 from src.services.event_bus.in_memory import Listener
 from src.services.event_bus.service import RedisEventBusService
 from src.strategies.base_strategy import BaseStrategy, running_mode_label
-from src.services.basket_service import BasketService, BasketState
-from src.streams.listeners import parse_position, parse_tick_data
+from src.streams.listeners import parse_json_data, parse_position, parse_tick_data
 from src.utils.logging import logger
 
 
@@ -57,17 +56,9 @@ class BasketStrategyConfig(BaseModel):
 class BasketStrategyService(BaseStrategy):
     """Statistical arbitrage strategy for cointegrated asset baskets.
 
-    Trades the spread ``w · log(prices)`` where ``w`` is the Johansen
-    cointegrating vector from basket discovery. Entry when ``|z| > zscore_entry``;
-    exit when ``|z| < zscore_exit``.
-
-    Strategies do not auto-start at boot — the operator arms them via
-    :meth:`arm_and_start` (Runner / Telegram).
-
-    ADR-017: the runner constructs **one instance per** ``basket_strategy_*``
-    YAML entry; ``strategy_name`` on each instance is the dict key
-    (e.g. ``basket_strategy_5``). The class-level default below is only
-    a fallback for direct unit tests.
+    Basket state is loaded from PostgreSQL on start and whenever a
+    ``baskets:updated`` / ``baskets:invalidate`` event arrives. The
+    discovery job owns DB writes; this service only reads and reacts.
     """
 
     strategy_name = "basket_strategy"
@@ -85,26 +76,19 @@ class BasketStrategyService(BaseStrategy):
         self.depends_on(event_bus_service)
 
         self.config = config
-
         self.position_manager = position_manager
         self._event_bus_service = event_bus_service
         self._listeners: list[Listener] = []
         self._db_pool = db_pool
+        self._crud: Optional[DiscoveredBasketCRUD] = None
         self._armed = False
 
-        self.basket_service = BasketService(
-            strategy_name=self.strategy_name,
-            position_manager=position_manager,
-            event_bus_service=event_bus_service,
-            strategy=self,
-            db_pool=db_pool,
-            log_interval=config.log_interval,
-        )
+        self._baskets: Dict[Tuple[str, ...], DiscoveredBasket] = {}
+        self._last_entry_time: Dict[Tuple[str, ...], float] = {}
+        self._last_log_time: Dict[str, float] = {}
 
         self.prices: Dict[str, Optional[float]] = {}
         self._last_tick_per_symbol: Dict[str, datetime] = {}
-        self._cleanup_interval_sec: float = 60.0
-        self._last_cleanup_time: float = 0.0
 
         logger.info(
             f"BasketStrategyService initialized: {strategy_name} "
@@ -117,29 +101,34 @@ class BasketStrategyService(BaseStrategy):
         return True
 
     @property
-    def basket_manager(self) -> BasketService:
-        """Backward-compatible alias for :attr:`basket_service`."""
-        return self.basket_service
+    def basket_manager(self) -> BasketStrategyService:
+        """Backward-compatible alias used by tests and Telegram handlers."""
+        return self
+
+    @property
+    def db_pool(self) -> Optional[Any]:
+        return self._db_pool
+
+    @db_pool.setter
+    def db_pool(self, value: Optional[Any]) -> None:
+        self._db_pool = value
+        self._crud = None
 
     @property
     def symbols(self) -> Set[str]:
-        """Return all symbols present in active baskets."""
-        return self.basket_service.symbols
+        symbols: Set[str] = set()
+        for assets in self._baskets:
+            symbols.update(assets)
+        return symbols
 
     @property
     def baskets(self) -> List[DiscoveredBasket]:
-        """Return current active baskets."""
-        return self.basket_service.baskets
+        return list(self._baskets.values())
 
     @property
-    def _baskets(self) -> Dict[Tuple[str, ...], BasketState]:
-        """Backward-compat access to the internal basket map."""
-        return self.basket_service._baskets
-
-    @_baskets.setter
-    def _baskets(self, value: Dict[Tuple[str, ...], BasketState]) -> None:
-        """Allow tests to inject basket state directly."""
-        self.basket_service._baskets = value
+    def active_baskets(self) -> List[DiscoveredBasket]:
+        now = datetime.now(timezone.utc)
+        return [b for b in self._baskets.values() if b.expires_at > now]
 
     # ========================================================================
     # Service lifecycle
@@ -149,6 +138,7 @@ class BasketStrategyService(BaseStrategy):
         return self._armed
 
     async def on_start(self) -> None:
+        await self.reload_baskets()
         super().start_listening()
         self._listeners.append(
             self._event_bus_service.add_listener(
@@ -164,50 +154,202 @@ class BasketStrategyService(BaseStrategy):
                 self._on_position_closed_event,
             )
         )
+        self._listeners.append(
+            self._event_bus_service.add_listener(
+                self.name,
+                EventType.BASKETS_UPDATED,
+                self._on_baskets_updated_event,
+            )
+        )
+        self._listeners.append(
+            self._event_bus_service.add_listener(
+                self.name,
+                EventType.BASKETS_INVALIDATE,
+                self._on_baskets_invalidate_event,
+            )
+        )
+        self._listeners.append(
+            self._event_bus_service.add_listener(
+                self.name,
+                EventType.SYMBOLS_UNTRADEABLE,
+                self._on_symbols_untradeable_event,
+            )
+        )
         self._mark_running()
+        logger.info(
+            f"BasketStrategyService started for {self.strategy_name}: "
+            f"{len(self._baskets)} basket(s)"
+        )
 
     async def on_stop(self) -> None:
         for listener in list(self._listeners):
             self._event_bus_service.remove_listener(listener)
         self._listeners.clear()
-        if self.basket_service.is_running:
-            await self.basket_service.stop()
 
     async def arm_and_start(self) -> None:
-        """Start basket service and strategy listeners."""
+        """Arm the strategy and start event listeners."""
         self._armed = True
-        await self.basket_service.start()
         await self.start()
 
     async def disarm_and_stop(self) -> None:
-        """Stop strategy and basket service listeners."""
+        """Stop listeners and disarm the strategy."""
         await self.stop()
-        if self.basket_service.is_running:
-            await self.basket_service.stop()
         self._armed = False
 
-    # ========================================================================
-    # Strategy lifecycle
-    # ========================================================================
-
     def stop_listening(self) -> None:
-        """Stop reacting to market ticks."""
         super().stop_listening()
         logger.info("BasketStrategyService stopped listening for tick data")
 
-    @property
-    def db_pool(self) -> Optional[Any]:
-        """Return the DB pool and keep the basket service in sync."""
-        return self._db_pool
+    # ========================================================================
+    # Basket state (loaded from DB)
+    # ========================================================================
 
-    @db_pool.setter
-    def db_pool(self, value: Optional[Any]) -> None:
-        """Update both the strategy and the basket service DB pool references."""
-        self._db_pool = value
-        self.basket_service.db_pool = value
+    def _get_crud(self) -> Optional[DiscoveredBasketCRUD]:
+        if self._crud is not None:
+            return self._crud
+        if self._db_pool is None:
+            return None
+        self._crud = DiscoveredBasketCRUD(self._db_pool)
+        return self._crud
+
+    async def reload_baskets(self) -> None:
+        """Load non-expired baskets plus baskets tied to open positions."""
+        crud = self._get_crud()
+        if crud is None:
+            logger.warning(
+                f"No db_pool available; keeping in-memory baskets for "
+                f"{self.strategy_name}"
+            )
+            return
+
+        self._baskets.clear()
+        discovered: list[DiscoveredBasket] = []
+        try:
+            discovered = await crud.get_active_baskets(
+                strategy_type=self.strategy_name
+            )
+        except Exception as exc:
+            logger.warning(
+                f"Failed to load discovered baskets for "
+                f"{self.strategy_name}: {exc}"
+            )
+        position_assets = await self._get_active_position_basket_assets()
+        for basket in discovered:
+            self._baskets[basket.assets] = basket
+            self._init_entry_timing(basket.assets)
+
+        for assets in position_assets:
+            if assets in self._baskets:
+                continue
+            basket = await crud.get_basket(self.strategy_name, assets)
+            if basket is not None:
+                self._baskets[assets] = basket
+                self._init_entry_timing(assets)
+        baskets_str = (
+            ", ".join("/".join(a) for a in self._baskets) if self._baskets else "none"
+        )
+        logger.info(
+            f"{self.strategy_name} loaded {len(self._baskets)} basket(s): "
+            f"{baskets_str}"
+        )
+
+    def add_basket(
+        self,
+        assets: Tuple[str, ...],
+        discovered: Optional[DiscoveredBasket] = None,
+        expires_at: Optional[datetime] = None,
+    ) -> None:
+        """Inject basket state (tests / manual setup)."""
+        if discovered is None:
+            return
+        if expires_at is not None and expires_at != discovered.expires_at:
+            discovered = DiscoveredBasket(
+                assets=discovered.assets,
+                cointegrating_vector=discovered.cointegrating_vector,
+                spread_mean=discovered.spread_mean,
+                spread_std=discovered.spread_std,
+                half_life_hours=discovered.half_life_hours,
+                trace_pvalue=discovered.trace_pvalue,
+                correlation=discovered.correlation,
+                discovered_at=discovered.discovered_at,
+                expires_at=expires_at,
+                lookback_days=discovered.lookback_days,
+                auto_selected=discovered.auto_selected,
+            )
+        self._baskets[assets] = discovered
+        self._init_entry_timing(assets)
+
+    def is_tracked(self, assets: Tuple[str, ...]) -> bool:
+        return assets in self._baskets
+
+    def is_active(self, assets: Tuple[str, ...]) -> bool:
+        basket = self._baskets.get(assets)
+        if basket is None:
+            return False
+        return basket.expires_at > datetime.now(timezone.utc)
+
+    async def expire_basket(self, assets: Tuple[str, ...]) -> None:
+        """Soft-expire a basket in the DB and reload local state."""
+        crud = self._get_crud()
+        if crud is not None:
+            try:
+                await crud.invalidate_basket(self.strategy_name, assets)
+            except Exception as exc:
+                label = "/".join(assets)
+                logger.warning(
+                    f"Failed to invalidate basket {label} in DB: {exc}"
+                )
+            await self.reload_baskets()
+            return
+
+        basket = self._baskets.get(assets)
+        if basket is not None:
+            basket.expires_at = datetime.now(timezone.utc)
+        self._sync_symbol_callbacks()
+
+    async def cleanup(self) -> List[Tuple[str, ...]]:
+        """Reload baskets from the DB (expired rows are pruned by the job)."""
+        before = set(self._baskets)
+        await self.reload_baskets()
+        return sorted(before - set(self._baskets))
+
+    def record_entry(self, assets: Tuple[str, ...]) -> None:
+        self._last_entry_time[assets] = time.time()
+
+    def seconds_since_entry(self, assets: Tuple[str, ...]) -> float:
+        if assets not in self._last_entry_time:
+            return float("inf")
+        return time.time() - self._last_entry_time[assets]
+
+    def should_log(self, key: str) -> bool:
+        last = self._last_log_time.get(key, 0)
+        return time.time() - last >= self.config.log_interval
+
+    def record_log(self, key: str) -> None:
+        self._last_log_time[key] = time.time()
+
+    def _init_entry_timing(self, assets: Tuple[str, ...]) -> None:
+        if assets not in self._last_entry_time:
+            self._last_entry_time[assets] = 0.0
+
+    async def _get_active_position_basket_assets(self) -> set[Tuple[str, ...]]:
+        baskets: set[Tuple[str, ...]] = set()
+        try:
+            active_positions = await self.position_manager.get_active_positions(
+                strategy_type=self.strategy_name
+            )
+            for position in active_positions:
+                basket_assets = position.metadata.get("basket_assets")
+                if basket_assets is not None:
+                    baskets.add(tuple(basket_assets))
+        except Exception as exc:
+            logger.warning(
+                f"Failed to load active position baskets for "
+                f"{self.strategy_name}: {exc}"
+            )
+        return baskets
 
     def _sync_symbol_callbacks(self) -> None:
-        """Sync price slots with current basket symbols."""
         target = self.symbols
         current = set(self.prices.keys())
 
@@ -224,14 +366,12 @@ class BasketStrategyService(BaseStrategy):
             self._unregister_symbol(symbol)
 
     def _register_symbol(self, symbol: str) -> None:
-        """Track a symbol for incoming market ticks."""
         if symbol in self.prices:
             return
         self.prices[symbol] = None
         logger.info(f"Added tick slot for {symbol}")
 
     def _unregister_symbol(self, symbol: str) -> None:
-        """Drop the stored price for a symbol."""
         if symbol in self.prices:
             self.prices.pop(symbol, None)
         logger.info(f"Removed tick slot for {symbol}")
@@ -254,8 +394,32 @@ class BasketStrategyService(BaseStrategy):
         position = parse_position(payload)
         await self.on_position_closed(position)
 
+    async def _on_baskets_updated_event(self, payload: dict) -> None:
+        event = parse_json_data(payload) if "data" in payload else payload
+        strategy_name = event.get("strategy_name")
+        if strategy_name and strategy_name != self.strategy_name:
+            return
+        await self.reload_baskets()
+
+    async def _on_baskets_invalidate_event(self, payload: dict) -> None:
+        event = parse_json_data(payload) if "data" in payload else payload
+        strategy_name = event.get("strategy_name")
+        if strategy_name and strategy_name != self.strategy_name:
+            return
+
+        invalidated = event.get("invalidated_baskets", []) or []
+        for assets in invalidated:
+            await self.expire_basket(tuple(assets))
+
+    async def _on_symbols_untradeable_event(self, payload: dict) -> None:
+        symbols = set(payload.get("symbols", []))
+        if not symbols:
+            return
+        for assets in list(self._baskets):
+            if any(symbol in symbols for symbol in assets):
+                await self.expire_basket(assets)
+
     async def on_position_closed(self, position: Position) -> None:
-        """Cleanup after a position closes."""
         reason = position.metadata.get("reason")
         triggered_by = position.metadata.get("triggered_by")
         risk_close = (
@@ -265,43 +429,25 @@ class BasketStrategyService(BaseStrategy):
         if risk_close:
             assets = position.metadata.get("basket_assets")
             if assets:
-                await self.basket_service.expire_basket(tuple(assets))
-
-        await self.basket_service.cleanup()
-        self._sync_symbol_callbacks()
+                await self.expire_basket(tuple(assets))
+        else:
+            await self.reload_baskets()
 
         if risk_close:
             await self._publish_trading_unlock()
 
     async def _publish_trading_unlock(self) -> None:
-        """Publish a trading unlock event for this strategy."""
         await get_bus().publish(
             EventType.TRADING_UNLOCK,
             {"strategy": self.strategy_name},
         )
         logger.info(f"Published trading:unlock for {self.strategy_name}")
 
-    async def _maybe_cleanup(self) -> None:
-        """Run expired-basket cleanup if enough time has elapsed."""
-        now = time.time()
-        if now - self._last_cleanup_time < self._cleanup_interval_sec:
-            return
-        self._last_cleanup_time = now
-
-        async def _cleanup_baskets() -> None:
-            await self.basket_service.cleanup()
-
-        try:
-            asyncio.create_task(_cleanup_baskets())
-        except RuntimeError:
-            await _cleanup_baskets()
-
     # ========================================================================
-    # Tick Processing (hot path)
+    # Tick processing
     # ========================================================================
 
     async def on_tick(self, tick: TickData) -> None:
-        """Handle incoming tick data and react immediately."""
         try:
             if tick.symbol not in self.prices:
                 self._log_throttled(
@@ -310,10 +456,9 @@ class BasketStrategyService(BaseStrategy):
                 return
 
             self._last_tick_per_symbol[tick.symbol] = datetime.now(timezone.utc)
-            await self._maybe_cleanup()
             self.prices[tick.symbol] = float(tick.price)
 
-            for basket in self.basket_service.baskets:
+            for basket in self.baskets:
                 if tick.symbol in basket.assets:
                     if self._has_sufficient_data(basket.assets):
                         await self.process_basket(basket)
@@ -330,14 +475,12 @@ class BasketStrategyService(BaseStrategy):
             raise
 
     async def process(self) -> Optional[Signal]:
-        """Process all active baskets (used by the simulation runner)."""
-        for basket in self.basket_service.baskets:
+        for basket in self.baskets:
             if self._has_sufficient_data(basket.assets):
                 await self.process_basket(basket)
         return None
 
     async def process_basket(self, basket: DiscoveredBasket) -> None:
-        """Process a single basket: compute spread, manage positions."""
         if not self.is_running:
             return
 
@@ -363,7 +506,7 @@ class BasketStrategyService(BaseStrategy):
             if self.can_close_positions:
                 await self._manage_exits(z, basket, active_positions)
 
-            if self.can_open_positions:
+            if self.can_open_positions and self.is_active(basket.assets):
                 if len(active_positions) >= self.config.max_positions:
                     self._log_throttled(
                         "entry_eval",
@@ -388,15 +531,12 @@ class BasketStrategyService(BaseStrategy):
             raise
 
     def _has_sufficient_data(self, assets: Tuple[str, ...]) -> bool:
-        """Check that every asset has a current price."""
         for asset in assets:
-            price = self.prices.get(asset)
-            if price is None:
+            if self.prices.get(asset) is None:
                 return False
         return True
 
     def _get_current_prices(self, assets: Tuple[str, ...]) -> np.ndarray:
-        """Get current prices for all assets in basket order."""
         prices = []
         for asset in assets:
             price = self.prices[asset]
@@ -412,7 +552,6 @@ class BasketStrategyService(BaseStrategy):
         prices: np.ndarray,
         n_active: int,
     ) -> None:
-        """Evaluate and potentially open a new basket position."""
         if abs(z) <= self.config.zscore_entry:
             self._log_throttled(
                 "entry_eval",
@@ -429,7 +568,7 @@ class BasketStrategyService(BaseStrategy):
             )
             return
 
-        since_entry = self.basket_service.seconds_since_entry(basket.assets)
+        since_entry = self.seconds_since_entry(basket.assets)
         if since_entry < self.config.backoff_entry_sec:
             self._log_throttled(
                 "entry_eval",
@@ -449,7 +588,6 @@ class BasketStrategyService(BaseStrategy):
         await self._open_position(z, basket, prices)
 
     def _is_profitable(self, z: float, basket: DiscoveredBasket) -> bool:
-        """Check if expected profit exceeds commission + margin."""
         z_change = abs(z) - self.config.zscore_exit
         expected_spread_change = z_change * basket.spread_std
 
@@ -478,7 +616,6 @@ class BasketStrategyService(BaseStrategy):
         basket: DiscoveredBasket,
         prices: np.ndarray,
     ) -> None:
-        """Open a basket position with N legs from the cointegrating vector."""
         w = np.array(basket.cointegrating_vector)
         direction = -1 if z > 0 else 1
         total_abs_w = float(np.sum(np.abs(w)))
@@ -536,7 +673,7 @@ class BasketStrategyService(BaseStrategy):
             {"data": signal.model_dump_json()},
         )
 
-        self.basket_service.record_entry(basket.assets)
+        self.record_entry(basket.assets)
 
         logger.info(
             f"Opened basket position {signal.id}: {len(legs)} legs, "
@@ -550,7 +687,6 @@ class BasketStrategyService(BaseStrategy):
         basket: DiscoveredBasket,
         active_positions: List[Position],
     ) -> None:
-        """Evaluate and potentially close existing basket positions."""
         for position in active_positions:
             pos_assets = position.metadata.get("basket_assets")
             if pos_assets != list(basket.assets):
@@ -564,7 +700,6 @@ class BasketStrategyService(BaseStrategy):
         position: Position,
         reason: str = "UNKNOWN",
     ) -> None:
-        """Close an existing basket position."""
         legs = [
             TradeLeg(
                 id=leg.id,
@@ -598,7 +733,6 @@ class BasketStrategyService(BaseStrategy):
         )
 
     def get_metrics(self) -> Dict:
-        """Get strategy state and metrics."""
         last_tick_per_symbol = {
             asset: (
                 self._last_tick_per_symbol[asset].isoformat()
@@ -608,26 +742,33 @@ class BasketStrategyService(BaseStrategy):
             for asset in self.prices
         }
 
-        metrics = self.basket_service.get_metrics()
-        metrics.update(
-            {
-                "strategy": self.strategy_name,
-                "service_state": self.state.name,
-                "running_mode": self.running_mode,
-                "running_mode_label": running_mode_label(self.running_mode),
-                "is_running": self.is_running,
-                "active_baskets": len(self.basket_service._baskets),
-                "basket_assets": [list(a) for a in self.basket_service._baskets],
-                "last_tick_per_symbol": last_tick_per_symbol,
-            }
-        )
-        return metrics
+        now = datetime.now(timezone.utc)
+        return {
+            "strategy": self.strategy_name,
+            "service_state": self.state.name,
+            "running_mode": self.running_mode,
+            "running_mode_label": running_mode_label(self.running_mode),
+            "is_running": self.is_running,
+            "total_baskets": len(self._baskets),
+            "basket_assets": [list(a) for a in self._baskets],
+            "active_baskets": len(self._baskets),
+            "active_basket_assets": [
+                list(a) for a, b in self._baskets.items() if b.expires_at > now
+            ],
+            "expired_basket_assets": [
+                list(a) for a, b in self._baskets.items() if b.expires_at <= now
+            ],
+            "basket_expiry": {
+                "/".join(assets): basket.expires_at.isoformat()
+                for assets, basket in self._baskets.items()
+            },
+            "last_tick_per_symbol": last_tick_per_symbol,
+        }
 
     def _log_throttled(self, key: str, message: str) -> None:
-        """Log message if enough time has passed."""
-        if self.basket_service.should_log(key):
+        if self.should_log(key):
             logger.info(message)
-            self.basket_service.record_log(key)
+            self.record_log(key)
 
 
 __all__ = ["BasketStrategyConfig", "BasketStrategyService"]

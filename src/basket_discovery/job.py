@@ -2,17 +2,17 @@
 
 A ``BaseJob`` (ADR-008 D3) that gates on the DB
 (``discovered_basket_crud.get_active_baskets``), fetches historical
-data, runs Johansen analysis on a ``ProcessPoolExecutor``, and
-publishes ``baskets:updated``. The strategy owns persistence
-(``crud.save_baskets``); the job is read-only (ADR-009 D1/D2
-mirrored). One job per basket strategy instance (ADR-017 D3).
+data, runs Johansen analysis on a ``ProcessPoolExecutor``, persists
+results to PostgreSQL, prunes expired rows with no open positions, and
+publishes ``baskets:updated`` so strategies reload from the DB.
+One job per basket strategy instance (ADR-017 D3).
 """
 
 import asyncio
 import json
 from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from src.basket_discovery.engine import (
     BasketDiscoveryConfig,
@@ -20,7 +20,9 @@ from src.basket_discovery.engine import (
     analyze_baskets_sync,
     get_top_symbols_by_volume,
 )
+from src.basket_discovery.models import DiscoveredBasket
 from src.data_operations.discovered_baskets import DiscoveredBasketCRUD
+from src.domain import Position
 from src.infra.db import DatabasePool
 from src.infra.exchange import BinanceClient
 from src.position_manager.base import BasePositionManager
@@ -29,17 +31,13 @@ from src.services.event_bus import EventType, get_bus
 from src.utils.alerts import publish_alert
 from src.utils.logging import logger
 
-if TYPE_CHECKING:
-    from src.services.basket_strategy_service import BasketStrategyService
-
 
 class BasketDiscoveryJob(BaseJob):
     """Encapsulates the basket auto-discovery loop (ADR-016).
 
-    Decoupled from the strategy (mirrors ADR-009 D1/D2 for baskets):
-    the "should I run?" decision is a single async DB query against
-    :class:`DiscoveredBasketCRUD`.  The strategy owns the
-    ``discovered_baskets`` table writes.
+    The job owns ``discovered_baskets`` persistence: it upserts new
+    discoveries, deletes expired rows that have no open positions, and
+    notifies strategies via ``baskets:updated``.
     """
 
     @property
@@ -62,7 +60,6 @@ class BasketDiscoveryJob(BaseJob):
         fallback_symbols: Optional[List[str]] = None,
         discovery_config: Optional[BasketDiscoveryConfig] = None,
         position_manager: Optional[BasePositionManager] = None,
-        strategy_service: Optional["BasketStrategyService"] = None,
     ):
         super().__init__()
         self.strategy_name = strategy_name
@@ -73,7 +70,6 @@ class BasketDiscoveryJob(BaseJob):
         self.fallback_symbols = fallback_symbols or []
         self.discovery_config = discovery_config or BasketDiscoveryConfig()
         self.position_manager = position_manager
-        self._strategy_service = strategy_service
 
         self._interval_sec = float(self.discovery_config.check_interval_sec)
 
@@ -165,7 +161,13 @@ class BasketDiscoveryJob(BaseJob):
         for dp_dict in raw_results[: config.max_baskets]:
             dp_dict["auto_selected"] = True
 
-        await self.publish_results(raw_results[: config.max_baskets])
+        discovered = [
+            DiscoveredBasket.from_dict(dp_dict)
+            for dp_dict in raw_results[: config.max_baskets]
+        ]
+        await self.crud.upsert_baskets(self.strategy_name, discovered)
+        await self._delete_expired_without_positions()
+        await self.publish_results(discovered)
 
     # ------------------------------------------------------------------
     # Policy
@@ -217,13 +219,7 @@ class BasketDiscoveryJob(BaseJob):
         return (datetime.now(timezone.utc) - last_entry) < timedelta(hours=5)
 
     async def should_run(self) -> bool:
-        """Run only when the basket strategy is listening and DB gates pass."""
-        if (
-            self._strategy_service is not None
-            and not self._strategy_service.is_running
-        ):
-            return False
-
+        """Run only when DB gates pass (scheduler pauses when strategy is shut)."""
         if not await self._ensure_crud():
             return False
 
@@ -271,20 +267,63 @@ class BasketDiscoveryJob(BaseJob):
 
         return self.fallback_symbols
 
+    async def _delete_expired_without_positions(self) -> int:
+        """Hard-delete expired baskets that have no open positions."""
+        assert self.crud is not None
+        expired = await self.crud.get_expired_baskets(
+            strategy_type=self.strategy_name
+        )
+        deleted = 0
+        for basket in expired:
+            if await self._basket_has_active_positions(basket.assets):
+                continue
+            deleted += await self.crud.delete_basket(
+                self.strategy_name, basket.assets
+            )
+        if deleted:
+            logger.info(
+                f"Deleted {deleted} expired basket(s) with no open positions "
+                f"for '{self.strategy_name}'"
+            )
+        return deleted
+
+    async def _basket_has_active_positions(
+        self, assets: Tuple[str, ...]
+    ) -> bool:
+        if self.position_manager is None:
+            return False
+        try:
+            active = await self.position_manager.get_active_positions(
+                strategy_type=self.strategy_name
+            )
+        except Exception as exc:
+            logger.warning(
+                f"BasketDiscoveryJob for '{self.strategy_name}': "
+                f"position query failed: {exc}"
+            )
+            return False
+        return any(self._position_matches_basket(p, assets) for p in active)
+
+    @staticmethod
+    def _position_matches_basket(
+        position: Position, assets: Tuple[str, ...]
+    ) -> bool:
+        pos_assets = position.metadata.get("basket_assets")
+        if pos_assets is None:
+            return False
+        return list(pos_assets) == list(assets)
+
     # ------------------------------------------------------------------
     # Result publishing
     # ------------------------------------------------------------------
 
-    async def publish_results(self, selected: List[Dict]) -> None:
-        """Publish basket update and discovery completion events."""
+    async def publish_results(self, selected: List[DiscoveredBasket]) -> None:
+        """Notify strategies to reload baskets from the DB."""
         await get_bus().publish(
             EventType.BASKETS_UPDATED,
             {
                 "data": json.dumps(
-                    {
-                        "strategy_name": self.strategy_name,
-                        "baskets": selected,
-                    },
+                    {"strategy_name": self.strategy_name},
                     default=str,
                 )
             },
@@ -299,7 +338,7 @@ class BasketDiscoveryJob(BaseJob):
             },
         )
 
-        baskets_str = ", ".join([" / ".join(b["assets"]) for b in selected])
+        baskets_str = ", ".join([" / ".join(b.assets) for b in selected])
         logger.info(
             f"Strategy '{self.strategy_name}' updated with baskets: {baskets_str}"
         )
