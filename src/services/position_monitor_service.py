@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timezone
 from typing import Dict, List, Literal, Optional, Set
-from unittest.mock import AsyncMock, MagicMock
 
 from pydantic import BaseModel
 
+from src.data_operations.pnl import calculate_leg_pnl
+from src.data_operations.positions import PositionCRUD
 from src.domain import (
     Position,
     PositionCloseReason,
@@ -16,7 +17,6 @@ from src.domain import (
     TickData,
     TradeLeg,
 )
-from src.services.position_manager_service import PositionManagerService
 from src.services.event_bus import EventType, get_bus
 from src.services.event_bus.in_memory import Listener
 from src.services.event_bus.market_symbols import publish_market_symbols_updated
@@ -62,6 +62,8 @@ class PositionMonitorConfig(BaseModel):
     lookback_period: int = 100
     ema_period: int = 1
     price_tracker: PriceTrackerConfig = PriceTrackerConfig()
+    # Used by the tick-PnL recompute (live PnL the monitor owns).
+    commission_rate: float = 0.0005
 
 
 class PositionMonitorService(Service, TickListener):
@@ -87,17 +89,13 @@ class PositionMonitorService(Service, TickListener):
         self,
         config: PositionMonitorConfig,
         *,
-        position_manager: PositionManagerService,
+        position_crud: PositionCRUD,
         event_bus_service: RedisEventBusService,
     ) -> None:
         super().__init__(service_id=SERVICE_ID, name="Position Monitor")
         self.depends_on(event_bus_service)
-        if isinstance(position_manager, Service) and not isinstance(
-            position_manager, (AsyncMock, MagicMock)
-        ):
-            self.depends_on(position_manager)
         self.config = config
-        self.position_manager = position_manager
+        self.position_crud = position_crud
         self._event_bus_service = event_bus_service
         self._listeners: list[Listener] = []
         self._market_tick_listener: Listener | None = None
@@ -164,7 +162,7 @@ class PositionMonitorService(Service, TickListener):
             logger.debug("Position monitor disabled; skipping refresh")
             return
 
-        has_open = await self.position_manager.has_active_positions()
+        has_open = await self.position_crud.has_active_positions()
         if not has_open:
             if self.is_monitoring:
                 logger.info("No open positions; entering standby")
@@ -173,7 +171,7 @@ class PositionMonitorService(Service, TickListener):
                 await self._publish_market_symbols(symbols=set())
             return
 
-        symbols = await self.position_manager.get_active_symbols()
+        symbols = await self.position_crud.get_active_symbols()
         if not self.is_monitoring:
             logger.info(
                 "Open positions detected; entering monitoring mode "
@@ -280,7 +278,7 @@ class PositionMonitorService(Service, TickListener):
     ) -> None:
         """Publish open-position symbol demand for the market collector."""
         if symbols is None:
-            symbols = set(await self.position_manager.get_active_symbols())
+            symbols = set(await self.position_crud.get_active_symbols())
         await publish_market_symbols_updated(
             self._event_bus_service,
             source=self.service_id,
@@ -295,7 +293,7 @@ class PositionMonitorService(Service, TickListener):
         """Drop risk state for positions that are no longer open."""
         active_ids = {
             position.id
-            for position in await self.position_manager.get_all_active_positions()
+            for position in await self.position_crud.get_all_active_positions()
         }
         stale_ids = [
             position_id
@@ -304,6 +302,36 @@ class PositionMonitorService(Service, TickListener):
         ]
         for position_id in stale_ids:
             self._position_risk_state.pop(position_id, None)
+
+    async def _refresh_live_pnl_for_symbol(
+        self, symbol: str, current_price: float
+    ) -> None:
+        """Recompute live PnL for open positions touching *symbol* and persist it.
+
+        The monitor is the only component that has both the open positions
+        and the current tick price, so it owns the live-PnL refresh: read
+        open positions for the symbol, recompute leg PnL via the pure
+        :func:`calculate_leg_pnl`, and write the result to the Redis live
+        layer through :meth:`PositionCRUD.store_pnl`.
+        """
+        positions = await self.position_crud.get_active_positions(symbol=symbol)
+        for position in positions:
+            if position.status != "OPEN":
+                continue
+            for leg in position.legs:
+                if leg.symbol == symbol and leg.status == "OPEN":
+                    calculate_leg_pnl(
+                        leg,
+                        current_price=current_price,
+                        commission_rate=self.config.commission_rate,
+                    )
+            position.total_unrealized_pnl = sum(
+                leg.unrealized_pnl for leg in position.legs
+            )
+            position.total_expected_pnl = sum(
+                leg.expected_pnl for leg in position.legs
+            )
+            await self.position_crud.store_pnl(position)
 
     async def _on_market_tick_event(self, payload: dict) -> None:
         await self.on_tick(parse_tick_data(payload))
@@ -316,10 +344,7 @@ class PositionMonitorService(Service, TickListener):
         self._last_tick_per_symbol[tick.symbol] = datetime.now(timezone.utc)
         self._current_prices[tick.symbol] = tick.price
 
-        await self.position_manager.update_active_positions_by_symbol(
-            symbol=tick.symbol,
-            current_price=tick.price,
-        )
+        await self._refresh_live_pnl_for_symbol(tick.symbol, tick.price)
 
         tracker = self.price_trackers.get(tick.symbol)
         if not tracker:
@@ -359,7 +384,7 @@ class PositionMonitorService(Service, TickListener):
     async def _check_positions_for_symbol(
         self, symbol: str, current_price: float
     ) -> None:
-        active_positions = await self.position_manager.get_active_positions(
+        active_positions = await self.position_crud.get_active_positions(
             symbol=symbol
         )
 

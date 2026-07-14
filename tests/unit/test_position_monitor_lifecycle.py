@@ -21,17 +21,17 @@ def _make_monitor(
     has_open: bool = False,
     symbols: list[str] | None = None,
 ) -> tuple[PositionMonitorService, MagicMock]:
-    position_manager = MagicMock()
-    position_manager.has_active_positions = AsyncMock(return_value=has_open)
-    position_manager.get_active_symbols = AsyncMock(return_value=symbols or [])
-    position_manager.get_all_active_positions = AsyncMock(return_value=[])
+    position_crud = MagicMock()
+    position_crud.has_active_positions = AsyncMock(return_value=has_open)
+    position_crud.get_active_symbols = AsyncMock(return_value=symbols or [])
+    position_crud.get_all_active_positions = AsyncMock(return_value=[])
 
     monitor = PositionMonitorService(
         config=PositionMonitorConfig(enabled=enabled),
-        position_manager=position_manager,
+        position_crud=position_crud,
         event_bus_service=make_mock_event_bus_service(),
     )
-    return monitor, position_manager
+    return monitor, position_crud
 
 
 @pytest.mark.asyncio
@@ -85,11 +85,11 @@ async def test_refresh_syncs_symbols_without_reentering_monitoring() -> None:
 
 @pytest.mark.asyncio
 async def test_refresh_noop_when_disabled() -> None:
-    monitor, position_manager = _make_monitor(enabled=False)
+    monitor, position_crud = _make_monitor(enabled=False)
 
     await monitor.refresh_from_open_positions()
 
-    position_manager.has_active_positions.assert_not_called()
+    position_crud.has_active_positions.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -104,7 +104,7 @@ async def test_position_opened_event_triggers_refresh() -> None:
 
 @pytest.mark.asyncio
 async def test_begin_monitoring_publishes_open_position_symbols() -> None:
-    monitor, position_manager = _make_monitor(
+    monitor, position_crud = _make_monitor(
         has_open=True, symbols=["BTCUSDT", "ETHUSDT"]
     )
 
@@ -125,13 +125,13 @@ async def test_begin_monitoring_publishes_open_position_symbols() -> None:
 
 @pytest.mark.asyncio
 async def test_publish_market_symbols_fetches_open_positions_when_unspecified() -> None:
-    monitor, position_manager = _make_monitor(
+    monitor, position_crud = _make_monitor(
         has_open=True, symbols=["SOLUSDT"]
     )
 
     await monitor._publish_market_symbols()
 
-    position_manager.get_active_symbols.assert_awaited_once()
+    position_crud.get_active_symbols.assert_awaited_once()
     publish_calls = [
         call
         for call in monitor._event_bus_service.publish.await_args_list

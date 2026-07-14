@@ -9,6 +9,7 @@ from loguru import logger
 from pydantic import BaseModel
 
 from src.data_operations.positions import PositionCRUD
+from src.data_operations.pnl import calculate_leg_pnl
 from src.domain import ExecutionResult, Position, PositionLeg, Signal
 from src.services.postgres_service import PostgresService
 from src.services.redis_service import RedisService
@@ -76,47 +77,13 @@ class PositionManagerService(Service):
         exit_price: Optional[float] = None,
         expected_exit_price: Optional[float] = None,
     ) -> None:
-        multiplier = 1 if leg.side == "LONG" else -1
-
-        if current_price is not None:
-            leg.current_price = current_price
-            commission = (
-                (leg.entry_price + current_price) * leg.quantity * self.commission_rate
-            )
-            leg.unrealized_pnl = (
-                current_price - leg.entry_price
-            ) * leg.quantity * multiplier - commission
-            expected_commission = (
-                (leg.expected_entry_price + current_price)
-                * leg.quantity
-                * self.commission_rate
-            )
-            leg.expected_pnl = (
-                current_price - leg.expected_entry_price
-            ) * leg.quantity * multiplier - expected_commission
-
-        if exit_price is not None:
-            commission = (
-                (leg.entry_price + exit_price) * leg.quantity * self.commission_rate
-            )
-            leg.realized_pnl = (
-                exit_price - leg.entry_price
-            ) * leg.quantity * multiplier - commission
-            leg.exit_price = exit_price
-        else:
-            leg.realized_pnl = 0.0
-            leg.exit_price = 0
-
-        if expected_exit_price is not None:
-            expected_commission = (
-                (leg.expected_entry_price + expected_exit_price)
-                * leg.quantity
-                * self.commission_rate
-            )
-            leg.expected_pnl = (
-                expected_exit_price - leg.expected_entry_price
-            ) * leg.quantity * multiplier - expected_commission
-            leg.expected_exit_price = expected_exit_price
+        calculate_leg_pnl(
+            leg,
+            current_price=current_price,
+            exit_price=exit_price,
+            expected_exit_price=expected_exit_price,
+            commission_rate=self.commission_rate,
+        )
 
     def _create_position_from_signal(
         self,

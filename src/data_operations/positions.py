@@ -11,18 +11,126 @@ from loguru import logger
 
 from src.domain import Position, PositionLeg
 from src.infra.db import DatabasePool
+from src.infra.redis_client import RedisClient
 
 
 class PositionCRUD:
-    """CRUD operations for Position objects."""
+    """CRUD operations for Position objects.
 
-    def __init__(self, db_pool: DatabasePool):
-        """Initialize with database pool.
+    The primary position data-access object: PostgreSQL is the source of
+    truth for position lifecycle; an optional Redis client provides the
+    live-PnL cache. When a Redis client is supplied, read paths merge
+    live PnL onto the persisted rows, and :meth:`store_pnl` /
+    :meth:`cleanup_pnl` write / clear the live layer.
+    """
+
+    POSITION_PNL_PREFIX = "position:pnl:"
+    LEG_PNL_PREFIX = "position:leg:pnl:"
+
+    def __init__(
+        self,
+        db_pool: DatabasePool,
+        redis_client: Optional[RedisClient] = None,
+        pnl_ttl: int = 86400,
+    ):
+        """Initialize with database pool and optional Redis live-PnL layer.
 
         Args:
-            db_pool: DatabasePool instance for database operations
+            db_pool: DatabasePool instance for database operations.
+            redis_client: Optional Redis client for the live-PnL cache.
+                When provided, reads merge live PnL from Redis and the
+                PnL primitives write/clear it. When ``None`` the PnL
+                primitives are no-ops and reads return PG-only state.
+            pnl_ttl: TTL (seconds) for Redis PnL keys.
         """
         self.db_pool = db_pool
+        self._redis = redis_client
+        self._pnl_ttl = pnl_ttl
+
+    # ------------------------------------------------------------------
+    # Redis live-PnL layer
+    # ------------------------------------------------------------------
+
+    def _position_pnl_key(self, position_id: str) -> str:
+        return f"{self.POSITION_PNL_PREFIX}{position_id}"
+
+    def _leg_pnl_key(self, leg_id: str) -> str:
+        return f"{self.LEG_PNL_PREFIX}{leg_id}"
+
+    async def store_pnl(self, position: Position) -> None:
+        """Write live PnL for a position and its legs to Redis."""
+        if not self._redis or not self._redis.is_connected:
+            logger.warning("Redis not connected, PnL not stored in live layer")
+            return
+
+        try:
+            position_pnl_data = {
+                "total_unrealized_pnl": position.total_unrealized_pnl,
+                "total_expected_pnl": position.total_expected_pnl,
+            }
+            await self._redis.set(
+                self._position_pnl_key(position.id),
+                json.dumps(position_pnl_data),
+                ex=self._pnl_ttl,
+            )
+
+            for leg in position.legs:
+                leg_pnl_data = {
+                    "unrealized_pnl": leg.unrealized_pnl,
+                    "expected_pnl": leg.expected_pnl,
+                    "current_price": leg.current_price,
+                }
+                await self._redis.set(
+                    self._leg_pnl_key(leg.id),
+                    json.dumps(leg_pnl_data),
+                    ex=self._pnl_ttl,
+                )
+        except Exception as e:
+            logger.error(f"Failed to store PnL in Redis: {e}")
+
+    async def load_pnl(self, position: Position) -> Position:
+        """Merge live PnL from Redis onto a persisted position (in place)."""
+        if not self._redis or not self._redis.is_connected:
+            return position
+
+        try:
+            position_pnl_json = await self._redis.get(
+                self._position_pnl_key(position.id)
+            )
+            if position_pnl_json:
+                position_pnl = json.loads(position_pnl_json)
+                position.total_unrealized_pnl = position_pnl.get(
+                    "total_unrealized_pnl", position.total_unrealized_pnl
+                )
+                position.total_expected_pnl = position_pnl.get(
+                    "total_expected_pnl", position.total_expected_pnl
+                )
+
+            for leg in position.legs:
+                leg_pnl_json = await self._redis.get(self._leg_pnl_key(leg.id))
+                if leg_pnl_json:
+                    leg_pnl = json.loads(leg_pnl_json)
+                    leg.unrealized_pnl = leg_pnl.get(
+                        "unrealized_pnl", leg.unrealized_pnl
+                    )
+                    leg.expected_pnl = leg_pnl.get("expected_pnl", leg.expected_pnl)
+                    leg.current_price = leg_pnl.get("current_price", leg.current_price)
+        except Exception as e:
+            logger.error(f"Failed to load PnL from Redis: {e}")
+
+        return position
+
+    async def cleanup_pnl(self, position: Position) -> None:
+        """Delete live PnL keys for a position and its legs from Redis."""
+        if not self._redis or not self._redis.is_connected or not self._redis.client:
+            return
+
+        try:
+            await self._redis.client.delete(self._position_pnl_key(position.id))
+            for leg in position.legs:
+                await self._redis.client.delete(self._leg_pnl_key(leg.id))
+        except Exception as e:
+            logger.error(f"Failed to cleanup Redis PnL: {e}")
 
     async def create(
         self,
@@ -180,7 +288,7 @@ class PositionCRUD:
                 for leg_row in leg_rows
             ]
 
-            return Position(
+            position = Position(
                 id=row["position_id"],
                 strategy_type=row["strategy_type"],
                 legs=legs,
@@ -196,6 +304,7 @@ class PositionCRUD:
                     else row["metadata"]
                 ),
             )
+            return await self.load_pnl(position)
 
     async def get_strategies(self) -> List[str]:
         """Retrieve all unique strategy types from positions.
@@ -262,6 +371,24 @@ class PositionCRUD:
                 """
             )
             return bool(row["has_open"]) if row is not None else False
+
+    async def get_all_active_positions(self) -> List[Position]:
+        """Return all OPEN positions, with live PnL merged from Redis."""
+        return await self.get_positions(status="OPEN")
+
+    async def get_active_positions(
+        self,
+        strategy_type: Optional[str] = None,
+        symbol: Optional[str] = None,
+        lookback_days: Optional[int] = None,
+    ) -> List[Position]:
+        """Return OPEN positions matching filters, with live PnL merged from Redis."""
+        return await self.get_positions(
+            status="OPEN",
+            strategy_type=strategy_type,
+            symbol=symbol,
+            lookback_days=lookback_days,
+        )
 
     async def get_positions(
         self,
@@ -387,6 +514,8 @@ class PositionCRUD:
                     )
                 )
 
+            if self._redis is not None:
+                positions = [await self.load_pnl(p) for p in positions]
             return positions
 
     async def update_pnl(

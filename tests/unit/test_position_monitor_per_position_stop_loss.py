@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from src.domain import Position, PositionLeg
-from src.services.position_manager_service import PositionManagerService
+from src.data_operations.positions import PositionCRUD
 from src.services.position_monitor_service import PositionMonitorConfig, PositionMonitorService
 from tests.unit.trading_service_helpers import make_mock_event_bus_service
 
@@ -62,13 +62,12 @@ def config() -> PositionMonitorConfig:
 
 @pytest.fixture
 def position_monitor(config: PositionMonitorConfig) -> PositionMonitorService:
-    mock_pm = MagicMock(spec=PositionManagerService)
-    mock_pm.get_active_positions = AsyncMock(return_value=[])
-    mock_pm.update_active_positions_by_symbol = AsyncMock()
+    mock_crud = MagicMock(spec=PositionCRUD)
+    mock_crud.get_active_positions = AsyncMock(return_value=[])
 
     rm = PositionMonitorService(
         config=config,
-        position_manager=mock_pm,
+        position_crud=mock_crud,
         event_bus_service=make_mock_event_bus_service(),
     )
     rm._current_prices["BTCUSDT"] = 50000.0
@@ -101,7 +100,7 @@ async def test_stop_loss_pct_from_metadata_used(position_monitor: PositionMonito
         "best_combined_pnl_pct": 0.0,
     }
 
-    position_monitor.position_manager.get_active_positions = AsyncMock(return_value=[pos])
+    position_monitor.position_crud.get_active_positions = AsyncMock(return_value=[pos])
 
     with patch.object(position_monitor, "_trigger_close", AsyncMock()) as mock_close:
         await position_monitor._check_positions_for_symbol("BTCUSDT", 50000.0)
@@ -127,7 +126,7 @@ async def test_stop_loss_pct_from_metadata_triggers(position_monitor: PositionMo
         "best_combined_pnl_pct": 0.0,
     }
 
-    position_monitor.position_manager.get_active_positions = AsyncMock(return_value=[pos])
+    position_monitor.position_crud.get_active_positions = AsyncMock(return_value=[pos])
 
     with patch.object(position_monitor, "_trigger_close", AsyncMock()) as mock_close:
         await position_monitor._check_positions_for_symbol("BTCUSDT", 50000.0)
@@ -153,7 +152,7 @@ async def test_stop_loss_pct_fallback_to_global(position_monitor: PositionMonito
         "best_combined_pnl_pct": 0.0,
     }
 
-    position_monitor.position_manager.get_active_positions = AsyncMock(return_value=[pos])
+    position_monitor.position_crud.get_active_positions = AsyncMock(return_value=[pos])
 
     with patch.object(position_monitor, "_trigger_close", AsyncMock()) as mock_close:
         await position_monitor._check_positions_for_symbol("BTCUSDT", 50000.0)
@@ -187,7 +186,7 @@ async def test_max_holding_period_from_metadata_used(
         "best_combined_pnl_pct": 0.0,
     }
 
-    position_monitor.position_manager.get_active_positions = AsyncMock(return_value=[pos])
+    position_monitor.position_crud.get_active_positions = AsyncMock(return_value=[pos])
 
     with patch.object(position_monitor, "_trigger_close", AsyncMock()) as mock_close:
         await position_monitor._check_positions_for_symbol("BTCUSDT", 50000.0)
@@ -215,7 +214,7 @@ async def test_max_holding_period_fallback(position_monitor: PositionMonitorServ
         "best_combined_pnl_pct": 0.0,
     }
 
-    position_monitor.position_manager.get_active_positions = AsyncMock(return_value=[pos])
+    position_monitor.position_crud.get_active_positions = AsyncMock(return_value=[pos])
 
     with patch.object(position_monitor, "_trigger_close", AsyncMock()) as mock_close:
         await position_monitor._check_positions_for_symbol("BTCUSDT", 50000.0)
@@ -242,7 +241,7 @@ async def test_max_holding_period_not_exceeded(position_monitor: PositionMonitor
         "best_combined_pnl_pct": 0.0,
     }
 
-    position_monitor.position_manager.get_active_positions = AsyncMock(return_value=[pos])
+    position_monitor.position_crud.get_active_positions = AsyncMock(return_value=[pos])
 
     with patch.object(position_monitor, "_trigger_close", AsyncMock()) as mock_close:
         await position_monitor._check_positions_for_symbol("BTCUSDT", 50000.0)
@@ -277,7 +276,7 @@ async def test_both_fields_independent(position_monitor: PositionMonitorService)
         "best_combined_pnl_pct": 0.0,
     }
 
-    position_monitor.position_manager.get_active_positions = AsyncMock(return_value=[pos])
+    position_monitor.position_crud.get_active_positions = AsyncMock(return_value=[pos])
 
     with patch.object(position_monitor, "_trigger_close", AsyncMock()) as mock_close:
         await position_monitor._check_positions_for_symbol("BTCUSDT", 50000.0)
@@ -319,7 +318,7 @@ async def test_trailing_stop_uses_global_not_metadata(
         "best_combined_pnl_pct": 0.06,  # +6% best -> drawdown = 3% > 2% trail
     }
 
-    position_monitor.position_manager.get_active_positions = AsyncMock(return_value=[pos])
+    position_monitor.position_crud.get_active_positions = AsyncMock(return_value=[pos])
 
     with patch.object(position_monitor, "_trigger_close", AsyncMock()) as mock_close:
         await position_monitor._check_positions_for_symbol("BTCUSDT", 50000.0)

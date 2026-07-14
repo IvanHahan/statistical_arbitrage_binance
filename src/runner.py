@@ -17,6 +17,7 @@ from src.infra.redis_client import init_redis
 from src.services.portfolio_manager_service import PortfolioManagerService
 from src.services.position_manager_service import PositionManagerService
 from src.services.position_manager_service import PositionManagerService
+from src.data_operations.positions import PositionCRUD
 from src.services.position_monitor_service import PositionMonitorService
 from src.services.postgres_service import PostgresService
 from src.services.redis_service import RedisService
@@ -146,6 +147,14 @@ class Runner:
         )
         self.service_registry.register(self.position_manager)
 
+        # Shared position data-access object (PG + Redis live-PnL layer).
+        # The monitor reads positions and persists live PnL through this; the
+        # manager still owns create/close for now (dissolved in a later slice).
+        self.position_crud = PositionCRUD(
+            postgres_service.pool,
+            redis_service.client if redis_service is not None else None,
+        )
+
         # Strategies — one basket instance per YAML entry (ADR-017).
         self.strategies = {}
         self.basket_strategy_services = {}
@@ -156,7 +165,7 @@ class Runner:
         event_bus = self._event_bus()
         self.position_monitor = PositionMonitorService(
             config=self.config.position_monitor,
-            position_manager=self.position_manager,
+            position_crud=self.position_crud,
             event_bus_service=event_bus,
         )
 
