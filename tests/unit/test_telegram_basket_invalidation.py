@@ -64,12 +64,12 @@ def _discovered_basket(assets: tuple[str, ...]) -> DiscoveredBasket:
 
 
 def _basket_strategy(name: str, assets_groups: list[tuple[str, ...]]) -> BasketStrategyService:
-    position_manager = AsyncMock()
-    position_manager.get_active_positions = AsyncMock(return_value=[])
+    position_crud = AsyncMock()
+    position_crud.get_active_positions = AsyncMock(return_value=[])
     strategy = BasketStrategyService(
         name,
         BasketStrategyConfig(),
-        position_manager=position_manager,
+        position_crud=position_crud,
         event_bus_service=make_mock_event_bus_service(),
         db_pool=MagicMock(),
     )

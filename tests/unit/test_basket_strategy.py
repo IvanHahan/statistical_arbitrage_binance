@@ -28,7 +28,7 @@ import pytest_asyncio
 
 from src.basket_discovery.models import DiscoveredBasket
 from src.domain import Position, PositionCloseReason, TickData
-from src.services.position_manager_service import PositionManagerService
+from src.data_operations.positions import PositionCRUD
 from src.services.basket_strategy_service import (
     BasketStrategyConfig,
     BasketStrategyService,
@@ -103,15 +103,15 @@ def basket() -> DiscoveredBasket:
 def _make_strategy(
     config: BasketStrategyConfig,
     *,
-    position_manager: PositionManagerService | None = None,
+    position_crud: PositionCRUD | None = None,
     strategy_name: str = "basket_strategy",
 ) -> BasketStrategyService:
     """Build a basket strategy service with minimal mocked service deps."""
-    pm = position_manager or AsyncMock(spec=PositionManagerService)
+    pm = position_crud or AsyncMock(spec=PositionCRUD)
     return BasketStrategyService(
         strategy_name,
         config,
-        position_manager=pm,
+        position_crud=pm,
         event_bus_service=make_mock_event_bus_service(),
         db_pool=None,
     )
@@ -120,12 +120,12 @@ def _make_strategy(
 @pytest_asyncio.fixture
 async def strategy(config, basket) -> BasketStrategyService:
     """Create a strategy with one basket loaded and price slots registered."""
-    pm = AsyncMock(spec=PositionManagerService)
+    pm = AsyncMock(spec=PositionCRUD)
     pm.get_active_positions.return_value = []
 
     strat = _make_strategy(
         config,
-        position_manager=pm,
+        position_crud=pm,
     )
 
     # Manually inject the basket + price slots
@@ -156,8 +156,8 @@ def test_config_defaults():
 
 def test_strategy_name():
     """Test strategy_name is basket_strategy."""
-    pm = AsyncMock(spec=PositionManagerService)
-    strat = _make_strategy(BasketStrategyConfig(), position_manager=pm)
+    pm = AsyncMock(spec=PositionCRUD)
+    strat = _make_strategy(BasketStrategyConfig(), position_crud=pm)
     assert strat.strategy_name == "basket_strategy"
 
 
@@ -186,7 +186,7 @@ async def test_on_tick_to_process_end_to_end(strategy, basket):
     await strategy.on_tick(tick)
 
     # Verify process_basket ran (get_active_positions was called)
-    strategy.position_manager.get_active_positions.assert_called()
+    strategy.position_crud.get_active_positions.assert_called()
 
 
 @pytest.mark.asyncio
@@ -208,8 +208,8 @@ async def test_on_tick_raises_on_error_not_swallowed(strategy, basket):
     for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("BNBUSDT", 300.0)]:
         strategy.prices[asset] = price
 
-    # Make position_manager raise to simulate a hot-path error
-    strategy.position_manager.get_active_positions = AsyncMock(
+    # Make position_crud raise to simulate a hot-path error
+    strategy.position_crud.get_active_positions = AsyncMock(
         side_effect=RuntimeError("DB connection lost")
     )
 
@@ -235,7 +235,7 @@ async def test_process_basket_computes_spread(strategy, basket):
     await strategy.process_basket(basket)
 
     # get_active_positions called (the exit path ran)
-    strategy.position_manager.get_active_positions.assert_called()
+    strategy.position_crud.get_active_positions.assert_called()
 
 
 # ============================================================================
@@ -327,7 +327,7 @@ async def test_exit_closes_position_on_mean_reversion(strategy, basket):
     ]
     position.metadata = {"basket_assets": list(basket.assets)}
 
-    strategy.position_manager.get_active_positions.return_value = [position]
+    strategy.position_crud.get_active_positions.return_value = [position]
 
     # Set spread_mean to match current prices → z ≈ 0 < zscore_exit
     w = np.array(basket.cointegrating_vector)
@@ -380,7 +380,7 @@ async def test_exit_uses_entry_basket_z_not_global(strategy, basket):
     position.legs = [_mock_leg("BTCUSDT", "LONG")]
     position.metadata = {"basket_assets": list(basket_a.assets)}
 
-    strategy.position_manager.get_active_positions.return_value = [position]
+    strategy.position_crud.get_active_positions.return_value = [position]
 
     # Basket A: z reverted (mean matches prices) → should exit
     w_a = np.array(basket_a.cointegrating_vector)
@@ -539,9 +539,9 @@ def test_is_profitable_different_basket_sizes():
         commission_rate=0.0005,
         min_profit_margin_pct=0.001,
     )
-    pm = AsyncMock(spec=PositionManagerService)
+    pm = AsyncMock(spec=PositionCRUD)
     pm.get_active_positions.return_value = []
-    strat = _make_strategy(config, position_manager=pm)
+    strat = _make_strategy(config, position_crud=pm)
 
     z = 3.0
 
@@ -877,7 +877,7 @@ async def test_insufficient_data_skips_processing(strategy, basket):
     tick = _make_tick("BTCUSDT", 40000.0)
     await strategy.on_tick(tick)
     # get_active_positions NOT called (processing skipped)
-    strategy.position_manager.get_active_positions.assert_not_called()
+    strategy.position_crud.get_active_positions.assert_not_called()
 
 
 # ============================================================================
@@ -887,8 +887,8 @@ async def test_insufficient_data_skips_processing(strategy, basket):
 
 class TestRunningMode:
     def test_default_running_mode_is_full(self, config):
-        pm = AsyncMock(spec=PositionManagerService)
-        s = _make_strategy(config, position_manager=pm)
+        pm = AsyncMock(spec=PositionCRUD)
+        s = _make_strategy(config, position_crud=pm)
         s.start_listening()
         assert s.running_mode == RUNNING_MODE_FULL
         assert s.can_open_positions is True
@@ -917,11 +917,11 @@ class TestRunningMode:
         for asset, price in prices_map.items():
             s.prices[asset] = price
 
-        s.position_manager.get_active_positions = AsyncMock(return_value=[])
+        s.position_crud.get_active_positions = AsyncMock(return_value=[])
         s.run_exit_only()
         await s.process_basket(basket)
 
-        s.position_manager.get_active_positions.assert_called_once()
+        s.position_crud.get_active_positions.assert_called_once()
         assert not published_trade_signals()
 
     @pytest.mark.asyncio
@@ -955,7 +955,7 @@ class TestRunningMode:
             _mock_leg("BNBUSDT", "SHORT"),
         ]
         mock_pos.metadata = {"basket_assets": list(basket.assets)}
-        s.position_manager.get_active_positions = AsyncMock(return_value=[mock_pos])
+        s.position_crud.get_active_positions = AsyncMock(return_value=[mock_pos])
 
         s.run_exit_only()
         await s.process_basket(basket)

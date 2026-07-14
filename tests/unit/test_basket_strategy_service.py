@@ -19,7 +19,7 @@ def _make_service() -> BasketStrategyService:
     return BasketStrategyService(
         "basket_strategy_3",
         BasketStrategyConfig(),
-        position_manager=MagicMock(),
+        position_crud=MagicMock(),
         event_bus_service=make_mock_event_bus_service(),
         db_pool=MagicMock(),
     )

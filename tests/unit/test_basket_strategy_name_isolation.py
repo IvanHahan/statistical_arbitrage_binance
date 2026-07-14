@@ -9,7 +9,7 @@ import pytest
 import pytest_asyncio
 
 from src.basket_discovery.models import DiscoveredBasket
-from src.services.position_manager_service import PositionManagerService
+from src.data_operations.positions import PositionCRUD
 from src.services.basket_strategy_service import (
     BasketStrategyConfig,
     BasketStrategyService,
@@ -30,12 +30,12 @@ def _config() -> BasketStrategyConfig:
 
 
 def _make_strategy(name: str) -> BasketStrategyService:
-    pm = AsyncMock(spec=PositionManagerService)
+    pm = AsyncMock(spec=PositionCRUD)
     pm.get_active_positions.return_value = []
     return BasketStrategyService(
         name,
         _config(),
-        position_manager=pm,
+        position_crud=pm,
         event_bus_service=make_mock_event_bus_service(),
         db_pool=None,
     )

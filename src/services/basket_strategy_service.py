@@ -24,7 +24,7 @@ from src.domain import (
     TickData,
     TradeLeg,
 )
-from src.services.position_manager_service import PositionManagerService
+from src.data_operations.positions import PositionCRUD
 from src.services.event_bus import EventType, get_bus
 from src.services.event_bus.in_memory import Listener
 from src.services.event_bus.market_symbols import publish_market_symbols_updated
@@ -69,7 +69,7 @@ class BasketStrategyService(BaseStrategy):
         strategy_name: str,
         config: BasketStrategyConfig,
         *,
-        position_manager: PositionManagerService,
+        position_crud: PositionCRUD,
         event_bus_service: RedisEventBusService,
         db_pool: Any,
     ) -> None:
@@ -77,7 +77,7 @@ class BasketStrategyService(BaseStrategy):
         self.depends_on(event_bus_service)
 
         self.config = config
-        self.position_manager = position_manager
+        self.position_crud = position_crud
         self._event_bus_service = event_bus_service
         self._listeners: list[Listener] = []
         self._db_pool = db_pool
@@ -356,7 +356,7 @@ class BasketStrategyService(BaseStrategy):
     async def _get_active_position_basket_assets(self) -> set[Tuple[str, ...]]:
         baskets: set[Tuple[str, ...]] = set()
         try:
-            active_positions = await self.position_manager.get_active_positions(
+            active_positions = await self.position_crud.get_active_positions(
                 strategy_type=self.strategy_name
             )
             for position in active_positions:
@@ -521,7 +521,7 @@ class BasketStrategyService(BaseStrategy):
                 return
             z = (spread - basket.spread_mean) / basket.spread_std
 
-            active_positions = await self.position_manager.get_active_positions(
+            active_positions = await self.position_crud.get_active_positions(
                 strategy_type=self.strategy_name
             )
             if self.can_close_positions:

@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 
 from src.basket_discovery.models import DiscoveredBasket
-from src.services.position_manager_service import PositionManagerService
+from src.data_operations.positions import PositionCRUD
 from src.services.basket_strategy_service import (
     BasketStrategyConfig,
     BasketStrategyService,
@@ -25,14 +25,14 @@ from src.services.basket_strategy_service import (
 def _make_strategy(
     config: BasketStrategyConfig,
     *,
-    position_manager: PositionManagerService | None = None,
+    position_crud: PositionCRUD | None = None,
     strategy_name: str = "basket_strategy",
 ) -> BasketStrategyService:
-    pm = position_manager or MagicMock(spec=PositionManagerService)
+    pm = position_crud or MagicMock(spec=PositionCRUD)
     return BasketStrategyService(
         strategy_name,
         config,
-        position_manager=pm,
+        position_crud=pm,
         event_bus_service=make_mock_event_bus_service(),
         db_pool=None,
     )
@@ -66,11 +66,11 @@ def basket() -> DiscoveredBasket:
 
 @pytest.fixture
 def strategy(config: BasketStrategyConfig) -> BasketStrategyService:
-    mock_pm = MagicMock(spec=PositionManagerService)
+    mock_pm = MagicMock(spec=PositionCRUD)
 
     strat = _make_strategy(
         config,
-        position_manager=mock_pm,
+        position_crud=mock_pm,
     )
 
     # Register price trackers (tick data not needed — tests call
@@ -151,9 +151,9 @@ def test_stop_loss_pct_formula_matches_pnl_derivation():
         min_profit_margin_pct=0.001,
         stop_loss_spread_multiplier=3.0,
     )
-    pm = AsyncMock(spec=PositionManagerService)
+    pm = AsyncMock(spec=PositionCRUD)
     pm.get_active_positions.return_value = []
-    strat = _make_strategy(config, position_manager=pm)
+    strat = _make_strategy(config, position_crud=pm)
 
     now = datetime.now(timezone.utc)
 

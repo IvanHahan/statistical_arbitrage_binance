@@ -25,7 +25,6 @@ import pytest
 from src.basket_discovery.models import DiscoveredBasket
 from src.domain import Position, PositionLeg, Signal, TradeLeg
 from src.data_operations.positions import PositionCRUD
-from src.services.position_manager_service import PositionManagerService
 from src.services.basket_strategy_service import (
     BasketStrategyConfig,
     BasketStrategyService,
@@ -37,14 +36,14 @@ from src.services.trading_service import TradeManagerConfig, TradingService
 def _make_strategy(
     config: BasketStrategyConfig,
     *,
-    position_manager: PositionManagerService | None = None,
+    position_crud: PositionCRUD | None = None,
     strategy_name: str = "basket_strategy",
 ) -> BasketStrategyService:
-    pm = position_manager or MagicMock(spec=PositionManagerService)
+    pm = position_crud or MagicMock(spec=PositionCRUD)
     return BasketStrategyService(
         strategy_name,
         config,
-        position_manager=pm,
+        position_crud=pm,
         event_bus_service=make_mock_event_bus_service(),
         db_pool=None,
     )
@@ -81,7 +80,7 @@ def make_active_position(
     legs: list,
     metadata: dict | None = None,
 ) -> Position:
-    """Create a realistic open Position as returned by position_manager."""
+    """Create a realistic open Position as returned by position_crud."""
     pos_legs = []
     for leg in legs:
         pos_legs.append(
@@ -134,11 +133,11 @@ def basket() -> DiscoveredBasket:
 
 @pytest.fixture
 def strategy(config, basket) -> BasketStrategyService:
-    mock_pm = MagicMock(spec=PositionManagerService)
+    mock_pm = MagicMock(spec=PositionCRUD)
 
     strat = _make_strategy(
         config,
-        position_manager=mock_pm,
+        position_crud=mock_pm,
     )
     for asset in basket.assets:
         strat._register_symbol(asset)
@@ -534,7 +533,7 @@ async def test_process_basket_mean_reversion_publishes_signal(strategy, basket):
     ]
     position.metadata = {"basket_assets": list(basket.assets)}
 
-    strategy.position_manager.get_active_positions.return_value = [position]
+    strategy.position_crud.get_active_positions.return_value = [position]
 
     w = np.array(basket.cointegrating_vector)
     log_prices = np.log([40000.0, 2500.0, 150.0])

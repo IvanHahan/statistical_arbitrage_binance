@@ -207,7 +207,7 @@ class Runner:
             service = BasketStrategyService(
                 name,
                 str_cfg,
-                position_manager=self.position_manager,
+                position_crud=self.position_crud,
                 event_bus_service=event_bus,
                 db_pool=self.db,
             )
