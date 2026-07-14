@@ -6,9 +6,8 @@ Per ADR-011: the two-image deployment model means the active mode
 on ``Runner`` — to change modes, restart the other image.
 """
 
-import asyncio
 from concurrent.futures import ProcessPoolExecutor
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional
 
 from src.basket_discovery.job import BasketDiscoveryJob
 from src.execution import create_execution_engine
@@ -421,32 +420,6 @@ class Runner:
     # Strategy lifecycle
     # ------------------------------------------------------------------
 
-    async def _preload_ohlcv(
-        self,
-        symbols: List[str],
-        tick_accumulation_sec: float = 60,
-        lookback: int = 50,
-    ) -> Dict[str, list]:
-        timeframe = "1m"
-        if tick_accumulation_sec >= 60 * 60:
-            timeframe = "1h"
-        elif tick_accumulation_sec >= 60 * 30:
-            timeframe = "30m"
-        elif tick_accumulation_sec >= 15 * 60:
-            timeframe = "15m"
-        elif tick_accumulation_sec >= 5 * 60:
-            timeframe = "5m"
-        else:
-            timeframe = "1m"
-
-        ticks = {}
-        for symbol in symbols:
-            ticks[symbol] = await self.exchange_client.fetch_ohlcv(
-                symbol, timeframe=timeframe, limit=lookback
-            )
-            await asyncio.sleep(0.1)
-        return ticks
-
     # ------------------------------------------------------------------
     # Basket discovery job helpers (ADR-017 D3/D4)
     # ------------------------------------------------------------------
@@ -506,17 +479,6 @@ class Runner:
             logger.error(f"Strategy '{name}' not found.")
             return
 
-        # BasketStrategy reads the latest tick per asset, not a candle
-        # history, so it neither needs nor exposes a ``price_tracker``
-        # config (ADR-016) and has no ``load_historical_data``. Skip the
-        # OHLCV preload + load for it.
-        if not isinstance(strategy, BasketStrategyService):
-            ticks = await self._preload_ohlcv(
-                list(strategy.symbols),
-                self.config.strategies[name].price_tracker.tick_accumulation_sec,
-                self.config.strategies[name].price_tracker.lookback_period,
-            )
-            strategy.load_historical_data(ticks)
         strategy.start_listening()
         logger.info(
             f"Runner.start_strategy: '{name}' "
@@ -549,16 +511,6 @@ class Runner:
                     f"already listening; skipping"
                 )
                 continue
-            # BasketStrategy reads the latest tick per asset, not a
-            # candle history — skip the OHLCV preload + load for it
-            # (ADR-016).
-            if not isinstance(strategy, BasketStrategyService):
-                ticks = await self._preload_ohlcv(
-                    list(strategy.symbols),
-                    self.config.strategies[name].price_tracker.tick_accumulation_sec,
-                    self.config.strategies[name].price_tracker.lookback_period,
-                )
-                strategy.load_historical_data(ticks)
             strategy.start_listening()
 
             logger.info(f"Strategy '{name}' started.")
