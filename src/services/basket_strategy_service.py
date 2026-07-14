@@ -24,7 +24,7 @@ from src.domain import (
     TickData,
     TradeLeg,
 )
-from src.position_manager import BasePositionManager
+from src.services.position_manager_service import PositionManagerService
 from src.services.event_bus import EventType, get_bus
 from src.services.event_bus.in_memory import Listener
 from src.services.event_bus.market_symbols import publish_market_symbols_updated
@@ -69,7 +69,7 @@ class BasketStrategyService(BaseStrategy):
         strategy_name: str,
         config: BasketStrategyConfig,
         *,
-        position_manager: BasePositionManager,
+        position_manager: PositionManagerService,
         event_bus_service: RedisEventBusService,
         db_pool: Any,
     ) -> None:

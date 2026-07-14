@@ -5,7 +5,7 @@ tests cover every branch in :func:`src.position_reconciler.engine.reconcile`
 and aim for 100 % line coverage on the engine module.
 
 See ADR-004 § Decision 1 (detect-only) and § Decision 2 (read path
-via ``BasePositionManager``). See ADR-010 for the per-symbol netting
+via ``PositionManagerService``). See ADR-010 for the per-symbol netting
 policy: the engine compares the net per-symbol signed position (DB
 aggregate of all leg signs) against the net per-symbol position on
 Binance. The previous per-(symbol, side) comparison double-counted

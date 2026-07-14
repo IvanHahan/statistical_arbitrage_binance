@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from src.domain import Position, PositionLeg
-from src.position_manager.base import BasePositionManager
+from src.services.position_manager_service import PositionManagerService
 from src.services.position_monitor_service import PositionMonitorConfig, PositionMonitorService
 from tests.unit.trading_service_helpers import make_mock_event_bus_service
 
@@ -62,7 +62,7 @@ def config() -> PositionMonitorConfig:
 
 @pytest.fixture
 def position_monitor(config: PositionMonitorConfig) -> PositionMonitorService:
-    mock_pm = MagicMock(spec=BasePositionManager)
+    mock_pm = MagicMock(spec=PositionManagerService)
     mock_pm.get_active_positions = AsyncMock(return_value=[])
     mock_pm.update_active_positions_by_symbol = AsyncMock()
 

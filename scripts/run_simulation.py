@@ -34,7 +34,8 @@ from src.services.event_bus import RedisEventBusService
 from src.services.market_collector_service import MarketCollectorService
 from src.services.redis_service import RedisService
 from src.services.trading_service import TradingService
-from src.position_manager import BasePositionManager, create_position_manager
+from src.services.postgres_service import PostgresService
+from src.services.position_manager_service import PositionManagerService
 from src.services.position_monitor_service import PositionMonitorService
 from src.strategies import get_strategy_class
 from src.strategies.base_strategy import BaseStrategy
@@ -56,7 +57,7 @@ class SimulationRunner:
         self.db_pool: Optional[DatabasePool] = None
         self.binance_client: Optional[BinanceClient] = None
         self.market_collector: Optional[MarketCollectorService] = None
-        self.position_manager: Optional[BasePositionManager] = None
+        self.position_manager: Optional[PositionManagerService] = None
         self.execution_engine: Optional[BaseExecutionEngine] = None
         self.trading_service: Optional[TradingService] = None
         self.position_monitor: Optional[PositionMonitorService] = None
@@ -78,29 +79,31 @@ class SimulationRunner:
         await self.redis.connect()
         logger.info("Redis connected")
 
-        # Initialize database pool if position manager uses persistent storage
-        if self.config.position_manager.mode == "persistent":
-            self.db_pool = DatabasePool(
-                config=self.config.database,
-                min_size=self.config.database.min_pool_size,
-                max_size=self.config.database.max_pool_size,
-                timeout=self.config.database.pool_timeout,
-            )
-            await self.db_pool.initialize()
-            logger.info("Database pool initialized for persistent position manager")
+        # Initialize database pool for the position manager service
+        self.db_pool = DatabasePool(
+            config=self.config.database,
+            min_size=self.config.database.min_pool_size,
+            max_size=self.config.database.max_pool_size,
+            timeout=self.config.database.pool_timeout,
+        )
+        await self.db_pool.initialize()
+        logger.info("Database pool initialized")
 
         # Initialize Binance client if execution engine requires real exchange interaction
         if self.config.execution.execution_mode == "exchange":
             self.binance_client = BinanceClient(self.config.binance)
             logger.info("Binance REST client initialized for exchange execution")
 
-        # Initialize position manager using factory function
-        self.position_manager = create_position_manager(
-            self.config.position_manager, self.db_pool
+        postgres_service = PostgresService(self.db_pool)
+        redis_service = RedisService(self.redis)
+        await redis_service.start()
+        self.position_manager = PositionManagerService(
+            self.config.position_manager,
+            postgres_service,
+            redis_service,
         )
-        logger.info(
-            f"Position manager initialized: {self.config.position_manager.mode}"
-        )
+        await self.position_manager.start()
+        logger.info("Position manager service initialized")
 
         ticks_histories = dict()
         for symbol in self.config.market_collector.symbols:
@@ -112,17 +115,7 @@ class SimulationRunner:
 
         # Initialize market data collector
         self.exchange_ws_client = BinanceWebSocketClient(self.config.binance)
-        if self.db_pool is None:
-            self.db_pool = DatabasePool(
-                config=self.config.database,
-                min_size=self.config.database.min_pool_size,
-                max_size=self.config.database.max_pool_size,
-                timeout=self.config.database.pool_timeout,
-            )
-            await self.db_pool.initialize()
 
-        redis_service = RedisService(self.redis)
-        await redis_service.start()
         self.event_bus_service = RedisEventBusService(redis_service)
         await self.event_bus_service.start()
         self.market_collector = MarketCollectorService(
@@ -201,6 +194,9 @@ class SimulationRunner:
 
         if self.trading_service is not None:
             await self.trading_service.stop()
+
+        if self.position_manager is not None and self.position_manager.is_running:
+            await self.position_manager.stop()
 
         # Print final report
         await self._print_final_report()

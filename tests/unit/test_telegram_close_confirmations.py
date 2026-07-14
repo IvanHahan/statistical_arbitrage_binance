@@ -315,7 +315,7 @@ async def test_close_all_confirm_executes_close():
     callback_query.answer = AsyncMock()
     callback_query.edit_message_text = AsyncMock()
 
-    with patch("src.telegram_bot.handlers.get_runner", return_value=MagicMock(strategies={})):
+    with patch("src.telegram_bot.handlers._strategy_states", return_value={}):
         await _handle_close_all_positions_confirm_callback(callback_query, "close_all_positions_confirm:all")
 
     trading_service.close_all_positions.assert_awaited_once()

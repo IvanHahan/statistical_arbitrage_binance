@@ -15,7 +15,7 @@ import pytest
 
 from src.domain import Signal, TradeLeg
 from src.execution.base import BaseExecutionEngine
-from src.position_manager import BasePositionManager
+from src.services.position_manager_service import PositionManagerService
 from tests.unit.trading_service_helpers import make_mock_event_bus_service
 from src.services.trading_service import TradeManagerConfig, TradingService
 
@@ -25,7 +25,7 @@ def _make_trade_manager(
 ) -> TradingService:
     """Create a TradingService with mocked deps for sizing tests."""
     config = TradeManagerConfig(position_budget_usd=position_budget_usd)
-    pm = AsyncMock(spec=BasePositionManager)
+    pm = AsyncMock(spec=PositionManagerService)
     engine = AsyncMock(spec=BaseExecutionEngine)
     engine.execute = AsyncMock(return_value=MagicMock(success=True))
     return TradingService(

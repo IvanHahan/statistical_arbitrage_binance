@@ -1,9 +1,9 @@
 """Regression tests for the Position Reconciler wiring in ``Runner``.
 
 Catches the bug where the runner instantiates ``PositionReconcilerJob``
-with the ``PortfolioManager`` (which would re-fetch Binance state on
+with the ``PortfolioManagerService`` (which would re-fetch Binance state on
 every reconciliation tick and couple the reconciler to the PnL/stats
-surface). The correct read path is the ``BasePositionManager`` — see
+surface). The correct read path is the ``PositionManagerService`` — see
 [ADR-004 § Decision 2](../adrs/adr-004-position-reconciler-policy.md).
 """
 
@@ -66,6 +66,12 @@ def _build_runner_with_mocks(
     event_bus = MagicMock()
     event_bus.service_id = "event_bus"
     runner.service_registry.register(event_bus)
+    postgres = MagicMock()
+    postgres.service_id = "postgres"
+    redis = MagicMock()
+    redis.service_id = "redis"
+    runner.service_registry.register(postgres)
+    runner.service_registry.register(redis)
     # T-025: scheduler is a real ``Scheduler`` instance with a
     # mocked inner ``AsyncIOScheduler``.
     from src.services.scheduler_service import SchedulerService as Scheduler
@@ -84,8 +90,8 @@ def _build_runner_with_mocks(
         captured_job.append(job)
         return job
 
-    pm_factory = patch("src.runner.init_position_manager", MagicMock(return_value=pm))
-    pf_factory = patch("src.runner.PortfolioManager", MagicMock(return_value=pf))
+    pm_factory = patch("src.runner.PositionManagerService", return_value=pm)
+    pf_factory = patch("src.runner.PortfolioManagerService", MagicMock(return_value=pf))
     job_factory = patch(
         "src.runner.PositionReconcilerJob", side_effect=fake_job_factory
     )
@@ -105,10 +111,10 @@ def _build_runner_with_mocks(
 
 
 def test_runner_wires_position_manager_not_portfolio_manager_to_reconciler():
-    """ADR-004 § Decision 2: the reconciler must receive ``BasePositionManager``.
+    """ADR-004 § Decision 2: the reconciler must receive ``PositionManagerService``.
 
     The factory must receive the *position_manager* (which is the
-    ``BasePositionManager``-shaped object the runner instantiated)
+    ``PositionManagerService``-shaped object the runner instantiated)
     and **not** the portfolio_manager.
     """
     runner, pm, pf, captured, captured_job, factories = _build_runner_with_mocks()
@@ -135,13 +141,13 @@ def test_runner_wires_position_manager_not_portfolio_manager_to_reconciler():
     )
     assert captured["position_manager"] is pm, (
         "PositionReconcilerJob was passed the wrong object as "
-        "position_manager; expected the BasePositionManager-shaped object "
+        "position_manager; expected the PositionManagerService-shaped object "
         "but got something else. See ADR-004 § Decision 2."
     )
     assert captured["position_manager"] is not pf, (
-        "PositionReconcilerJob was passed the PortfolioManager. "
+        "PositionReconcilerJob was passed the PortfolioManagerService. "
         "This violates ADR-004 § Decision 2 — the reconciler must read "
-        "via BasePositionManager, not PortfolioManager."
+        "via PositionManagerService, not PortfolioManagerService."
     )
     assert "exchange_client" in captured
     assert "position_manager" in captured

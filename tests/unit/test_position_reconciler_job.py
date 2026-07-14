@@ -8,7 +8,7 @@ Covers:
 - Error containment: ``BinanceClientError`` and arbitrary exceptions
   must not propagate; no alert is sent.
 - Re-entrancy: concurrent ``check()`` calls are coalesced.
-- ADR-004 § Decision 2: ``__init__`` refuses a ``PortfolioManager`` to
+- ADR-004 § Decision 2: ``__init__`` refuses a ``PortfolioManagerService`` to
   prevent silent regression of the read path.
 - ADR-007: alerts are published on the event bus via
   ``src.utils.alerts.publish_alert``; the job no longer calls the
@@ -116,7 +116,7 @@ def _build_job(
     config: PositionReconcilerConfig | None = None,
     position_manager: object | None = None,
 ) -> tuple:
-    """Construct a job with mocked ``BasePositionManager`` + ``BinanceClient``.
+    """Construct a job with mocked ``PositionManagerService`` + ``BinanceClient``.
 
     Returns ``(job, position_manager_mock, exchange_client_mock)``.
     """
@@ -186,17 +186,17 @@ def _published_notification(call_index: int = 0) -> TelegramNotification:
 
 
 # ---------------------------------------------------------------------------
-# ADR-004 § Decision 2 — refuse PortfolioManager injection
+# ADR-004 § Decision 2 — refuse PortfolioManagerService injection
 # ---------------------------------------------------------------------------
 
 
 def test_init_refuses_portfolio_manager():
-    """The job's ``__init__`` must reject a ``PortfolioManager`` injection."""
-    from src.portfolio_manager import PortfolioManager
+    """The job's ``__init__`` must reject a ``PortfolioManagerService`` injection."""
+    from src.services.portfolio_manager_service import PortfolioManagerService
 
-    pm = MagicMock(spec=PortfolioManager)
+    pm = MagicMock(spec=PortfolioManagerService)
     exchange = MagicMock()
-    with pytest.raises(TypeError, match="PortfolioManager"):
+    with pytest.raises(TypeError, match="PortfolioManagerService"):
         PositionReconcilerJob(
             position_manager=pm,
             exchange_client=exchange,
@@ -205,15 +205,15 @@ def test_init_refuses_portfolio_manager():
 
 
 def test_init_refuses_portfolio_manager_subclass():
-    """Subclasses of ``PortfolioManager`` are also rejected."""
-    from src.portfolio_manager import PortfolioManager
+    """Subclasses of ``PortfolioManagerService`` are also rejected."""
+    from src.services.portfolio_manager_service import PortfolioManagerService
 
-    class _SubPortfolioManager(PortfolioManager):
+    class _SubPortfolioManager(PortfolioManagerService):
         pass
 
     pm = MagicMock(spec=_SubPortfolioManager)
     exchange = MagicMock()
-    with pytest.raises(TypeError, match="PortfolioManager"):
+    with pytest.raises(TypeError, match="PortfolioManagerService"):
         PositionReconcilerJob(
             position_manager=pm,
             exchange_client=exchange,
@@ -222,10 +222,10 @@ def test_init_refuses_portfolio_manager_subclass():
 
 
 def test_init_accepts_base_position_manager():
-    """A ``BasePositionManager`` is accepted without error."""
-    from src.position_manager.base import BasePositionManager
+    """A ``PositionManagerService`` is accepted without error."""
+    from src.services.position_manager_service import PositionManagerService
 
-    pm = MagicMock(spec=BasePositionManager)
+    pm = MagicMock(spec=PositionManagerService)
     exchange = MagicMock()
     job = PositionReconcilerJob(
         position_manager=pm,

@@ -3,7 +3,7 @@ import uuid
 import pytest
 
 from src.domain import ExecutionResult, Order, Signal, TradeLeg
-from src.position_manager import BasePositionManager
+from src.services.position_manager_service import PositionManagerService
 
 
 class TestPositionManagerIntegration:
@@ -11,7 +11,7 @@ class TestPositionManagerIntegration:
     @pytest.mark.asyncio
     async def test_position_manager_create_close_position(
         self,
-        position_manager: BasePositionManager,
+        position_manager: PositionManagerService,
     ):
 
         strategy_id = f"strategy-{uuid.uuid4().hex[:8]}"

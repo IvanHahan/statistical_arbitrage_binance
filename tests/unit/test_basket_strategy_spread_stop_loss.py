@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 
 from src.basket_discovery.models import DiscoveredBasket
-from src.position_manager import BasePositionManager
+from src.services.position_manager_service import PositionManagerService
 from src.services.basket_strategy_service import (
     BasketStrategyConfig,
     BasketStrategyService,
@@ -25,10 +25,10 @@ from src.services.basket_strategy_service import (
 def _make_strategy(
     config: BasketStrategyConfig,
     *,
-    position_manager: BasePositionManager | None = None,
+    position_manager: PositionManagerService | None = None,
     strategy_name: str = "basket_strategy",
 ) -> BasketStrategyService:
-    pm = position_manager or MagicMock(spec=BasePositionManager)
+    pm = position_manager or MagicMock(spec=PositionManagerService)
     return BasketStrategyService(
         strategy_name,
         config,
@@ -66,7 +66,7 @@ def basket() -> DiscoveredBasket:
 
 @pytest.fixture
 def strategy(config: BasketStrategyConfig) -> BasketStrategyService:
-    mock_pm = MagicMock(spec=BasePositionManager)
+    mock_pm = MagicMock(spec=PositionManagerService)
 
     strat = _make_strategy(
         config,
@@ -151,7 +151,7 @@ def test_stop_loss_pct_formula_matches_pnl_derivation():
         min_profit_margin_pct=0.001,
         stop_loss_spread_multiplier=3.0,
     )
-    pm = AsyncMock(spec=BasePositionManager)
+    pm = AsyncMock(spec=PositionManagerService)
     pm.get_active_positions.return_value = []
     strat = _make_strategy(config, position_manager=pm)
 

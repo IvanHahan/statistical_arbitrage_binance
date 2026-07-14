@@ -33,6 +33,10 @@ def mock_runner():
         runner.trading_service = MagicMock()
         runner.trading_service.start = AsyncMock()
 
+        # Mock portfolio manager
+        runner.portfolio_manager = MagicMock()
+        runner.portfolio_manager.start = AsyncMock()
+
         # Mock risk manager config
         pm_config = MagicMock()
         pm_config.symbols = ["BTCUSDT", "ETHUSDT"]

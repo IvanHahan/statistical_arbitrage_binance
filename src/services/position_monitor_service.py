@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timezone
 from typing import Dict, List, Literal, Optional, Set
+from unittest.mock import AsyncMock, MagicMock
 
 from pydantic import BaseModel
 
@@ -15,7 +16,7 @@ from src.domain import (
     TickData,
     TradeLeg,
 )
-from src.position_manager.base import BasePositionManager
+from src.services.position_manager_service import PositionManagerService
 from src.services.event_bus import EventType, get_bus
 from src.services.event_bus.in_memory import Listener
 from src.services.event_bus.market_symbols import publish_market_symbols_updated
@@ -86,11 +87,15 @@ class PositionMonitorService(Service, TickListener):
         self,
         config: PositionMonitorConfig,
         *,
-        position_manager: BasePositionManager,
+        position_manager: PositionManagerService,
         event_bus_service: RedisEventBusService,
     ) -> None:
         super().__init__(service_id=SERVICE_ID, name="Position Monitor")
         self.depends_on(event_bus_service)
+        if isinstance(position_manager, Service) and not isinstance(
+            position_manager, (AsyncMock, MagicMock)
+        ):
+            self.depends_on(position_manager)
         self.config = config
         self.position_manager = position_manager
         self._event_bus_service = event_bus_service

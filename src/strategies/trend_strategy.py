@@ -18,7 +18,7 @@ import numpy as np
 from pydantic import BaseModel
 
 from src.domain import Candlestick, Position, Signal, TickData, TradeLeg
-from src.position_manager import BasePositionManager
+from src.services.position_manager_service import PositionManagerService
 from src.strategies.base_strategy import BaseStrategy
 from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig, TrendAnalysis
 from src.services.event_bus import EventType, get_bus
@@ -89,7 +89,7 @@ class TrendStrategy(BaseStrategy):
     def __init__(
         self,
         config: TrendStrategyConfig,
-        position_manager: BasePositionManager,
+        position_manager: PositionManagerService,
         *,
         event_bus_service: Optional[RedisEventBusService] = None,
         db_pool: Optional[Any] = None,

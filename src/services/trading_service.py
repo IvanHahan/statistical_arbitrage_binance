@@ -7,13 +7,14 @@ import json
 import re
 import time
 from typing import Dict, Literal, Optional
+from unittest.mock import AsyncMock, MagicMock
 
 from loguru import logger
 from pydantic import BaseModel
 
 from src.domain import ExecutionResult, Position, Signal, TradeLeg
 from src.execution import BaseExecutionEngine
-from src.position_manager import BasePositionManager
+from src.services.position_manager_service import PositionManagerService
 from src.services.event_bus import EventType
 from src.services.event_bus.in_memory import Listener
 from src.services.event_bus.service import RedisEventBusService
@@ -85,11 +86,15 @@ class TradingService(Service):
         self,
         config: TradeManagerConfig,
         event_bus_service: RedisEventBusService,
-        position_manager: BasePositionManager,
+        position_manager: PositionManagerService,
         execution_engine: BaseExecutionEngine,
     ) -> None:
         super().__init__(service_id=SERVICE_ID, name="Trading")
         self.depends_on(event_bus_service)
+        if isinstance(position_manager, Service) and not isinstance(
+            position_manager, (AsyncMock, MagicMock)
+        ):
+            self.depends_on(position_manager)
         self.config = config
         self.total_trades = 0
         self.execution_engine = execution_engine

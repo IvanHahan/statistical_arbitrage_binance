@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from src.position_manager import BasePositionManager
+from src.services.position_manager_service import PositionManagerService
 from src.services.basket_strategy_service import (
     BasketStrategyConfig,
     BasketStrategyService,
@@ -19,7 +19,7 @@ def _make_basket_strategy(strategy_name: str = "basket_strategy_3") -> BasketStr
     return BasketStrategyService(
         strategy_name,
         BasketStrategyConfig(),
-        position_manager=AsyncMock(spec=BasePositionManager),
+        position_manager=AsyncMock(spec=PositionManagerService),
         event_bus_service=make_mock_event_bus_service(),
         db_pool=MagicMock(),
     )

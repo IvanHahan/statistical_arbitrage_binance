@@ -44,7 +44,7 @@ execution:
   margin_mode: CROSSED
 
 position_manager:
-  mode: hybrid
+  commission_rate: 0.0005
 
 strategies:
   trend_strategy:

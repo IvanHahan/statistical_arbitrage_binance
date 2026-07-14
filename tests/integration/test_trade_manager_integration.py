@@ -19,7 +19,7 @@ from src.domain import (
     TradeLeg,
 )
 from src.execution import BaseExecutionEngine
-from src.position_manager import BasePositionManager
+from src.services.position_manager_service import PositionManagerService
 from src.services.event_bus import EventBus, EventType, reset_bus, set_bus
 from src.services.trading_service import (
     TELEGRAM_MAX_MESSAGE_LENGTH,
@@ -66,7 +66,7 @@ async def mock_execution_engine():
 @pytest_asyncio.fixture
 async def mock_position_manager():
     """Mock position manager."""
-    pm = AsyncMock(spec=BasePositionManager)
+    pm = AsyncMock(spec=PositionManagerService)
     pm.get_all_active_positions = AsyncMock(return_value=[])
     pm.create_position = AsyncMock()
     pm.close_position = AsyncMock()

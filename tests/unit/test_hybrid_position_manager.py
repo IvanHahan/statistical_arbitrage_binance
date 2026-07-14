@@ -1,4 +1,4 @@
-"""Unit tests for HybridPositionManager."""
+"""Unit tests for PositionManagerService."""
 
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -34,24 +34,27 @@ def mock_position_crud():
 
 @pytest.fixture
 def hybrid_manager(mock_db_pool, mock_redis_client, mock_position_crud):
-    """Create a HybridPositionManager with mocked dependencies."""
-    # Import here to avoid import errors during collection
-    from src.position_manager.hybrid import HybridPositionManager
+    """Create a PositionManagerService with mocked dependencies."""
+    from src.services.position_manager_service import (
+        PositionManagerConfig,
+        PositionManagerService,
+    )
 
     with patch(
-        "src.position_manager.hybrid.PositionCRUD", return_value=mock_position_crud
+        "src.services.position_manager_service.PositionCRUD",
+        return_value=mock_position_crud,
     ):
-        manager = HybridPositionManager(
-            db_pool=mock_db_pool,
-            redis_client=mock_redis_client,
-            commission_rate=0.0002,
+        manager = PositionManagerService.from_pools(
+            PositionManagerConfig(commission_rate=0.0002),
+            mock_db_pool,
+            mock_redis_client,
         )
         manager.position_crud = mock_position_crud
     return manager
 
 
-class TestHybridPositionManager:
-    """Test suite for HybridPositionManager."""
+class TestPositionManagerService:
+    """Test suite for PositionManagerService."""
 
     @pytest.mark.asyncio
     async def test_persist_position_update_writes_to_redis_not_db(

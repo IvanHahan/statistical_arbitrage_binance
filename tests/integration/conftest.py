@@ -166,32 +166,27 @@ async def market_collector_with_event_bus(
 
 
 @pytest_asyncio.fixture
-async def position_manager(
-    db_pool,
-):
-    """Create a HybridPositionManager for testing (persistent fallback)."""
-    from src.position_manager import HybridPositionManager
-
-    manager = HybridPositionManager(
-        db_pool=db_pool,
-        redis_client=None,
+async def position_manager(db_pool):
+    """Create a PositionManagerService for testing (DB-only fallback)."""
+    from src.services.position_manager_service import (
+        PositionManagerConfig,
+        PositionManagerService,
     )
-    yield manager
+
+    yield PositionManagerService.from_pools(PositionManagerConfig(), db_pool)
 
 
 @pytest_asyncio.fixture
-async def hybrid_position_manager(
-    db_pool,
-    redis_client,
-):
-    """Create a HybridPositionManager instance for testing."""
-    from src.position_manager import HybridPositionManager
-
-    manager = HybridPositionManager(
-        db_pool=db_pool,
-        redis_client=redis_client,
+async def hybrid_position_manager(db_pool, redis_client):
+    """Create a PositionManagerService instance for testing."""
+    from src.services.position_manager_service import (
+        PositionManagerConfig,
+        PositionManagerService,
     )
-    yield manager
+
+    yield PositionManagerService.from_pools(
+        PositionManagerConfig(), db_pool, redis_client
+    )
 
 
 @pytest_asyncio.fixture

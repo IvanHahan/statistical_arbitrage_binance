@@ -1,18 +1,37 @@
-from typing import Any
+"""Portfolio statistics as a long-lived :class:`Service`."""
+
+from __future__ import annotations
+
+from typing import Any, cast
 
 from src.infra.exchange.binance_client import BinanceClient
-from src.position_manager import BasePositionManager, get_position_manager
+from src.services.position_manager_service import PositionManagerService
+from src.services.registry import get_service_registry
+from src.services.service import Service
+
+SERVICE_ID = "portfolio"
 
 
-class PortfolioManager:
+class PortfolioManagerService(Service):
+    """Aggregates PnL statistics per strategy and symbol."""
 
     def __init__(
-        self, client: BinanceClient, position_manager: BasePositionManager
+        self,
+        client: BinanceClient,
+        position_manager: PositionManagerService,
     ) -> None:
+        Service.__init__(self, service_id=SERVICE_ID, name="Portfolio")
+        self.depends_on(position_manager)
         self.client = client
         self.position_manager = position_manager
 
-    async def get_statistics(self) -> dict:
+    async def on_start(self) -> None:
+        self._mark_running()
+
+    async def on_stop(self) -> None:
+        return
+
+    async def get_statistics(self) -> dict[str, Any]:
         """Calculate portfolio statistics including per-strategy breakdowns."""
         account_info = await self.client.account_info()
         open_positions = await self.position_manager.get_all_active_positions()
@@ -30,7 +49,6 @@ class PortfolioManager:
             "per_symbol": {},
         }
 
-        # Aggregate overall stats
         for position in open_positions:
             stats["total_unrealized_pnl"] += position.total_unrealized_pnl
         for position in closed_positions:
@@ -40,7 +58,6 @@ class PortfolioManager:
             else:
                 stats["total_realized_loss"] += position.total_realized_pnl
 
-        # Per-strategy stats
         for strategy in strategies:
             strat_stats = {
                 "unrealized_pnl": 0.0,
@@ -48,11 +65,9 @@ class PortfolioManager:
                 "realized_profit": 0.0,
                 "realized_loss": 0.0,
             }
-            # Open positions for unrealized PnL
             for position in open_positions:
                 if position.strategy_type == strategy:
                     strat_stats["unrealized_pnl"] += position.total_unrealized_pnl
-            # Closed positions for realized PnL
             for position in closed_positions:
                 if position.strategy_type == strategy:
                     strat_stats["realized_pnl"] += position.total_realized_pnl
@@ -69,21 +84,11 @@ class PortfolioManager:
                 "realized_profit": 0.0,
                 "realized_loss": 0.0,
             }
-            # Open positions for unrealized PnL
             for position in open_positions:
-                has_symbol = False
-                for leg in position.legs:
-                    if leg.symbol == symbol:
-                        has_symbol = True
-                if has_symbol:
+                if any(leg.symbol == symbol for leg in position.legs):
                     sym_stats["unrealized_pnl"] += position.total_unrealized_pnl
-            # Closed positions for realized PnL
             for position in closed_positions:
-                has_symbol = False
-                for leg in position.legs:
-                    if leg.symbol == symbol:
-                        has_symbol = True
-                if has_symbol:
+                if any(leg.symbol == symbol for leg in position.legs):
                     sym_stats["realized_pnl"] += position.total_realized_pnl
                     if position.total_realized_pnl > 0:
                         sym_stats["realized_profit"] += position.total_realized_pnl
@@ -94,21 +99,12 @@ class PortfolioManager:
         return stats
 
 
-_portfolio_manager_instance: PortfolioManager | None = None
+def get_portfolio_manager() -> PortfolioManagerService | None:
+    """Return the registered portfolio manager service, if any."""
+    registry = get_service_registry()
+    if registry is None or SERVICE_ID not in registry:
+        return None
+    return cast(PortfolioManagerService, registry.get(SERVICE_ID))
 
 
-def get_portfolio_manager() -> PortfolioManager | None:
-    """Get the singleton instance of PortfolioManager."""
-    return _portfolio_manager_instance
-
-
-def init_portfolio_manager(
-    client: BinanceClient, position_manager: BasePositionManager | None
-) -> PortfolioManager:
-    """Initialize the singleton instance of PortfolioManager."""
-    global _portfolio_manager_instance
-    if _portfolio_manager_instance is None:
-        _portfolio_manager_instance = PortfolioManager(
-            client, position_manager or get_position_manager()
-        )
-    return _portfolio_manager_instance
+__all__ = ["SERVICE_ID", "PortfolioManagerService", "get_portfolio_manager"]

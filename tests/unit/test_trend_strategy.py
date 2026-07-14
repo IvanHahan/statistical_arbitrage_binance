@@ -17,7 +17,7 @@ import pytest
 
 from tests.unit.conftest import published_trade_signals
 from src.domain import Candlestick, Position, PositionLeg
-from src.position_manager import BasePositionManager
+from src.services.position_manager_service import PositionManagerService
 from src.strategies.price_tracker import PriceTrackerConfig, TrendAnalysis
 from src.strategies.trend_strategy import (
     TrendStrategy,
@@ -56,7 +56,7 @@ def default_config() -> TrendStrategyConfig:
 @pytest.fixture
 def strategy_instance(default_config):
     """Create strategy instance with mocked dependencies."""
-    position_manager = AsyncMock(spec=BasePositionManager)
+    position_manager = AsyncMock(spec=PositionManagerService)
     position_manager.get_active_positions.return_value = []
 
     return TrendStrategy(

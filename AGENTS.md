@@ -55,12 +55,10 @@ src/
 ├── jobs/                BaseJob + scheduled jobs (basket discovery, position reconciler; see ADR-008)
 ├── domain.py            Pydantic models (Signal, Position, Order, TickData, …)
 ├── trade_manager.py     Signal → execution → position sync
-├── portfolio_manager.py PnL aggregation per strategy/symbol
-├── services/            Long-lived services (event bus, market collector, trading, …)
+├── services/            Long-lived services (event bus, market collector, trading, portfolio, position manager, …)
 ├── strategies/          Stateless: basket (Johansen cointegration), trend, llm, price_tracker
 ├── execution/           Stateless: atomic multi-leg orders (exchange + paper)
 ├── basket_discovery/    engine + models (jobs live in `src/jobs/`)
-├── position_manager/    Stateful: hybrid (Redis live + PostgreSQL persist) + in-memory
 ├── position_monitor/        Stateful: stop-loss / take-profit / trailing / timeout
 ├── telegram_bot/        Stateless: operator UI (commands, keyboards, discovery flow)
 ├── infra/               exchange (binance), db (asyncpg pool), redis_client

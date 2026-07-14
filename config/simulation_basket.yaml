@@ -44,7 +44,6 @@ execution:
   max_positions: 10
 
 position_manager:
-  mode: in_memory
   commission_rate: 0.0002
 
 strategies:

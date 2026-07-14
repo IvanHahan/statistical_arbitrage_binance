@@ -9,7 +9,8 @@ from pyrogram import Client
 from pyrogram.types import CallbackQuery, Message
 
 from src.domain import Position
-from src.position_manager import get_position_manager
+from src.services.portfolio_manager_service import get_portfolio_manager
+from src.services.position_manager_service import get_position_manager
 from src.runner import get_runner
 from src.services.basket_strategy_service import BasketStrategyService
 from src.services.market_collector_service import collector_state_label
@@ -1191,12 +1192,11 @@ async def handle_main_stats_button(client: Client, message: Message) -> None:
     """Handle Main Statistics button."""
     from .keyboards import get_statistics_keyboard
 
-    runner = get_runner()
-    if runner is None or runner.portfolio_manager is None:
+    portfolio_manager = get_portfolio_manager()
+    if portfolio_manager is None:
         await message.reply_text("⚠️ Portfolio manager not available.")
         return
 
-    portfolio_manager = runner.portfolio_manager
     stats = await portfolio_manager.get_statistics()
 
     # Format and display main statistics
@@ -1232,12 +1232,11 @@ async def handler_per_strategy_stats_button(client: Client, message: Message) ->
     """Handle Per Strategy Statistics button."""
     from .keyboards import get_statistics_keyboard
 
-    runner = get_runner()
-    if runner is None or runner.portfolio_manager is None:
+    portfolio_manager = get_portfolio_manager()
+    if portfolio_manager is None:
         await message.reply_text("⚠️ Portfolio manager not available.")
         return
 
-    portfolio_manager = runner.portfolio_manager
     stats = await portfolio_manager.get_statistics()
 
     # Format and display per-strategy statistics
@@ -1284,12 +1283,11 @@ async def handler_per_symbol_stats_button(client: Client, message: Message) -> N
     """Handle Per Symbol Statistics button."""
     from .keyboards import get_statistics_keyboard
 
-    runner = get_runner()
-    if runner is None or runner.portfolio_manager is None:
+    portfolio_manager = get_portfolio_manager()
+    if portfolio_manager is None:
         await message.reply_text("⚠️ Portfolio manager not available.")
         return
 
-    portfolio_manager = runner.portfolio_manager
     stats = await portfolio_manager.get_statistics()
 
     # Format and display per-symbol statistics

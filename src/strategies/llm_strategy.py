@@ -6,7 +6,7 @@ from pydantic import BaseModel
 
 from src.llm.openai_client import OpenAIClient
 from src.llm.parsers import parse_json, parse_output_with_thinking
-from src.position_manager import BasePositionManager
+from src.services.position_manager_service import PositionManagerService
 from src.services.event_bus.service import RedisEventBusService
 from src.strategies.trend_strategy import (
     TrendAnalysis,
@@ -41,7 +41,7 @@ class LLMStrategy(TrendStrategy):
     def __init__(
         self,
         config: LLMStrategyConfig,
-        position_manager: BasePositionManager,
+        position_manager: PositionManagerService,
         openai_client: Optional[OpenAIClient] = None,
         *,
         event_bus_service: Optional[RedisEventBusService] = None,
@@ -225,7 +225,7 @@ FINAL_OUTPUT: <prediction_json>
 if __name__ == "__main__":
     llm_strategy: Any = LLMStrategy(
         config=LLMStrategyConfig(),
-        position_manager=cast(BasePositionManager, None),
+        position_manager=cast(PositionManagerService, None),
         openai_client=OpenAIClient(),
     )
     response = llm_strategy._llm_should_open_position(

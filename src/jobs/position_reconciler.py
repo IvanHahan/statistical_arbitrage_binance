@@ -1,6 +1,6 @@
 """Position reconciler job.
 
-Pulls positions from ``BasePositionManager`` and Binance Futures, runs
+Pulls positions from :class:`PositionManagerService` and Binance Futures, runs
 the pure-function engine, and (on discrepancies) sends a deduped
 Telegram alert.
 
@@ -20,8 +20,8 @@ from typing import Dict, List, Optional, Tuple
 
 from src.domain import AccountInfo, PositionInfo
 from src.infra.exchange.binance_client import BinanceClient, BinanceClientError
-from src.portfolio_manager import PortfolioManager
-from src.position_manager.base import BasePositionManager
+from src.services.portfolio_manager_service import PortfolioManagerService
+from src.services.position_manager_service import PositionManagerService
 from src.position_reconciler.config import PositionReconcilerConfig
 from src.position_reconciler.engine import (
     Discrepancy,
@@ -63,7 +63,7 @@ class PositionReconcilerJob(BaseJob):
 
     def __init__(
         self,
-        position_manager: BasePositionManager,
+        position_manager: PositionManagerService,
         exchange_client: BinanceClient,
         config: PositionReconcilerConfig,
         *,
@@ -77,11 +77,11 @@ class PositionReconcilerJob(BaseJob):
         self._lock = asyncio.Lock()
         self._last_alert_ts: Dict[Tuple[str, str, str], float] = {}
 
-        if isinstance(position_manager, PortfolioManager):
+        if isinstance(position_manager, PortfolioManagerService):
             raise TypeError(
                 "PositionReconcilerJob must be injected with a "
-                "BasePositionManager, not a PortfolioManager — see "
-                "ADR-004 § Decision 2. PortfolioManager pulls live "
+                "PositionManagerService, not a PortfolioManagerService — see "
+                "ADR-004 § Decision 2. PortfolioManagerService pulls live "
                 "Binance state on every call and is the wrong "
                 "read path for reconciliation."
             )
@@ -99,7 +99,7 @@ class PositionReconcilerJob(BaseJob):
         return self._config
 
     @property
-    def position_manager(self) -> BasePositionManager:
+    def position_manager(self) -> PositionManagerService:
         return self._position_manager
 
     async def should_run(self) -> bool:

@@ -27,7 +27,7 @@ from src.domain import (
     TradeLeg,
 )
 from src.execution import BaseExecutionEngine
-from src.position_manager import BasePositionManager
+from src.services.position_manager_service import PositionManagerService
 from src.services.event_bus import EventType
 from tests.unit.conftest import CapturingEventBus
 from tests.unit.trading_service_helpers import make_mock_event_bus_service
@@ -62,7 +62,7 @@ def mock_bus(capturing_event_bus: CapturingEventBus) -> CapturingEventBus:
 @pytest.fixture
 def mock_position_manager():
     """Create mock position manager."""
-    pm = AsyncMock(spec=BasePositionManager)
+    pm = AsyncMock(spec=PositionManagerService)
     pm.get_all_active_positions = AsyncMock(return_value=[])
     pm.create_position = AsyncMock()
     pm.close_position = AsyncMock()

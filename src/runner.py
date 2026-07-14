@@ -14,8 +14,9 @@ from src.execution import create_execution_engine
 from src.infra.db import init_db
 from src.infra.exchange import BinanceClient, BinanceWebSocketClient
 from src.infra.redis_client import init_redis
-from src.portfolio_manager import PortfolioManager
-from src.position_manager import BasePositionManager, init_position_manager
+from src.services.portfolio_manager_service import PortfolioManagerService
+from src.services.position_manager_service import PositionManagerService
+from src.services.position_manager_service import PositionManagerService
 from src.services.position_monitor_service import PositionMonitorService
 from src.services.postgres_service import PostgresService
 from src.services.redis_service import RedisService
@@ -134,10 +135,16 @@ class Runner:
 
     async def _setup(self) -> None:
         """Instantiate all components and register callbacks."""
-        # Position manager
-        self.position_manager = init_position_manager(
-            self.config.position_manager, db_pool=self.db, redis_client=self.redis
+        postgres_service = cast(
+            PostgresService, self.service_registry.get("postgres")
         )
+        redis_service = cast(RedisService, self.service_registry.get("redis"))
+        self.position_manager = PositionManagerService(
+            self.config.position_manager,
+            postgres_service,
+            redis_service,
+        )
+        self.service_registry.register(self.position_manager)
 
         # Strategies — one basket instance per YAML entry (ADR-017).
         self.strategies = {}
@@ -167,11 +174,11 @@ class Runner:
         self.service_registry.register(self.position_monitor)
         self.service_registry.register(self.trading_service)
 
-        # Portfolio manager
-        self.portfolio_manager = PortfolioManager(
+        self.portfolio_manager = PortfolioManagerService(
             client=self.exchange_client,
             position_manager=self.position_manager,
         )
+        self.service_registry.register(self.portfolio_manager)
 
         self._setup_scheduler_jobs()
 
@@ -270,6 +277,7 @@ class Runner:
         logger.info("Runner._bootstrap: starting trade manager and position monitor")
         await self.trading_service.start()
         await self.position_monitor.start()
+        await self.portfolio_manager.start()
 
     # ------------------------------------------------------------------
     # _schedule: start listeners, schedulers
@@ -300,6 +308,10 @@ class Runner:
             await self.position_monitor.stop()
         if self.trading_service is not None:
             await self.trading_service.stop()
+        if "portfolio" in self.service_registry:
+            await self.service_registry.stop("portfolio")
+        if "position_manager" in self.service_registry:
+            await self.service_registry.stop("position_manager")
         logger.info("Core services stopped.")
 
     # ------------------------------------------------------------------

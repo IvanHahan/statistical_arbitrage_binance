@@ -4,7 +4,7 @@ End-to-end run of:
 
     Scheduler (real, owns a private AsyncIOScheduler)
     └── PositionReconcilerJob.run (real)
-        ├── BasePositionManager.get_all_active_positions (mocked)
+        ├── PositionManagerService.get_all_active_positions (mocked)
         ├── BinanceClient.account_info (mocked)
         ├── reconcile() (real, from T-018a)
         └── publish_alert() (event bus)

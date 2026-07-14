@@ -28,7 +28,7 @@ import pytest_asyncio
 
 from src.basket_discovery.models import DiscoveredBasket
 from src.domain import Position, PositionCloseReason, TickData
-from src.position_manager import BasePositionManager
+from src.services.position_manager_service import PositionManagerService
 from src.services.basket_strategy_service import (
     BasketStrategyConfig,
     BasketStrategyService,
@@ -103,11 +103,11 @@ def basket() -> DiscoveredBasket:
 def _make_strategy(
     config: BasketStrategyConfig,
     *,
-    position_manager: BasePositionManager | None = None,
+    position_manager: PositionManagerService | None = None,
     strategy_name: str = "basket_strategy",
 ) -> BasketStrategyService:
     """Build a basket strategy service with minimal mocked service deps."""
-    pm = position_manager or AsyncMock(spec=BasePositionManager)
+    pm = position_manager or AsyncMock(spec=PositionManagerService)
     return BasketStrategyService(
         strategy_name,
         config,
@@ -120,7 +120,7 @@ def _make_strategy(
 @pytest_asyncio.fixture
 async def strategy(config, basket) -> BasketStrategyService:
     """Create a strategy with one basket loaded and price slots registered."""
-    pm = AsyncMock(spec=BasePositionManager)
+    pm = AsyncMock(spec=PositionManagerService)
     pm.get_active_positions.return_value = []
 
     strat = _make_strategy(
@@ -156,7 +156,7 @@ def test_config_defaults():
 
 def test_strategy_name():
     """Test strategy_name is basket_strategy."""
-    pm = AsyncMock(spec=BasePositionManager)
+    pm = AsyncMock(spec=PositionManagerService)
     strat = _make_strategy(BasketStrategyConfig(), position_manager=pm)
     assert strat.strategy_name == "basket_strategy"
 
@@ -539,7 +539,7 @@ def test_is_profitable_different_basket_sizes():
         commission_rate=0.0005,
         min_profit_margin_pct=0.001,
     )
-    pm = AsyncMock(spec=BasePositionManager)
+    pm = AsyncMock(spec=PositionManagerService)
     pm.get_active_positions.return_value = []
     strat = _make_strategy(config, position_manager=pm)
 
@@ -887,7 +887,7 @@ async def test_insufficient_data_skips_processing(strategy, basket):
 
 class TestRunningMode:
     def test_default_running_mode_is_full(self, config):
-        pm = AsyncMock(spec=BasePositionManager)
+        pm = AsyncMock(spec=PositionManagerService)
         s = _make_strategy(config, position_manager=pm)
         s.start_listening()
         assert s.running_mode == RUNNING_MODE_FULL

@@ -24,7 +24,7 @@ import pytest
 
 from src.basket_discovery.models import DiscoveredBasket
 from src.domain import Position, PositionLeg, Signal, TradeLeg
-from src.position_manager import BasePositionManager
+from src.services.position_manager_service import PositionManagerService
 from src.services.basket_strategy_service import (
     BasketStrategyConfig,
     BasketStrategyService,
@@ -36,10 +36,10 @@ from src.services.trading_service import TradeManagerConfig, TradingService
 def _make_strategy(
     config: BasketStrategyConfig,
     *,
-    position_manager: BasePositionManager | None = None,
+    position_manager: PositionManagerService | None = None,
     strategy_name: str = "basket_strategy",
 ) -> BasketStrategyService:
-    pm = position_manager or MagicMock(spec=BasePositionManager)
+    pm = position_manager or MagicMock(spec=PositionManagerService)
     return BasketStrategyService(
         strategy_name,
         config,
@@ -133,7 +133,7 @@ def basket() -> DiscoveredBasket:
 
 @pytest.fixture
 def strategy(config, basket) -> BasketStrategyService:
-    mock_pm = MagicMock(spec=BasePositionManager)
+    mock_pm = MagicMock(spec=PositionManagerService)
 
     strat = _make_strategy(
         config,
@@ -254,7 +254,7 @@ async def test_trademanager_executes_close_signal(strategy, basket):
             error=None,
         )
     )
-    mock_pm = MagicMock(spec=BasePositionManager)
+    mock_pm = MagicMock(spec=PositionManagerService)
     mock_pm.get_all_active_positions = AsyncMock(return_value=[position])
     mock_pm.close_position = AsyncMock(return_value=position)
     mock_consumer = MagicMock()
@@ -349,7 +349,7 @@ async def test_close_signal_with_correct_id(strategy, basket):
             error=None,
         )
     )
-    mock_pm = MagicMock(spec=BasePositionManager)
+    mock_pm = MagicMock(spec=PositionManagerService)
     mock_pm.get_all_active_positions = AsyncMock(return_value=[position])
     mock_pm.close_position = AsyncMock(return_value=position)
     mock_consumer = MagicMock()

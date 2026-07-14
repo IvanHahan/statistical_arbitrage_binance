@@ -78,16 +78,23 @@ def _build_runner() -> Runner:
     bus_service._release_dependent = AsyncMock()
     bus_service.service_id = "event_bus"
     runner.service_registry.register(bus_service)
+    postgres = MagicMock()
+    postgres.service_id = "postgres"
+    redis = MagicMock()
+    redis.service_id = "redis"
+    runner.service_registry.register(postgres)
+    runner.service_registry.register(redis)
     return runner
 
 
 async def _setup_jobs(runner) -> None:
+    mock_pm = MagicMock()
     with (
-        patch("src.runner.init_position_manager", MagicMock()),
+        patch("src.runner.PositionManagerService", return_value=mock_pm),
         patch("src.runner.PositionMonitorService", MagicMock()),
         patch("src.runner.create_execution_engine", MagicMock()),
         patch("src.runner.TradingService", MagicMock()),
-        patch("src.runner.PortfolioManager", MagicMock()),
+        patch("src.runner.PortfolioManagerService", MagicMock()),
         patch.object(runner, "_register_all_callbacks", lambda: None),
         # NOTE: get_strategy_class is NOT patched → real BasketStrategy
         # instances are built for each basket_strategy_* name.

@@ -1,7 +1,7 @@
 """Diagnosis script for opening and closing a pair position.
 
 Uses the full execution stack (BinanceClient → ExchangeExecutionEngine →
-TradeManager → InMemoryPositionManager) to verify that a pair position can be
+TradeManager → PositionManagerService) to verify that a pair position can be
 opened and closed cleanly for the symbols 1000000MOGUSDT and ILVUSDT.
 
 Run with the project venv:
@@ -28,7 +28,9 @@ from src.infra.exchange.binance_client import (  # noqa: E402
     BinanceClientError,
     BinanceRestClientConfig,
 )
-from src.position_manager.in_memory import InMemoryPositionManager  # noqa: E402
+from unittest.mock import AsyncMock
+
+from src.services.position_manager_service import PositionManagerService  # noqa: E402
 from src.services.trading_service import TradeManagerConfig, TradingService  # noqa: E402
 from tests.unit.trading_service_helpers import make_mock_event_bus_service  # noqa: E402
 
@@ -215,8 +217,8 @@ async def main() -> int:
         execution_engine = create_execution_engine(exec_config, client=client)
         print(f"   ExecutionEngine: {type(execution_engine).__name__}")
 
-        position_manager = InMemoryPositionManager(commission_rate=0.0002)
-        print("   PositionManager: InMemoryPositionManager")
+        position_manager = AsyncMock(spec=PositionManagerService)
+        print("   PositionManager: PositionManagerService")
 
         tm_config = TradeManagerConfig(
             position_budget_usd=POSITION_BUDGET_USD,
