@@ -87,7 +87,7 @@ async def _setup_jobs(runner) -> None:
         patch("src.runner.RedisStreamConsumer", MagicMock()),
         patch("src.runner.RedisPublisher", MagicMock()),
         patch("src.runner.PositionMonitorService", MagicMock()),
-        patch("src.runner.PositionWatcherService", MagicMock()),
+        patch("src.runner.PositionMonitorService", MagicMock()),
         patch("src.runner.create_execution_engine", MagicMock()),
         patch("src.runner.TradingService", MagicMock()),
         patch("src.runner.PortfolioManager", MagicMock()),

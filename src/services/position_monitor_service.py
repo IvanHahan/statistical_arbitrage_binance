@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timezone
 from typing import Dict, List, Literal, Optional, Set
 
 from pydantic import BaseModel
@@ -21,12 +21,29 @@ from src.services.event_bus import EventType, get_bus
 from src.services.event_bus.in_memory import Listener
 from src.services.event_bus.market_symbols import publish_market_symbols_updated
 from src.services.event_bus.service import RedisEventBusService
-from src.services.service import Service
+from src.services.service import Service, make_service_state
 from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig
 from src.streams.listeners import TickListener, parse_tick_data
 from src.utils.logging import logger
 
 SERVICE_ID = "position_monitor"
+
+MonitorState = make_service_state(
+    "MonitorState",
+    "RUNNING_STANDBY",
+    "RUNNING_MONITORING",
+    running=None,
+)
+
+_MONITOR_STATE_LABELS: dict[str, str] = {
+    MonitorState.RUNNING_STANDBY.name: "Standby",
+    MonitorState.RUNNING_MONITORING.name: "Monitoring",
+}
+
+
+def monitor_state_label(state: str) -> str:
+    """Human-readable label for a position-monitor lifecycle state."""
+    return _MONITOR_STATE_LABELS.get(state, state.replace("_", " ").title())
 
 
 class PositionMonitorConfig(BaseModel):
@@ -47,7 +64,23 @@ class PositionMonitorConfig(BaseModel):
 
 
 class PositionMonitorService(Service, TickListener):
-    """Monitors open positions and emits FORCE_CLOSE signals on risk breaches."""
+    """Monitors open positions and emits FORCE_CLOSE signals on risk breaches.
+
+    While active, the service is in one of two running states:
+
+    - ``RUNNING_STANDBY`` — listening for position lifecycle events, no open
+      positions to monitor.
+    - ``RUNNING_MONITORING`` — subscribed to market ticks and evaluating risk
+      for open positions.
+    """
+
+    State = MonitorState
+    _running_states = frozenset(
+        {
+            MonitorState.RUNNING_STANDBY,
+            MonitorState.RUNNING_MONITORING,
+        }
+    )
 
     def __init__(
         self,
@@ -62,6 +95,7 @@ class PositionMonitorService(Service, TickListener):
         self.position_manager = position_manager
         self._event_bus_service = event_bus_service
         self._listeners: list[Listener] = []
+        self._market_tick_listener: Listener | None = None
 
         self.price_trackers: Dict[str, PriceTracker] = {
             symbol: PriceTracker(config.price_tracker) for symbol in config.symbols
@@ -83,6 +117,11 @@ class PositionMonitorService(Service, TickListener):
         """Return symbols with active price trackers."""
         return set(self.price_trackers.keys())
 
+    @property
+    def is_monitoring(self) -> bool:
+        """``True`` when actively evaluating open-position risk from ticks."""
+        return self._state == self.State.RUNNING_MONITORING
+
     async def should_start(self) -> bool:
         if not self.config.enabled:
             logger.info("PositionMonitorService disabled in config, not starting")
@@ -90,22 +129,97 @@ class PositionMonitorService(Service, TickListener):
         return True
 
     async def on_start(self) -> None:
-        self._listeners.append(
-            self._event_bus_service.add_listener(
+        for event_type in (EventType.POSITION_OPENED, EventType.POSITION_CLOSED):
+            self._listeners.append(
+                self._event_bus_service.add_listener(
+                    self.name,
+                    event_type,
+                    self._on_position_lifecycle_event,
+                )
+            )
+        await self.refresh_from_open_positions()
+        if not self.is_monitoring:
+            self._mark_running_standby()
+        logger.info("PositionMonitorService started")
+
+    async def on_stop(self) -> None:
+        await self._end_monitoring()
+        for listener in list(self._listeners):
+            self._event_bus_service.remove_listener(listener)
+        self._listeners.clear()
+        self._market_tick_listener = None
+        logger.info("PositionMonitorService stopped")
+
+    async def _on_position_lifecycle_event(self, payload: dict) -> None:
+        await self.refresh_from_open_positions()
+
+    async def refresh_from_open_positions(self) -> None:
+        """Sync monitor mode and symbols to the current open-position universe."""
+        if not self.config.enabled:
+            logger.debug("Position monitor disabled; skipping refresh")
+            return
+
+        has_open = await self.position_manager.has_active_positions()
+        if not has_open:
+            if self.is_monitoring:
+                logger.info("No open positions; entering standby")
+                await self._end_monitoring()
+            return
+
+        symbols = await self.position_manager.get_active_symbols()
+        if not self.is_monitoring:
+            logger.info(
+                "Open positions detected; entering monitoring mode "
+                f"for symbols={sorted(symbols)}"
+            )
+            await self._begin_monitoring(symbols)
+            return
+
+        self.sync_symbols(symbols)
+        await self.prune_stale_position_state()
+        logger.debug(
+            "PositionMonitorService refreshed: symbols={}",
+            sorted(self.symbols),
+        )
+
+    async def _begin_monitoring(self, symbols: List[str]) -> None:
+        if self._market_tick_listener is None:
+            self._market_tick_listener = self._event_bus_service.add_listener(
                 self.name,
                 EventType.MARKET_TICK,
                 self._on_market_tick_event,
             )
-        )
-        self._mark_running()
-        logger.info("PositionMonitorService started listening")
+            self._listeners.append(self._market_tick_listener)
 
-    async def on_stop(self) -> None:
+        self.sync_symbols(symbols)
+        await self.prune_stale_position_state()
+        await self._publish_market_symbols()
+        self._mark_running_monitoring()
+        logger.info("PositionMonitorService monitoring open positions")
+
+    async def _end_monitoring(self) -> None:
+        if not self.is_monitoring and self._market_tick_listener is None:
+            return
+
         await self._publish_market_symbols(symbols=set())
-        for listener in list(self._listeners):
-            self._event_bus_service.remove_listener(listener)
-        self._listeners.clear()
-        logger.info("PositionMonitorService stopped")
+        if self._market_tick_listener is not None:
+            self._event_bus_service.remove_listener(self._market_tick_listener)
+            self._listeners.remove(self._market_tick_listener)
+            self._market_tick_listener = None
+        self.sync_symbols([])
+        if self.is_running:
+            self._mark_running_standby()
+        logger.info("PositionMonitorService left monitoring mode")
+
+    def _mark_running_standby(self) -> None:
+        self._state = self.State.RUNNING_STANDBY
+        if self._started_at is None:
+            self._started_at = datetime.now(UTC)
+
+    def _mark_running_monitoring(self) -> None:
+        self._state = self.State.RUNNING_MONITORING
+        if self._started_at is None:
+            self._started_at = datetime.now(UTC)
 
     def add_symbols(self, symbols: List[str]) -> None:
         """Add symbols — creates price trackers."""
@@ -194,7 +308,7 @@ class PositionMonitorService(Service, TickListener):
 
     async def on_tick(self, tick: TickData) -> None:
         """Handle incoming tick data."""
-        if not self.config.enabled or not self.is_running:
+        if not self.config.enabled or not self.is_monitoring:
             return
 
         self._last_tick_per_symbol[tick.symbol] = datetime.now(timezone.utc)
@@ -424,7 +538,9 @@ class PositionMonitorService(Service, TickListener):
             for sym in tracked_symbols
         }
         return {
+            "state": self._state.name,
             "is_running": self.is_running,
+            "monitoring": self.is_monitoring,
             "enabled": self.config.enabled,
             "symbols": tracked_symbols,
             "total_symbols": len(tracked_symbols),
@@ -456,4 +572,10 @@ class PositionMonitorService(Service, TickListener):
         )
 
 
-__all__ = ["SERVICE_ID", "PositionMonitorConfig", "PositionMonitorService"]
+__all__ = [
+    "SERVICE_ID",
+    "MonitorState",
+    "PositionMonitorConfig",
+    "PositionMonitorService",
+    "monitor_state_label",
+]

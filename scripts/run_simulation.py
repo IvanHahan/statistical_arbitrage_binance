@@ -35,8 +35,7 @@ from src.services.market_collector_service import MarketCollectorService
 from src.services.redis_service import RedisService
 from src.streams.listeners import parse_tick_data
 from src.position_manager import BasePositionManager, create_position_manager
-from src.services.position_watcher_service import PositionWatcherService
-from src.services.position_monitor_service import PositionMonitorConfig, PositionMonitorService
+from src.services.position_monitor_service import PositionMonitorService
 from src.strategies import get_strategy_class
 from src.strategies.base_strategy import BaseStrategy
 from src.streams.consumer import RedisStreamConsumer
@@ -62,7 +61,6 @@ class SimulationRunner:
         self.position_manager: Optional[BasePositionManager] = None
         self.execution_engine: Optional[BaseExecutionEngine] = None
         self.position_monitor: Optional[PositionMonitorService] = None
-        self.position_watcher: Optional[PositionWatcherService] = None
         self.event_bus_service: Optional[RedisEventBusService] = None
         self.publisher: Optional[RedisPublisher] = None
         self._market_tick_listeners: list = []
@@ -144,13 +142,8 @@ class SimulationRunner:
             position_manager=self.position_manager,
             event_bus_service=self.event_bus_service,
         )
-        self.position_watcher = PositionWatcherService(
-            position_manager=self.position_manager,
-            position_monitor_service=self.position_monitor,
-            event_bus_service=self.event_bus_service,
-        )
-
-        # Initialize strategies
+        await self.position_monitor.start()
+        logger.info("Position monitor started")
         strategy_map = {}
         for strategy_name, strategy_config in self.config.strategies.items():
             strategy_class = get_strategy_class(strategy_name)
@@ -195,8 +188,6 @@ class SimulationRunner:
         for strategy in self.strategies:
             strategy.start_listening()
         logger.info(f"Started {len(self.strategies)} strategies")
-        await self.position_watcher.start()
-        logger.info("Position watcher started")
 
         self.execution_engine.start_listening()
         logger.info("Execution engine started")
@@ -250,9 +241,6 @@ class SimulationRunner:
 
         for strategy in self.strategies:
             strategy.stop_listening()
-
-        if self.position_watcher is not None:
-            await self.position_watcher.stop()
 
         if self.position_monitor is not None and self.position_monitor.is_running:
             await self.position_monitor.stop()

@@ -41,6 +41,9 @@ def mock_position_manager():
     manager = AsyncMock()
     manager.update_active_positions_by_symbol = AsyncMock()
     manager.get_active_positions_with_symbol = AsyncMock(return_value=[])
+    manager.has_active_positions = AsyncMock(return_value=False)
+    manager.get_active_symbols = AsyncMock(return_value=[])
+    manager.get_all_active_positions = AsyncMock(return_value=[])
     return manager
 
 
@@ -149,10 +152,33 @@ class TestServiceLifecycle:
     """Test Service start/stop lifecycle."""
 
     @pytest.mark.asyncio
-    async def test_start_registers_market_tick_listener(self, position_monitor):
+    async def test_start_registers_position_lifecycle_listeners(
+        self, position_monitor, mock_position_manager
+    ):
+        mock_position_manager.has_active_positions = AsyncMock(return_value=False)
         await position_monitor.start()
 
         assert position_monitor.is_running is True
+        assert position_monitor.state.name == "RUNNING_STANDBY"
+        event_types = {
+            call.args[1]
+            for call in position_monitor._event_bus_service.add_listener.call_args_list
+        }
+        assert EventType.POSITION_OPENED in event_types
+        assert EventType.POSITION_CLOSED in event_types
+        assert EventType.MARKET_TICK not in event_types
+
+    @pytest.mark.asyncio
+    async def test_start_enters_monitoring_when_positions_exist(
+        self, position_monitor, mock_position_manager
+    ):
+        mock_position_manager.has_active_positions = AsyncMock(return_value=True)
+        mock_position_manager.get_active_symbols = AsyncMock(
+            return_value=["BTCUSDT", "ETHUSDT"]
+        )
+        await position_monitor.start()
+
+        assert position_monitor.is_monitoring is True
         event_types = {
             call.args[1]
             for call in position_monitor._event_bus_service.add_listener.call_args_list
@@ -160,14 +186,18 @@ class TestServiceLifecycle:
         assert EventType.MARKET_TICK in event_types
 
     @pytest.mark.asyncio
-    async def test_start_is_idempotent(self, position_monitor):
+    async def test_start_is_idempotent(self, position_monitor, mock_position_manager):
+        mock_position_manager.has_active_positions = AsyncMock(return_value=False)
         await position_monitor.start()
         await position_monitor.start()
 
-        assert position_monitor._event_bus_service.add_listener.call_count == 1
+        assert position_monitor._event_bus_service.add_listener.call_count == 2
 
     @pytest.mark.asyncio
-    async def test_stop_removes_listeners(self, position_monitor):
+    async def test_stop_removes_listeners(
+        self, position_monitor, mock_position_manager
+    ):
+        mock_position_manager.has_active_positions = AsyncMock(return_value=False)
         await position_monitor.start()
         await position_monitor.stop()
 
@@ -202,7 +232,7 @@ class TestTickDataProcessing:
     @pytest.mark.asyncio
     async def test_on_tick_updates_current_price(self, position_monitor):
         """Test on_tick updates current price."""
-        position_monitor._mark_running()
+        position_monitor._mark_running_monitoring()
 
         tick = TickData(
             symbol="BTCUSDT",
@@ -221,7 +251,7 @@ class TestTickDataProcessing:
     @pytest.mark.asyncio
     async def test_on_tick_updates_positions(self, position_monitor, mock_position_manager):
         """Test on_tick updates position PnL."""
-        position_monitor._mark_running()
+        position_monitor._mark_running_monitoring()
 
         tick = TickData(
             symbol="BTCUSDT",
@@ -243,7 +273,7 @@ class TestTickDataProcessing:
     @pytest.mark.asyncio
     async def test_on_tick_lazy_tracker_creation(self, position_monitor):
         """Test on_tick lazily creates a tracker for unknown symbols."""
-        position_monitor._mark_running()
+        position_monitor._mark_running_monitoring()
         assert "SOLUSDT" not in position_monitor.price_trackers
 
         tick = TickData(
@@ -472,7 +502,7 @@ class TestHoldingPeriodCheck:
         sample_position.legs[1].unrealized_pnl = 50.0
         sample_position.total_unrealized_pnl = 150.0
 
-        position_monitor._mark_running()
+        position_monitor._mark_running_monitoring()
         position_monitor._current_prices = {"BTCUSDT": 50100.0, "ETHUSDT": 3010.0}
         mock_position_manager.get_active_positions.return_value = [sample_position]
 
@@ -494,7 +524,7 @@ class TestHoldingPeriodCheck:
         sample_position.legs[1].unrealized_pnl = 50.0
         sample_position.total_unrealized_pnl = 150.0
 
-        position_monitor._mark_running()
+        position_monitor._mark_running_monitoring()
         position_monitor._current_prices = {"BTCUSDT": 50100.0, "ETHUSDT": 3010.0}
         mock_position_manager.get_active_positions_with_symbol.return_value = [
             sample_position
@@ -630,7 +660,7 @@ class TestRiskStateTracking:
         mock_position_manager.get_active_positions_with_symbol.return_value = [
             sample_position
         ]
-        position_monitor._mark_running()
+        position_monitor._mark_running_monitoring()
 
         # This should be tested in _check_positions_for_symbol
         # The position should be skipped due to is_closing flag
@@ -655,7 +685,7 @@ class TestPositionFiltering:
         sample_position.total_unrealized_pnl = 150.0
 
         mock_position_manager.get_active_positions.return_value = [sample_position]
-        position_monitor._mark_running()
+        position_monitor._mark_running_monitoring()
         position_monitor._current_prices = {"BTCUSDT": 50100.0, "ETHUSDT": 3010.0}
 
         await position_monitor._check_positions_for_symbol("BTCUSDT", 50100.0)
@@ -836,15 +866,21 @@ class TestGetMetrics:
         """is_running must reflect actual service state."""
         metrics = position_monitor.get_metrics()
         assert metrics["is_running"] is False
+        assert metrics["monitoring"] is False
 
-        position_monitor._mark_running()
+        position_monitor._mark_running_standby()
         metrics = position_monitor.get_metrics()
         assert metrics["is_running"] is True
+        assert metrics["monitoring"] is False
+
+        position_monitor._mark_running_monitoring()
+        metrics = position_monitor.get_metrics()
+        assert metrics["monitoring"] is True
 
     @pytest.mark.asyncio
     async def test_get_metrics_tracks_last_tick(self, position_monitor):
         """last_tick_per_symbol must be populated after on_tick."""
-        position_monitor._mark_running()
+        position_monitor._mark_running_monitoring()
         tick = TickData(
             symbol="BTCUSDT",
             price=50100.0,
@@ -870,7 +906,7 @@ class TestGetMetrics:
     async def test_get_metrics_last_tick_disabled(self, position_monitor):
         """Ticks should not be tracked when risk manager is disabled."""
         position_monitor.config.enabled = False
-        position_monitor._mark_running()
+        position_monitor._mark_running_monitoring()
         tick = TickData(
             symbol="BTCUSDT",
             price=50100.0,

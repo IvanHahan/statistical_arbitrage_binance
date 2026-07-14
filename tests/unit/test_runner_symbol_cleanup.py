@@ -21,11 +21,9 @@ def mock_runner():
 
         runner = Runner(MagicMock())
 
-        # Mock risk manager
-        runner.position_monitor = AsyncMock()
+        # Mock position monitor
+        runner.position_monitor = MagicMock()
         runner.position_monitor.start = AsyncMock()
-        runner.position_watcher = AsyncMock()
-        runner.position_watcher.start = AsyncMock()
 
         # Mock strategies
         runner.strategies = {}
@@ -61,8 +59,8 @@ def mock_runner():
 
 
 @pytest.mark.asyncio
-async def test_bootstrap_starts_trade_manager_and_position_watcher(mock_runner):
-    """Runner._bootstrap() starts trade manager and position watcher."""
+async def test_bootstrap_starts_trade_manager_and_position_monitor(mock_runner):
+    """Runner._bootstrap() starts trade manager and position monitor."""
     fake_collector = MagicMock()
     fake_collector.start = AsyncMock()
     fake_collector.service_id = "market_collector"
@@ -71,9 +69,8 @@ async def test_bootstrap_starts_trade_manager_and_position_watcher(mock_runner):
         with patch.object(mock_runner, "_schedule", AsyncMock()):
             await mock_runner._bootstrap()
 
-    mock_runner.position_watcher.start.assert_awaited_once()
+    mock_runner.position_monitor.start.assert_awaited_once()
     mock_runner.trading_service.start.assert_awaited_once()
-    mock_runner.position_monitor.start.assert_not_called()
 
 
 # ============================================================================

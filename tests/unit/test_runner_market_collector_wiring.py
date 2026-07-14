@@ -58,8 +58,8 @@ def test_bootstrap_does_not_start_market_collector_directly():
     runner.position_monitor = MagicMock()
     runner.position_monitor.stop = AsyncMock()
     runner.position_monitor.is_running = False
-    runner.position_watcher = MagicMock()
-    runner.position_watcher.start = AsyncMock()
+    runner.position_monitor = MagicMock()
+    runner.position_monitor.start = AsyncMock()
     runner.trading_service = MagicMock()
     runner.trading_service.start = AsyncMock()
 
@@ -77,8 +77,6 @@ def test_stop_services_stops_market_collector():
     fake_collector.stop = AsyncMock()
     fake_collector.service_id = "market_collector"
     runner.service_registry.register(fake_collector)
-    runner.position_watcher = MagicMock()
-    runner.position_watcher.stop = AsyncMock()
     runner.position_monitor = MagicMock()
     runner.position_monitor.stop = AsyncMock()
     runner.position_monitor.is_running = False
@@ -102,7 +100,7 @@ def test_setup_does_not_register_market_collector_scheduler_jobs():
         patch("src.runner.RedisPublisher", MagicMock()),
         patch("src.runner.get_strategy_class", MagicMock()),
         patch("src.runner.PositionMonitorService", MagicMock()),
-        patch("src.runner.PositionWatcherService", MagicMock()),
+        patch("src.runner.PositionMonitorService", MagicMock()),
         patch("src.runner.create_execution_engine", MagicMock()),
         patch("src.runner.TradingService", MagicMock()),
         patch("src.runner.PortfolioManager", MagicMock()),

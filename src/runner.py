@@ -17,7 +17,6 @@ from src.infra.redis_client import init_redis
 from src.portfolio_manager import PortfolioManager
 from src.position_manager import BasePositionManager, init_position_manager
 from src.position_reconciler.job import PositionReconcilerJob
-from src.services.position_watcher_service import PositionWatcherService
 from src.services.position_monitor_service import PositionMonitorService
 from src.services.postgres_service import PostgresService
 from src.services.redis_service import RedisService
@@ -156,11 +155,6 @@ class Runner:
             position_manager=self.position_manager,
             event_bus_service=event_bus,
         )
-        self.position_watcher = PositionWatcherService(
-            position_manager=self.position_manager,
-            position_monitor_service=self.position_monitor,
-            event_bus_service=event_bus,
-        )
 
         # Trade manager
         engine = create_execution_engine(
@@ -174,7 +168,6 @@ class Runner:
             execution_engine=engine,
         )
         self.service_registry.register(self.position_monitor)
-        self.service_registry.register(self.position_watcher)
         self.service_registry.register(self.trading_service)
 
         # Portfolio manager
@@ -267,7 +260,7 @@ class Runner:
         a shared parser.  No wrapper abstractions.
         """
 
-        # PositionMonitorService subscribes to MARKET_TICK in its own ``on_start``.
+        # PositionMonitorService subscribes to MARKET_TICK only while monitoring.
         # Basket strategy services subscribe in their own ``on_start``.
 
     # ------------------------------------------------------------------
@@ -278,11 +271,10 @@ class Runner:
         """Bootstrap downstream components after registry services are up."""
         # Market collector is started via the service registry.
 
-        # PositionMonitorService is started on demand by PositionWatcherService
-        # when open positions exist.
-        logger.info("Runner._bootstrap: starting trade manager and position watcher")
+        # PositionMonitorService manages its own standby/monitoring states.
+        logger.info("Runner._bootstrap: starting trade manager and position monitor")
         await self.trading_service.start()
-        await self.position_watcher.start()
+        await self.position_monitor.start()
 
     # ------------------------------------------------------------------
     # _schedule: start listeners, schedulers
@@ -309,8 +301,6 @@ class Runner:
         """Stop the non-strategy parts of the system."""
         if "market_collector" in self.service_registry:
             await self.service_registry.stop("market_collector")
-        if self.position_watcher is not None:
-            await self.position_watcher.stop()
         if self.position_monitor is not None and self.position_monitor.is_running:
             await self.position_monitor.stop()
         if self.trading_service is not None:

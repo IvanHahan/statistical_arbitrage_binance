@@ -89,7 +89,7 @@ class EventType(enum.StrEnum):
     # positions tied to it via token redemption (won) or loss recording
     # (lost). The payload is a PositionResolutionEvent; the position
     # is also re-emitted under POSITION_CLOSED so the existing
-    # PositionWatcher chain drops the price-monitor's WS subscription.
+    # Position monitor standby/monitoring chain drops market symbol demand.
     POSITION_RESOLVED = "position_resolved"
     # Emitted when a market resolved but the resolver cannot act on it
     # (market was voided / disputed by the UMA oracle, or
