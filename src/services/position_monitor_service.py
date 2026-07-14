@@ -167,7 +167,7 @@ class PositionMonitorService(Service, TickListener):
         target = self.symbols if symbols is None else symbols
         await publish_market_symbols_updated(
             self._event_bus_service,
-            strategy_name=self.service_id,
+            source=self.service_id,
             symbols=target,
         )
         logger.info(

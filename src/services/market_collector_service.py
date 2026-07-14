@@ -13,7 +13,7 @@ from src.infra.exchange import BinanceClient, BinanceWebSocketClient
 from src.market_collector.data_model import CollectorMetrics
 from src.services.event_bus import EventType
 from src.services.event_bus.in_memory import Listener
-from src.services.event_bus.market_symbols import parse_market_symbols_payload
+from src.services.event_bus.market_symbols import MarketSymbolsUpdatedEvent
 from src.services.event_bus.service import RedisEventBusService
 from src.services.service import Service, make_service_state
 from src.utils.logging import logger
@@ -54,7 +54,7 @@ class MarketCollectorService(Service):
     - ``RUNNING_COLLECTING`` — subscribed and publishing ticks.
 
     Symbol demand arrives via :data:`EventType.MARKET_SYMBOLS_UPDATED`.
-    The collector keeps a per-``strategy_name`` registry and unions all
+    The collector keeps a per-``source`` registry and unions all
     submitted symbol sets when (re)starting the WebSocket feed.
     """
 
@@ -144,22 +144,20 @@ class MarketCollectorService(Service):
         self.evict_stale_cache_symbols(set(new_symbols))
 
     async def _on_market_symbols_updated(self, payload: dict) -> None:
-        strategy_name, symbols = parse_market_symbols_payload(payload)
-        if not strategy_name:
-            logger.warning(
-                "Ignoring MARKET_SYMBOLS_UPDATED with empty strategy_name"
-            )
+        event = MarketSymbolsUpdatedEvent.from_payload(payload)
+        if not event.source:
+            logger.warning("Ignoring MARKET_SYMBOLS_UPDATED with empty source")
             return
 
-        if symbols:
-            self._symbol_demands[strategy_name] = symbols
+        if event.symbols:
+            self._symbol_demands[event.source] = set(event.symbols)
         else:
-            self._symbol_demands.pop(strategy_name, None)
+            self._symbol_demands.pop(event.source, None)
 
         logger.info(
             "MarketCollectorService symbol demand updated: "
-            f"strategy={strategy_name} "
-            f"symbols={sorted(symbols) if symbols else 'none'}"
+            f"source={event.source} "
+            f"symbols={sorted(event.symbols) if event.symbols else 'none'}"
         )
         await self.restart()
 

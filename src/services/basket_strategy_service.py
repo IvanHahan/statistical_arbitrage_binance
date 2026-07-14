@@ -266,7 +266,7 @@ class BasketStrategyService(BaseStrategy):
         target = self.symbols if symbols is None else symbols
         await publish_market_symbols_updated(
             self._event_bus_service,
-            strategy_name=self.strategy_name,
+            source=self.strategy_name,
             symbols=target,
         )
         logger.info(

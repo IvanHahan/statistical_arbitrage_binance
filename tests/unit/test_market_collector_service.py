@@ -46,7 +46,7 @@ async def test_market_symbols_updated_restarts_collection() -> None:
     service.update_symbols = AsyncMock()
 
     payload = market_symbols_payload(
-        strategy_name="basket_strategy_3",
+        source="basket_strategy_3",
         symbols=["BTCUSDT", "ETHUSDT"],
     )
     await service._on_market_symbols_updated(payload)
@@ -71,7 +71,7 @@ async def test_empty_symbol_update_removes_source() -> None:
     service._symbol_demands = {"basket_strategy_3": {"BTCUSDT"}}
     service.restart = AsyncMock()
 
-    payload = market_symbols_payload(strategy_name="basket_strategy_3", symbols=[])
+    payload = market_symbols_payload(source="basket_strategy_3", symbols=[])
     await service._on_market_symbols_updated(payload)
 
     assert "basket_strategy_3" not in service._symbol_demands
