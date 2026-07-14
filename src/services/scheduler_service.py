@@ -1,6 +1,6 @@
 """Unified scheduler as a long-lived :class:`Service` (ADR-008).
 
-Manages a registry of domain :class:`~src.scheduler.base.BaseJob` objects
+Manages a registry of domain :class:`~src.jobs.base.BaseJob` objects
 and uses :class:`apscheduler.schedulers.asyncio.AsyncIOScheduler` as the
 underlying trigger engine. Provides in-memory pause/resume per job and
 execution status snapshots for the Telegram operator UI.
@@ -24,7 +24,7 @@ from apscheduler.schedulers.asyncio import (
     AsyncIOScheduler,  # type: ignore[import-untyped]
 )
 
-from src.scheduler.base import BaseJob, JobState
+from src.jobs.base import BaseJob, JobState
 from src.services.service import Service
 
 logger = logging.getLogger(__name__)

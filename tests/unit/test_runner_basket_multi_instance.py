@@ -22,7 +22,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from src.basket_discovery.job import BasketDiscoveryJob
+from src.jobs import BasketDiscoveryJob
 from src.runner import Runner
 from src.services.registry import ServiceRegistry
 from src.services.scheduler_service import SchedulerService as Scheduler

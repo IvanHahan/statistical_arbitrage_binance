@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import pytest
 
-from src.scheduler.base import BaseJob, JobState
+from src.jobs.base import BaseJob, JobState
 
 # ----------------------------------------------------------------------
 # 1. Abstract base

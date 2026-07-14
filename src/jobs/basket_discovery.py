@@ -26,7 +26,7 @@ from src.domain import Position
 from src.infra.db import DatabasePool
 from src.infra.exchange import BinanceClient
 from src.position_manager.base import BasePositionManager
-from src.scheduler.base import BaseJob
+from src.jobs.base import BaseJob
 from src.services.event_bus import EventType, get_bus
 from src.utils.alerts import publish_alert
 from src.utils.logging import logger

@@ -7,7 +7,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from src.scheduler import JobState, SchedulerJobStatus
+from src.jobs import JobState
+from src.services.scheduler_service import SchedulerJobStatus
 from src.telegram_bot.handlers import handle_status_scheduler_button
 from tests.unit.conftest import register_test_service
 

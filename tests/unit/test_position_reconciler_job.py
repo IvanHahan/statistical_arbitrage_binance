@@ -37,7 +37,7 @@ from src.domain import (
 )
 from src.infra.exchange.binance_client import BinanceClientError
 from src.position_reconciler.config import PositionReconcilerConfig
-from src.position_reconciler.job import PositionReconcilerJob
+from src.jobs import PositionReconcilerJob
 from src.position_reconciler.models import (
     Discrepancy,
     DiscrepancyType,

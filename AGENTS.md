@@ -16,7 +16,7 @@
 - **Event bus:** Redis Streams (`src/streams/`)
 - **Storage:** PostgreSQL 15 via asyncpg (source of truth) + Redis (live PnL, ephemeral state)
 - **Exchange:** Binance Futures via `python-binance` `AsyncClient` + custom WS client
-- **Scheduling:** APScheduler `AsyncIOScheduler` owned by `src/scheduler/Scheduler` (Runner is the only point that registers jobs; new scheduled work subclasses `BaseJob`); `ProcessPoolExecutor` for CPU-bound analysis
+- **Scheduling:** APScheduler `AsyncIOScheduler` owned by `src/services/scheduler_service.py` (`SchedulerService`; Runner is the only point that registers jobs; new scheduled work subclasses `BaseJob` in `src/jobs/`); `ProcessPoolExecutor` for CPU-bound analysis
 - **Web:** FastAPI on `main.py` (port 8000; `/health`, `/ready`)
 - **Migrations:** Alembic (`alembic/`)
 - **Telegram UI:** Pyrogram-based bot in `src/telegram_bot/`
@@ -52,7 +52,7 @@ Dockerfile                  Single shared build target. Produces the one `tradin
 src/
 ├── main.py              FastAPI entry point
 ├── runner.py            Orchestrator: ProcessPoolExecutor + lifecycle; registers jobs with the Scheduler
-├── scheduler/           BaseJob + Scheduler (unified scheduler abstraction, see ADR-008)
+├── jobs/                BaseJob + scheduled jobs (basket discovery, position reconciler; see ADR-008)
 ├── domain.py            Pydantic models (Signal, Position, Order, TickData, …)
 ├── trade_manager.py     Signal → execution → position sync
 ├── portfolio_manager.py PnL aggregation per strategy/symbol
@@ -120,7 +120,7 @@ active work see `docs/TRACKER.md`; for session-to-session continuity see `docs/H
 - Marking a TRACKER task ✅ without the full evidence chain (PR + CI run + coverage % per methodology §6).
 - Re-introducing a `src/event_bus/` package (removed in T-023; bring it back only with a new ADR that supersedes that decision).
 - Re-introducing a `src/symbol_registry/` package or the orphan `symbols:added` / `symbols:removed` streams (removed in T-024 Path B; bring them back only with a new ADR that supersedes the T-024 decision).
-- Bypassing `src/scheduler/Scheduler` to write directly to `AsyncIOScheduler` (ADR-008 D2: `Scheduler` is the single writer; new scheduled work goes through `BaseJob` + `Scheduler`).
+- Bypassing `src/services/scheduler_service.py` (`SchedulerService`) to write directly to `AsyncIOScheduler` (ADR-008 D2: `SchedulerService` is the single writer; new scheduled work goes through `BaseJob` + `SchedulerService`).
 - **Note:** the **basket** discovery job is **multi-instance by design** under [ADR-017](docs/adrs/adr-017-multi-instance-basket-strategy.md) D3 — `Runner` holds `Dict[str, BasketDiscoveryJob]` keyed by strategy name, with `job_id = f"basket_discovery:{strategy_name}"` (one job per `BasketStrategy` instance, one per basket size). Re-introducing a *single* basket strategy as the only model requires a new ADR that supersedes ADR-017.
 - Reaching into `BasketStrategy` (or any other strategy) from `BasketDiscoveryJob` — the job's view of "should I run?" is a DB query against `discovered_basket_crud.get_active_baskets(strategy_type=name)` (ADR-016 D6 / ADR-017 D3). The strategy's keep/obsolete decisions live in `on_discovered_baskets` and `cleanup_baskets` on the `baskets:updated` / `baskets:invalidate` events. Re-introducing any `self._strategy` reach-in on the job requires a new ADR that supersedes ADR-009 D1/D2.
 - Bypassing the one-image two-env-files model by re-introducing `Runner.switch_mode` or any runtime mode flag (testnet/live, `Mode.TESTNET` / `Mode.LIVE`, `RunnerBusy`, `Runner._mode_lock`, `/mode` command, `handle_switch_mode` / `handle_mode_status` handlers, `_get_mode_label` keyboard helper, `[🧪 Testnet | 🔄 Switch to …]` keyboard row, per-mode `testnet_*` / `live_*` config pairs on `BinanceClientConfig` / `DatabaseConfig` / `RedisConfig`, per-mode `Dockerfile.testnet` / `Dockerfile.live`, per-mode `build-testnet` / `build-live` Makefile targets, or the per-mode `DATABASE__TESTNET_*` / `DATABASE__LIVE_*` / `REDIS__TESTNET_*` / `REDIS__LIVE_*` / `BINANCE_TESTNET_*` / `BINANCE_LIVE_*` env vars). The one-image two-env-files model is binding under [ADR-012](docs/adrs/adr-012-one-image-two-env-files.md) (which supersedes [ADR-011](docs/adrs/adr-011-one-image-per-mode.md) § D1 — the two-image model — but preserves ADR-011 § D2-D8: no runtime switch, single-set creds, Telegram UI cleanup, anti-pattern rule). The static-guard test `tests/unit/test_runner_no_switch_mode.py` enforces the no-runtime-switch invariant. Re-introducing the runtime mode switch, the per-mode double env vars, or the per-mode Dockerfiles requires a new ADR that supersedes ADR-011 + ADR-012.

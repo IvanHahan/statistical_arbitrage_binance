@@ -4,7 +4,7 @@ Compares the open positions recorded in PostgreSQL against the open
 positions reported by Binance Futures and produces a
 :class:`ReconciliationReport`. This module has **no I/O, no async, no
 logging, no metrics, no scheduling** — it is a pure function over its
-inputs. The job module (:mod:`src.position_reconciler.job`) is the only
+inputs. The job module (:mod:`src.jobs.position_reconciler`) is the only
 thing that fetches data, sends alerts, and runs on a schedule.
 
 Netting policy (ADR-010): the comparison is **per-symbol net**, not

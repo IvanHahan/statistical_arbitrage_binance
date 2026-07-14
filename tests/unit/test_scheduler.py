@@ -32,7 +32,7 @@ from unittest.mock import MagicMock
 import pytest
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
-from src.scheduler.base import BaseJob, JobState
+from src.jobs.base import BaseJob, JobState
 from src.services.scheduler_service import Scheduler, SchedulerService
 
 # ----------------------------------------------------------------------

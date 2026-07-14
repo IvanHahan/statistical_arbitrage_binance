@@ -33,7 +33,7 @@ from src.domain import (
     TelegramNotification,
 )
 from src.position_reconciler.config import PositionReconcilerConfig
-from src.position_reconciler.job import PositionReconcilerJob
+from src.jobs import PositionReconcilerJob
 from src.services.scheduler_service import Scheduler
 from src.streams.listeners import StreamKey
 from src.streams.publisher import BasePublisher

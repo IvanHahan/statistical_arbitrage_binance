@@ -7,7 +7,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from src.scheduler import JobState, SchedulerJobStatus
+from src.jobs import JobState
+from src.services.scheduler_service import SchedulerJobStatus
 from src.services.service import ServiceSnapshot
 from src.telegram_bot.handlers import (
     _format_jobs_status_text,

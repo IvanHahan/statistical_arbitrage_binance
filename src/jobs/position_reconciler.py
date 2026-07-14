@@ -7,7 +7,7 @@ Telegram alert.
 This module is the **only** place in the reconciler that touches I/O —
 the engine is a pure function. The job conforms to ``BaseJob``
 (ADR-008); it is registered with the unified ``Scheduler`` in
-``src/scheduler/`` and ticks on the configured interval.
+``src/jobs/`` and ticks on the configured interval.
 
 The job is also the only place that enforces the
 [detect + alert only](../adrs/adr-004-position-reconciler-policy.md)
@@ -29,7 +29,7 @@ from src.position_reconciler.engine import (
     reconcile,
 )
 from src.position_reconciler.models import ReconciliationReport
-from src.scheduler.base import BaseJob
+from src.jobs.base import BaseJob
 from src.streams.publisher import BasePublisher
 from src.utils.alerts import publish_alert
 from src.utils.logging import logger

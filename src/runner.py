@@ -9,14 +9,13 @@ on ``Runner`` — to change modes, restart the other image.
 from concurrent.futures import ProcessPoolExecutor
 from typing import TYPE_CHECKING, Any, Dict, Optional, cast
 
-from src.basket_discovery.job import BasketDiscoveryJob
+from src.jobs import BasketDiscoveryJob, PositionReconcilerJob
 from src.execution import create_execution_engine
 from src.infra.db import init_db
 from src.infra.exchange import BinanceClient, BinanceWebSocketClient
 from src.infra.redis_client import init_redis
 from src.portfolio_manager import PortfolioManager
 from src.position_manager import BasePositionManager, init_position_manager
-from src.position_reconciler.job import PositionReconcilerJob
 from src.services.position_monitor_service import PositionMonitorService
 from src.services.postgres_service import PostgresService
 from src.services.redis_service import RedisService

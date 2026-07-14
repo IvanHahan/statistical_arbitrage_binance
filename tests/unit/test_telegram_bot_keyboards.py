@@ -12,7 +12,8 @@ for the per-strategy running-mode submenu and the "⏹ Shut" two-tap
 confirm.
 """
 
-from src.scheduler import JobState, SchedulerJobStatus
+from src.jobs import JobState
+from src.services.scheduler_service import SchedulerJobStatus
 from src.services.service import ServiceSnapshot
 from src.telegram_bot.keyboards import (
     BTN_DRY_RUN_BADGE,
