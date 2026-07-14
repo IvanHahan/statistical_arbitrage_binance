@@ -9,12 +9,14 @@ from pyrogram import Client
 from pyrogram.types import CallbackQuery, Message
 
 from src.domain import Position
+from src.data_operations.positions import PositionCRUD
 from src.services.portfolio import get_portfolio_statistics
-from src.services.position_manager_service import get_position_manager
 from src.runner import get_runner
 from src.services.basket_strategy_service import BasketStrategyService
 from src.services.market_collector_service import collector_state_label
 from src.services.position_monitor_service import PositionMonitorService
+from src.services.postgres_service import PostgresService
+from src.services.redis_service import RedisService
 from src.services.registry import get_service_registry
 from src.services.scheduler_service import SchedulerService
 from src.services.trading_service import TradingService
@@ -68,6 +70,24 @@ def _trading_service() -> TradingService | None:
 def _position_monitor() -> PositionMonitorService | None:
     service = _registry_service("position_monitor")
     return cast(PositionMonitorService, service) if service is not None else None
+
+
+def _get_position_crud() -> PositionCRUD:
+    """Construct a fresh ``PositionCRUD`` from the registered services.
+
+    ``PositionCRUD`` is stateless; the long-lived connections live on
+    ``PostgresService.pool`` and ``RedisService.client``. Constructing it
+    per call keeps handlers from holding a cached reference.
+    """
+    registry = get_service_registry()
+    if registry is None:
+        raise RuntimeError("Service registry not initialized")
+    postgres = cast(PostgresService, registry.get("postgres"))
+    redis_service = cast(RedisService | None, registry.get("redis"))
+    return PositionCRUD(
+        postgres.pool,
+        redis_service.client if redis_service is not None else None,
+    )
 
 
 async def _safe_edit_or_send(
@@ -694,7 +714,7 @@ async def get_chat_id(client: Client, message: Message) -> None:
 
 async def handle_close_all(client: Client, message: Message) -> None:
     """Close all active trading positions."""
-    active_positions = await get_position_manager().get_all_active_positions()
+    active_positions = await _get_position_crud().get_all_active_positions()
 
     if not active_positions:
         await message.reply_text("No active positions to close.")
@@ -866,7 +886,7 @@ async def handle_list_strategies(client: Client, message: Message) -> None:
 
 async def handle_get_positions(client: Client, message: Message) -> None:
     """Show positions submenu — select a strategy or view all."""
-    positions = await get_position_manager().get_all_active_positions()
+    positions = await _get_position_crud().get_all_active_positions()
     if not positions:
         await message.reply_text("No active positions.")
         return
@@ -907,7 +927,7 @@ async def handle_positions_button(client: Client, message: Message) -> None:
 
 async def handle_close_all_button(client: Client, message: Message) -> None:
     """Handle Close All button from persistent keyboard."""
-    active_positions = await get_position_manager().get_all_active_positions()
+    active_positions = await _get_position_crud().get_all_active_positions()
     if not active_positions:
         await message.reply_text("No active positions to close.")
         return
@@ -1449,11 +1469,11 @@ async def _handle_close_position_callback(
 ) -> None:
     """First tap on a per-position close button; show confirmation."""
     position_id = data.split(":", 1)[1]
-    position_manager = get_position_manager()
-    if position_manager is None:
+    position_crud = _get_position_crud()
+    if position_crud is None:
         await callback_query.answer("Position manager not initialized.")
         return
-    position = await position_manager.get_position_by_id(position_id)
+    position = await position_crud.get_by_id(position_id)
 
     if position is None:
         await callback_query.answer("Position not found.")
@@ -1479,8 +1499,8 @@ async def _handle_close_position_confirm_callback(
     """Second tap on a per-position close button; execute the close."""
     position_id = data.split(":", 1)[1]
     trading_service = _trading_service()
-    position_manager = get_position_manager()
-    if trading_service is None or position_manager is None:
+    position_crud = _get_position_crud()
+    if trading_service is None or position_crud is None:
         await callback_query.answer("Manager not initialized.")
         return
 
@@ -1490,7 +1510,7 @@ async def _handle_close_position_confirm_callback(
         await trading_service.close_position(position_id)
 
         # Refresh — go back to strategy selection
-        positions = await position_manager.get_all_active_positions()
+        positions = await position_crud.get_all_active_positions()
         await _render_positions_strategy_list(callback_query, positions)
     except Exception as e:
         logger.error(f"Failed to close position '{position_id}': {e}")
@@ -1503,12 +1523,12 @@ async def _handle_close_position_cancel_callback(
     callback_query: CallbackQuery, data: str
 ) -> None:
     """Cancel tap on a per-position close; return to strategy selection."""
-    position_manager = get_position_manager()
-    if position_manager is None:
+    position_crud = _get_position_crud()
+    if position_crud is None:
         await callback_query.answer("Position manager not initialized.")
         return
     await callback_query.answer("Cancelled position close.")
-    positions = await position_manager.get_all_active_positions()
+    positions = await position_crud.get_all_active_positions()
     await _render_positions_strategy_list(callback_query, positions)
 
 
@@ -1517,11 +1537,11 @@ async def _handle_close_all_positions_callback(
 ) -> None:
     """First tap on the bulk close-all button; show confirmation."""
     strategy_name = _parse_close_callback_strategy(data, "close_all_positions")
-    position_manager = get_position_manager()
-    if position_manager is None:
+    position_crud = _get_position_crud()
+    if position_crud is None:
         await callback_query.answer("Position manager not initialized.")
         return
-    positions = await position_manager.get_all_active_positions()
+    positions = await position_crud.get_all_active_positions()
     if not positions:
         await callback_query.answer("No positions to close.")
         return
@@ -1571,13 +1591,13 @@ async def _handle_close_all_positions_cancel_callback(
 ) -> None:
     """Cancel tap on close all; restore the original positions view."""
     strategy_name = _parse_close_callback_strategy(data, "close_all_positions_cancel")
-    position_manager = get_position_manager()
-    if position_manager is None:
+    position_crud = _get_position_crud()
+    if position_crud is None:
         await callback_query.answer("Position manager not initialized.")
         return
 
     await callback_query.answer("Cancelled close all.")
-    positions = await position_manager.get_all_active_positions()
+    positions = await position_crud.get_all_active_positions()
     if strategy_name != "all":
         positions = [p for p in positions if p.strategy_type == strategy_name]
     if not positions:
@@ -1605,11 +1625,11 @@ async def _handle_close_profitable_positions_callback(
 ) -> None:
     """First tap on the close-profitable button; show confirmation."""
     strategy_name = _parse_close_callback_strategy(data, "close_profitable_positions")
-    position_manager = get_position_manager()
-    if position_manager is None:
+    position_crud = _get_position_crud()
+    if position_crud is None:
         await callback_query.answer("Position manager not initialized.")
         return
-    positions = await position_manager.get_all_active_positions()
+    positions = await position_crud.get_all_active_positions()
     profitable = [p for p in positions if p.total_unrealized_pnl > 0]
     if not profitable:
         await callback_query.answer("No profitable positions to close.")
@@ -1637,8 +1657,8 @@ async def _handle_close_profitable_positions_confirm_callback(
 ) -> None:
     """Second tap on close profitable; execute the close."""
     trading_service = _trading_service()
-    position_manager = get_position_manager()
-    if trading_service is None or position_manager is None:
+    position_crud = _get_position_crud()
+    if trading_service is None or position_crud is None:
         await callback_query.answer("Manager not initialized.")
         return
 
@@ -1652,7 +1672,7 @@ async def _handle_close_profitable_positions_confirm_callback(
             return
 
         # Refresh — go back to strategy selection
-        positions = await position_manager.get_all_active_positions()
+        positions = await position_crud.get_all_active_positions()
         await _render_positions_strategy_list(callback_query, positions)
     except Exception as e:
         logger.error(f"Failed to close profitable positions: {e}")
@@ -1668,13 +1688,13 @@ async def _handle_close_profitable_positions_cancel_callback(
     strategy_name = _parse_close_callback_strategy(
         data, "close_profitable_positions_cancel"
     )
-    position_manager = get_position_manager()
-    if position_manager is None:
+    position_crud = _get_position_crud()
+    if position_crud is None:
         await callback_query.answer("Position manager not initialized.")
         return
 
     await callback_query.answer("Cancelled close profitable.")
-    positions = await position_manager.get_all_active_positions()
+    positions = await position_crud.get_all_active_positions()
     if strategy_name != "all":
         positions = [p for p in positions if p.strategy_type == strategy_name]
     if not positions:
@@ -1699,7 +1719,7 @@ async def _handle_close_profitable_positions_cancel_callback(
 
 async def _handle_get_positions_callback(callback_query: CallbackQuery) -> None:
     """Refresh — re-render the strategy-selection submenu."""
-    positions = await get_position_manager().get_all_active_positions()
+    positions = await _get_position_crud().get_all_active_positions()
 
     await callback_query.answer()
 
@@ -1769,7 +1789,7 @@ async def _handle_positions_strategy_callback(
     client: Client, callback_query: CallbackQuery, data: str
 ) -> None:
     """Show positions for a single strategy (verbose) or all (concise)."""
-    positions = await get_position_manager().get_all_active_positions()
+    positions = await _get_position_crud().get_all_active_positions()
     if not positions:
         await callback_query.answer("No active positions.")
         return
@@ -1808,7 +1828,7 @@ async def _handle_positions_strategy_callback(
 
 async def _handle_positions_back_callback(callback_query: CallbackQuery) -> None:
     """Go back to the strategy-selection view."""
-    positions = await get_position_manager().get_all_active_positions()
+    positions = await _get_position_crud().get_all_active_positions()
     await callback_query.answer()
     await _render_positions_strategy_list(callback_query, positions)
 

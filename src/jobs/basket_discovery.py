@@ -22,10 +22,10 @@ from src.basket_discovery.engine import (
 )
 from src.basket_discovery.models import DiscoveredBasket
 from src.data_operations.discovered_baskets import DiscoveredBasketCRUD
+from src.data_operations.positions import PositionCRUD
 from src.domain import Position
 from src.infra.db import DatabasePool
 from src.infra.exchange import BinanceClient
-from src.services.position_manager_service import PositionManagerService
 from src.jobs.base import BaseJob
 from src.services.event_bus import EventType, get_bus
 from src.utils.alerts import publish_alert
@@ -59,7 +59,7 @@ class BasketDiscoveryJob(BaseJob):
         crud: Optional[DiscoveredBasketCRUD] = None,
         fallback_symbols: Optional[List[str]] = None,
         discovery_config: Optional[BasketDiscoveryConfig] = None,
-        position_manager: Optional[PositionManagerService] = None,
+        position_crud: Optional[PositionCRUD] = None,
     ):
         super().__init__()
         self.strategy_name = strategy_name
@@ -69,7 +69,7 @@ class BasketDiscoveryJob(BaseJob):
         self.crud = crud
         self.fallback_symbols = fallback_symbols or []
         self.discovery_config = discovery_config or BasketDiscoveryConfig()
-        self.position_manager = position_manager
+        self.position_crud = position_crud
 
         self._interval_sec = float(self.discovery_config.check_interval_sec)
 
@@ -199,10 +199,10 @@ class BasketDiscoveryJob(BaseJob):
 
     async def _recent_positions_exist(self) -> bool:
         """Return True if a position was opened in the last 5 hours."""
-        if self.position_manager is None:
+        if self.position_crud is None:
             return False
         try:
-            positions = await self.position_manager.get_positions(
+            positions = await self.position_crud.get_positions(
                 strategy_type=self.strategy_name,
                 lookback_days=1,
             )
@@ -290,10 +290,10 @@ class BasketDiscoveryJob(BaseJob):
     async def _basket_has_active_positions(
         self, assets: Tuple[str, ...]
     ) -> bool:
-        if self.position_manager is None:
+        if self.position_crud is None:
             return False
         try:
-            active = await self.position_manager.get_active_positions(
+            active = await self.position_crud.get_active_positions(
                 strategy_type=self.strategy_name
             )
         except Exception as exc:

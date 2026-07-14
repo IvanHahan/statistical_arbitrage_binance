@@ -107,7 +107,6 @@ def test_runner_wires_position_crud_to_reconciler():
     with (
         crud_factory,
         job_factory,
-        patch("src.runner.PositionManagerService", MagicMock()),
         patch("src.runner.get_strategy_class", MagicMock()),
         patch("src.runner.PositionMonitorService", MagicMock()),
         patch("src.runner.PositionMonitorService", MagicMock()),
@@ -143,7 +142,6 @@ def test_runner_assigns_position_reconciler_attributes():
     with (
         crud_factory,
         job_factory,
-        patch("src.runner.PositionManagerService", MagicMock()),
         patch("src.runner.get_strategy_class", MagicMock()),
         patch("src.runner.PositionMonitorService", MagicMock()),
         patch("src.runner.PositionMonitorService", MagicMock()),
@@ -197,7 +195,6 @@ def test_runner_registers_reconciler_in_dry_run_with_gate():
     with (
         crud_factory,
         job_factory,
-        patch("src.runner.PositionManagerService", MagicMock()),
         patch("src.runner.get_strategy_class", MagicMock()),
         patch("src.runner.PositionMonitorService", MagicMock()),
         patch("src.runner.PositionMonitorService", MagicMock()),
@@ -223,7 +220,6 @@ def test_runner_registers_reconciler_when_dry_run_false():
     with (
         crud_factory,
         job_factory,
-        patch("src.runner.PositionManagerService", MagicMock()),
         patch("src.runner.get_strategy_class", MagicMock()),
         patch("src.runner.PositionMonitorService", MagicMock()),
         patch("src.runner.PositionMonitorService", MagicMock()),

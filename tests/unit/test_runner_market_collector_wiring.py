@@ -101,7 +101,6 @@ def test_setup_does_not_register_market_collector_scheduler_jobs():
     runner = _build_runner_with_mocks()
 
     with (
-        patch("src.runner.PositionManagerService", return_value=MagicMock()),
         patch("src.runner.get_strategy_class", MagicMock()),
         patch("src.runner.PositionMonitorService", MagicMock()),
         patch("src.runner.create_execution_engine", MagicMock()),

@@ -88,9 +88,7 @@ def _build_runner() -> Runner:
 
 
 async def _setup_jobs(runner) -> None:
-    mock_pm = MagicMock()
     with (
-        patch("src.runner.PositionManagerService", return_value=mock_pm),
         patch("src.runner.PositionMonitorService", MagicMock()),
         patch("src.runner.create_execution_engine", MagicMock()),
         patch("src.runner.TradingService", MagicMock()),

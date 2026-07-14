@@ -15,7 +15,6 @@ from src.infra.db import init_db
 from src.infra.exchange import BinanceClient, BinanceWebSocketClient
 from src.infra.redis_client import init_redis
 from src.services.portfolio import configure_portfolio
-from src.services.position_manager_service import PositionManagerService
 from src.data_operations.positions import PositionCRUD
 from src.services.position_monitor_service import PositionMonitorService
 from src.services.postgres_service import PostgresService
@@ -139,16 +138,9 @@ class Runner:
             PostgresService, self.service_registry.get("postgres")
         )
         redis_service = cast(RedisService, self.service_registry.get("redis"))
-        self.position_manager = PositionManagerService(
-            self.config.position_manager,
-            postgres_service,
-            redis_service,
-        )
-        self.service_registry.register(self.position_manager)
 
         # Shared position data-access object (PG + Redis live-PnL layer).
-        # The monitor reads positions and persists live PnL through this; the
-        # manager still owns create/close for now (dissolved in a later slice).
+        # All components read/write positions through this single CRUD.
         self.position_crud = PositionCRUD(
             postgres_service.pool,
             redis_service.client if redis_service is not None else None,
@@ -218,7 +210,7 @@ class Runner:
                 process_pool=self.process_pool,
                 fallback_symbols=_BASKET_DISCOVERY_FALLBACK_SYMBOLS,
                 discovery_config=discovery_config,
-                position_manager=self.position_manager,
+                position_crud=self.position_crud,
             )
             self.basket_strategy_services[name] = service
             self.basket_discovery_jobs[name] = discovery_job
@@ -316,8 +308,6 @@ class Runner:
             await self.trading_service.stop()
         if "portfolio" in self.service_registry:
             await self.service_registry.stop("portfolio")
-        if "position_manager" in self.service_registry:
-            await self.service_registry.stop("position_manager")
         logger.info("Core services stopped.")
 
     # ------------------------------------------------------------------
