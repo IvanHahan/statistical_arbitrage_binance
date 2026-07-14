@@ -118,7 +118,7 @@ def _strategy_states(runner: Any) -> dict[str, StrategyState]:
 
 def _is_dry_run_active() -> bool:
     """Read the global ``ExecutionConfig.dry_run`` flag with a safe
-    default of ``False`` when the runner is not initialised
+    default of ``False`` when the trading service is not registered
     (ADR-015 D1 / D5).
 
     Used by both the chat-text ``_dry_run_badge`` prefix and the
@@ -129,11 +129,11 @@ def _is_dry_run_active() -> bool:
     dispatcher, no Telegram UI; the only way to change it is to
     edit the env file and restart the container.
     """
-    runner = get_runner()
-    if runner is None:
+    trading_service = _trading_service()
+    if trading_service is None:
         return False
     try:
-        return bool(runner.config.execution.dry_run)
+        return bool(trading_service.execution_engine.config.dry_run)
     except AttributeError:
         return False
 
@@ -144,10 +144,11 @@ def _dry_run_badge() -> str:
 
     The flag is structurally immutable at runtime — there is no
     setter on any component, no Telegram UI, no flip-ON guard. The
-    bot only reads the value via ``Runner.config.execution.dry_run``
-    and surfaces it in operator-facing text. When the runner is
-    not initialised or the flag is off, the prefix is empty so the
-    main menu copy is unchanged.
+    bot reads the value via the registered :class:`TradingService`'s
+    ``execution_engine.config.dry_run`` and surfaces it in
+    operator-facing text. When the trading service is not registered
+    or the flag is off, the prefix is empty so the main menu copy is
+    unchanged.
     """
     return "🧪 DRY-RUN\n" if _is_dry_run_active() else ""
 
