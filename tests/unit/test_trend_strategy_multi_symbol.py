@@ -15,7 +15,7 @@ import pytest
 
 from tests.unit.conftest import published_trade_signals
 from src.domain import Candlestick, Position, PositionLeg, TickData
-from src.services.position_manager_service import PositionManagerService
+from src.data_operations.positions import PositionCRUD
 from src.strategies.price_tracker import PriceTrackerConfig, TrendAnalysis
 from src.strategies.trend_strategy import (
     TrendStrategy,
@@ -47,12 +47,12 @@ def multi_symbol_config() -> TrendStrategyConfig:
 @pytest.fixture
 def multi_symbol_strategy(multi_symbol_config):
     """Create strategy instance with multiple symbols."""
-    position_manager = AsyncMock(spec=PositionManagerService)
-    position_manager.get_active_positions.return_value = []
+    position_crud = AsyncMock(spec=PositionCRUD)
+    position_crud.get_active_positions.return_value = []
 
     strategy = TrendStrategy(
         config=multi_symbol_config,
-        position_manager=position_manager,
+        position_crud=position_crud,
     )
 
     return strategy
@@ -238,7 +238,7 @@ class TestMultiSymbolPositionManagement:
             status="OPEN",
         )
 
-        multi_symbol_strategy.position_manager.get_active_positions.return_value = [
+        multi_symbol_strategy.position_crud.get_active_positions.return_value = [
             btc_position,
             eth_position,
         ]
@@ -284,7 +284,7 @@ class TestMultiSymbolPositionManagement:
             status="OPEN",
         )
 
-        multi_symbol_strategy.position_manager.get_active_positions.return_value = [
+        multi_symbol_strategy.position_crud.get_active_positions.return_value = [
             btc_position
         ]
 

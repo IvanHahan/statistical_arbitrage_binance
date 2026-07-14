@@ -18,7 +18,7 @@ import numpy as np
 from pydantic import BaseModel
 
 from src.domain import Candlestick, Position, Signal, TickData, TradeLeg
-from src.services.position_manager_service import PositionManagerService
+from src.data_operations.positions import PositionCRUD
 from src.strategies.base_strategy import BaseStrategy
 from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig, TrendAnalysis
 from src.services.event_bus import EventType, get_bus
@@ -89,7 +89,7 @@ class TrendStrategy(BaseStrategy):
     def __init__(
         self,
         config: TrendStrategyConfig,
-        position_manager: PositionManagerService,
+        position_crud: PositionCRUD,
         *,
         event_bus_service: Optional[RedisEventBusService] = None,
         db_pool: Optional[Any] = None,
@@ -111,7 +111,7 @@ class TrendStrategy(BaseStrategy):
         self.exit_candle_confirmations = config.exit_candle_confirmations
         self.config = config
         # Components
-        self.position_manager = position_manager
+        self.position_crud = position_crud
         self._event_bus_service = event_bus_service
         self._listeners: list[Listener] = []
 
@@ -288,7 +288,7 @@ class TrendStrategy(BaseStrategy):
             if analysis is None:
                 return None
 
-            all_positions = await self.position_manager.get_active_positions(
+            all_positions = await self.position_crud.get_active_positions(
                 strategy_type=self.strategy_name
             )
             symbol_positions = [p for p in all_positions if p.legs[0].symbol == symbol]
