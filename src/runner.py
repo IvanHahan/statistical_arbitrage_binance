@@ -32,7 +32,7 @@ from src.services.market_collector_controller_service import (
     MarketCollectorControllerService,
 )
 from src.services.market_collector_service import MarketCollectorService
-from src.strategies import get_strategy_class, is_basket_strategy
+from src.strategies import get_strategy_class, is_basket_strategy, iter_basket_strategy_entries
 from src.strategies.base_strategy import BaseStrategy
 from src.streams.consumer import RedisStreamConsumer
 from src.streams.listeners import parse_tick_data
@@ -238,48 +238,12 @@ class Runner:
             self.config.position_manager, db_pool=self.db, redis_client=self.redis
         )
 
-        # Strategies — basket instances are owned by BasketStrategyService.
+        # Strategies — one basket instance per YAML entry (ADR-017).
         self.strategies = {}
         self.basket_strategy_services = {}
         self.basket_discovery_jobs = {}
-        for name, str_cfg in self.config.strategies.items():
-            cls = get_strategy_class(name)
-            if cls is None:
-                raise ValueError(f"Unknown strategy class for {name}")
-            if is_basket_strategy(name):
-                if self.event_bus_service is None:
-                    raise RuntimeError(
-                        "event_bus_service must be set before Runner._setup"
-                    )
-                service = BasketStrategyService(
-                    name,
-                    str_cfg,
-                    position_manager=self.position_manager,
-                    event_bus_service=self.event_bus_service,
-                    db_pool=self.db,
-                )
-                discovery_job = BasketDiscoveryJob(
-                    strategy_name=name,
-                    exchange_client=self.exchange_client,
-                    db_pool=self.db,
-                    process_pool=self.process_pool,
-                    fallback_symbols=_BASKET_DISCOVERY_FALLBACK_SYMBOLS,
-                    discovery_config=self._basket_discovery_config(name),
-                    position_manager=self.position_manager,
-                    strategy_service=service,
-                )
-                self.basket_discovery_jobs[name] = discovery_job
-                self.basket_strategy_services[name] = service
-                self.strategies[name] = service
-            else:
-                self.strategies[name] = cls(
-                    config=str_cfg,
-                    consumer=RedisStreamConsumer(self.redis),
-                    publisher=RedisPublisher(self.redis),
-                    position_manager=self.position_manager,
-                    db_pool=self.db,
-                    strategy_name=name,
-                )
+        self._setup_basket_strategy_instances()
+        self._setup_non_basket_strategies()
 
         if self.event_bus_service is None:
             raise RuntimeError("event_bus_service must be set before Runner._setup")
@@ -324,6 +288,62 @@ class Runner:
         self._register_all_callbacks()
         self._register_market_tick_listeners()
         self.scheduler_service.mark_jobs_ready()
+
+    def _setup_basket_strategy_instances(self) -> None:
+        """Build one ``BasketStrategyService`` + ``BasketDiscoveryJob`` per basket YAML entry.
+
+        ADR-017: each ``basket_strategy_<size>`` key under ``strategies:`` becomes
+        its own instance. Basket size and universe live on the matching
+        ``basket_discoveries:<name>`` entry — not on ``BasketStrategyConfig``.
+        """
+        if self.event_bus_service is None:
+            raise RuntimeError("event_bus_service must be set before Runner._setup")
+
+        for name, str_cfg in iter_basket_strategy_entries(self.config.strategies):
+            discovery_config = self._basket_discovery_config(name)
+            service = BasketStrategyService(
+                name,
+                str_cfg,
+                position_manager=self.position_manager,
+                event_bus_service=self.event_bus_service,
+                db_pool=self.db,
+            )
+            discovery_job = BasketDiscoveryJob(
+                strategy_name=name,
+                exchange_client=self.exchange_client,
+                db_pool=self.db,
+                process_pool=self.process_pool,
+                fallback_symbols=_BASKET_DISCOVERY_FALLBACK_SYMBOLS,
+                discovery_config=discovery_config,
+                position_manager=self.position_manager,
+                strategy_service=service,
+            )
+            self.basket_strategy_services[name] = service
+            self.basket_discovery_jobs[name] = discovery_job
+            self.strategies[name] = service
+            logger.info(
+                "Basket instance registered: {} (basket_size={}, job_id={})",
+                name,
+                discovery_config.basket_size,
+                discovery_job.job_id,
+            )
+
+    def _setup_non_basket_strategies(self) -> None:
+        """Build trend/LLM/other strategies that are not basket instances."""
+        for name, str_cfg in self.config.strategies.items():
+            if is_basket_strategy(name):
+                continue
+            cls = get_strategy_class(name)
+            if cls is None:
+                raise ValueError(f"Unknown strategy class for {name}")
+            self.strategies[name] = cls(
+                config=str_cfg,
+                consumer=RedisStreamConsumer(self.redis),
+                publisher=RedisPublisher(self.redis),
+                position_manager=self.position_manager,
+                db_pool=self.db,
+                strategy_name=name,
+            )
 
     def _setup_scheduler_jobs(self) -> None:
         """Register scheduled jobs; each starts blocked until ``should_run`` passes."""

@@ -63,6 +63,11 @@ class BasketStrategyService(BaseStrategy):
 
     Strategies do not auto-start at boot — the operator arms them via
     :meth:`arm_and_start` (Runner / Telegram).
+
+    ADR-017: the runner constructs **one instance per** ``basket_strategy_*``
+    YAML entry; ``strategy_name`` on each instance is the dict key
+    (e.g. ``basket_strategy_5``). The class-level default below is only
+    a fallback for direct unit tests.
     """
 
     strategy_name = "basket_strategy"

@@ -159,7 +159,7 @@ async def test_setup_sets_strategy_name_on_each_instance():
 
 @pytest.mark.asyncio
 async def test_setup_registers_each_job_with_scheduler():
-    """Each basket job is handed to ``Scheduler.add_job`` (ADR-008 D5)."""
+    """Each basket job is handed to ``Scheduler.register`` (ADR-008 D5)."""
     runner = _build_runner()
     await _setup_jobs(runner)
 
@@ -171,6 +171,7 @@ async def test_setup_registers_each_job_with_scheduler():
     assert len(added) == 4
     expected_ids = {f"basket_discovery:{name}" for name in runner.basket_discovery_jobs}
     assert {j.job_id for j in added} == expected_ids
+    assert len(runner.basket_strategy_services) == len(runner.basket_discovery_jobs) == 4
 
 
 # ---------------------------------------------------------------------------
