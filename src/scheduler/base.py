@@ -25,8 +25,7 @@ Adding a new scheduled concern is a 1-class change: subclass
 ``BaseJob``, set the three class attrs (or override as ``@property``
 for runtime-derived values), implement ``run()``, register with
 :meth:`SchedulerService.register`. No new scheduler module. No new
-wrapper class. See ADR-008 § Decision 4 — ``MarketCollectorRestartJob``
-is the canonical example.
+wrapper class.
 """
 
 from __future__ import annotations
@@ -68,7 +67,7 @@ class BaseJob(ABC):
 
     def __init__(self) -> None:
         self._is_paused = False
-        self._state = JobState.IDLE
+        self._state = JobState.BLOCKED
         self._last_run_at: datetime | None = None
         self._next_run_at: datetime | None = None
 

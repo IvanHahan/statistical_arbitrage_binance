@@ -12,7 +12,7 @@ import asyncio
 import json
 from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timedelta, timezone
-from typing import Dict, List, Optional
+from typing import TYPE_CHECKING, Dict, List, Optional
 
 from src.basket_discovery.engine import (
     BasketDiscoveryConfig,
@@ -28,6 +28,9 @@ from src.scheduler.base import BaseJob
 from src.services.event_bus import EventType, get_bus
 from src.utils.alerts import publish_alert
 from src.utils.logging import logger
+
+if TYPE_CHECKING:
+    from src.services.basket_strategy_service import BasketStrategyService
 
 
 class BasketDiscoveryJob(BaseJob):
@@ -59,6 +62,7 @@ class BasketDiscoveryJob(BaseJob):
         fallback_symbols: Optional[List[str]] = None,
         discovery_config: Optional[BasketDiscoveryConfig] = None,
         position_manager: Optional[BasePositionManager] = None,
+        strategy_service: Optional["BasketStrategyService"] = None,
     ):
         super().__init__()
         self.strategy_name = strategy_name
@@ -69,23 +73,15 @@ class BasketDiscoveryJob(BaseJob):
         self.fallback_symbols = fallback_symbols or []
         self.discovery_config = discovery_config or BasketDiscoveryConfig()
         self.position_manager = position_manager
+        self._strategy_service = strategy_service
 
         self._interval_sec = float(self.discovery_config.check_interval_sec)
-        self._enabled = False
 
         self._lock = asyncio.Lock()
 
     @property
     def interval_sec(self) -> float:
         return self._interval_sec
-
-    @property
-    def enabled(self) -> bool:
-        return self._enabled
-
-    @enabled.setter
-    def enabled(self, value: bool) -> None:
-        self._enabled = bool(value)
 
     # ------------------------------------------------------------------
     # Public entry point
@@ -221,11 +217,13 @@ class BasketDiscoveryJob(BaseJob):
         return (datetime.now(timezone.utc) - last_entry) < timedelta(hours=5)
 
     async def should_run(self) -> bool:
-        """Decide whether the discovery loop should run.
+        """Run only when the basket strategy is listening and DB gates pass."""
+        if (
+            self._strategy_service is not None
+            and not self._strategy_service.is_running
+        ):
+            return False
 
-        Runs when fewer than a third of baskets are non-expired AND
-        no new positions have been opened in the last 5 hours.
-        """
         if not await self._ensure_crud():
             return False
 

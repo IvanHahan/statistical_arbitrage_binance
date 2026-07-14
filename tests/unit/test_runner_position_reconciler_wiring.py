@@ -209,24 +209,12 @@ def test_runner_schedule_starts_unified_scheduler():
 
 
 # ---------------------------------------------------------------------------
-# T-039d: ``PositionReconcilerJob`` is not registered in dry-run.
-#
-# The operator's in-session pivot superseded ADR-015 § D4: instead of
-# constructing the job with a ``dry_run`` flag and gating alert
-# publishing, the runner simply does not construct the job at all when
-# ``self.config.execution.dry_run`` is True. This saves the per-tick
-# ``account_info`` Binance API weight (the diff is always empty during
-# dry-run, so the job has no operational value).
+# Dry-run: reconciler is registered but blocked via ``should_run``.
 # ---------------------------------------------------------------------------
 
 
-def test_runner_does_not_register_reconciler_in_dry_run():
-    """``_setup`` must not construct or register the reconciler in dry-run.
-
-    With ``runner.config.execution.dry_run = True`` the
-    ``PositionReconcilerJob`` factory must not be called, the
-    ``runner.scheduler.jobs`` list must not contain a reconciler.
-    """
+def test_runner_registers_reconciler_in_dry_run_with_gate():
+    """``dry_run=True`` still registers the job; execution is gated."""
     runner, pm, pf, captured, captured_job, factories = _build_runner_with_mocks(
         dry_run=True
     )
@@ -249,15 +237,9 @@ def test_runner_does_not_register_reconciler_in_dry_run():
 
         asyncio.run(runner._setup())
 
-    assert captured_job == [], (
-        "PositionReconcilerJob factory was called in dry-run; "
-        "the runner must not construct the job when "
-        "self.config.execution.dry_run is True (T-039d)."
-    )
-    assert all(
-        getattr(j, "job_id", None) != "position_reconciler"
-        for j in runner.scheduler.jobs
-    ), "scheduler.jobs still contains a position_reconciler entry in dry-run"
+    assert len(captured_job) == 1
+    assert captured.get("dry_run") is True
+    assert captured_job[0] in runner.scheduler.jobs
 
 
 def test_runner_registers_reconciler_when_dry_run_false():
@@ -285,4 +267,5 @@ def test_runner_registers_reconciler_when_dry_run_false():
         asyncio.run(runner._setup())
 
     assert len(captured_job) == 1
+    assert captured.get("dry_run") is False
     assert captured_job[0] in runner.scheduler.jobs

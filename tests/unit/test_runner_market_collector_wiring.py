@@ -120,7 +120,5 @@ def test_setup_does_not_register_market_collector_scheduler_jobs():
 
         asyncio.run(runner._setup())
 
-    from src.market_collector.jobs import MarketCollectorRestartJob
-
-    for job in runner.scheduler.jobs:
-        assert not isinstance(job, MarketCollectorRestartJob)
+    job_ids = {j.job_id for j in runner.scheduler.jobs}
+    assert "market_collector_restart" not in job_ids

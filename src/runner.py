@@ -241,6 +241,7 @@ class Runner:
         # Strategies — basket instances are owned by BasketStrategyService.
         self.strategies = {}
         self.basket_strategy_services = {}
+        self.basket_discovery_jobs = {}
         for name, str_cfg in self.config.strategies.items():
             cls = get_strategy_class(name)
             if cls is None:
@@ -265,9 +266,9 @@ class Runner:
                     fallback_symbols=_BASKET_DISCOVERY_FALLBACK_SYMBOLS,
                     discovery_config=self._basket_discovery_config(name),
                     position_manager=self.position_manager,
+                    strategy_service=service,
                 )
                 self.basket_discovery_jobs[name] = discovery_job
-                self.scheduler.register(discovery_job)
                 self.basket_strategy_services[name] = service
                 self.strategies[name] = service
             else:
@@ -317,44 +318,26 @@ class Runner:
         # Publisher (shared)
         self.publisher = RedisPublisher(self.redis)
 
-        # ------------------------------------------------------------------
-        # Scheduled jobs (T-025; see ADR-008)
-        # ------------------------------------------------------------------
-        # The runner is the only point that knows the job list (ADR-008 D5).
-        # Each job is constructed with the deps it needs and registered
-        # with the unified ``Scheduler`` below. New scheduled work is a
-        # 1-class change: subclass ``BaseJob``, set the three required
-        # attrs, implement ``run()``, register here.
-
-        # 1. Basket discovery jobs (ADR-017 D3; one per basket strategy).
-
-        # 2. Position reconciler (detect + alert only; see ADR-004).
-        #    Reads via the BasePositionManager (NOT PortfolioManager —
-        #    that would double the Binance API weight per tick).
-        #    Publishes operator alerts to the telegram:notify stream
-        #    (ADR-007). Local var; the Scheduler owns the reference.
-        #    Skipped entirely in dry-run: the diff is always empty
-        #    (the local DB has no real positions, the dry-run stub
-        #    never opens real positions on the exchange), so the
-        #    alerts would be false-positive noise and the per-tick
-        #    ``account_info`` call would burn Binance API weight for
-        #    no operational benefit. Supersedes the "skip-alerts-only"
-        #    approach from ADR-015 § D4 (the operator pivoted in
-        #    T-039d: prefer zero API weight + zero job bookkeeping
-        #    over metrics visibility during dry-run).
-        if not self.config.execution.dry_run:
-            position_reconciler_job = PositionReconcilerJob(
-                position_manager=self.position_manager,
-                exchange_client=self.exchange_client,
-                config=self.config.position_reconciler,
-                publisher=self.publisher,
-            )
-            self.scheduler.add_job(position_reconciler_job)
+        self._setup_scheduler_jobs()
 
         # --- ALL callback registrations happen HERE at the end ---
         self._register_all_callbacks()
         self._register_market_tick_listeners()
         self.scheduler_service.mark_jobs_ready()
+
+    def _setup_scheduler_jobs(self) -> None:
+        """Register scheduled jobs; each starts blocked until ``should_run`` passes."""
+        for job in self.basket_discovery_jobs.values():
+            self.scheduler.register(job)
+
+        position_reconciler_job = PositionReconcilerJob(
+            position_manager=self.position_manager,
+            exchange_client=self.exchange_client,
+            config=self.config.position_reconciler,
+            publisher=self.publisher,
+            dry_run=self.config.execution.dry_run,
+        )
+        self.scheduler.add_job(position_reconciler_job)
 
     def _register_all_callbacks(self):
         """Register ALL callbacks on each component's consumer.
@@ -513,24 +496,17 @@ class Runner:
         return BasketDiscoveryConfig()
 
     def _enable_basket_discovery(self, name: str) -> None:
-        """Enable + resume + fire-now the basket discovery job for *name*."""
+        """Fire the basket discovery job now that its strategy is listening."""
         job = self.basket_discovery_jobs.get(name)
         if job is None:
             logger.warning(
                 f"No basket discovery job for '{name}'; cannot enable discovery"
             )
             return
-        job.enabled = True
-        self.scheduler.resume_job(job.job_id)
         self.scheduler.run_job_now(job.job_id)
 
     def _disable_basket_discovery(self, name: str) -> None:
-        """Disable + pause the basket discovery job for *name*."""
-        job = self.basket_discovery_jobs.get(name)
-        if job is None:
-            return
-        job.enabled = False
-        self.scheduler.pause_job(job.job_id)
+        """No-op: discovery is gated by ``BasketDiscoveryJob.should_run``."""
 
     async def start_strategy(self, name: str) -> None:
         basket_service = self.basket_strategy_services.get(name)

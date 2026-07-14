@@ -186,55 +186,37 @@ async def test_enable_basket_discovery_targets_named_instance():
 
     runner._enable_basket_discovery("basket_strategy_5")
 
-    job = runner.basket_discovery_jobs["basket_strategy_5"]
-    assert job.enabled is True
-    runner.scheduler.resume_job.assert_called_once_with(
-        "basket_discovery:basket_strategy_5"
-    )
     runner.scheduler.run_job_now.assert_called_once_with(
         "basket_discovery:basket_strategy_5"
     )
-    for other_name in ("basket_strategy_3", "basket_strategy_7", "basket_strategy_10"):
-        assert runner.basket_discovery_jobs[other_name].enabled is False
+    runner.scheduler.resume_job.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_disable_basket_discovery_targets_named_instance():
+async def test_disable_basket_discovery_is_noop():
     runner = _build_runner()
     await _setup_jobs(runner)
     runner.scheduler = MagicMock()
-    for name in runner.basket_discovery_jobs:
-        runner.basket_discovery_jobs[name].enabled = True
 
     runner._disable_basket_discovery("basket_strategy_7")
 
-    assert runner.basket_discovery_jobs["basket_strategy_7"].enabled is False
-    runner.scheduler.pause_job.assert_called_once_with(
-        "basket_discovery:basket_strategy_7"
-    )
-    for other_name in ("basket_strategy_3", "basket_strategy_5", "basket_strategy_10"):
-        assert runner.basket_discovery_jobs[other_name].enabled is True
+    runner.scheduler.pause_job.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_pause_all_strategies_pauses_every_basket_job():
+async def test_pause_all_strategies_stops_basket_services_without_pausing_jobs():
     runner = _build_runner()
     await _setup_jobs(runner)
     runner.scheduler = MagicMock()
     for service in runner.basket_strategy_services.values():
-        service._armed = True
-        service._mark_running_full()
+        service.disarm_and_stop = AsyncMock()
 
     await runner.pause_all_strategies()
     await asyncio.sleep(0)
 
-    paused_ids = set()
-    for c in runner.scheduler.pause_job.call_args_list:
-        paused_ids.add(c.args[0])
-    for size in (3, 5, 7, 10):
-        assert f"basket_discovery:basket_strategy_{size}" in paused_ids
-    for job in runner.basket_discovery_jobs.values():
-        assert job.enabled is False
+    runner.scheduler.pause_job.assert_not_called()
+    for service in runner.basket_strategy_services.values():
+        service.disarm_and_stop.assert_awaited()
 
 
 @pytest.mark.asyncio

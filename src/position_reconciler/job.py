@@ -69,12 +69,14 @@ class PositionReconcilerJob(BaseJob):
         config: PositionReconcilerConfig,
         *,
         publisher: BasePublisher,
+        dry_run: bool = False,
     ) -> None:
         super().__init__()
         self._position_manager = position_manager
         self._exchange_client = exchange_client
         self._config = config
         self._publisher = publisher
+        self._dry_run = dry_run
         self._lock = asyncio.Lock()
         self._last_alert_ts: Dict[Tuple[str, str, str], float] = {}
 
@@ -102,6 +104,10 @@ class PositionReconcilerJob(BaseJob):
     @property
     def position_manager(self) -> BasePositionManager:
         return self._position_manager
+
+    async def should_run(self) -> bool:
+        """Run only in live mode when the reconciler config is enabled."""
+        return self._config.enabled and not self._dry_run
 
     # ------------------------------------------------------------------
     # Public entry point
