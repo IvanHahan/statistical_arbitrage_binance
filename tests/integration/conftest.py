@@ -168,17 +168,19 @@ async def market_collector_with_event_bus(
 async def position_crud(db_pool):
     """Create a PositionCRUD for testing (DB-only fallback)."""
     from src.data_operations.positions import PositionCRUD
+    from src.services.postgres_service import PostgresService
 
-    yield PositionCRUD(db_pool, None)
+    yield PositionCRUD(PostgresService(db_pool), None)
 
 
 @pytest_asyncio.fixture
 async def hybrid_position_crud(db_pool, redis_client):
     """Create a PositionCRUD with Redis live-PnL for testing."""
     from src.data_operations.positions import PositionCRUD
+    from src.services.postgres_service import PostgresService
     from src.services.redis_service import RedisService
 
-    yield PositionCRUD(db_pool, RedisService(redis_client).client)
+    yield PositionCRUD(PostgresService(db_pool), RedisService(redis_client))
 
 
 @pytest_asyncio.fixture

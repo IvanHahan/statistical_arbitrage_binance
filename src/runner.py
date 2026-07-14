@@ -142,8 +142,8 @@ class Runner:
         # Shared position data-access object (PG + Redis live-PnL layer).
         # All components read/write positions through this single CRUD.
         self.position_crud = PositionCRUD(
-            postgres_service.pool,
-            redis_service.client if redis_service is not None else None,
+            postgres_service,
+            redis_service,
         )
 
         # Strategies — one basket instance per YAML entry (ADR-017).

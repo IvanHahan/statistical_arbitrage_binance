@@ -10,6 +10,7 @@ from loguru import logger
 from src.data_operations.positions import PositionCRUD
 from src.domain import PositionLeg
 from src.infra.db import DatabasePool
+from src.services.postgres_service import PostgresService
 from src.utils.config import DatabaseConfig
 
 
@@ -27,9 +28,11 @@ async def example_usage():
 
     db_pool = DatabasePool(db_config)
     await db_pool.initialize()
+    postgres_service = PostgresService(db_pool)
+    await postgres_service.start()
 
     # Create CRUD instance
-    position_crud = PositionCRUD(db_pool)
+    position_crud = PositionCRUD(postgres_service)
 
     try:
         # Example 1: Create a new position
@@ -181,7 +184,7 @@ async def example_usage():
 
     finally:
         # Clean up
-        await db_pool.close()
+        await postgres_service.stop()
         logger.info("\nDatabase connection closed")
 
 

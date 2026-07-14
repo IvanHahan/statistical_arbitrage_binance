@@ -75,19 +75,16 @@ def _position_monitor() -> PositionMonitorService | None:
 def _get_position_crud() -> PositionCRUD:
     """Construct a fresh ``PositionCRUD`` from the registered services.
 
-    ``PositionCRUD`` is stateless; the long-lived connections live on
-    ``PostgresService.pool`` and ``RedisService.client``. Constructing it
-    per call keeps handlers from holding a cached reference.
+    ``PositionCRUD`` is stateless; pool lifecycle lives on
+    ``PostgresService`` / ``RedisService``. Constructing it per call
+    keeps handlers from holding a cached reference.
     """
     registry = get_service_registry()
     if registry is None:
         raise RuntimeError("Service registry not initialized")
     postgres = cast(PostgresService, registry.get("postgres"))
     redis_service = cast(RedisService | None, registry.get("redis"))
-    return PositionCRUD(
-        postgres.pool,
-        redis_service.client if redis_service is not None else None,
-    )
+    return PositionCRUD(postgres, redis_service)
 
 
 async def _safe_edit_or_send(

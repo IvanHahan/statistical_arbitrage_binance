@@ -98,8 +98,8 @@ class SimulationRunner:
         redis_service = RedisService(self.redis)
         await redis_service.start()
         self.position_crud = PositionCRUD(
-            postgres_service.pool,
-            redis_service.client,
+            postgres_service,
+            redis_service,
         )
         logger.info("Position CRUD initialized")
 

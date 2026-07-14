@@ -7,12 +7,14 @@ import pytest
 
 from src.data_operations.positions import PositionCRUD
 from src.domain import Position, PositionLeg
+from src.services.postgres_service import PostgresService
+from src.services.redis_service import RedisService
 
 
 @pytest.fixture
-def mock_db_pool():
-    """Create a mock database pool."""
-    return MagicMock()
+def mock_postgres_service():
+    """Create a mock PostgresService."""
+    return MagicMock(spec=PostgresService)
 
 
 @pytest.fixture
@@ -28,9 +30,17 @@ def mock_redis_client():
 
 
 @pytest.fixture
-def position_crud(mock_db_pool, mock_redis_client):
-    """Create a PositionCRUD with mocked Redis and DB pool."""
-    return PositionCRUD(mock_db_pool, mock_redis_client)
+def mock_redis_service(mock_redis_client):
+    """Create a mock RedisService wrapping the mock client."""
+    service = MagicMock(spec=RedisService)
+    service.client = mock_redis_client
+    return service
+
+
+@pytest.fixture
+def position_crud(mock_postgres_service, mock_redis_service):
+    """Create a PositionCRUD with mocked Redis and Postgres services."""
+    return PositionCRUD(mock_postgres_service, mock_redis_service)
 
 
 @pytest.fixture
@@ -122,9 +132,11 @@ class TestPositionCRUDRedisPnl:
         assert "position:leg:pnl:leg-1" in deleted_keys
 
     @pytest.mark.asyncio
-    async def test_store_pnl_is_noop_without_redis(self, mock_db_pool, sample_position):
+    async def test_store_pnl_is_noop_without_redis(
+        self, mock_postgres_service, sample_position
+    ):
         """store_pnl does nothing when Redis is not provided."""
-        crud = PositionCRUD(mock_db_pool, None)
+        crud = PositionCRUD(mock_postgres_service, None)
         await crud.store_pnl(sample_position)
         # No Redis client to call; should not raise.
 
