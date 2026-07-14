@@ -100,7 +100,6 @@ class Runner:
             event_bus_service=event_bus_service,
             exchange_ws_client=self.exchange_ws_client,
             exchange_client=self.exchange_client,
-            postgres_service=postgres_service,
         )
 
         registry.register(postgres_service)

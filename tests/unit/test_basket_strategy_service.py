@@ -49,6 +49,31 @@ async def test_arm_and_start_starts_strategy_listeners() -> None:
     assert EventType.BASKETS_UPDATED in event_types
     assert EventType.BASKETS_INVALIDATE in event_types
     assert EventType.SYMBOLS_UNTRADEABLE in event_types
+    service._event_bus_service.publish.assert_awaited()
+    publish_calls = [
+        call
+        for call in service._event_bus_service.publish.await_args_list
+        if call.args[0] == EventType.MARKET_SYMBOLS_UPDATED
+    ]
+    assert publish_calls
+
+
+@pytest.mark.asyncio
+async def test_disarm_and_stop_clears_market_symbol_demand() -> None:
+    service = _make_service()
+    service.reload_baskets = AsyncMock()
+
+    await service.arm_and_start()
+    await service.disarm_and_stop()
+
+    publish_calls = [
+        call
+        for call in service._event_bus_service.publish.await_args_list
+        if call.args[0] == EventType.MARKET_SYMBOLS_UPDATED
+    ]
+    assert publish_calls
+    _, payload = publish_calls[-1].args
+    assert '"symbols": []' in payload["data"]
 
 
 @pytest.mark.asyncio

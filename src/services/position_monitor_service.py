@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 from typing import Dict, List, Literal, Optional, Set
 
@@ -18,6 +19,7 @@ from src.domain import (
 from src.position_manager.base import BasePositionManager
 from src.services.event_bus import EventType, get_bus
 from src.services.event_bus.in_memory import Listener
+from src.services.event_bus.market_symbols import publish_market_symbols_updated
 from src.services.event_bus.service import RedisEventBusService
 from src.services.service import Service
 from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig
@@ -99,6 +101,7 @@ class PositionMonitorService(Service, TickListener):
         logger.info("PositionMonitorService started listening")
 
     async def on_stop(self) -> None:
+        await self._publish_market_symbols(symbols=set())
         for listener in list(self._listeners):
             self._event_bus_service.remove_listener(listener)
         self._listeners.clear()
@@ -149,6 +152,28 @@ class PositionMonitorService(Service, TickListener):
             self.add_symbols(to_add)
         if to_remove:
             self.remove_symbols(to_remove)
+        self._schedule_market_symbols_publish()
+
+    def _schedule_market_symbols_publish(self) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        loop.create_task(self._publish_market_symbols())
+
+    async def _publish_market_symbols(
+        self, *, symbols: set[str] | None = None
+    ) -> None:
+        target = self.symbols if symbols is None else symbols
+        await publish_market_symbols_updated(
+            self._event_bus_service,
+            strategy_name=self.service_id,
+            symbols=target,
+        )
+        logger.info(
+            "PositionMonitorService published market symbol demand: "
+            f"{sorted(target) if target else 'none'}"
+        )
 
     async def prune_stale_position_state(self) -> None:
         """Drop risk state for positions that are no longer open."""

@@ -1,4 +1,4 @@
-"""Unit tests for market collector restart and active-symbol rediscovery."""
+"""Unit tests for market collector symbol demand and restart."""
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -17,6 +17,7 @@ def config():
 def exchange_client():
     client = MagicMock()
     client.watch_ticker = MagicMock(return_value=AsyncMock())
+    client.close = AsyncMock()
     return client
 
 
@@ -28,70 +29,48 @@ def collector(config, exchange_client):
     )
 
 
-class TestGetActiveSymbols:
-    @pytest.mark.asyncio
-    async def test_get_active_symbols_from_positions(self, collector):
-        collector._position_crud.get_symbols_for_active_positions = AsyncMock(
-            return_value=["BTCUSDT", "ETHUSDT"]
-        )
-
-        symbols = await collector.get_active_symbols()
-
-        assert symbols == {"BTCUSDT", "ETHUSDT"}
-
-    @pytest.mark.asyncio
-    async def test_get_active_symbols_empty_when_no_positions(self, collector):
-        collector._position_crud.get_symbols_for_active_positions = AsyncMock(
-            return_value=[]
-        )
-
-        symbols = await collector.get_active_symbols()
-
-        assert symbols == set()
-
-
 class TestRestart:
     @pytest.mark.asyncio
     async def test_restart_calls_update_symbols_when_changed(self, collector):
-        collector.symbols = ["BTCUSDT"]
+        collector._symbol_demands = {"basket_strategy_3": {"BTCUSDT"}}
 
-        with patch.object(
-            collector, "get_active_symbols", return_value={"BTCUSDT", "ETHUSDT"}
-        ):
-            with patch.object(collector, "update_symbols", AsyncMock()) as mock_update:
-                await collector.restart()
-
-        mock_update.assert_awaited_once_with(["BTCUSDT", "ETHUSDT"])
-
-    @pytest.mark.asyncio
-    async def test_restart_noop_when_unchanged(self, collector):
-        collector.symbols = ["BTCUSDT", "ETHUSDT"]
-
-        with patch.object(
-            collector, "get_active_symbols", return_value={"BTCUSDT", "ETHUSDT"}
-        ):
-            with patch.object(collector, "update_symbols", AsyncMock()) as mock_update:
-                await collector.restart()
-
-        mock_update.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_restart_handles_empty_to_nonempty(self, collector):
-        collector.symbols = []
-
-        with patch.object(collector, "get_active_symbols", return_value={"BTCUSDT"}):
-            with patch.object(collector, "update_symbols", AsyncMock()) as mock_update:
-                await collector.restart()
+        with patch.object(collector, "update_symbols", AsyncMock()) as mock_update:
+            await collector.restart()
 
         mock_update.assert_awaited_once_with(["BTCUSDT"])
 
     @pytest.mark.asyncio
+    async def test_restart_noop_when_unchanged(self, collector):
+        collector.symbols = ["BTCUSDT", "ETHUSDT"]
+        collector._symbol_demands = {
+            "basket_strategy_3": {"BTCUSDT", "ETHUSDT"}
+        }
+
+        with patch.object(collector, "update_symbols", AsyncMock()) as mock_update:
+            await collector.restart()
+
+        mock_update.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_restart_unions_multiple_sources(self, collector):
+        collector.symbols = []
+        collector._symbol_demands = {
+            "basket_strategy_3": {"BTCUSDT"},
+            "position_monitor": {"ETHUSDT"},
+        }
+
+        with patch.object(collector, "update_symbols", AsyncMock()) as mock_update:
+            await collector.restart()
+
+        mock_update.assert_awaited_once_with(["BTCUSDT", "ETHUSDT"])
+
+    @pytest.mark.asyncio
     async def test_restart_handles_nonempty_to_empty(self, collector):
         collector.symbols = ["BTCUSDT"]
+        collector._symbol_demands = {}
 
-        with patch.object(collector, "get_active_symbols", return_value=set()):
-            with patch.object(collector, "update_symbols", AsyncMock()) as mock_update:
-                await collector.restart()
+        with patch.object(collector, "update_symbols", AsyncMock()) as mock_update:
+            await collector.restart()
 
         mock_update.assert_awaited_once_with([])
 

@@ -27,6 +27,7 @@ from src.domain import (
 from src.position_manager import BasePositionManager
 from src.services.event_bus import EventType, get_bus
 from src.services.event_bus.in_memory import Listener
+from src.services.event_bus.market_symbols import publish_market_symbols_updated
 from src.services.event_bus.service import RedisEventBusService
 from src.strategies.base_strategy import BaseStrategy, running_mode_label
 from src.streams.listeners import parse_json_data, parse_position, parse_tick_data
@@ -176,12 +177,14 @@ class BasketStrategyService(BaseStrategy):
             )
         )
         self._mark_running()
+        await self._publish_market_symbols()
         logger.info(
             f"BasketStrategyService started for {self.strategy_name}: "
             f"{len(self._baskets)} basket(s)"
         )
 
     async def on_stop(self) -> None:
+        await self._publish_market_symbols(symbols=set())
         for listener in list(self._listeners):
             self._event_bus_service.remove_listener(listener)
         self._listeners.clear()
@@ -251,6 +254,24 @@ class BasketStrategyService(BaseStrategy):
         logger.info(
             f"{self.strategy_name} loaded {len(self._baskets)} basket(s): "
             f"{baskets_str}"
+        )
+        self._sync_symbol_callbacks()
+        if self.is_running:
+            await self._publish_market_symbols()
+
+    async def _publish_market_symbols(
+        self, *, symbols: set[str] | None = None
+    ) -> None:
+        """Announce tick symbols for this strategy's MARKET_TICK listener."""
+        target = self.symbols if symbols is None else symbols
+        await publish_market_symbols_updated(
+            self._event_bus_service,
+            strategy_name=self.strategy_name,
+            symbols=target,
+        )
+        logger.info(
+            f"{self.strategy_name} published market symbol demand: "
+            f"{sorted(target) if target else 'none'}"
         )
 
     def add_basket(

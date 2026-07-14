@@ -112,6 +112,8 @@ class EventType(enum.StrEnum):
     TELEGRAM_NOTIFICATION = "telegram_notification"
     # Normalised tick from MarketCollectorService (payload: {"data": <TickData JSON>}).
     MARKET_TICK = "market_tick"
+    # Tick symbol demand from a MARKET_TICK listener (payload: {"data": {...}}).
+    MARKET_SYMBOLS_UPDATED = "market_symbols_updated"
     # Basket strategy inputs
     BASKETS_UPDATED = "baskets_updated"
     BASKETS_INVALIDATE = "baskets_invalidate"

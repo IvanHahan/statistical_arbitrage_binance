@@ -36,7 +36,6 @@ from src.services.market_collector_service import (
     MarketCollectorConfig,
     MarketCollectorService,
 )
-from src.services.postgres_service import PostgresService
 from src.services.redis_service import RedisService
 
 pytestmark = pytest.mark.integration
@@ -58,7 +57,6 @@ def _make_service(
         event_bus_service=event_bus_service,
         exchange_ws_client=exchange_ws_client,
         exchange_client=exchange_client,
-        postgres_service=PostgresService(MagicMock()),
     )
 
 
