@@ -24,7 +24,7 @@ from apscheduler.schedulers.asyncio import (
     AsyncIOScheduler,  # type: ignore[import-untyped]
 )
 
-from src.scheduler.base import BaseJob
+from src.scheduler.base import BaseJob, JobState
 from src.services.service import Service
 
 logger = logging.getLogger(__name__)
@@ -40,6 +40,7 @@ class JobSnapshot:
     name: str
     interval_sec: float
     enabled: bool
+    state: JobState
     is_paused: bool
     registered: bool
     next_run_time: Optional[datetime]
@@ -218,9 +219,8 @@ class SchedulerService(Service):
 
         async def _run_and_reset() -> None:
             try:
-                await job.run()
+                await job.tick()
             finally:
-                job.record_last_run()
                 if self._engine_started and self._aps.get_job(job_id) is not None:
                     next_run = datetime.now(timezone.utc) + timedelta(
                         seconds=float(job.interval_sec)
@@ -245,6 +245,7 @@ class SchedulerService(Service):
                 name=job.name,
                 interval_sec=float(job.interval_sec),
                 enabled=bool(job.enabled),
+                state=job.state,
                 is_paused=job.is_paused,
                 registered=(
                     not job.is_paused
@@ -291,7 +292,7 @@ class SchedulerService(Service):
             )
         job.setup()
         self._aps.add_job(
-            job.run,
+            job.tick,
             trigger="interval",
             seconds=float(interval),
             id=job.job_id,
@@ -320,13 +321,12 @@ class SchedulerService(Service):
             job.set_next_run(None)
 
     def _on_job_executed(self, event: JobExecutionEvent) -> None:
-        """Record the last successful execution timestamp per job."""
+        """Refresh next-run cache after APScheduler fires a job."""
         job_id = getattr(event, "job_id", None)
         if not isinstance(job_id, str):
             return
         job = self._jobs.get(job_id)
         if job is not None:
-            job.record_last_run()
             self._update_next_run(job)
 
 

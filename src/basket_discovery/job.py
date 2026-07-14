@@ -99,8 +99,6 @@ class BasketDiscoveryJob(BaseJob):
                 f"already running; skipping"
             )
             return
-        if not await self._should_run():
-            return
 
         async with self._lock:
             assert self.exchange_client is not None
@@ -222,7 +220,7 @@ class BasketDiscoveryJob(BaseJob):
             return False
         return (datetime.now(timezone.utc) - last_entry) < timedelta(hours=5)
 
-    async def _should_run(self) -> bool:
+    async def should_run(self) -> bool:
         """Decide whether the discovery loop should run.
 
         Runs when fewer than a third of baskets are non-expired AND

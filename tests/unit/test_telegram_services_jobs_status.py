@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from src.scheduler import SchedulerJobStatus
+from src.scheduler import JobState, SchedulerJobStatus
 from src.services.service import ServiceSnapshot
 from src.telegram_bot.handlers import (
     _format_jobs_status_text,
@@ -71,6 +71,7 @@ def test_format_jobs_status_text_includes_next_and_last_run():
             name="basket_discovery_3",
             interval_sec=900.0,
             enabled=True,
+            state=JobState.IDLE,
             is_paused=False,
             registered=True,
             next_run_time=now + timedelta(minutes=5),
@@ -130,6 +131,7 @@ async def test_handle_status_jobs_button_renders_controls(message):
             name="position_reconciler",
             interval_sec=60.0,
             enabled=True,
+            state=JobState.PAUSED,
             is_paused=True,
             registered=False,
             next_run_time=None,

@@ -12,7 +12,7 @@ for the per-strategy running-mode submenu and the "⏹ Shut" two-tap
 confirm.
 """
 
-from src.scheduler import SchedulerJobStatus
+from src.scheduler import JobState, SchedulerJobStatus
 from src.services.service import ServiceSnapshot
 from src.telegram_bot.keyboards import (
     BTN_DRY_RUN_BADGE,
@@ -437,6 +437,7 @@ def test_jobs_status_keyboard_pause_resume_run_actions():
             name="discovery_3",
             interval_sec=900.0,
             enabled=True,
+            state=JobState.IDLE,
             is_paused=False,
             registered=True,
             next_run_time=None,

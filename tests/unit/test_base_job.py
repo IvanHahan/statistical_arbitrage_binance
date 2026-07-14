@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import pytest
 
-from src.scheduler.base import BaseJob
+from src.scheduler.base import BaseJob, JobState
 
 # ----------------------------------------------------------------------
 # 1. Abstract base
@@ -223,3 +223,88 @@ def test_setup_and_teardown_are_noop_defaults():
     job = _NoOpJob()
     job.setup()
     job.teardown()
+
+
+# ----------------------------------------------------------------------
+# 5. should_run / tick / JobState
+# ----------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_tick_runs_when_should_run_returns_true():
+    """``tick()`` executes ``run()`` and leaves the job idle."""
+
+    class _TickJob(BaseJob):
+        @property
+        def job_id(self) -> str:
+            return "tick"
+
+        @property
+        def interval_sec(self) -> float:
+            return 1.0
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.ticks = 0
+
+        async def run(self) -> None:
+            self.ticks += 1
+
+    job = _TickJob()
+    await job.tick()
+    assert job.ticks == 1
+    assert job.state == JobState.IDLE
+    assert job.last_run_at is not None
+
+
+@pytest.mark.asyncio
+async def test_tick_sets_blocked_when_should_run_returns_false():
+    """``tick()`` skips ``run()`` and marks the job blocked."""
+
+    class _BlockedJob(BaseJob):
+        @property
+        def job_id(self) -> str:
+            return "blocked"
+
+        @property
+        def interval_sec(self) -> float:
+            return 1.0
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.ticks = 0
+
+        async def should_run(self) -> bool:
+            return False
+
+        async def run(self) -> None:
+            self.ticks += 1
+
+    job = _BlockedJob()
+    await job.tick()
+    assert job.ticks == 0
+    assert job.state == JobState.BLOCKED
+    assert job.last_run_at is None
+
+
+def test_pause_and_resume_update_state():
+    """``pause()`` / ``resume()`` move the job between paused and idle."""
+
+    class _StateJob(BaseJob):
+        @property
+        def job_id(self) -> str:
+            return "state"
+
+        @property
+        def interval_sec(self) -> float:
+            return 1.0
+
+        async def run(self) -> None:
+            return None
+
+    job = _StateJob()
+    assert job.state == JobState.IDLE
+    job.pause()
+    assert job.state == JobState.PAUSED
+    job.resume()
+    assert job.state == JobState.IDLE

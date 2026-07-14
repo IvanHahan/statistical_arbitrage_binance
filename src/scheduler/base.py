@@ -10,9 +10,15 @@ ADR-008 § Decision 1. The interface is intentionally minimal:
     from registering the job. Subclasses can override as an instance
     attribute or a ``@property`` (e.g. ``PositionReconcilerJob`` reads
     from its config).
+  - ``state`` — one of :class:`JobState` (``idle``, ``running``,
+    ``paused``, ``blocked``).
   - ``is_paused`` — in-memory pause flag; :meth:`SchedulerService.pause_job`
     / :meth:`SchedulerService.resume_job` toggle it and add/remove APScheduler
     triggers.
+  - ``async def should_run(self) -> bool`` — runtime gate checked by
+    :meth:`tick` before each execution.
+  - ``async def tick(self) -> None`` — scheduler entry point; calls
+    :meth:`should_run`, then :meth:`run`.
   - ``async def run(self) -> None`` — abstract; the tick body.
 
 Adding a new scheduled concern is a 1-class change: subclass
@@ -27,7 +33,17 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
+from enum import Enum
 from typing import Any
+
+
+class JobState(Enum):
+    """Lifecycle state of a scheduled job."""
+
+    IDLE = "idle"
+    RUNNING = "running"
+    PAUSED = "paused"
+    BLOCKED = "blocked"
 
 
 class BaseJob(ABC):
@@ -52,6 +68,7 @@ class BaseJob(ABC):
 
     def __init__(self) -> None:
         self._is_paused = False
+        self._state = JobState.IDLE
         self._last_run_at: datetime | None = None
         self._next_run_at: datetime | None = None
 
@@ -94,6 +111,11 @@ class BaseJob(ABC):
         return self._is_paused
 
     @property
+    def state(self) -> JobState:
+        """Current lifecycle state (idle, running, paused, or blocked)."""
+        return self._state
+
+    @property
     def last_run_at(self) -> datetime | None:
         """UTC timestamp of the last successful execution, if any."""
         return self._last_run_at
@@ -110,10 +132,13 @@ class BaseJob(ABC):
     def pause(self) -> None:
         """Mark this job paused (scheduler removes APScheduler triggers)."""
         self._is_paused = True
+        self._state = JobState.PAUSED
 
     def resume(self) -> None:
         """Mark this job active (scheduler may re-add APScheduler triggers)."""
         self._is_paused = False
+        if self._state == JobState.PAUSED:
+            self._state = JobState.IDLE
 
     def set_next_run(self, value: datetime | None) -> None:
         """Update the cached next-run timestamp."""
@@ -153,6 +178,28 @@ class BaseJob(ABC):
     # ------------------------------------------------------------------
     # Tick
     # ------------------------------------------------------------------
+
+    async def should_run(self) -> bool:
+        """Return whether this tick should execute :meth:`run`.
+
+        Override for demand-driven jobs (e.g. basket discovery only
+        when basket count is low). Defaults to ``True``.
+        """
+        return True
+
+    async def tick(self) -> None:
+        """Scheduler entry point: gate on :meth:`should_run`, then run."""
+        self._state = JobState.RUNNING
+        try:
+            if not await self.should_run():
+                self._state = JobState.BLOCKED
+                return
+            await self.run()
+            self.record_last_run()
+            self._state = JobState.IDLE
+        except Exception:
+            self._state = JobState.IDLE
+            raise
 
     @abstractmethod
     async def run(self) -> Any:

@@ -15,7 +15,7 @@ the project calls ``apscheduler.add_job`` or ``apscheduler.remove_job``
 directly.
 """
 
-from src.scheduler.base import BaseJob
+from src.scheduler.base import BaseJob, JobState
 from src.services.scheduler_service import (
     JobSnapshot,
     Scheduler,
@@ -26,6 +26,7 @@ from src.services.scheduler_service import (
 __all__ = [
     "BaseJob",
     "JobSnapshot",
+    "JobState",
     "Scheduler",
     "SchedulerJobStatus",
     "SchedulerService",

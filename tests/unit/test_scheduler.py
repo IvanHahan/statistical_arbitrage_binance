@@ -32,7 +32,7 @@ from unittest.mock import MagicMock
 import pytest
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
-from src.scheduler.base import BaseJob
+from src.scheduler.base import BaseJob, JobState
 from src.services.scheduler_service import Scheduler, SchedulerService
 
 # ----------------------------------------------------------------------
@@ -326,8 +326,8 @@ def test_get_job_status_marks_unregistered_when_job_missing_from_aps():
     assert status.next_run_time is None
 
 
-def test_event_listener_records_last_run_at():
-    """Firing the APScheduler executed listener records a timestamp."""
+def test_event_listener_updates_next_run_without_recording_last_run():
+    """Firing the APScheduler executed listener refreshes next-run cache."""
     job = _make_job("a", 60.0)
     sched = Scheduler(jobs=[job], apscheduler=MagicMock())
     sched.start_engine()
@@ -337,24 +337,38 @@ def test_event_listener_records_last_run_at():
     event.job_id = "a"
     listener(event)
 
-    from datetime import datetime, timezone
-
-    last_run = job.last_run_at
-    assert last_run is not None
-    now = datetime.now(timezone.utc)
-    assert (now - last_run).total_seconds() < 1.0
+    assert job.last_run_at is None
 
     status = sched.get_job_status()[0]
-    assert status.last_run_at == last_run
+    assert status.last_run_at is None
 
 
 def test_stop_clears_next_run_and_removes_listener():
     """``stop()`` removes the event listener and clears next-run cache."""
-    job = _make_job("a", 60.0)
+    import asyncio
+
+    class _RanJob(BaseJob):
+        def __init__(self) -> None:
+            super().__init__()
+            self._job_id = "a"
+            self._interval_sec = 60.0
+
+        @property
+        def job_id(self) -> str:
+            return self._job_id
+
+        @property
+        def interval_sec(self) -> float:
+            return self._interval_sec
+
+        async def run(self) -> None:
+            return None
+
+    job = _RanJob()
     sched = Scheduler(jobs=[job], apscheduler=MagicMock())
     sched.start_engine()
     listener = sched._aps.add_listener.call_args[0][0]
-    listener(MagicMock(job_id="a"))
+    asyncio.run(job.tick())
     assert job.last_run_at is not None
 
     sched.stop_engine()
@@ -558,12 +572,13 @@ def test_pause_job_swallows_joblookuperror():
 
 
 def test_get_job_status_reflects_paused_state():
-    """A paused job is reported with is_paused=True and no APScheduler trigger."""
+    """A paused job is reported with state=PAUSED and no APScheduler trigger."""
     job = _make_job("a", 60.0)
     sched = Scheduler(jobs=[job], apscheduler=MagicMock())
     sched.start_engine()
     sched.pause_job("a")
     status = sched.get_job_status()[0]
+    assert status.state == JobState.PAUSED
     assert status.is_paused is True
     assert job.is_paused is True
     assert status.registered is False

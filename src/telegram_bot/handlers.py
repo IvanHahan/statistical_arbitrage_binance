@@ -327,8 +327,8 @@ def _format_jobs_status_text(scheduler: Any) -> str:
         lines.append(f"• {status.name} ({status.job_id})")
         lines.append(
             f"  interval: {status.interval_sec:.0f}s | "
+            f"state: {status.state.value} | "
             f"enabled: {'yes' if status.enabled else 'no'} | "
-            f"paused: {'yes' if status.is_paused else 'no'} | "
             f"registered: {'yes' if status.registered else 'no'}"
         )
         lines.append(f"  next run: {_format_next_run(status)}")
@@ -1062,8 +1062,8 @@ async def handle_status_scheduler_button(client: Client, message: Message) -> No
         lines.append(f"• {status.job_id}")
         lines.append(
             f"  interval: {status.interval_sec:.0f}s | "
+            f"state: {status.state.value} | "
             f"enabled: {'yes' if status.enabled else 'no'} | "
-            f"paused: {'yes' if status.is_paused else 'no'} | "
             f"registered: {'yes' if status.registered else 'no'}"
         )
 
