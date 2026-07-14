@@ -63,10 +63,10 @@ def mock_runner():
 @pytest.mark.asyncio
 async def test_bootstrap_starts_trade_manager_and_position_watcher(mock_runner):
     """Runner._bootstrap() starts trade manager and position watcher."""
-    fake_controller = MagicMock()
-    fake_controller.start = AsyncMock()
-    fake_controller.service_id = "market_collector_controller"
-    mock_runner.service_registry.register(fake_controller)
+    fake_collector = MagicMock()
+    fake_collector.start = AsyncMock()
+    fake_collector.service_id = "market_collector"
+    mock_runner.service_registry.register(fake_collector)
     with patch.object(mock_runner, "_setup", AsyncMock()):
         with patch.object(mock_runner, "_schedule", AsyncMock()):
             await mock_runner._bootstrap()

@@ -40,7 +40,6 @@ class TestCollectorCache:
     @pytest.mark.asyncio
     async def test_reactive_update_populates_cache(self, collector):
         collector.symbols = ["ACTUSDT"]
-        collector.is_collecting = True
 
         await collector._on_ticker_update("ACTUSDT", _raw_payload("ACTUSDT", 0.0105))
 
@@ -52,7 +51,6 @@ class TestCollectorCache:
     @pytest.mark.asyncio
     async def test_reactive_update_publishes_market_tick(self, collector):
         collector.symbols = ["ACTUSDT"]
-        collector.is_collecting = True
 
         await collector._on_ticker_update("ACTUSDT", _raw_payload("ACTUSDT", 0.0105))
 
@@ -64,7 +62,6 @@ class TestCollectorCache:
     @pytest.mark.asyncio
     async def test_get_all_last_known_ticks_returns_copy(self, collector):
         collector.symbols = ["ACTUSDT", "KMNOUSDT"]
-        collector.is_collecting = True
 
         await collector._on_ticker_update("ACTUSDT", _raw_payload("ACTUSDT", 0.0105))
         await collector._on_ticker_update("KMNOUSDT", _raw_payload("KMNOUSDT", 1.23))

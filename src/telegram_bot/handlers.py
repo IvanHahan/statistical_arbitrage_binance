@@ -12,6 +12,7 @@ from src.domain import Position
 from src.position_manager import get_position_manager
 from src.runner import get_runner
 from src.services.basket_strategy_service import BasketStrategyService
+from src.services.market_collector_service import collector_state_label
 from src.services.position_monitor_service import PositionMonitorService
 from src.services.registry import get_service_registry
 from src.services.scheduler_service import SchedulerService
@@ -971,8 +972,7 @@ async def handle_status_button(client: Client, message: Message) -> None:
 async def handle_status_collector_button(client: Client, message: Message) -> None:
     """Handle Collector status button — show market collector metrics."""
     runner = get_runner()
-    controller = _get_registered_service("market_collector_controller")
-    collector = getattr(controller, "market_collector", None) if controller else None
+    collector = _get_registered_service("market_collector")
     if runner is None or collector is None:
         await message.reply_text(
             "⚠️ Market collector not available.",
@@ -982,19 +982,24 @@ async def handle_status_collector_button(client: Client, message: Message) -> No
 
     metrics = collector.get_metrics()
 
-    running = metrics.get("running", False)
+    state_name = metrics.get("state", "STOPPED")
     connection = metrics.get("connection_state", "unknown")
-    status_emoji = "🟢" if running else "🔴"
+    if state_name == "RUNNING_COLLECTING":
+        status_emoji = "🟢"
+    elif state_name == "RUNNING_STANDBY":
+        status_emoji = "🟡"
+    else:
+        status_emoji = "🔴"
     conn_emoji = (
         "🟢"
         if connection == "connected"
         else "🟡" if connection == "connecting" else "🔴"
     )
 
+    state_label = collector_state_label(state_name)
     lines = [
         "📡 Market Collector Status",
-        f"{status_emoji} {'Running' if running else 'Stopped'} | "
-        f"{conn_emoji} {connection.title()}",
+        f"{status_emoji} {state_label} | {conn_emoji} {connection.title()}",
         f"Symbols: {len(metrics.get('symbols', []))}",
     ]
 

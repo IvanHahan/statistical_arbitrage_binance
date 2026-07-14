@@ -32,6 +32,7 @@ from src.infra.exchange import BinanceClient, BinanceWebSocketClient
 from src.infra.redis_client import RedisClient
 from src.services.event_bus import EventType, RedisEventBusService
 from src.services.market_collector_service import MarketCollectorService
+from src.services.postgres_service import PostgresService
 from src.services.redis_service import RedisService
 from src.streams.listeners import parse_tick_data
 from src.position_manager import BasePositionManager, create_position_manager
@@ -136,6 +137,7 @@ class SimulationRunner:
             event_bus_service=self.event_bus_service,
             exchange_ws_client=self.exchange_ws_client,
             exchange_client=self.binance_client or BinanceClient(self.config.binance),
+            postgres_service=PostgresService(self.db_pool),
         )
 
         self.config.position_monitor.symbols = self.config.market_collector.symbols

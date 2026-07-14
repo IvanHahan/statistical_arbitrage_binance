@@ -29,9 +29,6 @@ from src.services.registry import (
 from src.services.scheduler_service import SchedulerService
 from src.services.event_bus.service import RedisEventBusService
 from src.services.basket_strategy_service import BasketStrategyService
-from src.services.market_collector_controller_service import (
-    MarketCollectorControllerService,
-)
 from src.services.market_collector_service import MarketCollectorService
 from src.strategies import get_strategy_class, is_basket_strategy, iter_basket_strategy_entries
 from src.strategies.base_strategy import BaseStrategy
@@ -103,10 +100,6 @@ class Runner:
             event_bus_service=event_bus_service,
             exchange_ws_client=self.exchange_ws_client,
             exchange_client=self.exchange_client,
-        )
-        market_collector_controller = MarketCollectorControllerService(
-            self.config.market_collector,
-            market_collector_service=market_collector_service,
             postgres_service=postgres_service,
         )
 
@@ -118,7 +111,7 @@ class Runner:
         registry.register(
             TelegramNotifierService(telegram_bot_service, event_bus_service)
         )
-        registry.register(market_collector_controller)
+        registry.register(market_collector_service)
 
         return registry
 
@@ -284,8 +277,7 @@ class Runner:
 
     async def _bootstrap(self):
         """Bootstrap downstream components after registry services are up."""
-        # Market collector is started by MarketCollectorControllerService
-        # via the service registry.
+        # Market collector is started via the service registry.
 
         # PositionMonitorService is started on demand by PositionWatcherService
         # when open positions exist.
@@ -316,8 +308,8 @@ class Runner:
 
     async def stop_services(self):
         """Stop the non-strategy parts of the system."""
-        if "market_collector_controller" in self.service_registry:
-            await self.service_registry.stop("market_collector_controller")
+        if "market_collector" in self.service_registry:
+            await self.service_registry.stop("market_collector")
         if self.position_watcher is not None:
             await self.position_watcher.stop()
         if self.position_monitor is not None and self.position_monitor.is_running:

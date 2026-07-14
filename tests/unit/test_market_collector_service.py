@@ -2,42 +2,45 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from src.services.event_bus import EventType
-from src.services.service import ServiceState
+from src.services.market_collector_service import CollectorState
 from tests.unit.market_collector_helpers import make_market_collector_service
 
 
 @pytest.mark.asyncio
-async def test_should_start_false_when_symbols_empty() -> None:
+async def test_on_start_syncs_symbols_starts_rediscovery_and_marks_standby() -> None:
     service = make_market_collector_service()
-    assert await service.should_start() is False
+    service.restart = AsyncMock()
 
+    with patch.object(service, "_rediscovery_loop", new=AsyncMock()):
+        await service.on_start()
 
-@pytest.mark.asyncio
-async def test_should_start_true_when_symbols_present() -> None:
-    service = make_market_collector_service()
-    service.symbols = ["BTCUSDT"]
-    assert await service.should_start() is True
-
-
-@pytest.mark.asyncio
-async def test_on_start_starts_collection_and_marks_running() -> None:
-    service = make_market_collector_service()
-    service.symbols = ["BTCUSDT"]
-    service.start_collection = AsyncMock()
-
-    await service.on_start()
-
-    service.start_collection.assert_awaited_once()
-    assert service.state == ServiceState.RUNNING
+    service.restart.assert_awaited_once()
+    assert service.state == CollectorState.RUNNING_STANDBY
+    assert service._rediscovery_task is not None
 
     service.stop_collection = AsyncMock()
     await service.on_stop()
     service.stop_collection.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_on_start_marks_collecting_when_symbols_present() -> None:
+    service = make_market_collector_service()
+    service._position_crud.get_symbols_for_active_positions = AsyncMock(
+        return_value=["BTCUSDT"]
+    )
+    service._exchange_ws_client.watch_ticker = AsyncMock(return_value=None)
+    service._exchange_ws_client.close = AsyncMock()
+
+    with patch.object(service, "_rediscovery_loop", new=AsyncMock()):
+        await service.on_start()
+
+    assert service.state == CollectorState.RUNNING_COLLECTING
 
 
 @pytest.mark.asyncio

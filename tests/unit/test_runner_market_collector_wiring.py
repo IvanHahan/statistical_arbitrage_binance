@@ -1,10 +1,7 @@
 """Regression tests for market collector wiring in Runner.
 
-The collector is owned by
-:class:`~src.services.market_collector_service.MarketCollectorService`.
-The controller is registered in ``Runner._build_service_registry``;
-``Runner._bootstrap`` does not
-start the collector directly.
+The collector is registered in ``Runner._build_service_registry``;
+``Runner._bootstrap`` does not start it directly.
 """
 
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -51,14 +48,12 @@ def _build_runner_with_mocks():
 
 
 def test_bootstrap_does_not_start_market_collector_directly():
-    """Collector lifecycle is owned by the controller via the registry."""
+    """Collector lifecycle is owned by the service registry."""
     runner = _build_runner_with_mocks()
     fake_collector = MagicMock()
     fake_collector.start = AsyncMock()
-    fake_controller = MagicMock()
-    fake_controller.start = AsyncMock()
-    fake_controller.service_id = "market_collector_controller"
-    runner.service_registry.register(fake_controller)
+    fake_collector.service_id = "market_collector"
+    runner.service_registry.register(fake_collector)
 
     runner.position_monitor = MagicMock()
     runner.position_monitor.stop = AsyncMock()
@@ -73,16 +68,15 @@ def test_bootstrap_does_not_start_market_collector_directly():
     asyncio.run(runner._bootstrap())
 
     fake_collector.start.assert_not_called()
-    fake_controller.start.assert_not_called()
 
 
-def test_stop_services_stops_market_collector_controller():
-    """``Runner.stop_services`` must stop the market collector controller."""
+def test_stop_services_stops_market_collector():
+    """``Runner.stop_services`` must stop the market collector."""
     runner = _build_runner_with_mocks()
-    fake_controller = MagicMock()
-    fake_controller.stop = AsyncMock()
-    fake_controller.service_id = "market_collector_controller"
-    runner.service_registry.register(fake_controller)
+    fake_collector = MagicMock()
+    fake_collector.stop = AsyncMock()
+    fake_collector.service_id = "market_collector"
+    runner.service_registry.register(fake_collector)
     runner.position_watcher = MagicMock()
     runner.position_watcher.stop = AsyncMock()
     runner.position_monitor = MagicMock()
@@ -95,11 +89,11 @@ def test_stop_services_stops_market_collector_controller():
 
     asyncio.run(runner.stop_services())
 
-    fake_controller.stop.assert_awaited_once()
+    fake_collector.stop.assert_awaited_once()
 
 
 def test_setup_does_not_register_market_collector_scheduler_jobs():
-    """Rediscovery is owned by the controller service, not Runner scheduler."""
+    """Rediscovery is owned by the collector service, not Runner scheduler."""
     runner = _build_runner_with_mocks()
 
     with (

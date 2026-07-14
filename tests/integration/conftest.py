@@ -142,6 +142,7 @@ async def market_collector(binance_ws_client):
         event_bus_service=_make_event_bus_service(redis_wrapper),
         exchange_ws_client=binance_ws_client,
         exchange_client=MagicMock(),
+        postgres_service=PostgresService(MagicMock()),
     )
     service.symbols = ["BTCUSDT", "ETHUSDT"]
     yield service
@@ -185,6 +186,7 @@ async def market_collector_with_event_bus(
         event_bus_service=_make_event_bus_service(redis_wrapper),
         exchange_ws_client=binance_ws_client,
         exchange_client=MagicMock(),
+        postgres_service=PostgresService(MagicMock()),
     )
     service.symbols = ["BTCUSDT", "ETHUSDT"]
     yield service
