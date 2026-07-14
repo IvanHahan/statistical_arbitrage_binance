@@ -176,7 +176,6 @@ class Runner:
             position_manager=self.position_manager,
             execution_engine=engine,
         )
-        self.trading_service.register_strategies(list(self.strategies.keys()))
 
         # Portfolio manager
         self.portfolio_manager = PortfolioManager(

@@ -6,7 +6,7 @@ import asyncio
 import json
 import re
 import time
-from typing import Dict, List, Literal, Optional
+from typing import Dict, Literal, Optional
 
 from loguru import logger
 from pydantic import BaseModel
@@ -137,12 +137,6 @@ class TradingService(Service):
         for listener in list(self._listeners):
             self._event_bus_service.remove_listener(listener)
         self._listeners.clear()
-
-    def register_strategies(self, strategies: List[str]) -> None:
-        """Record configured strategy names (signals arrive via the event bus)."""
-        logger.info(
-            f"TradingService ready for strategies: {', '.join(strategies)}"
-        )
 
     async def _on_trade_signal_event(self, payload: dict) -> None:
         await self.on_trade_signal(parse_signal(payload))
