@@ -936,15 +936,15 @@ async def handle_status_button(client: Client, message: Message) -> None:
 
 async def handle_status_collector_button(client: Client, message: Message) -> None:
     """Handle Collector status button — show market collector metrics."""
-    runner = get_runner()
-    collector = _get_registered_service("market_collector")
-    if runner is None or collector is None:
+    registry = get_service_registry()
+    if registry is None or "market_collector" not in registry:
         await message.reply_text(
             "⚠️ Market collector not available.",
             reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
         )
         return
 
+    collector = registry.get("market_collector")
     metrics = collector.get_metrics()
 
     state_name = metrics.get("state", "STOPPED")
