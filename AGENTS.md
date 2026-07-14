@@ -59,7 +59,6 @@ src/
 ├── strategies/          Stateless: basket (Johansen cointegration), trend, llm, price_tracker
 ├── execution/           Stateless: atomic multi-leg orders (exchange + paper)
 ├── basket_discovery/    engine + models (jobs live in `src/jobs/`)
-├── position_monitor/        Stateful: stop-loss / take-profit / trailing / timeout
 ├── telegram_bot/        Stateless: operator UI (commands, keyboards, discovery flow)
 ├── infra/               exchange (binance), db (asyncpg pool), redis_client
 ├── data_operations/     DB CRUD: discovered_baskets, positions

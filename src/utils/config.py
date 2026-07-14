@@ -19,7 +19,7 @@ from src.infra.redis_client import RedisConfig
 from src.services.market_collector_service import MarketCollectorConfig
 from src.services.position_manager_service import PositionManagerConfig
 from src.position_reconciler.config import PositionReconcilerConfig
-from src.position_monitor import PositionMonitorConfig
+from src.services.position_monitor_service import PositionMonitorConfig
 from src.services.basket_strategy_service import BasketStrategyConfig
 from src.strategies.llm_strategy import LLMStrategyConfig
 from src.strategies.trend_strategy import TrendStrategyConfig
