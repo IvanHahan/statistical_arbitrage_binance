@@ -35,6 +35,8 @@ def mock_position_crud():
 @pytest.fixture
 def hybrid_manager(mock_db_pool, mock_redis_client, mock_position_crud):
     """Create a PositionManagerService with mocked dependencies."""
+    from src.services.postgres_service import PostgresService
+    from src.services.redis_service import RedisService
     from src.services.position_manager_service import (
         PositionManagerConfig,
         PositionManagerService,
@@ -44,10 +46,10 @@ def hybrid_manager(mock_db_pool, mock_redis_client, mock_position_crud):
         "src.services.position_manager_service.PositionCRUD",
         return_value=mock_position_crud,
     ):
-        manager = PositionManagerService.from_pools(
+        manager = PositionManagerService(
             PositionManagerConfig(commission_rate=0.0002),
-            mock_db_pool,
-            mock_redis_client,
+            PostgresService(mock_db_pool),
+            RedisService(mock_redis_client),
         )
         manager.position_crud = mock_position_crud
     return manager

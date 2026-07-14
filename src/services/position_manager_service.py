@@ -10,8 +10,6 @@ from pydantic import BaseModel
 
 from src.data_operations.positions import PositionCRUD
 from src.domain import ExecutionResult, Position, PositionLeg, Signal
-from src.infra.db import DatabasePool
-from src.infra.redis_client import RedisClient
 from src.services.postgres_service import PostgresService
 from src.services.redis_service import RedisService
 from src.services.registry import get_service_registry
@@ -54,20 +52,6 @@ class PositionManagerService(Service):
         self.redis = redis_service.client if redis_service is not None else None
         self.pnl_ttl = 86400
         self._positions_cache: Dict[str, Position] = {}
-
-    @classmethod
-    def from_pools(
-        cls,
-        config: PositionManagerConfig,
-        db_pool: DatabasePool,
-        redis_client: RedisClient | None = None,
-    ) -> PositionManagerService:
-        """Build a manager from raw pools (tests and offline scripts)."""
-        postgres = PostgresService(db_pool)
-        redis_service = (
-            RedisService(redis_client) if redis_client is not None else None
-        )
-        return cls(config, postgres, redis_service)
 
     @property
     def postgres_service(self) -> PostgresService:
