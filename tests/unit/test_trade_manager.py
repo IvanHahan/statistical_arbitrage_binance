@@ -27,7 +27,7 @@ from src.domain import (
     TradeLeg,
 )
 from src.execution import BaseExecutionEngine
-from src.services.position_manager_service import PositionManagerService
+from src.data_operations.positions import PositionCRUD
 from src.services.event_bus import EventType
 from tests.unit.conftest import CapturingEventBus
 from tests.unit.trading_service_helpers import make_mock_event_bus_service
@@ -60,11 +60,12 @@ def mock_bus(capturing_event_bus: CapturingEventBus) -> CapturingEventBus:
 
 
 @pytest.fixture
-def mock_position_manager():
-    """Create mock position manager."""
-    pm = AsyncMock(spec=PositionManagerService)
+def mock_position_crud():
+    """Create mock PositionCRUD for TradingService."""
+    pm = AsyncMock(spec=PositionCRUD)
     pm.get_all_active_positions = AsyncMock(return_value=[])
-    pm.create_position = AsyncMock()
+    pm.has_active_positions = AsyncMock(return_value=False)
+    pm.create = AsyncMock()
     pm.close_position = AsyncMock()
     return pm
 
@@ -78,7 +79,7 @@ def mock_execution_engine():
 
 @pytest_asyncio.fixture
 async def trade_manager(
-    mock_event_bus_service, mock_position_manager, mock_execution_engine
+    mock_event_bus_service, mock_position_crud, mock_execution_engine
 ):
     """Create a TradingService with all mocks."""
     config = TradeManagerConfig(
@@ -90,7 +91,7 @@ async def trade_manager(
     return TradingService(
         config=config,
         event_bus_service=mock_event_bus_service,
-        position_manager=mock_position_manager,
+        position_crud=mock_position_crud,
         execution_engine=mock_execution_engine,
     )
 
@@ -201,11 +202,11 @@ async def test_failed_close_does_not_crash(
     sample_close_signal,
     failed_execution_result,
     mock_execution_engine,
-    mock_position_manager,
+    mock_position_crud,
 ):
     """Failed CLOSE execution must not crash with 'NoneType has no attribute...'."""
     # Position exists in active positions
-    mock_position_manager.get_all_active_positions = AsyncMock(
+    mock_position_crud.get_all_active_positions = AsyncMock(
         return_value=[
             Position(
                 id="test-position-id",
@@ -246,7 +247,7 @@ async def test_successful_open_publishes_executed_trade_event(
     sample_open_signal,
     filled_execution_result,
     mock_execution_engine,
-    mock_position_manager,
+    mock_position_crud,
     mock_bus,
 ):
     """Successful OPEN should publish position as an executed_trade event."""
@@ -276,7 +277,7 @@ async def test_successful_open_publishes_executed_trade_event(
         ],
         metadata={"ratio": 16.67},
     )
-    mock_position_manager.create_position = AsyncMock(return_value=created_position)
+    mock_position_crud.create = AsyncMock(return_value=created_position)
 
     await trade_manager.on_trade_signal(sample_open_signal)
 
@@ -301,10 +302,10 @@ async def test_close_failure_tracked(
     sample_close_signal,
     failed_execution_result,
     mock_execution_engine,
-    mock_position_manager,
+    mock_position_crud,
 ):
     """Failed close should increment failure count."""
-    mock_position_manager.get_all_active_positions = AsyncMock(
+    mock_position_crud.get_all_active_positions = AsyncMock(
         return_value=[
             Position(
                 id="test-position-id",
@@ -339,7 +340,7 @@ async def test_close_success_clears_failure_record(
     sample_close_signal,
     filled_execution_result,
     mock_execution_engine,
-    mock_position_manager,
+    mock_position_crud,
 ):
     """Successful close should clear failure record."""
     # Pre-populate a failure record
@@ -347,7 +348,7 @@ async def test_close_success_clears_failure_record(
     trade_manager._close_failures["test-position-id"].count = 2
     trade_manager._close_failures["test-position-id"].last_failure_time = 0.0
 
-    mock_position_manager.get_all_active_positions = AsyncMock(
+    mock_position_crud.get_all_active_positions = AsyncMock(
         return_value=[
             Position(
                 id="test-position-id",
@@ -382,7 +383,7 @@ async def test_close_success_clears_failure_record(
             ),
         ],
     )
-    mock_position_manager.close_position = AsyncMock(return_value=closed_position)
+    mock_position_crud.close_position = AsyncMock(return_value=closed_position)
 
     await trade_manager.on_trade_signal(sample_close_signal)
 
@@ -395,10 +396,10 @@ async def test_close_cooldown_blocks_repeated_attempts(
     sample_close_signal,
     failed_execution_result,
     mock_execution_engine,
-    mock_position_manager,
+    mock_position_crud,
 ):
     """After max_close_failures, subsequent close signals should be skipped."""
-    mock_position_manager.get_all_active_positions = AsyncMock(
+    mock_position_crud.get_all_active_positions = AsyncMock(
         return_value=[
             Position(
                 id="test-position-id",
@@ -439,10 +440,10 @@ async def test_close_cooldown_allows_after_timeout(
     sample_close_signal,
     failed_execution_result,
     mock_execution_engine,
-    mock_position_manager,
+    mock_position_crud,
 ):
     """After cooldown expires, close attempts should be allowed again."""
-    mock_position_manager.get_all_active_positions = AsyncMock(
+    mock_position_crud.get_all_active_positions = AsyncMock(
         return_value=[
             Position(
                 id="test-position-id",
@@ -538,11 +539,11 @@ async def test_execute_sets_leg_quantities(
 async def test_open_skipped_when_max_positions_reached(
     trade_manager,
     sample_open_signal,
-    mock_position_manager,
+    mock_position_crud,
     mock_execution_engine,
 ):
     """OPEN signal should be skipped when max_positions is reached."""
-    mock_position_manager.get_all_active_positions = AsyncMock(
+    mock_position_crud.get_all_active_positions = AsyncMock(
         return_value=[
             Position(
                 id="pos-1", strategy_type="pairs_strategy", status="OPEN", legs=[]
@@ -603,11 +604,11 @@ async def test_failed_close_publishes_alert_on_telegram_notify(
     sample_close_signal,
     failed_execution_result,
     mock_execution_engine,
-    mock_position_manager,
+    mock_position_crud,
     mock_bus,
 ):
     """Failed CLOSE execution must publish a Telegram alert (ADR-007)."""
-    mock_position_manager.get_all_active_positions = AsyncMock(
+    mock_position_crud.get_all_active_positions = AsyncMock(
         return_value=[
             Position(
                 id="test-position-id",
@@ -655,12 +656,12 @@ async def test_successful_execution_does_not_publish_alert(
     sample_open_signal,
     filled_execution_result,
     mock_execution_engine,
-    mock_position_manager,
+    mock_position_crud,
     mock_bus,
 ):
     """Successful execution must NOT publish a Telegram alert."""
     mock_execution_engine.execute = AsyncMock(return_value=filled_execution_result)
-    mock_position_manager.create_position = AsyncMock(
+    mock_position_crud.create = AsyncMock(
         return_value=Position(
             id=sample_open_signal.id,
             strategy_type="pairs_strategy",
@@ -681,11 +682,11 @@ async def test_cooldown_skipped_signal_does_not_publish_alert(
     sample_close_signal,
     failed_execution_result,
     mock_execution_engine,
-    mock_position_manager,
+    mock_position_crud,
     mock_bus,
 ):
     """Signals skipped by close cooldown must NOT publish (no execution)."""
-    mock_position_manager.get_all_active_positions = AsyncMock(
+    mock_position_crud.get_all_active_positions = AsyncMock(
         return_value=[
             Position(
                 id="test-position-id",
@@ -968,13 +969,13 @@ class TestNotifyExecutionFailureErrorCode:
         sample_close_signal,
         failed_execution_result,
         mock_execution_engine,
-        mock_position_manager,
+        mock_position_crud,
         mock_bus,
     ):
         """For a CLOSE failure with an APIError code and a tracked failure
         record, the alert must include both `[code=-NNNN]` (on the Error
         line) and `Failure #X/Y` (on its own line below)."""
-        mock_position_manager.get_all_active_positions = AsyncMock(
+        mock_position_crud.get_all_active_positions = AsyncMock(
             return_value=[
                 Position(
                     id="test-position-id",
@@ -1075,14 +1076,14 @@ class TestOpenFailureUntradeableEvent:
         sample_open_signal,
         filled_execution_result,
         mock_execution_engine,
-        mock_position_manager,
+        mock_position_crud,
         mock_publisher,
     ):
         """Successful OPEN must NOT publish symbols:untradeable."""
         from src.services.trading_service import SYMBOLS_UNTRADEABLE_STREAM
 
         mock_execution_engine.execute = AsyncMock(return_value=filled_execution_result)
-        mock_position_manager.create_position = AsyncMock(
+        mock_position_crud.create = AsyncMock(
             return_value=Position(
                 id=sample_open_signal.id,
                 strategy_type="pairs_strategy",
@@ -1113,14 +1114,14 @@ async def test_create_position_refused_does_not_publish(
     sample_open_signal,
     filled_execution_result,
     mock_execution_engine,
-    mock_position_manager,
+    mock_position_crud,
     mock_publisher,
 ):
     """T-032: create_position None → no stream events."""
     from src.services.trading_service import POSITIONS_OPENED_STREAM
 
     mock_execution_engine.execute = AsyncMock(return_value=filled_execution_result)
-    mock_position_manager.create_position = AsyncMock(return_value=None)
+    mock_position_crud.create = AsyncMock(return_value=None)
 
     await trade_manager.on_trade_signal(sample_open_signal)
 
@@ -1134,7 +1135,7 @@ async def test_create_position_refused_does_not_publish(
 
 @pytest.mark.asyncio
 async def test_close_position_publishes_force_close_signal(
-    trade_manager, mock_position_manager, mock_publisher
+    trade_manager, mock_position_crud, mock_publisher
 ):
     """close_position must publish a FORCE_CLOSE signal when the position exists.
 
@@ -1167,7 +1168,7 @@ async def test_close_position_publishes_force_close_signal(
             ),
         ],
     )
-    mock_position_manager.get_position_by_id = AsyncMock(return_value=position)
+    mock_position_crud.get_by_id = AsyncMock(return_value=position)
 
     await trade_manager.close_position("pos-close-1")
 
@@ -1187,10 +1188,10 @@ async def test_close_position_publishes_force_close_signal(
 
 @pytest.mark.asyncio
 async def test_close_position_missing_does_not_publish(
-    trade_manager, mock_position_manager, mock_publisher
+    trade_manager, mock_position_crud, mock_publisher
 ):
     """close_position is a no-op (no publish) when the position is not found."""
-    mock_position_manager.get_position_by_id = AsyncMock(return_value=None)
+    mock_position_crud.get_by_id = AsyncMock(return_value=None)
 
     await trade_manager.close_position("does-not-exist")
 
@@ -1269,10 +1270,10 @@ async def _setup_partial_close(
     sample_close_signal,
     partial_close_execution_result,
     mock_execution_engine,
-    mock_position_manager,
+    mock_position_crud,
 ):
     """Helper: configure mocks for a partial close scenario."""
-    mock_position_manager.get_all_active_positions = AsyncMock(
+    mock_position_crud.get_all_active_positions = AsyncMock(
         return_value=[
             Position(
                 id="test-position-id",
@@ -1311,7 +1312,7 @@ async def test_partial_close_publishes_warning_alert(
     partial_close_execution_result,
     partial_close_closed_position,
     mock_execution_engine,
-    mock_position_manager,
+    mock_position_crud,
     mock_bus,
 ):
     """Partial close should publish a warning-level Telegram alert."""
@@ -1320,9 +1321,9 @@ async def test_partial_close_publishes_warning_alert(
         sample_close_signal,
         partial_close_execution_result,
         mock_execution_engine,
-        mock_position_manager,
+        mock_position_crud,
     )
-    mock_position_manager.close_position = AsyncMock(
+    mock_position_crud.close_position = AsyncMock(
         return_value=partial_close_closed_position
     )
 
@@ -1346,7 +1347,7 @@ async def test_partial_close_passes_metadata_to_close_position(
     partial_close_execution_result,
     partial_close_closed_position,
     mock_execution_engine,
-    mock_position_manager,
+    mock_position_crud,
 ):
     """Partial close should pass metadata={'partial_close': True} to close_position."""
     await _setup_partial_close(
@@ -1354,18 +1355,18 @@ async def test_partial_close_passes_metadata_to_close_position(
         sample_close_signal,
         partial_close_execution_result,
         mock_execution_engine,
-        mock_position_manager,
+        mock_position_crud,
     )
-    mock_position_manager.close_position = AsyncMock(
+    mock_position_crud.close_position = AsyncMock(
         return_value=partial_close_closed_position
     )
 
     await trade_manager.on_trade_signal(sample_close_signal)
 
     # close_position should have been called with metadata containing partial_close
-    mock_position_manager.close_position.assert_awaited_once()
-    call_kwargs = mock_position_manager.close_position.await_args.kwargs
-    assert call_kwargs.get("metadata") == {"partial_close": True}
+    mock_position_crud.close_position.assert_awaited_once()
+    call_kwargs = mock_position_crud.close_position.await_args.kwargs
+    assert call_kwargs.get("metadata") == {"reason": "N/A", "partial_close": True}
 
 
 @pytest.mark.asyncio
@@ -1375,7 +1376,7 @@ async def test_partial_close_clears_failure_record(
     partial_close_execution_result,
     partial_close_closed_position,
     mock_execution_engine,
-    mock_position_manager,
+    mock_position_crud,
 ):
     """Partial close (success=True) should clear the close failure record."""
     # Pre-populate a failure record
@@ -1386,9 +1387,9 @@ async def test_partial_close_clears_failure_record(
         sample_close_signal,
         partial_close_execution_result,
         mock_execution_engine,
-        mock_position_manager,
+        mock_position_crud,
     )
-    mock_position_manager.close_position = AsyncMock(
+    mock_position_crud.close_position = AsyncMock(
         return_value=partial_close_closed_position
     )
 
@@ -1404,7 +1405,7 @@ async def test_partial_close_publishes_lifecycle_events(
     partial_close_execution_result,
     partial_close_closed_position,
     mock_execution_engine,
-    mock_position_manager,
+    mock_position_crud,
     mock_publisher,
 ):
     """Partial close should publish position_closed lifecycle event."""
@@ -1413,9 +1414,9 @@ async def test_partial_close_publishes_lifecycle_events(
         sample_close_signal,
         partial_close_execution_result,
         mock_execution_engine,
-        mock_position_manager,
+        mock_position_crud,
     )
-    mock_position_manager.close_position = AsyncMock(
+    mock_position_crud.close_position = AsyncMock(
         return_value=partial_close_closed_position
     )
 
@@ -1439,7 +1440,7 @@ async def test_partial_close_does_not_publish_error_alert(
     partial_close_execution_result,
     partial_close_closed_position,
     mock_execution_engine,
-    mock_position_manager,
+    mock_position_crud,
     mock_bus,
 ):
     """Partial close should NOT publish the error-level failure alert."""
@@ -1448,9 +1449,9 @@ async def test_partial_close_does_not_publish_error_alert(
         sample_close_signal,
         partial_close_execution_result,
         mock_execution_engine,
-        mock_position_manager,
+        mock_position_crud,
     )
-    mock_position_manager.close_position = AsyncMock(
+    mock_position_crud.close_position = AsyncMock(
         return_value=partial_close_closed_position
     )
 
@@ -1491,11 +1492,11 @@ async def test_trading_lock_blocks_open_signals(
     sample_open_signal,
     filled_execution_result,
     mock_execution_engine,
-    mock_position_manager,
+    mock_position_crud,
 ):
     """OPEN signals are skipped while the strategy is trading-locked."""
     mock_execution_engine.execute = AsyncMock(return_value=filled_execution_result)
-    mock_position_manager.create_position = AsyncMock(
+    mock_position_crud.create = AsyncMock(
         return_value=Position(
             id=sample_open_signal.id,
             strategy_type="pairs_strategy",
@@ -1518,11 +1519,11 @@ async def test_trading_unlock_allows_open_signals(
     sample_open_signal,
     filled_execution_result,
     mock_execution_engine,
-    mock_position_manager,
+    mock_position_crud,
 ):
     """OPEN signals are allowed again after the strategy is unlocked."""
     mock_execution_engine.execute = AsyncMock(return_value=filled_execution_result)
-    mock_position_manager.create_position = AsyncMock(
+    mock_position_crud.create = AsyncMock(
         return_value=Position(
             id=sample_open_signal.id,
             strategy_type="pairs_strategy",
@@ -1546,10 +1547,10 @@ async def test_trading_lock_does_not_block_close_signals(
     sample_close_signal,
     filled_execution_result,
     mock_execution_engine,
-    mock_position_manager,
+    mock_position_crud,
 ):
     """CLOSE/FORCE_CLOSE signals must still be processed while locked."""
-    mock_position_manager.get_all_active_positions = AsyncMock(
+    mock_position_crud.get_all_active_positions = AsyncMock(
         return_value=[
             Position(
                 id="test-position-id",
@@ -1569,7 +1570,7 @@ async def test_trading_lock_does_not_block_close_signals(
         ]
     )
     mock_execution_engine.execute = AsyncMock(return_value=filled_execution_result)
-    mock_position_manager.close_position = AsyncMock(
+    mock_position_crud.close_position = AsyncMock(
         return_value=Position(
             id="test-position-id",
             strategy_type="pairs_strategy",
@@ -1591,11 +1592,11 @@ async def test_trading_lock_stale_auto_released(
     sample_open_signal,
     filled_execution_result,
     mock_execution_engine,
-    mock_position_manager,
+    mock_position_crud,
 ):
     """Locks older than MAX_LOCK_DURATION_SEC are auto-released."""
     mock_execution_engine.execute = AsyncMock(return_value=filled_execution_result)
-    mock_position_manager.create_position = AsyncMock(
+    mock_position_crud.create = AsyncMock(
         return_value=Position(
             id=sample_open_signal.id,
             strategy_type="pairs_strategy",

@@ -24,6 +24,7 @@ import pytest
 
 from src.basket_discovery.models import DiscoveredBasket
 from src.domain import Position, PositionLeg, Signal, TradeLeg
+from src.data_operations.positions import PositionCRUD
 from src.services.position_manager_service import PositionManagerService
 from src.services.basket_strategy_service import (
     BasketStrategyConfig,
@@ -254,7 +255,7 @@ async def test_trademanager_executes_close_signal(strategy, basket):
             error=None,
         )
     )
-    mock_pm = MagicMock(spec=PositionManagerService)
+    mock_pm = AsyncMock(spec=PositionCRUD)
     mock_pm.get_all_active_positions = AsyncMock(return_value=[position])
     mock_pm.close_position = AsyncMock(return_value=position)
     mock_consumer = MagicMock()
@@ -264,7 +265,7 @@ async def test_trademanager_executes_close_signal(strategy, basket):
     tm = TradingService(
         config=TradeManagerConfig(),
         event_bus_service=make_mock_event_bus_service(),
-        position_manager=mock_pm,
+        position_crud=mock_pm,
         execution_engine=mock_execution,
     )
 
@@ -273,10 +274,11 @@ async def test_trademanager_executes_close_signal(strategy, basket):
     # TradeManager finds the position and executes
     mock_execution.execute.assert_awaited_once()
     mock_pm.close_position.assert_awaited_once_with(
-        position.id,
+        position_id=position.id,
         exit_prices={},
         expected_exit_prices={},
-        metadata=None,
+        status="CLOSED",
+        metadata={"reason": "N/A"},
     )
 
 
@@ -349,7 +351,7 @@ async def test_close_signal_with_correct_id(strategy, basket):
             error=None,
         )
     )
-    mock_pm = MagicMock(spec=PositionManagerService)
+    mock_pm = AsyncMock(spec=PositionCRUD)
     mock_pm.get_all_active_positions = AsyncMock(return_value=[position])
     mock_pm.close_position = AsyncMock(return_value=position)
     mock_consumer = MagicMock()
@@ -359,7 +361,7 @@ async def test_close_signal_with_correct_id(strategy, basket):
     tm = TradingService(
         config=TradeManagerConfig(),
         event_bus_service=make_mock_event_bus_service(),
-        position_manager=mock_pm,
+        position_crud=mock_pm,
         execution_engine=mock_execution,
     )
 
@@ -368,10 +370,11 @@ async def test_close_signal_with_correct_id(strategy, basket):
     # TradeManager finds the position and executes
     mock_execution.execute.assert_awaited_once()
     mock_pm.close_position.assert_awaited_once_with(
-        position.id,
+        position_id=position.id,
         exit_prices={},
         expected_exit_prices={},
-        metadata=None,
+        status="CLOSED",
+        metadata={"reason": "N/A"},
     )
 
 

@@ -7,7 +7,7 @@ on ``Runner`` — to change modes, restart the other image.
 """
 
 from concurrent.futures import ProcessPoolExecutor
-from typing import TYPE_CHECKING, Any, Dict, Optional, cast
+from typing import TYPE_CHECKING, Any, Optional, cast
 
 from src.jobs import BasketDiscoveryJob, PositionReconcilerJob
 from src.execution import create_execution_engine
@@ -15,7 +15,6 @@ from src.infra.db import init_db
 from src.infra.exchange import BinanceClient, BinanceWebSocketClient
 from src.infra.redis_client import init_redis
 from src.services.portfolio_manager_service import PortfolioManagerService
-from src.services.position_manager_service import PositionManagerService
 from src.services.position_manager_service import PositionManagerService
 from src.data_operations.positions import PositionCRUD
 from src.services.position_monitor_service import PositionMonitorService
@@ -177,7 +176,7 @@ class Runner:
         self.trading_service = TradingService(
             config=self.config.trade_manager,
             event_bus_service=event_bus,
-            position_manager=self.position_manager,
+            position_crud=self.position_crud,
             execution_engine=engine,
         )
         self.service_registry.register(self.position_monitor)

@@ -7,14 +7,14 @@ import json
 import re
 import time
 from typing import Dict, Literal, Optional
-from unittest.mock import AsyncMock, MagicMock
 
 from loguru import logger
 from pydantic import BaseModel
 
-from src.domain import ExecutionResult, Position, Signal, TradeLeg
+from src.data_operations.pnl import calculate_leg_pnl
+from src.data_operations.positions import PositionCRUD
+from src.domain import ExecutionResult, Position, PositionLeg, Signal, TradeLeg
 from src.execution import BaseExecutionEngine
-from src.services.position_manager_service import PositionManagerService
 from src.services.event_bus import EventType
 from src.services.event_bus.in_memory import Listener
 from src.services.event_bus.service import RedisEventBusService
@@ -77,28 +77,26 @@ class TradeManagerConfig(BaseModel):
     max_positions: int = 1
     max_close_failures: int = 1
     close_failure_cooldown_sec: float = 900.0
+    # Used by the create/close PnL computation (owned by TradingService).
+    commission_rate: float = 0.0005
 
 
 class TradingService(Service):
-    """Executes strategy signals and syncs positions with the position manager."""
+    """Executes strategy signals and syncs positions via :class:`PositionCRUD`."""
 
     def __init__(
         self,
         config: TradeManagerConfig,
         event_bus_service: RedisEventBusService,
-        position_manager: PositionManagerService,
+        position_crud: PositionCRUD,
         execution_engine: BaseExecutionEngine,
     ) -> None:
         super().__init__(service_id=SERVICE_ID, name="Trading")
         self.depends_on(event_bus_service)
-        if isinstance(position_manager, Service) and not isinstance(
-            position_manager, (AsyncMock, MagicMock)
-        ):
-            self.depends_on(position_manager)
         self.config = config
         self.total_trades = 0
         self.execution_engine = execution_engine
-        self.position_manager = position_manager
+        self.position_crud = position_crud
         self._event_bus_service = event_bus_service
         self._listeners: list[Listener] = []
         self._close_failures: Dict[str, CloseFailureRecord] = {}
@@ -153,7 +151,8 @@ class TradingService(Service):
                 f"Received signal {signal.id} from stream: "
                 f"type={signal.signal_type}, legs={len(signal.legs)}"
             )
-            active_positions = await self.position_manager.get_all_active_positions()
+            active_positions = await self.position_crud.get_all_active_positions()
+            existing_position: Optional[Position] = None
             if (
                 signal.signal_type == "OPEN"
                 and len(active_positions) >= self.config.max_positions
@@ -174,10 +173,10 @@ class TradingService(Service):
                 return
 
             if signal.signal_type in ("CLOSE", "FORCE_CLOSE"):
-                position = next(
+                existing_position = next(
                     (pos for pos in active_positions if pos.id == signal.id), None
                 )
-                if not position:
+                if not existing_position:
                     logger.warning(
                         "Position "
                         f"{signal.id} not found for "
@@ -240,7 +239,9 @@ class TradingService(Service):
             ):
                 signal.metadata["partial_close"] = True
 
-            position = await self.sync_position(signal, result)
+            position = await self.sync_position(
+                signal, result, existing_position=existing_position
+            )
             if position:
                 position.metadata = signal.metadata
                 await self._event_bus_service.publish(
@@ -288,22 +289,23 @@ class TradingService(Service):
         return True
 
     async def sync_position(
-        self, signal: Signal, execution_result: ExecutionResult
+        self,
+        signal: Signal,
+        execution_result: ExecutionResult,
+        existing_position: Optional[Position] = None,
     ) -> Optional[Position]:
-        """Sync position to database after successful execution."""
-        if not self.position_manager:
-            logger.warning("PositionManager not provided; skipping position sync.")
+        """Sync position to the store after successful execution."""
+        if not self.position_crud:
+            logger.warning("PositionCRUD not provided; skipping position sync.")
             return None
 
         position: Optional[Position] = None
         if execution_result.success:
             if signal.signal_type == "OPEN":
-                position = await self.position_manager.create_position(
-                    signal, execution_result
-                )
+                position = await self._persist_open_position(signal, execution_result)
                 if position is None:
                     logger.error(
-                        f"create_position refused to persist signal "
+                        f"_persist_open_position refused to persist signal "
                         f"{signal.id} (likely entry_price=0 on one or more "
                         f"legs). Position will not be tracked; manual review "
                         f"required."
@@ -329,15 +331,15 @@ class TradingService(Service):
                 close_metadata = {}
                 if execution_result.error:
                     close_metadata["partial_close"] = True
-                position = await self.position_manager.close_position(
-                    signal.id,
+                position = await self._persist_close_position(
+                    existing_position,
                     exit_prices=exit_prices,
                     expected_exit_prices=expected_exit_prices,
                     metadata=close_metadata or None,
                 )
                 if position is None:
                     logger.error(
-                        f"close_position returned None for signal "
+                        f"_persist_close_position returned None for signal "
                         f"{signal.id} (CLOSE/FORCE_CLOSE). Position not "
                         f"published to lifecycle streams."
                     )
@@ -355,6 +357,166 @@ class TradingService(Service):
             return position
         logger.info("Execution failed; no position to sync.")
         return None
+
+    # ------------------------------------------------------------------
+    # Position lifecycle persistence (owned by TradingService)
+    # ------------------------------------------------------------------
+
+    def _build_position_from_signal(
+        self,
+        signal: Signal,
+        execution_result: ExecutionResult,
+    ) -> Position:
+        """Map a Signal + its fills into an OPEN :class:`Position`."""
+        if not execution_result.success:
+            raise ValueError(
+                "Cannot create position from failed execution: "
+                f"{execution_result.error}"
+            )
+
+        legs = []
+        for leg, order in zip(signal.legs, execution_result.orders):
+            legs.append(
+                PositionLeg(
+                    id=leg.id,
+                    symbol=order.symbol,
+                    side="LONG" if order.side == "BUY" else "SHORT",
+                    expected_entry_price=leg.price or order.avg_price,
+                    entry_price=order.avg_price,
+                    quantity=order.filled_qty,
+                    expected_pnl=0.0,
+                )
+            )
+
+        metadata = {
+            **signal.metadata,
+            "total_latency_ms": execution_result.total_latency_ms,
+        }
+
+        return Position(
+            id=signal.id,
+            strategy_type=signal.strategy,
+            status="OPEN",
+            legs=legs,
+            total_unrealized_pnl=sum(leg.expected_pnl for leg in legs),
+            total_realized_pnl=0.0,
+            total_expected_pnl=sum(leg.expected_pnl for leg in legs),
+            metadata=metadata,
+        )
+
+    async def _persist_open_position(
+        self,
+        signal: Signal,
+        execution_result: ExecutionResult,
+    ) -> Optional[Position]:
+        """Build a Position from the signal + fills, compute initial PnL, persist."""
+        position = self._build_position_from_signal(signal, execution_result)
+
+        corrupt_legs = [leg.symbol for leg in position.legs if leg.entry_price == 0]
+        if corrupt_legs:
+            logger.error(
+                f"Refusing to persist position {position.id}: legs with "
+                f"entry_price=0: {corrupt_legs}."
+            )
+            return None
+
+        for leg in position.legs:
+            calculate_leg_pnl(
+                leg,
+                current_price=leg.entry_price,
+                commission_rate=self.config.commission_rate,
+            )
+
+        position.total_unrealized_pnl = sum(
+            leg.unrealized_pnl for leg in position.legs
+        )
+        position.total_expected_pnl = sum(leg.expected_pnl for leg in position.legs)
+
+        position = await self.position_crud.create(
+            position_id=position.id,
+            strategy_type=position.strategy_type,
+            legs=position.legs,
+            metadata=position.metadata,
+        )
+        if position is not None:
+            await self.position_crud.store_pnl(position)
+            logger.info(
+                f"Created position {position.id} for strategy {signal.strategy} "
+                f"with {len(position.legs)} legs (persisted to DB, PnL cached in Redis)"
+            )
+        return position
+
+    async def _persist_close_position(
+        self,
+        position: Optional[Position],
+        exit_prices: Optional[Dict[str, float]] = None,
+        expected_exit_prices: Optional[Dict[str, float]] = None,
+        status: str = "CLOSED",
+        reason: Optional[str] = None,
+        metadata: Optional[dict] = None,
+    ) -> Optional[Position]:
+        """Compute realized PnL on close, persist final state, clear live PnL."""
+        if position is None:
+            logger.warning("Cannot close: position is None")
+            return None
+
+        if exit_prices:
+            for leg in position.legs:
+                exit_price = exit_prices.get(leg.id)
+                expected_exit_price = (
+                    expected_exit_prices.get(leg.id) if expected_exit_prices else None
+                )
+                if exit_price is not None:
+                    calculate_leg_pnl(
+                        leg,
+                        current_price=exit_price,
+                        exit_price=exit_price,
+                        expected_exit_price=expected_exit_price,
+                        commission_rate=self.config.commission_rate,
+                    )
+            position.total_unrealized_pnl = sum(
+                leg.unrealized_pnl for leg in position.legs
+            )
+            position.total_realized_pnl = sum(
+                leg.realized_pnl for leg in position.legs
+            )
+            position.total_expected_pnl = sum(
+                leg.expected_pnl for leg in position.legs
+            )
+
+        leg_updates = [
+            (
+                leg.id,
+                leg.unrealized_pnl,
+                leg.realized_pnl,
+                leg.expected_pnl,
+                leg.current_price,
+            )
+            for leg in position.legs
+        ]
+        await self.position_crud.update_pnl(position.id, leg_updates)
+
+        close_metadata: dict = {"reason": reason or "N/A"}
+        if metadata:
+            close_metadata.update(metadata)
+
+        closed = await self.position_crud.close_position(
+            position_id=position.id,
+            exit_prices=exit_prices,
+            expected_exit_prices=expected_exit_prices,
+            status=status,
+            metadata=close_metadata,
+        )
+        if closed is not None:
+            await self.position_crud.cleanup_pnl(closed)
+            logger.info(
+                f"Closed position {position.id} with realized PnL: "
+                f"{closed.total_realized_pnl:.4f}, "
+                f"expected PnL: {closed.total_expected_pnl:.4f}. "
+                f"Reason: {closed.metadata.get('reason', 'N/A')} "
+                "(PnL persisted to DB)"
+            )
+        return closed
 
     async def execute(self, signal: Signal) -> ExecutionResult:
         try:
@@ -402,7 +564,7 @@ class TradingService(Service):
         return signal
 
     async def close_position(self, position_id: str) -> None:
-        position = await self.position_manager.get_position_by_id(position_id)
+        position = await self.position_crud.get_by_id(position_id)
         if not position:
             logger.warning(f"Position {position_id} not found among active positions.")
             return
@@ -432,7 +594,7 @@ class TradingService(Service):
 
     async def close_profitable_positions(self) -> int:
         """Close all positions with positive unrealized PnL."""
-        active_positions = await self.position_manager.get_all_active_positions()
+        active_positions = await self.position_crud.get_all_active_positions()
         profitable_positions = [
             pos for pos in active_positions if pos.total_unrealized_pnl > 0
         ]
@@ -447,13 +609,13 @@ class TradingService(Service):
         return len(profitable_positions)
 
     async def close_all_positions(self) -> None:
-        active_positions = await self.position_manager.get_all_active_positions()
+        active_positions = await self.position_crud.get_all_active_positions()
         logger.info(f"Closing {len(active_positions)} active positions.")
 
         for position in active_positions:
             await self.close_position(position.id)
 
-        while await self.position_manager.has_active_positions():
+        while await self.position_crud.has_active_positions():
             await asyncio.sleep(3)
 
     async def _notify_execution_failure(
