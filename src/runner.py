@@ -24,8 +24,6 @@ from src.services.postgres_service import PostgresService
 from src.services.redis_service import RedisService
 from src.services.registry import ServiceRegistry
 from src.services.scheduler_service import SchedulerService
-from src.services.event_bus import EventType
-from src.services.event_bus.in_memory import Listener
 from src.services.event_bus.service import RedisEventBusService
 from src.services.basket_strategy_service import BasketStrategyService
 from src.services.market_collector_controller_service import (
@@ -35,7 +33,6 @@ from src.services.market_collector_service import MarketCollectorService
 from src.strategies import get_strategy_class, is_basket_strategy, iter_basket_strategy_entries
 from src.strategies.base_strategy import BaseStrategy
 from src.streams.consumer import RedisStreamConsumer
-from src.streams.listeners import parse_tick_data
 from src.streams.publisher import RedisPublisher
 from src.services.trading_service import TradingService
 from src.utils.config import Settings, TelegramConfig
@@ -156,7 +153,6 @@ class Runner:
             MarketCollectorControllerService
         ] = None
         self.event_bus_service: Optional[RedisEventBusService] = None
-        self._market_tick_listeners: list[Listener] = []
         self.strategies: Dict[str, BaseStrategy] = {}
         self.basket_strategy_services: Dict[str, BasketStrategyService] = {}
         self.position_monitor: Optional[PositionMonitorService] = None
@@ -286,7 +282,6 @@ class Runner:
 
         # --- ALL callback registrations happen HERE at the end ---
         self._register_all_callbacks()
-        self._register_market_tick_listeners()
         self.scheduler_service.mark_jobs_ready()
 
     def _setup_basket_strategy_instances(self) -> None:
@@ -369,39 +364,6 @@ class Runner:
         # PositionMonitorService subscribes to MARKET_TICK in its own ``on_start``.
         # Basket strategy services subscribe in their own ``on_start``.
 
-    def _register_market_tick_listeners(self) -> None:
-        """Wire legacy per-symbol market-data stream relay from MARKET_TICK."""
-        if self.event_bus_service is None:
-            return
-        if self.publisher is None:
-            return
-
-        prefix = self.config.market_collector.stream_prefix
-        publish_unified = self.config.market_collector.publish_unified_stream
-
-        async def relay_to_legacy_streams(payload: dict) -> None:
-            tick = parse_tick_data(payload)
-            data = {"data": tick.model_dump_json()}
-            await self.publisher.publish(f"{prefix}:{tick.symbol}", data)
-            if publish_unified:
-                await self.publisher.publish(f"{prefix}:all", data)
-
-        self._market_tick_listeners.append(
-            self.event_bus_service.add_listener(
-                "Market Data Relay",
-                EventType.MARKET_TICK,
-                relay_to_legacy_streams,
-            )
-        )
-
-    def _unregister_market_tick_listeners(self) -> None:
-        if self.event_bus_service is None:
-            self._market_tick_listeners.clear()
-            return
-        for listener in list(self._market_tick_listeners):
-            self.event_bus_service.remove_listener(listener)
-        self._market_tick_listeners.clear()
-
     # ------------------------------------------------------------------
     # _bootstrap: build registry, init symbols, start collector
     # ------------------------------------------------------------------
@@ -445,7 +407,6 @@ class Runner:
 
     async def stop_services(self):
         """Stop the non-strategy parts of the system."""
-        self._unregister_market_tick_listeners()
         if self.market_collector_controller is not None:
             await self.market_collector_controller.stop()
         if self.position_watcher is not None:

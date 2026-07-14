@@ -46,7 +46,6 @@ def mock_runner():
         # Mock config
         runner.config = MagicMock()
         runner.event_bus_service = None
-        runner._market_tick_listeners = []
         runner.publisher = None
         pt_config = MagicMock()
         pt_config.tick_accumulation_sec = 60
@@ -82,22 +81,6 @@ async def test_bootstrap_starts_trade_manager_and_position_watcher(mock_runner):
 # ============================================================================
 # Callback registrations in _setup
 # ============================================================================
-
-
-def test_register_all_callbacks_registers_market_tick_on_event_bus(mock_runner):
-    """Legacy market-data relay listens on MARKET_TICK via the event bus."""
-    from src.runner import Runner
-
-    mock_runner.event_bus_service = MagicMock()
-    mock_runner._market_tick_listeners = []
-    mock_runner.publisher = MagicMock()
-    mock_runner.publisher.publish = AsyncMock()
-    mock_runner.config.market_collector.stream_prefix = "market_data"
-    mock_runner.config.market_collector.publish_unified_stream = True
-
-    Runner._register_market_tick_listeners(mock_runner)
-
-    assert mock_runner.event_bus_service.add_listener.call_count == 1
 
 
 def test_register_all_callbacks_does_not_wire_basket_consumers(mock_runner):
@@ -138,3 +121,4 @@ def test_old_methods_removed():
     assert not hasattr(Runner, "_sync_symbols_from_open_positions")
     assert not hasattr(Runner, "_remove_obsolete_symbols")
     assert not hasattr(Runner, "update_strategy_pairs")
+    assert not hasattr(Runner, "_register_market_tick_listeners")

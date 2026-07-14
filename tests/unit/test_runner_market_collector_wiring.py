@@ -43,9 +43,6 @@ def _build_runner_with_mocks():
     runner.process_pool = MagicMock()
     runner.market_collector_service = None
     runner.market_collector_controller = None
-    runner.event_bus_service = None
-    runner._market_tick_listeners = []
-    runner.publisher = None
     runner.event_bus_service = MagicMock()
 
     return runner
@@ -114,7 +111,6 @@ def test_setup_does_not_register_market_collector_scheduler_jobs():
         patch("src.runner.TradingService", MagicMock()),
         patch("src.runner.PortfolioManager", MagicMock()),
         patch.object(runner, "_register_all_callbacks", lambda: None),
-        patch.object(runner, "_register_market_tick_listeners", lambda: None),
     ):
         import asyncio
 

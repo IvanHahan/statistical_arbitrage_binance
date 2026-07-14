@@ -69,7 +69,6 @@ def _build_runner_with_mocks(
     runner.process_pool = MagicMock()
     runner.market_collector_service = MagicMock()
     runner.event_bus_service = MagicMock()
-    runner._market_tick_listeners = []
     runner.publisher = None
 
     # Return a factory that captures the kwargs of the constructed job.
@@ -125,7 +124,6 @@ def test_runner_wires_position_manager_not_portfolio_manager_to_reconciler():
         patch("src.runner.create_execution_engine", MagicMock()),
         patch("src.runner.TradingService", MagicMock()),
         patch.object(runner, "_register_all_callbacks", lambda: None),
-        patch.object(runner, "_register_market_tick_listeners", lambda: None),
     ):
         import asyncio
 
@@ -174,7 +172,6 @@ def test_runner_assigns_position_reconciler_attributes():
         patch("src.runner.create_execution_engine", MagicMock()),
         patch("src.runner.TradingService", MagicMock()),
         patch.object(runner, "_register_all_callbacks", lambda: None),
-        patch.object(runner, "_register_market_tick_listeners", lambda: None),
     ):
         import asyncio
 
@@ -231,7 +228,6 @@ def test_runner_registers_reconciler_in_dry_run_with_gate():
         patch("src.runner.create_execution_engine", MagicMock()),
         patch("src.runner.TradingService", MagicMock()),
         patch.object(runner, "_register_all_callbacks", lambda: None),
-        patch.object(runner, "_register_market_tick_listeners", lambda: None),
     ):
         import asyncio
 
@@ -260,7 +256,6 @@ def test_runner_registers_reconciler_when_dry_run_false():
         patch("src.runner.create_execution_engine", MagicMock()),
         patch("src.runner.TradingService", MagicMock()),
         patch.object(runner, "_register_all_callbacks", lambda: None),
-        patch.object(runner, "_register_market_tick_listeners", lambda: None),
     ):
         import asyncio
 
