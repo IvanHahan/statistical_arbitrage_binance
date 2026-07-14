@@ -6,9 +6,9 @@ Binding tests for the runner side of ADR-017:
   instance (one per basket size), each scoped to its ``strategy_name`` with
   a unique ``job_id`` (``basket_discovery:{name}``) and its own
   ``BasketDiscoveryConfig`` (per-name ``basket_size`` + ``universe``).
-- ``start_strategy(<basket_name>)`` enables/resumes/fires **only** that
-  instance's job; ``pause_strategy`` / ``pause_all_strategies`` pause the
-  right subset.
+- ``start_strategy`` / ``pause_strategy`` / ``pause_all_strategies`` arm or
+  disarm the named basket service only; discovery stays gated by
+  ``BasketDiscoveryJob.should_run`` (blocked when the DB gates fail).
 - ``_basket_discovery_config`` resolves the per-name discovery config and
   falls back to a default (with a warning) when an entry is missing.
 
@@ -176,45 +176,46 @@ async def test_setup_registers_each_job_with_scheduler():
 
 
 # ---------------------------------------------------------------------------
-# Lifecycle: start / pause target only the named instance's job
+# Lifecycle: start / pause arm or disarm basket services only
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_enable_basket_discovery_targets_named_instance():
+async def test_start_strategy_arms_named_basket_without_scheduler_touch():
     runner = _build_runner()
     await _setup_jobs(runner)
     scheduler = MagicMock()
     scheduler.service_id = "scheduler"
     runner.scheduler = scheduler
+    service = runner.basket_strategy_services["basket_strategy_5"]
+    service.arm_and_start = AsyncMock()
 
-    runner._enable_basket_discovery("basket_strategy_5")
+    await runner.start_strategy("basket_strategy_5")
 
-    runner.scheduler.resume_job.assert_called_once_with(
-        "basket_discovery:basket_strategy_5"
-    )
-    runner.scheduler.run_job_now.assert_called_once_with(
-        "basket_discovery:basket_strategy_5"
-    )
+    service.arm_and_start.assert_awaited_once()
+    runner.scheduler.resume_job.assert_not_called()
+    runner.scheduler.run_job_now.assert_not_called()
+    runner.scheduler.pause_job.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_disable_basket_discovery_pauses_job():
+async def test_pause_strategy_disarms_named_basket_without_scheduler_touch():
     runner = _build_runner()
     await _setup_jobs(runner)
     scheduler = MagicMock()
     scheduler.service_id = "scheduler"
     runner.scheduler = scheduler
+    service = runner.basket_strategy_services["basket_strategy_7"]
+    service.disarm_and_stop = AsyncMock()
 
-    runner._disable_basket_discovery("basket_strategy_7")
+    await runner.pause_strategy("basket_strategy_7")
 
-    runner.scheduler.pause_job.assert_called_once_with(
-        "basket_discovery:basket_strategy_7"
-    )
+    service.disarm_and_stop.assert_awaited_once()
+    runner.scheduler.pause_job.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_pause_all_strategies_stops_basket_services_and_pauses_jobs():
+async def test_pause_all_strategies_stops_basket_services_without_pausing_jobs():
     runner = _build_runner()
     await _setup_jobs(runner)
     scheduler = MagicMock()
@@ -226,20 +227,9 @@ async def test_pause_all_strategies_stops_basket_services_and_pauses_jobs():
     await runner.pause_all_strategies()
     await asyncio.sleep(0)
 
-    assert runner.scheduler.pause_job.call_count == len(
-        runner.basket_discovery_jobs
-    )
+    runner.scheduler.pause_job.assert_not_called()
     for service in runner.basket_strategy_services.values():
         service.disarm_and_stop.assert_awaited()
-
-
-@pytest.mark.asyncio
-async def test_enable_missing_job_is_safe():
-    """Enabling a name with no job logs a warning and does not raise."""
-    runner = _build_runner()
-    await _setup_jobs(runner)
-
-    runner._enable_basket_discovery("basket_strategy_99")  # not present
 
 
 # ---------------------------------------------------------------------------

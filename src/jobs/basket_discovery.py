@@ -219,7 +219,7 @@ class BasketDiscoveryJob(BaseJob):
         return (datetime.now(timezone.utc) - last_entry) < timedelta(hours=5)
 
     async def should_run(self) -> bool:
-        """Run only when DB gates pass (scheduler pauses when strategy is shut)."""
+        """Run only when DB gates pass; otherwise the scheduler marks blocked."""
         if not await self._ensure_crud():
             return False
 

@@ -343,29 +343,10 @@ class Runner:
         )
         return BasketDiscoveryConfig()
 
-    def _enable_basket_discovery(self, name: str) -> None:
-        """Resume and trigger the basket discovery job for a listening strategy."""
-        job = self.basket_discovery_jobs.get(name)
-        if job is None:
-            logger.warning(
-                f"No basket discovery job for '{name}'; cannot enable discovery"
-            )
-            return
-        self.scheduler.resume_job(job.job_id)
-        self.scheduler.run_job_now(job.job_id)
-
-    def _disable_basket_discovery(self, name: str) -> None:
-        """Pause the basket discovery job while the strategy is shut."""
-        job = self.basket_discovery_jobs.get(name)
-        if job is None:
-            return
-        self.scheduler.pause_job(job.job_id)
-
     async def start_strategy(self, name: str) -> None:
         basket_service = self.basket_strategy_services.get(name)
         if basket_service is not None:
             await basket_service.arm_and_start()
-            self._enable_basket_discovery(name)
             logger.info(
                 f"Runner.start_strategy: '{name}' "
                 f"is_running={basket_service.is_running}"
@@ -389,7 +370,6 @@ class Runner:
     async def pause_strategy(self, name: str) -> None:
         basket_service = self.basket_strategy_services.get(name)
         if basket_service is not None:
-            self._disable_basket_discovery(name)
             await basket_service.disarm_and_stop()
             return
 
@@ -421,7 +401,6 @@ class Runner:
         for name, strategy in self.strategies.items():
             basket_service = self.basket_strategy_services.get(name)
             if basket_service is not None:
-                self._disable_basket_discovery(name)
                 await basket_service.disarm_and_stop()
                 continue
             strategy.stop_listening()

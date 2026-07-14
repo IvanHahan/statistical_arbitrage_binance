@@ -4,12 +4,17 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from src.services.basket_strategy_service import BasketStrategyService
 from src.strategies.base_strategy import RUNNING_MODE_EXIT_ONLY, RUNNING_MODE_FULL
 from src.telegram_bot.handlers import (
     _handle_start_level_callback,
     _parse_running_mode_callback,
     _parse_start_level_callback,
     _parse_strategy_from_callback,
+    _pause_all_strategies,
+    _pause_strategy,
+    _set_running_mode,
+    _start_strategy,
     _strategy_states,
     handle_pause_level,
 )
@@ -157,66 +162,74 @@ class TestHandlePauseLevelCommand:
         assert "Usage" in message.reply_text.call_args.args[0]
 
     @pytest.mark.asyncio
-    async def test_no_runner_initialized_warns(self):
+    async def test_strategy_not_found_warns(self):
         message = MagicMock()
         message.command = ["pause_level", "pairs_strategy", "exit_only"]
         message.reply_text = AsyncMock()
-        with patch("src.telegram_bot.handlers.get_runner", return_value=None):
+        with patch("src.telegram_bot.handlers._strategy", return_value=None):
             await handle_pause_level(None, message)
         message.reply_text.assert_awaited()
-        assert "not initialized" in message.reply_text.call_args.args[0]
+        assert "not found" in message.reply_text.call_args.args[0]
 
     @pytest.mark.asyncio
     async def test_exit_only_calls_set_running_mode(self):
         message = MagicMock()
         message.command = ["pause_level", "pairs_strategy", "exit_only"]
         message.reply_text = AsyncMock()
-        runner = MagicMock()
-        runner.set_running_mode = AsyncMock()
-        runner.pause_strategy = AsyncMock()
-        with patch("src.telegram_bot.handlers.get_runner", return_value=runner):
+        strategy = MagicMock()
+        with (
+            patch("src.telegram_bot.handlers._strategy", return_value=strategy),
+            patch("src.telegram_bot.handlers._set_running_mode") as set_mode,
+            patch(
+                "src.telegram_bot.handlers._pause_strategy", new_callable=AsyncMock
+            ) as pause,
+        ):
             await handle_pause_level(None, message)
-        runner.set_running_mode.assert_awaited_once_with(
-            "pairs_strategy", RUNNING_MODE_EXIT_ONLY
-        )
-        runner.pause_strategy.assert_not_called()
+        set_mode.assert_called_once_with("pairs_strategy", RUNNING_MODE_EXIT_ONLY)
+        pause.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_full_calls_set_running_mode(self):
         message = MagicMock()
         message.command = ["pause_level", "pairs_strategy", "full"]
         message.reply_text = AsyncMock()
-        runner = MagicMock()
-        runner.set_running_mode = AsyncMock()
-        with patch("src.telegram_bot.handlers.get_runner", return_value=runner):
+        strategy = MagicMock()
+        with (
+            patch("src.telegram_bot.handlers._strategy", return_value=strategy),
+            patch("src.telegram_bot.handlers._set_running_mode") as set_mode,
+        ):
             await handle_pause_level(None, message)
-        runner.set_running_mode.assert_awaited_once_with(
-            "pairs_strategy", RUNNING_MODE_FULL
-        )
+        set_mode.assert_called_once_with("pairs_strategy", RUNNING_MODE_FULL)
 
     @pytest.mark.asyncio
     async def test_shut_calls_pause_strategy_not_set_running_mode(self):
         message = MagicMock()
         message.command = ["pause_level", "pairs_strategy", "shut"]
         message.reply_text = AsyncMock()
-        runner = MagicMock()
-        runner.set_running_mode = AsyncMock()
-        runner.pause_strategy = AsyncMock()
-        with patch("src.telegram_bot.handlers.get_runner", return_value=runner):
+        strategy = MagicMock()
+        with (
+            patch("src.telegram_bot.handlers._strategy", return_value=strategy),
+            patch("src.telegram_bot.handlers._set_running_mode") as set_mode,
+            patch(
+                "src.telegram_bot.handlers._pause_strategy", new_callable=AsyncMock
+            ) as pause,
+        ):
             await handle_pause_level(None, message)
-        runner.pause_strategy.assert_awaited_once_with("pairs_strategy")
-        runner.set_running_mode.assert_not_called()
+        pause.assert_awaited_once_with("pairs_strategy")
+        set_mode.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_unknown_level_warns(self):
         message = MagicMock()
         message.command = ["pause_level", "pairs_strategy", "bogus"]
         message.reply_text = AsyncMock()
-        runner = MagicMock()
-        runner.set_running_mode = AsyncMock()
-        with patch("src.telegram_bot.handlers.get_runner", return_value=runner):
+        strategy = MagicMock()
+        with (
+            patch("src.telegram_bot.handlers._strategy", return_value=strategy),
+            patch("src.telegram_bot.handlers._set_running_mode") as set_mode,
+        ):
             await handle_pause_level(None, message)
-        runner.set_running_mode.assert_not_called()
+        set_mode.assert_not_called()
         assert "Unknown" in message.reply_text.call_args.args[0]
 
 
@@ -261,3 +274,64 @@ class TestHandleStartLevelCallback:
         runner.set_running_mode.assert_awaited_once_with(
             "pairs", RUNNING_MODE_EXIT_ONLY
         )
+
+
+# ---------------------------------------------------------------------------
+# Registry-based strategy lifecycle helpers
+# ---------------------------------------------------------------------------
+
+
+class TestRegistryStrategyLifecycle:
+    @pytest.mark.asyncio
+    async def test_start_non_basket_calls_start_listening(self):
+        strategy = MagicMock()
+        strategy.is_running = True
+        with patch("src.telegram_bot.handlers._strategy", return_value=strategy):
+            assert await _start_strategy("trend_strategy") is True
+        strategy.start_listening.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_start_basket_arms_without_scheduler_touch(self):
+        strategy = object.__new__(BasketStrategyService)
+        strategy._state = BasketStrategyService.State.RUNNING_FULL
+        strategy.arm_and_start = AsyncMock()
+        with patch("src.telegram_bot.handlers._strategy", return_value=strategy):
+            assert await _start_strategy("basket_strategy_3") is True
+        strategy.arm_and_start.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_pause_basket_disarms_without_scheduler_touch(self):
+        strategy = object.__new__(BasketStrategyService)
+        strategy.disarm_and_stop = AsyncMock()
+        with patch("src.telegram_bot.handlers._strategy", return_value=strategy):
+            assert await _pause_strategy("basket_strategy_3") is True
+        strategy.disarm_and_stop.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_pause_all_iterates_registered_strategies(self):
+        with (
+            patch(
+                "src.telegram_bot.handlers._iter_registry_strategies",
+                return_value={"a": MagicMock(), "b": MagicMock()},
+            ),
+            patch(
+                "src.telegram_bot.handlers._pause_strategy", new_callable=AsyncMock
+            ) as pause,
+        ):
+            await _pause_all_strategies()
+        assert pause.await_count == 2
+        pause.assert_any_await("a")
+        pause.assert_any_await("b")
+
+    def test_set_running_mode_full_and_exit_only(self):
+        strategy = MagicMock()
+        with patch("src.telegram_bot.handlers._strategy", return_value=strategy):
+            assert _set_running_mode("pairs", RUNNING_MODE_FULL) is True
+            assert _set_running_mode("pairs", RUNNING_MODE_EXIT_ONLY) is True
+        strategy.run_full.assert_called_once()
+        strategy.run_exit_only.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_start_missing_strategy_returns_false(self):
+        with patch("src.telegram_bot.handlers._strategy", return_value=None):
+            assert await _start_strategy("missing") is False

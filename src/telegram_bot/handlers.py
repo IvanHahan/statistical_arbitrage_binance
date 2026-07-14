@@ -131,6 +131,68 @@ def _iter_registry_strategies() -> dict[str, BaseStrategy]:
     return strategies
 
 
+def _strategy(name: str) -> BaseStrategy | None:
+    """Return a registered strategy by name, or ``None`` if missing."""
+    service = _registry_service(name)
+    return cast(BaseStrategy, service) if isinstance(service, BaseStrategy) else None
+
+
+async def _start_strategy(name: str) -> bool:
+    """Start a strategy from the service registry. Returns False if missing."""
+    strategy = _strategy(name)
+    if strategy is None:
+        logger.error("Strategy '{}' not found.", name)
+        return False
+
+    if isinstance(strategy, BasketStrategyService):
+        await strategy.arm_and_start()
+    else:
+        strategy.start_listening()
+
+    logger.info(
+        "Started strategy '{}': is_running={}",
+        name,
+        getattr(strategy, "is_running", False),
+    )
+    return True
+
+
+async def _pause_strategy(name: str) -> bool:
+    """Fully shut a strategy via the service registry. Returns False if missing."""
+    strategy = _strategy(name)
+    if strategy is None:
+        logger.error("Strategy '{}' not found.", name)
+        return False
+
+    if isinstance(strategy, BasketStrategyService):
+        await strategy.disarm_and_stop()
+    else:
+        strategy.stop_listening()
+    return True
+
+
+async def _pause_all_strategies() -> None:
+    """Fully shut every strategy registered in the service registry."""
+    for name in list(_iter_registry_strategies()):
+        await _pause_strategy(name)
+
+
+def _set_running_mode(name: str, mode: str) -> bool:
+    """Set full/exit-only mode on a listening strategy. Returns False if missing."""
+    strategy = _strategy(name)
+    if strategy is None:
+        logger.error("Strategy '{}' not found.", name)
+        return False
+    if mode == RUNNING_MODE_FULL:
+        strategy.run_full()
+    elif mode == RUNNING_MODE_EXIT_ONLY:
+        strategy.run_exit_only()
+    else:
+        logger.error("Unknown running mode {!r} for '{}'", mode, name)
+        return False
+    return True
+
+
 def _strategy_states() -> dict[str, StrategyState]:
     """Build the ``{strategy_name: StrategyState}`` mapping for the keyboard."""
     result: dict[str, StrategyState] = {}
@@ -729,9 +791,7 @@ async def handle_close_all(client: Client, message: Message) -> None:
 async def handle_pause_all(client: Client, message: Message) -> None:
     """Pause all trading strategies."""
     await message.reply_text("Pausing trading...")
-    runner = get_runner()
-    if runner is not None:
-        await runner.pause_all_strategies()
+    await _pause_all_strategies()
     await message.reply_text("Trading paused.")
 
 
@@ -743,9 +803,10 @@ async def handle_start_strategy(client: Client, message: Message) -> None:
 
     strategy_name = message.command[1]
     await message.reply_text(f"Starting strategy '{strategy_name}'...")
-    runner = get_runner()
-    if runner is not None:
-        await runner.start_strategy(strategy_name)
+    started = await _start_strategy(strategy_name)
+    if not started:
+        await message.reply_text(f"⚠️ Strategy '{strategy_name}' not found.")
+        return
     await message.reply_text(f"Strategy '{strategy_name}' started.")
 
 
@@ -757,9 +818,10 @@ async def handle_pause_strategy(client: Client, message: Message) -> None:
 
     strategy_name = message.command[1]
     await message.reply_text(f"Pausing strategy '{strategy_name}'...")
-    runner = get_runner()
-    if runner is not None:
-        await runner.pause_strategy(strategy_name)
+    paused = await _pause_strategy(strategy_name)
+    if not paused:
+        await message.reply_text(f"⚠️ Strategy '{strategy_name}' not found.")
+        return
     await message.reply_text(f"Strategy '{strategy_name}' paused.")
 
 
@@ -779,26 +841,25 @@ async def handle_running_mode(client: Client, message: Message) -> None:
     strategy_name = message.command[1]
     raw_mode = message.command[2].lower()
 
-    runner = get_runner()
-    if runner is None:
-        await message.reply_text("⚠️ Runner is not initialized.")
+    if _strategy(strategy_name) is None:
+        await message.reply_text(f"⚠️ Strategy '{strategy_name}' not found.")
         return
 
     if raw_mode == "shut":
         await message.reply_text(f"Shutting '{strategy_name}'...")
-        await runner.pause_strategy(strategy_name)
+        await _pause_strategy(strategy_name)
         await message.reply_text(f"⏹ '{strategy_name}' is now fully shut.")
         return
 
     if raw_mode == "full":
         await message.reply_text(f"Setting '{strategy_name}' to full operation...")
-        await runner.set_running_mode(strategy_name, RUNNING_MODE_FULL)
+        _set_running_mode(strategy_name, RUNNING_MODE_FULL)
         await message.reply_text(f"▶️ '{strategy_name}' is running full.")
         return
 
     if raw_mode in ("exit_only", "exit-only", "entries"):
         await message.reply_text(f"Setting '{strategy_name}' to exit-only...")
-        await runner.set_running_mode(strategy_name, RUNNING_MODE_EXIT_ONLY)
+        _set_running_mode(strategy_name, RUNNING_MODE_EXIT_ONLY)
         await message.reply_text(
             f"⏸ '{strategy_name}': new entries blocked; exits still running."
         )
