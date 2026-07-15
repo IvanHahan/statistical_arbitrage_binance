@@ -51,12 +51,11 @@ strategies:
   # Each name follows the `basket_strategy_<size>` convention and must have a
   # matching entry under `basket_discoveries:` below (the size lives on the
   # discovery config, not the strategy config). The shared runtime knobs are
-  # anchored; override per-instance as needed (e.g. a smaller basket_capital_usd
-  # for larger k to limit per-trade cost).
+  # anchored; override per-instance as needed.
+  # Notional comes from trade_manager.position_budget_usd (single SSOT).
   basket_strategy_2: &basket_base
     zscore_entry: 2.0
     zscore_exit: 0.5
-    basket_capital_usd: 1000.0
     max_positions: 4
     max_positions_per_basket: 2
     commission_rate: 0.0005

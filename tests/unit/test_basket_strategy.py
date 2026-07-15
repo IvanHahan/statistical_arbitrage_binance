@@ -87,7 +87,6 @@ def config() -> BasketStrategyConfig:
     return BasketStrategyConfig(
         zscore_entry=2.0,
         zscore_exit=0.5,
-        basket_capital_usd=1000.0,
         max_positions=1,
         commission_rate=0.0005,
         min_profit_margin_pct=0.003,
@@ -150,7 +149,6 @@ def test_config_defaults():
     cfg = BasketStrategyConfig()
     assert cfg.zscore_entry == 2.0
     assert cfg.zscore_exit == 0.5
-    assert cfg.basket_capital_usd == 1000.0
     assert cfg.commission_rate == 0.0005
 
 

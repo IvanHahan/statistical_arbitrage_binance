@@ -39,7 +39,6 @@ class BasketStrategyConfig(BaseModel):
 
     zscore_entry: float = 2.0
     zscore_exit: float = 0.5
-    basket_capital_usd: float = 1000.0
     max_positions: int = 1
     max_positions_per_basket: int = 1
     commission_rate: float = 0.0005
@@ -94,7 +93,6 @@ class BasketStrategyService(BaseStrategy):
         logger.info(
             f"BasketStrategyService initialized: {strategy_name} "
             f"z_entry={self.config.zscore_entry}, z_exit={self.config.zscore_exit}, "
-            f"basket_capital={self.config.basket_capital_usd}USD, "
             f"max_positions={self.config.max_positions}"
         )
 
@@ -682,7 +680,6 @@ class BasketStrategyService(BaseStrategy):
                 "z_score_at_entry": z,
                 "spread_mean": basket.spread_mean,
                 "spread_std": basket.spread_std,
-                "position_budget_usd": self.config.basket_capital_usd,
                 "n_legs": len(legs),
                 "stop_loss_pct": stop_loss_pct,
                 "max_holding_period": max_holding_period,

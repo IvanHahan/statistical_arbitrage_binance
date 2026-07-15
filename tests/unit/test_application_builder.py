@@ -15,10 +15,8 @@ FOUR_INSTANCE_YAML = """
 strategies:
   basket_strategy_3:
     zscore_entry: 2.0
-    basket_capital_usd: 1000.0
   basket_strategy_5:
     zscore_entry: 2.0
-    basket_capital_usd: 1000.0
 basket_discoveries:
   basket_strategy_3:  {basket_size: 3,  universe: top100}
   basket_strategy_5:  {basket_size: 5,  universe: top40}
