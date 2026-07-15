@@ -507,32 +507,42 @@ def test_services_keyboard_treats_custom_running_states_as_active():
     assert "🟢 Position Monitor" in texts
 
 
-def test_jobs_status_keyboard_pause_resume_run_actions():
-    jobs = [
-        SchedulerJobStatus(
-            job_id="basket_discovery:basket_strategy_3",
-            name="discovery_3",
-            interval_sec=900.0,
-            enabled=True,
-            state=JobState.IDLE,
-            is_paused=False,
-            registered=True,
-            next_run_time=None,
-            last_run_at=None,
-        )
-    ]
-    markup = get_jobs_status_keyboard(jobs)
+def test_jobs_status_keyboard_pause_resume_toggle_and_run():
+    running = SchedulerJobStatus(
+        job_id="basket_discovery:basket_strategy_3",
+        name="discovery_3",
+        interval_sec=900.0,
+        enabled=True,
+        state=JobState.IDLE,
+        is_paused=False,
+        registered=True,
+        next_run_time=None,
+        last_run_at=None,
+    )
+    paused = SchedulerJobStatus(
+        job_id="position_reconciler",
+        name="reconciler",
+        interval_sec=60.0,
+        enabled=True,
+        state=JobState.PAUSED,
+        is_paused=True,
+        registered=False,
+        next_run_time=None,
+        last_run_at=None,
+    )
+    markup = get_jobs_status_keyboard([running, paused])
     data = _callback_data(markup)
-    texts = {
-        btn.text
-        for row in markup.inline_keyboard
-        for btn in row
-    }
-    assert any(t.startswith("⚪ ") for t in texts)
+    texts = _button_texts(markup)
+
     assert "job_pause:basket_discovery:basket_strategy_3" in data
-    assert "job_resume:basket_discovery:basket_strategy_3" in data
+    assert "job_resume:basket_discovery:basket_strategy_3" not in data
+    assert "job_resume:position_reconciler" in data
+    assert "job_pause:position_reconciler" not in data
     assert "job_run:basket_discovery:basket_strategy_3" in data
+    assert "job_run:position_reconciler" in data
     assert "jobs_status_refresh" in data
+    assert any("⏸" in t and "basket_strategy_3" in t for t in texts)
+    assert any("▶" in t and "position_reconcile" in t for t in texts)
 
 
 def test_job_state_emoji_mapping():

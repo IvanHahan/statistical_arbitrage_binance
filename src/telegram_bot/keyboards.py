@@ -757,25 +757,24 @@ def job_state_emoji(state: JobState | str) -> str:
 
 
 def get_jobs_status_keyboard(jobs) -> InlineKeyboardMarkup:
-    """Inline keyboard for Status → Jobs with pause/resume/run-now controls."""
+    """Inline keyboard for Jobs: pause/resume toggle + run-now per job."""
     rows: list[list[InlineKeyboardButton]] = []
     for job in jobs:
         emoji = job_state_emoji(job.state)
         label = _job_short_label(job.job_id)
+        if job.is_paused:
+            toggle = InlineKeyboardButton(
+                f"{emoji} ▶ {label}",
+                callback_data=f"job_resume:{job.job_id}",
+            )
+        else:
+            toggle = InlineKeyboardButton(
+                f"{emoji} ⏸ {label}",
+                callback_data=f"job_pause:{job.job_id}",
+            )
         rows.append(
             [
-                InlineKeyboardButton(
-                    f"{emoji} {label}",
-                    callback_data="jobs_status_refresh",
-                ),
-                InlineKeyboardButton(
-                    "⏸",
-                    callback_data=f"job_pause:{job.job_id}",
-                ),
-                InlineKeyboardButton(
-                    "▶",
-                    callback_data=f"job_resume:{job.job_id}",
-                ),
+                toggle,
                 InlineKeyboardButton(
                     "⚡",
                     callback_data=f"job_run:{job.job_id}",
