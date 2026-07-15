@@ -309,7 +309,10 @@ def format_position_message(position: Position) -> str:
 
     budget = position.metadata.get("position_budget_usd")
     budget_str = f"${budget:g}" if isinstance(budget, (int, float)) else "n/a"
-    legs_str = " ".join(leg.symbol for leg in position.legs)
+    legs_str = "\n".join(
+        f"{leg.symbol} ${leg.entry_price * leg.quantity:.2f}"
+        for leg in position.legs
+    )
 
     if is_open:
         return (
@@ -591,7 +594,10 @@ def format_position_concise(position: Position) -> str:
     emoji = "🟢" if is_open else "🔴"
     pnl = position.total_unrealized_pnl if is_open else position.total_realized_pnl
     pnl_str = f"{pnl:+.2f}"
-    legs = " ".join(leg.symbol for leg in position.legs)
+    legs = " ".join(
+        f"{leg.symbol}:${leg.entry_price * leg.quantity:.0f}"
+        for leg in position.legs
+    )
     budget = position.metadata.get("position_budget_usd")
     budget_str = f"${budget:g}" if isinstance(budget, (int, float)) else ""
     budget_part = f" {budget_str}" if budget_str else ""
