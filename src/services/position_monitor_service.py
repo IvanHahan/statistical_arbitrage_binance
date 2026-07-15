@@ -52,6 +52,7 @@ class PositionMonitorConfig(BaseModel):
     trailing_stop_pct: float = 0.01
     trailing_stop_activation_pct: float = 0.005
     take_profit_pct: Optional[float] = None
+    take_profit_usd: Optional[float] = None
     max_position_loss_usd: Optional[float] = None
     sync_interval_ms: int = 1000
     max_holding_period: Optional[int] = 86400
@@ -449,10 +450,15 @@ class PositionMonitorService(Service, TickListener):
                 )
                 continue
 
-            if self.config.take_profit_pct:
+            if (
+                self.config.take_profit_pct is not None
+                or self.config.take_profit_usd is not None
+            ):
                 take_profit_hit = self._is_combined_take_profit_hit(
                     combined_pnl_pct=combined_pnl_pct,
+                    combined_pnl_usd=combined_pnl_usd,
                     take_profit_pct=self.config.take_profit_pct,
+                    take_profit_usd=self.config.take_profit_usd,
                 )
                 if take_profit_hit:
                     await self._trigger_close(
@@ -508,9 +514,20 @@ class PositionMonitorService(Service, TickListener):
     def _is_combined_take_profit_hit(
         self,
         combined_pnl_pct: float,
-        take_profit_pct: float,
+        combined_pnl_usd: float,
+        take_profit_pct: Optional[float] = None,
+        take_profit_usd: Optional[float] = None,
     ) -> bool:
-        return combined_pnl_pct >= take_profit_pct
+        """Return True if either configured take-profit threshold is met.
+
+        Mirrors stop-loss: ``take_profit_pct`` and ``take_profit_usd`` are
+        independent and optional; either firing is enough to close.
+        """
+        if take_profit_pct is not None and combined_pnl_pct >= take_profit_pct:
+            return True
+        if take_profit_usd is not None and combined_pnl_usd >= take_profit_usd:
+            return True
+        return False
 
     async def _trigger_close(
         self,

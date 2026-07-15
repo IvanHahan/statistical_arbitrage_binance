@@ -388,6 +388,7 @@ class TestTakeProfitConditions:
         """Test take-profit condition triggered."""
         result = position_monitor._is_combined_take_profit_hit(
             combined_pnl_pct=0.06,  # +6%
+            combined_pnl_usd=6.0,
             take_profit_pct=0.05,  # 5% threshold
         )
 
@@ -397,6 +398,7 @@ class TestTakeProfitConditions:
         """Test take-profit not triggered when below threshold."""
         result = position_monitor._is_combined_take_profit_hit(
             combined_pnl_pct=0.03,  # +3%
+            combined_pnl_usd=3.0,
             take_profit_pct=0.05,  # 5% threshold
         )
 
@@ -406,10 +408,43 @@ class TestTakeProfitConditions:
         """Test take-profit at exact threshold."""
         result = position_monitor._is_combined_take_profit_hit(
             combined_pnl_pct=0.05,
+            combined_pnl_usd=5.0,
             take_profit_pct=0.05,
         )
 
         assert result is True
+
+    def test_take_profit_usd_hit(self, position_monitor):
+        """Absolute USD threshold fires even when pct is far below."""
+        result = position_monitor._is_combined_take_profit_hit(
+            combined_pnl_pct=0.001,  # 0.1% on a $1000 basket
+            combined_pnl_usd=1.0,
+            take_profit_pct=0.01,
+            take_profit_usd=1.0,
+        )
+
+        assert result is True
+
+    def test_take_profit_usd_only(self, position_monitor):
+        """USD-only config (no pct) still triggers."""
+        result = position_monitor._is_combined_take_profit_hit(
+            combined_pnl_pct=0.0,
+            combined_pnl_usd=1.5,
+            take_profit_pct=None,
+            take_profit_usd=1.0,
+        )
+
+        assert result is True
+
+    def test_take_profit_usd_not_hit(self, position_monitor):
+        result = position_monitor._is_combined_take_profit_hit(
+            combined_pnl_pct=0.0,
+            combined_pnl_usd=0.5,
+            take_profit_pct=None,
+            take_profit_usd=1.0,
+        )
+
+        assert result is False
 
 
 class TestTrailingStopConditions:
