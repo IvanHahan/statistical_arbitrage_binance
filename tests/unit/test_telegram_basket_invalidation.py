@@ -17,6 +17,7 @@ from src.services.registry import (
     get_service_registry,
     init_service_registry,
 )
+from src.services.service import ServiceSnapshot
 from src.telegram_bot.handlers import (
     _collect_active_baskets_by_strategy,
     _format_baskets_status_text,
@@ -82,21 +83,37 @@ def _basket_strategy(name: str, assets_groups: list[tuple[str, ...]]) -> BasketS
 
 
 def _runner_with_baskets() -> MagicMock:
+    """Build a runner mock; strategies are registered on the service registry."""
+    basket_3 = _basket_strategy(
+        "basket_strategy_3",
+        [("BTCUSDT", "ETHUSDT", "BNBUSDT")],
+    )
+    basket_5 = _basket_strategy(
+        "basket_strategy_5",
+        [("SOLUSDT", "ADAUSDT", "DOTUSDT", "LINKUSDT", "AVAXUSDT")],
+    )
     runner = MagicMock()
     runner.strategies = {
-        "basket_strategy_3": _basket_strategy(
-            "basket_strategy_3",
-            [("BTCUSDT", "ETHUSDT", "BNBUSDT")],
-        ),
-        "basket_strategy_5": _basket_strategy(
-            "basket_strategy_5",
-            [("SOLUSDT", "ADAUSDT", "DOTUSDT", "LINKUSDT", "AVAXUSDT")],
-        ),
+        "basket_strategy_3": basket_3,
+        "basket_strategy_5": basket_5,
         "trend_strategy": MagicMock(),
     }
     runner.service_registry = ServiceRegistry()
-    event_bus = AsyncMock()
+    runner.service_registry.register(basket_3)
+    runner.service_registry.register(basket_5)
+    # MagicMock (not AsyncMock): registry.get_status() calls snapshot()
+    # synchronously and AsyncMock would return a coroutine.
+    event_bus = MagicMock()
     event_bus.service_id = "event_bus"
+    event_bus.publish = AsyncMock()
+    event_bus.snapshot.return_value = ServiceSnapshot(
+        service_id="event_bus",
+        name="Event Bus",
+        state="RUNNING",
+        last_error=None,
+        started_at=None,
+        manually_started=False,
+    )
     runner.service_registry.register(event_bus)
     init_service_registry(runner.service_registry)
     return runner
@@ -147,8 +164,8 @@ def test_invalidate_all_baskets_confirm_keyboard():
 
 
 def test_collect_active_baskets_by_strategy_groups_per_name():
-    runner = _runner_with_baskets()
-    grouped = _collect_active_baskets_by_strategy(runner)
+    _runner_with_baskets()
+    grouped = _collect_active_baskets_by_strategy()
 
     assert set(grouped.keys()) == {"basket_strategy_3", "basket_strategy_5"}
     assert grouped["basket_strategy_3"] == [("BTCUSDT", "ETHUSDT", "BNBUSDT")]
@@ -156,7 +173,8 @@ def test_collect_active_baskets_by_strategy_groups_per_name():
 
 
 def test_format_baskets_status_text_lists_all_strategies():
-    text = _format_baskets_status_text(_runner_with_baskets())
+    _runner_with_baskets()
+    text = _format_baskets_status_text()
 
     assert "basket_strategy_3" in text
     assert "BTCUSDT/ETHUSDT/BNBUSDT" in text
@@ -172,10 +190,9 @@ def test_format_baskets_status_text_lists_all_strategies():
 @pytest.mark.asyncio
 async def test_handle_status_baskets_button_renders_active_baskets():
     message = AsyncMock()
-    runner = _runner_with_baskets()
+    _runner_with_baskets()
 
-    with patch("src.telegram_bot.handlers.get_runner", return_value=runner):
-        await handle_status_baskets_button(MagicMock(), message)
+    await handle_status_baskets_button(MagicMock(), message)
 
     message.reply_text.assert_awaited_once()
     text = message.reply_text.await_args.args[0]

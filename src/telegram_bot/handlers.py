@@ -694,20 +694,17 @@ def _format_strategy_status(name: str, strategy: Any) -> str:
     return "\n".join(lines)
 
 
-def _iter_basket_strategies(runner: Any):
-    """Yield basket strategy instances registered on the runner."""
-    strategies = getattr(runner, "strategies", None) or {}
-    for name, strategy in strategies.items():
+def _iter_basket_strategies():
+    """Yield ``(name, strategy)`` for basket strategies in the registry."""
+    for name, strategy in _iter_registry_strategies().items():
         if isinstance(strategy, BasketStrategyService):
             yield name, strategy
 
 
-def _collect_active_baskets_by_strategy(
-    runner: Any,
-) -> dict[str, list[tuple[str, ...]]]:
+def _collect_active_baskets_by_strategy() -> dict[str, list[tuple[str, ...]]]:
     """Return active baskets grouped by basket-strategy name."""
     grouped: dict[str, list[tuple[str, ...]]] = {}
-    for name, strategy in _iter_basket_strategies(runner):
+    for name, strategy in _iter_basket_strategies():
         assets_list = [
             basket.assets for basket in strategy.active_baskets
         ]
@@ -716,9 +713,9 @@ def _collect_active_baskets_by_strategy(
     return grouped
 
 
-def _format_baskets_status_text(runner: Any) -> str:
-    """Build the Status → Baskets readout across all basket strategies."""
-    grouped = _collect_active_baskets_by_strategy(runner)
+def _format_baskets_status_text() -> str:
+    """Build the Baskets readout across all basket strategies."""
+    grouped = _collect_active_baskets_by_strategy()
     lines = ["📋 Active Baskets (all basket strategies)", ""]
 
     if not grouped:
@@ -765,14 +762,11 @@ async def _publish_baskets_invalidate(
     )
 
 
-async def _render_baskets_status(
-    callback_query: CallbackQuery,
-    runner: Any,
-) -> None:
+async def _render_baskets_status(callback_query: CallbackQuery) -> None:
     """Edit the callback message to show the current basket status view."""
-    grouped = _collect_active_baskets_by_strategy(runner)
+    grouped = _collect_active_baskets_by_strategy()
     await callback_query.edit_message_text(
-        _format_baskets_status_text(runner),
+        _format_baskets_status_text(),
         reply_markup=get_baskets_status_keyboard(has_active_baskets=bool(grouped)),
     )
 
@@ -985,17 +979,15 @@ async def handle_menu(client: Client, message: Message) -> None:
 
 async def handle_list_strategies(client: Client, message: Message) -> None:
     """List all available strategies with their current status."""
-    runner = get_runner()
-
-    if not runner or not getattr(runner, "strategies", None):
-        await message.reply_text("No strategies configured or runner not initialized.")
+    strategies = _iter_registry_strategies()
+    if not strategies:
+        await message.reply_text("No strategies configured or registry not initialized.")
         return
 
     lines = ["Available strategies:"]
-    for name, strat in runner.strategies.items():
+    for name, strat in strategies.items():
         status = "Active" if getattr(strat, "is_running", False) else "Paused"
 
-        # Add strategy-specific details
         extra_info = None
         if hasattr(strat, "assets"):
             extra_info = f"assets={getattr(strat, 'assets')}"
@@ -1326,15 +1318,14 @@ async def handle_status_jobs_button(client: Client, message: Message) -> None:
 
 async def handle_status_baskets_button(client: Client, message: Message) -> None:
     """Legacy Baskets reply button — kept for cached Status keyboards."""
-    runner = get_runner()
-    if not runner or not getattr(runner, "strategies", None):
+    if not _iter_registry_strategies():
         await message.reply_text(
             "⚠️ No strategies available.",
             reply_markup=get_main_keyboard(dry_run=_is_dry_run_active()),
         )
         return
 
-    basket_strategies = list(_iter_basket_strategies(runner))
+    basket_strategies = list(_iter_basket_strategies())
     if not basket_strategies:
         await message.reply_text(
             "⚠️ No basket strategies configured.",
@@ -1342,9 +1333,9 @@ async def handle_status_baskets_button(client: Client, message: Message) -> None
         )
         return
 
-    grouped = _collect_active_baskets_by_strategy(runner)
+    grouped = _collect_active_baskets_by_strategy()
     await message.reply_text(
-        _format_baskets_status_text(runner),
+        _format_baskets_status_text(),
         reply_markup=get_baskets_status_keyboard(has_active_baskets=bool(grouped)),
     )
 
@@ -2402,7 +2393,7 @@ async def _handle_invalidate_all_baskets_callback(
     callback_query: CallbackQuery, runner: Any
 ) -> None:
     """First tap on invalidate-all; show the two-tap confirm keyboard."""
-    grouped = _collect_active_baskets_by_strategy(runner)
+    grouped = _collect_active_baskets_by_strategy()
     if not grouped:
         await callback_query.answer("No active baskets to invalidate.")
         return
@@ -2427,12 +2418,12 @@ async def _handle_invalidate_all_baskets_confirm_callback(
     callback_query: CallbackQuery, runner: Any
 ) -> None:
     """Second tap on invalidate-all; publish ``baskets:invalidate`` per strategy."""
-    grouped = _collect_active_baskets_by_strategy(runner)
+    grouped = _collect_active_baskets_by_strategy()
     if not grouped:
         await callback_query.answer("No active baskets to invalidate.")
         return
 
-    if getattr(runner, "publisher", None) is None:
+    if _get_registered_service("event_bus") is None:
         await callback_query.answer("Publisher not initialized.", show_alert=True)
         return
 
@@ -2459,7 +2450,7 @@ async def _handle_invalidate_all_baskets_cancel_callback(
     """Cancel tap on invalidate-all; restore the basket status view."""
     await callback_query.answer("Cancelled.")
     try:
-        await _render_baskets_status(callback_query, runner)
+        await _render_baskets_status(callback_query)
     except Exception as e:
         logger.debug(f"edit_message_text noop on invalidate-all cancel: {e}")
 
@@ -2470,7 +2461,7 @@ async def _handle_baskets_status_refresh_callback(
     """Refresh the Strategies → Baskets view from live strategy state."""
     await callback_query.answer("Refreshed.")
     try:
-        await _render_baskets_status(callback_query, runner)
+        await _render_baskets_status(callback_query)
     except Exception as e:
         logger.debug(f"edit_message_text noop on baskets refresh: {e}")
 
@@ -2481,7 +2472,7 @@ async def _handle_strategies_baskets_callback(
     """Strategies footer → Baskets drill-down."""
     await callback_query.answer()
     try:
-        await _render_baskets_status(callback_query, runner)
+        await _render_baskets_status(callback_query)
     except Exception as e:
         logger.debug(f"edit_message_text noop on strategies baskets: {e}")
 
