@@ -41,6 +41,17 @@ async def test_publish_writes_envelope_to_stream() -> None:
 
 
 @pytest.mark.asyncio
+async def test_publish_counts_failure_when_xadd_returns_none() -> None:
+    redis_service = _mock_redis_service()
+    redis_service.client.xadd = AsyncMock(return_value=None)
+    bus = RedisEventBus(redis_service)
+
+    await bus.publish("market_tick", {"symbol": "BTCUSDT"})
+
+    assert bus.failed_emits == 1
+
+
+@pytest.mark.asyncio
 async def test_add_listener_registers_handler() -> None:
     redis_service = _mock_redis_service()
     bus = RedisEventBus(redis_service)

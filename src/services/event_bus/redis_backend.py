@@ -172,7 +172,15 @@ class RedisEventBus:
                 max_len=_STREAM_MAXLEN,
             )
             if entry_id is None:
-                raise RuntimeError("Redis xadd returned no entry id")
+                # ``RedisClient.xadd`` already logged the underlying error
+                # (pool exhaustion, disconnect, etc.); do not wrap it in a
+                # second exception traceback.
+                self._failed_emits += 1
+                logger.error(
+                    "RedisEventBus: publish failed for {!r} "
+                    "(xadd returned no entry id)",
+                    event_type,
+                )
         except Exception:
             self._failed_emits += 1
             logger.exception("RedisEventBus: publish failed for {!r}", event_type)

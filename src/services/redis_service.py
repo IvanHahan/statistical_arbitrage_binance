@@ -8,7 +8,7 @@ from src.infra.redis_client import RedisClient
 from src.services.service import Service
 
 if TYPE_CHECKING:
-    from redis.asyncio import ConnectionPool
+    from redis.asyncio import BlockingConnectionPool
 
 
 class RedisService(Service):
@@ -24,7 +24,7 @@ class RedisService(Service):
         return self._client
 
     @property
-    def pool(self) -> "ConnectionPool":
+    def pool(self) -> "BlockingConnectionPool":
         """The underlying Redis connection pool."""
         return self._client.pool
 

@@ -22,6 +22,12 @@ class TestRedisConfigDefaults:
     def test_default_db(self):
         assert RedisConfig().db == 0
 
+    def test_default_max_pool_size(self):
+        assert RedisConfig().max_pool_size == 50
+
+    def test_default_pool_timeout(self):
+        assert RedisConfig().pool_timeout == 20.0
+
     def test_url_uses_direct_fields(self):
         cfg = RedisConfig(host="redis.example.com", port=6379, db=2)
         assert cfg.url == "redis://redis.example.com:6379/2"

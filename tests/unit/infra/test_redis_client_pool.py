@@ -9,19 +9,25 @@ from src.infra.redis_client import RedisClient, RedisConfig
 
 def _build_client() -> RedisClient:
     return RedisClient(
-        RedisConfig(host="localhost", port=6379, db=0, max_pool_size=12)
+        RedisConfig(
+            host="localhost",
+            port=6379,
+            db=0,
+            max_pool_size=12,
+            pool_timeout=7.5,
+        )
     )
 
 
 @pytest.mark.asyncio
-async def test_connect_builds_pool_with_configured_max_connections() -> None:
+async def test_connect_builds_blocking_pool_with_configured_limits() -> None:
     client = _build_client()
     fake_pool = MagicMock()
     fake_redis = AsyncMock()
     fake_redis.ping = AsyncMock(return_value=True)
 
     with patch(
-        "src.infra.redis_client.redis.ConnectionPool.from_url",
+        "src.infra.redis_client.redis.BlockingConnectionPool.from_url",
         return_value=fake_pool,
     ) as from_url, patch(
         "src.infra.redis_client.redis.Redis",
@@ -32,9 +38,32 @@ async def test_connect_builds_pool_with_configured_max_connections() -> None:
     assert ok is True
     from_url.assert_called_once()
     assert from_url.call_args.kwargs["max_connections"] == 12
+    assert from_url.call_args.kwargs["timeout"] == 7.5
     redis_cls.assert_called_once_with(connection_pool=fake_pool)
     assert client.pool is fake_pool
     assert client.is_connected is True
+
+
+@pytest.mark.asyncio
+async def test_connect_uses_default_pool_timeout() -> None:
+    client = RedisClient(
+        RedisConfig(host="localhost", port=6379, db=0, max_pool_size=12)
+    )
+    fake_pool = MagicMock()
+    fake_redis = AsyncMock()
+    fake_redis.ping = AsyncMock(return_value=True)
+
+    with patch(
+        "src.infra.redis_client.redis.BlockingConnectionPool.from_url",
+        return_value=fake_pool,
+    ) as from_url, patch(
+        "src.infra.redis_client.redis.Redis",
+        return_value=fake_redis,
+    ):
+        ok = await client.connect()
+
+    assert ok is True
+    assert from_url.call_args.kwargs["timeout"] == 20.0
 
 
 @pytest.mark.asyncio
@@ -47,7 +76,7 @@ async def test_disconnect_closes_client_and_drains_pool() -> None:
     fake_redis.aclose = AsyncMock()
 
     with patch(
-        "src.infra.redis_client.redis.ConnectionPool.from_url",
+        "src.infra.redis_client.redis.BlockingConnectionPool.from_url",
         return_value=fake_pool,
     ), patch(
         "src.infra.redis_client.redis.Redis",
@@ -75,7 +104,7 @@ async def test_connect_failure_tears_down_partial_pool() -> None:
     fake_redis.aclose = AsyncMock()
 
     with patch(
-        "src.infra.redis_client.redis.ConnectionPool.from_url",
+        "src.infra.redis_client.redis.BlockingConnectionPool.from_url",
         return_value=fake_pool,
     ), patch(
         "src.infra.redis_client.redis.Redis",

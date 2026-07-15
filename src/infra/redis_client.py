@@ -55,7 +55,19 @@ class RedisConfig(PydanticBaseSettings):
         default=True, description="Decode responses to strings"
     )
     max_pool_size: int = Field(
-        default=20, description="Maximum Redis connection pool size"
+        default=50,
+        description=(
+            "Maximum Redis connection pool size. Must exceed the number of "
+            "concurrent blocked XREADGROUP consumers plus headroom for "
+            "publishes and cache reads."
+        ),
+    )
+    pool_timeout: float = Field(
+        default=20.0,
+        description=(
+            "Seconds to wait for a free pooled connection before failing "
+            "(BlockingConnectionPool timeout)"
+        ),
     )
 
     @property
@@ -78,12 +90,12 @@ class RedisClient:
     ):
         """Initialize Redis client wrapper (pool is opened in :meth:`connect`)."""
         self.config = config
-        self._pool: Optional[redis.ConnectionPool] = None
+        self._pool: Optional[redis.BlockingConnectionPool] = None
         self.client: Optional[redis.Redis] = None
         self.is_connected = False
 
     @property
-    def pool(self) -> redis.ConnectionPool:
+    def pool(self) -> redis.BlockingConnectionPool:
         """The underlying connection pool.
 
         Raises:
@@ -97,15 +109,21 @@ class RedisClient:
     async def connect(self) -> bool:
         """Open the connection pool and verify connectivity.
 
+        Uses :class:`~redis.asyncio.BlockingConnectionPool` so callers wait
+        for a free connection when every slot is held by a blocked
+        ``XREADGROUP`` consumer, instead of failing immediately with
+        ``Too many connections``.
+
         Returns:
             True if successful, False otherwise
         """
         try:
             if not self._pool:
-                self._pool = redis.ConnectionPool.from_url(
+                self._pool = redis.BlockingConnectionPool.from_url(
                     self.config.url,
                     decode_responses=self.config.decode_responses,
                     max_connections=self.config.max_pool_size,
+                    timeout=self.config.pool_timeout,
                     socket_connect_timeout=self.config.socket_connect_timeout,
                     socket_keepalive=True,
                     retry_on_timeout=self.config.retry_on_timeout,
@@ -116,10 +134,11 @@ class RedisClient:
             await self.client.ping()
             self.is_connected = True
             logger.info(
-                "Connected to Redis at {}:{} (pool size={})",
+                "Connected to Redis at {}:{} (pool size={}, timeout={})",
                 self.config.host,
                 self.config.port,
                 self.config.max_pool_size,
+                self.config.pool_timeout,
             )
             return True
 
