@@ -316,14 +316,6 @@ class RedisEventBus:
                         await self._redis_service.require_client().xack(
                             stream, group, stale_id
                         )
-                    logger.info(
-                        "RedisEventBus: dropping {} message(s) on {!r}/{!r} (busy); "
-                        "processing only the newest ({!r})",
-                        len(stale),
-                        event_type,
-                        group,
-                        message_id,
-                    )
                 await self._dispatch(stream, group, event_type, message_id, fields)
 
     async def _dispatch(
