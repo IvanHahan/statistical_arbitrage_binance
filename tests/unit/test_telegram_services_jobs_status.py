@@ -12,8 +12,10 @@ from src.services.scheduler_service import SchedulerJobStatus
 from src.services.service import ServiceSnapshot
 from src.telegram_bot.handlers import (
     _format_jobs_status_text,
+    _format_service_detail_text,
     _format_services_status_text,
     _handle_job_pause_callback,
+    _handle_service_status_callback,
     _handle_service_stop_callback,
     handle_status_jobs_button,
     handle_status_services_button,
@@ -56,11 +58,11 @@ def test_format_services_status_text_lists_registry_entries():
         ),
     ]
     text = _format_services_status_text(snapshots)
-    assert "Registered Services" in text
-    assert "Postgres (postgres)" in text
-    assert "state: RUNNING" in text
-    assert "Telegram Bot (telegram_bot)" in text
-    assert "last error: boom" in text
+    assert "Services" in text
+    assert "Postgres" in text
+    assert "RUNNING" in text
+    assert "Telegram Bot" in text
+    assert "STOPPED" in text
 
 
 def test_format_jobs_status_text_includes_next_and_last_run():
@@ -113,12 +115,18 @@ async def test_handle_status_services_button_renders_inline_keyboard(message):
 
     text = message.reply_text.await_args[0][0]
     markup = message.reply_text.await_args[1]["reply_markup"]
-    assert "Redis (redis)" in text
+    assert "Redis" in text
     callback_data = [
         btn.callback_data for row in markup.inline_keyboard for btn in row
     ]
     assert "svc_stop:redis" in callback_data
+    assert "svc_status:redis" in callback_data
     assert "services_status_refresh" in callback_data
+    # Inline only — reply keyboard must not be replaced by this message.
+    assert hasattr(markup, "inline_keyboard")
+    assert not hasattr(markup, "keyboard") or markup.__class__.__name__ == (
+        "InlineKeyboardMarkup"
+    )
 
 
 @pytest.mark.asyncio
@@ -172,6 +180,45 @@ async def test_service_stop_callback_stops_and_refreshes(callback_query):
     registry.stop.assert_awaited_once_with("redis")
     render.assert_awaited_once()
 
+
+@pytest.mark.asyncio
+async def test_service_status_callback_shows_detail(callback_query):
+    service = MagicMock()
+    service.snapshot.return_value = ServiceSnapshot(
+        service_id="redis",
+        name="Redis",
+        state="RUNNING",
+        last_error=None,
+        started_at=None,
+        manually_started=False,
+    )
+    service.get_metrics = MagicMock(return_value={"connected": True})
+    registry = MagicMock()
+    registry.__contains__ = MagicMock(return_value=True)
+    registry.get.return_value = service
+
+    with (
+        patch("src.telegram_bot.handlers.get_service_registry", return_value=registry),
+        patch(
+            "src.telegram_bot.handlers._safe_edit_or_send",
+            AsyncMock(),
+        ) as edit,
+    ):
+        await _handle_service_status_callback(
+            MagicMock(),
+            callback_query,
+            "svc_status:redis",
+        )
+
+    edit.assert_awaited_once()
+    text = edit.await_args.args[2]
+    assert "Redis" in text
+    assert "RUNNING" in text
+
+
+def test_format_service_detail_text_missing_registry():
+    with patch("src.telegram_bot.handlers.get_service_registry", return_value=None):
+        assert _format_service_detail_text("redis") is None
 
 @pytest.mark.asyncio
 async def test_job_pause_callback_pauses_and_refreshes(callback_query):

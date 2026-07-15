@@ -521,7 +521,8 @@ def get_strategy_status_keyboard(
 
     Each strategy gets a status row (tap for detail) plus action buttons:
 
-    - Stopped → ``▶ Start`` (full) and ``▶ Exit only``
+    - Stopped → ``▶ Start`` (opens :func:`get_strategy_start_submenu`
+      so the operator picks full vs exit-only)
     - Running full → ``⏹ Stop`` and ``⏸ Exit only``
     - Running exit-only → ``⏹ Stop`` and ``▶ Full``
 
@@ -554,16 +555,8 @@ def get_strategy_status_keyboard(
                     [
                         InlineKeyboardButton(
                             "▶ Start",
-                            callback_data=(
-                                f"start_level:{name}:{RUNNING_MODE_FULL}"
-                            ),
-                        ),
-                        InlineKeyboardButton(
-                            "▶ Exit only",
-                            callback_data=(
-                                f"start_level:{name}:{RUNNING_MODE_EXIT_ONLY}"
-                            ),
-                        ),
+                            callback_data=f"start_menu:{name}",
+                        )
                     ]
                 )
             else:
@@ -681,34 +674,54 @@ def _service_is_running(state: str) -> bool:
 
 
 def get_services_status_keyboard(snapshots) -> InlineKeyboardMarkup:
-    """Inline keyboard for Services with per-service start/stop.
+    """Inline keyboard for Services — main reply keyboard stays put.
 
-    Collector and Risk (ex-Status hub) sit as a header row above the
-    start/stop controls so those diagnostics stay one tap away.
+    Each registered service gets a label row plus an action row::
+
+        🟢 Redis
+        [⏹ Stop] [📊 Status]
+        🔴 Postgres
+        [▶ Start] [📊 Status]
+        ...
+        [🔄 Refresh]
+
+    Start / Stop is one button that flips with the current state; Status
+    drills into that service's detail view.
     """
-    rows: list[list[InlineKeyboardButton]] = [
-        [
-            InlineKeyboardButton(
-                "📡 Collector",
-                callback_data="services_collector",
-            ),
-            InlineKeyboardButton(
-                "🛡 Risk",
-                callback_data="services_risk",
-            ),
-        ]
-    ]
+    rows: list[list[InlineKeyboardButton]] = []
     for snap in snapshots:
         running = _service_is_running(snap.state)
-        action = "stop" if running else "start"
         emoji = "🟢" if running else "🔴"
         rows.append(
             [
                 InlineKeyboardButton(
-                    f"{emoji} {snap.name}: {'Stop' if running else 'Start'}",
-                    callback_data=f"svc_{action}:{snap.service_id}",
+                    f"{emoji} {snap.name}",
+                    callback_data=f"svc_status:{snap.service_id}",
                 )
             ]
+        )
+        if running:
+            action = InlineKeyboardButton(
+                "⏹ Stop",
+                callback_data=f"svc_stop:{snap.service_id}",
+            )
+        else:
+            action = InlineKeyboardButton(
+                "▶ Start",
+                callback_data=f"svc_start:{snap.service_id}",
+            )
+        rows.append(
+            [
+                action,
+                InlineKeyboardButton(
+                    "📊 Status",
+                    callback_data=f"svc_status:{snap.service_id}",
+                ),
+            ]
+        )
+    if not snapshots:
+        rows.append(
+            [InlineKeyboardButton("No services registered", callback_data="noop")]
         )
     rows.append(
         [InlineKeyboardButton("🔄 Refresh", callback_data="services_status_refresh")]
@@ -717,7 +730,7 @@ def get_services_status_keyboard(snapshots) -> InlineKeyboardMarkup:
 
 
 def get_services_detail_back_keyboard() -> InlineKeyboardMarkup:
-    """Inline keyboard to return from Collector/Risk detail to Services."""
+    """Inline keyboard to return from a per-service detail to Services."""
     return InlineKeyboardMarkup(
         [
             [

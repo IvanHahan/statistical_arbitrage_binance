@@ -185,15 +185,17 @@ def test_status_keyboard_includes_baskets_button():
 # ---------------------------------------------------------------------------
 
 
-def test_strategy_status_keyboard_stopped_strategy_offers_start_buttons():
+def test_strategy_status_keyboard_stopped_strategy_opens_start_submenu():
     markup = get_strategy_status_keyboard({"trend": _shut()})
     data = _callback_data(markup)
     texts = _button_texts(markup)
 
-    assert "start_level:trend:full" in data
-    assert "start_level:trend:exit_only" in data
+    assert "start_menu:trend" in data
     assert "▶ Start" in texts
-    assert "▶ Exit only" in texts
+    # Mode choice lives in the start submenu, not on the list row.
+    assert "start_level:trend:full" not in data
+    assert "start_level:trend:exit_only" not in data
+    assert "▶ Exit only" not in texts
     assert "strategies_status_refresh" in data
     assert "strategies_baskets" in data
     assert "📋 Baskets" in texts
@@ -454,11 +456,17 @@ def test_services_status_keyboard_toggle_actions():
     texts = _button_texts(markup)
     assert "svc_stop:redis" in data
     assert "svc_start:postgres" in data
+    assert "svc_status:redis" in data
+    assert "svc_status:postgres" in data
     assert "services_status_refresh" in data
-    assert "services_collector" in data
-    assert "services_risk" in data
-    assert "📡 Collector" in texts
-    assert "🛡 Risk" in texts
+    assert "⏹ Stop" in texts
+    assert "▶ Start" in texts
+    assert "📊 Status" in texts
+    assert "🟢 Redis" in texts
+    assert "🔴 Postgres" in texts
+    # Collector / Risk are ordinary services now, not a header row.
+    assert "services_collector" not in data
+    assert "services_risk" not in data
 
 
 def test_jobs_status_keyboard_pause_resume_run_actions():

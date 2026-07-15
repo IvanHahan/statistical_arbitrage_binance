@@ -408,25 +408,77 @@ def _get_registered_service(service_id: str) -> Any | None:
 
 
 def _format_services_status_text(snapshots: list[Any]) -> str:
-    lines = ["🧩 Registered Services", ""]
+    """Compact Services list header — per-service detail lives on Status."""
+    lines = ["🧩 Services", ""]
     if not snapshots:
         lines.append("No services registered.")
         return "\n".join(lines)
 
+    lines.append("Tap Status for details; Start / Stop to control:")
+    lines.append("")
     for snap in snapshots:
         running = _service_is_running(snap.state)
         emoji = "🟢" if running else "🔴"
-        lines.append(f"{emoji} {snap.name} ({snap.service_id})")
-        lines.append(f"  state: {snap.state}")
-        if snap.manually_started:
-            lines.append("  manually started: yes")
-        if snap.started_at is not None:
-            lines.append(f"  started: {_format_scheduled_dt(snap.started_at)}")
-        if snap.last_error:
-            lines.append(f"  last error: {snap.last_error}")
-        lines.append("")
+        lines.append(f"{emoji} {snap.name} — {snap.state}")
 
-    return "\n".join(lines).rstrip()
+    return "\n".join(lines)
+
+
+def _format_service_snapshot_detail(snap: Any) -> list[str]:
+    """Base lines shared by every per-service Status view."""
+    running = _service_is_running(snap.state)
+    emoji = "🟢" if running else "🔴"
+    lines = [
+        f"🧩 {snap.name}",
+        f"{emoji} State: {snap.state}",
+        f"Id: {snap.service_id}",
+    ]
+    if snap.manually_started:
+        lines.append("Manually started: yes")
+    if snap.started_at is not None:
+        lines.append(f"Started: {_format_scheduled_dt(snap.started_at)}")
+    if snap.last_error:
+        lines.append(f"Last error: {snap.last_error}")
+    return lines
+
+
+def _format_service_detail_text(service_id: str) -> str | None:
+    """Detailed status for one service, or ``None`` if missing."""
+    registry = get_service_registry()
+    if registry is None or service_id not in registry:
+        return None
+
+    # Prefer rich formatters for known metric-heavy services.
+    if service_id == "market_collector":
+        rich = _format_collector_status_text()
+        if rich is not None:
+            return rich
+    if service_id == "position_monitor":
+        rich = _format_risk_status_text()
+        if rich is not None:
+            return rich
+
+    service = registry.get(service_id)
+    snap = service.snapshot()
+    lines = _format_service_snapshot_detail(snap)
+
+    get_metrics = getattr(service, "get_metrics", None)
+    if callable(get_metrics):
+        try:
+            metrics = get_metrics()
+        except Exception as exc:  # noqa: BLE001
+            lines.append("")
+            lines.append(f"Metrics unavailable: {exc}")
+        else:
+            if isinstance(metrics, dict) and metrics:
+                lines.append("")
+                lines.append("Metrics:")
+                for key, value in sorted(metrics.items()):
+                    if isinstance(value, (dict, list)):
+                        continue
+                    lines.append(f"  • {key}: {value}")
+
+    return "\n".join(lines)
 
 
 def _format_jobs_status_text(scheduler: Any) -> str:
@@ -1214,7 +1266,7 @@ async def handle_status_scheduler_button(client: Client, message: Message) -> No
 
 
 async def handle_services_button(client: Client, message: Message) -> None:
-    """Handle Services button — list registered services with controls."""
+    """Handle Services — inline keyboard; main reply keyboard stays put."""
     registry = get_service_registry()
     if registry is None:
         await _safe_reply(
@@ -1225,6 +1277,8 @@ async def handle_services_button(client: Client, message: Message) -> None:
         return
 
     snapshots = registry.get_status()
+    # InlineKeyboardMarkup only — do not pass a ReplyKeyboardMarkup so
+    # the persistent main keyboard is not replaced.
     await _safe_reply(
         message,
         _format_services_status_text(snapshots),
@@ -1535,10 +1589,8 @@ async def handle_callback(client: Client, callback_query: CallbackQuery) -> None
         await _handle_strategies_baskets_callback(callback_query, runner)
     elif data == "services_status_refresh":
         await _handle_services_status_refresh_callback(client, callback_query)
-    elif data == "services_collector":
-        await _handle_services_collector_callback(client, callback_query)
-    elif data == "services_risk":
-        await _handle_services_risk_callback(client, callback_query)
+    elif data.startswith("svc_status:"):
+        await _handle_service_status_callback(client, callback_query, data)
     elif data.startswith("svc_start:"):
         await _handle_service_start_callback(client, callback_query, data)
     elif data.startswith("svc_stop:"):
@@ -2434,31 +2486,15 @@ async def _handle_services_status_refresh_callback(
         logger.debug(f"edit_message_text noop on services refresh: {e}")
 
 
-async def _handle_services_collector_callback(
-    client: Client, callback_query: CallbackQuery
+async def _handle_service_status_callback(
+    client: Client, callback_query: CallbackQuery, data: str
 ) -> None:
-    """Services header → Collector detail."""
-    text = _format_collector_status_text()
-    if text is None:
-        await callback_query.answer("Market collector not available.", show_alert=True)
-        return
-    await callback_query.answer()
-    await _safe_edit_or_send(
-        client,
-        callback_query,
-        text,
-        reply_markup=get_services_detail_back_keyboard(),
-    )
-
-
-async def _handle_services_risk_callback(
-    client: Client, callback_query: CallbackQuery
-) -> None:
-    """Services header → Risk (position monitor) detail."""
-    text = _format_risk_status_text()
+    """Per-service Status drill-down from the Services inline keyboard."""
+    service_id = data[len("svc_status:") :]
+    text = _format_service_detail_text(service_id)
     if text is None:
         await callback_query.answer(
-            "Position monitor not available.", show_alert=True
+            f"Service '{service_id}' not available.", show_alert=True
         )
         return
     await callback_query.answer()
