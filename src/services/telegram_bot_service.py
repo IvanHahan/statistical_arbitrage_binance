@@ -8,7 +8,7 @@ from pyrogram import Client, filters
 from pyrogram.types import Message
 
 from src.domain import Position, TelegramNotification
-from src.runner import get_runner
+from src.services.registry import get_service_registry
 from src.services.service import Service
 from src.telegram_bot.handlers import (
     _is_dry_run_active,
@@ -168,11 +168,11 @@ class TelegramBotService(Service):
             logger.debug("Failed to send Telegram notification")
 
     async def _handle_start(self, client: Client, message: Message) -> None:
-        """Start the trading bot and all its components."""
+        """Start all non-manual registry services (strategies stay idle)."""
         await message.reply_text("Starting bot...")
-        runner = get_runner()
-        if runner is not None:
-            await runner.start()
+        registry = get_service_registry()
+        if registry is not None:
+            await registry.start_all()
         from src.telegram_bot.handlers import _dry_run_badge
 
         await message.reply_text(

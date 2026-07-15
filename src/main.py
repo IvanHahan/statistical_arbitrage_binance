@@ -6,40 +6,45 @@ from datetime import datetime
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
-from src.runner import get_runner, init_runner
+from src.services.application_builder import (
+    build_service_registry,
+    shutdown_shared_resources,
+)
+from src.services.registry import (
+    init_service_registry,
+    reset_service_registry,
+)
 from src.utils.config import Settings
 from src.utils.logging import configure_logging, logger
 
 settings = Settings.from_yaml(os.getenv("CONFIG_PATH", "config/simulation.yaml"))
 configure_logging(**settings.logging.model_dump())
 
-# Initialize FastAPI app
 app = FastAPI(
     title="Statistical Arbitrage Trading System",
     description="Automated trading system for Binance statistical arbitrage",
     version="0.1.0",
 )
-init_runner(settings)
-runner = get_runner()
+
+registry = build_service_registry(settings)
+init_service_registry(registry)
 
 
 @app.on_event("startup")
 async def startup_event():
-    """Initialize database pool and portfolio manager on startup."""
+    """Start all non-manual registry services (strategies stay idle)."""
     try:
-        await runner.start_registry()
-        await runner.start()
-
+        await registry.start_all()
     except Exception as e:
-        logger.error(f"Failed to initialize runner: {e}")
-        # Don't fail startup, collector is optional but critical for trading
+        logger.error(f"Failed to start services: {e}")
 
 
 @app.on_event("shutdown")
 async def shutdown_event():
-    """Close database pool, Redis, collector, and signal consumer on shutdown."""
-    await runner.stop_registry()
-    await runner.stop()
+    """Stop registry services and shared process-pool resources."""
+    await registry.stop_all()
+    shutdown_shared_resources()
+    reset_service_registry()
 
 
 @app.get("/health")
@@ -50,18 +55,7 @@ async def health_check():
 
 @app.get("/health/live")
 async def health_live():
-    """Kubernetes liveness probe.
-
-    Indicates whether the process is running.
-    Always returns 200 if the endpoint is reachable.
-
-    Returns:
-        {
-            "status": "alive",
-            "timestamp": datetime.utcnow().isoformat(),
-            "version": "0.1.0",
-        }
-    """
+    """Kubernetes liveness probe."""
     return JSONResponse(
         {
             "status": "alive",

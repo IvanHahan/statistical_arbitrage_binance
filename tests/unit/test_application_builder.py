@@ -1,0 +1,117 @@
+"""Unit tests for ``build_service_registry``."""
+
+from __future__ import annotations
+
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from src.services.application_builder import build_service_registry
+from src.services.registry import ServiceRegistry
+from src.utils.config import Settings
+
+
+FOUR_INSTANCE_YAML = """
+strategies:
+  basket_strategy_3:
+    zscore_entry: 2.0
+    basket_capital_usd: 1000.0
+  basket_strategy_5:
+    zscore_entry: 2.0
+    basket_capital_usd: 1000.0
+basket_discoveries:
+  basket_strategy_3:  {basket_size: 3,  universe: top100}
+  basket_strategy_5:  {basket_size: 5,  universe: top40}
+"""
+
+
+def _settings() -> Settings:
+    import tempfile
+    from pathlib import Path
+
+    with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as f:
+        f.write(FOUR_INSTANCE_YAML)
+        path = Path(f.name)
+    return Settings.from_yaml(path)
+
+
+@pytest.fixture
+def patched_infra():
+    telegram = MagicMock(name="TelegramBotService")
+    telegram.return_value.service_id = "telegram_bot"
+    telegram.return_value.name = "Telegram Bot"
+    telegram.return_value.manually_started = False
+    telegram.return_value.dependencies = []
+    telegram.return_value.snapshot.return_value = MagicMock(
+        service_id="telegram_bot",
+        name="Telegram Bot",
+        state="STOPPED",
+        last_error=None,
+        started_at=None,
+        manually_started=False,
+    )
+
+    notifier = MagicMock(name="TelegramNotifierService")
+    notifier.return_value.service_id = "telegram_notifier"
+    notifier.return_value.name = "Telegram Notifier"
+    notifier.return_value.manually_started = False
+    notifier.return_value.dependencies = []
+    notifier.return_value.snapshot.return_value = MagicMock(
+        service_id="telegram_notifier",
+        name="Telegram Notifier",
+        state="STOPPED",
+        last_error=None,
+        started_at=None,
+        manually_started=False,
+    )
+
+    with (
+        patch("src.services.application_builder.init_db", return_value=MagicMock()),
+        patch("src.services.application_builder.init_redis", return_value=MagicMock()),
+        patch("src.services.application_builder.BinanceClient", MagicMock()),
+        patch("src.services.application_builder.BinanceWebSocketClient", MagicMock()),
+        patch("src.services.application_builder.ProcessPoolExecutor", MagicMock()),
+        patch(
+            "src.services.application_builder.create_execution_engine",
+            MagicMock(),
+        ),
+        patch("src.services.application_builder.configure_portfolio"),
+        patch(
+            "src.services.telegram_bot_service.TelegramBotService",
+            telegram,
+        ),
+        patch(
+            "src.services.telegram_notifier_service.TelegramNotifierService",
+            notifier,
+        ),
+    ):
+        yield
+
+
+def test_build_service_registry_returns_registry(patched_infra):
+    registry = build_service_registry(_settings())
+    assert isinstance(registry, ServiceRegistry)
+
+
+def test_build_registers_infra_and_basket_strategies(patched_infra):
+    registry = build_service_registry(_settings())
+    for sid in (
+        "postgres",
+        "redis",
+        "event_bus",
+        "scheduler",
+        "market_collector",
+        "trading",
+        "position_monitor",
+        "basket_strategy_3",
+        "basket_strategy_5",
+    ):
+        assert sid in registry
+
+
+def test_build_registers_one_discovery_job_per_basket(patched_infra):
+    registry = build_service_registry(_settings())
+    scheduler = registry.get("scheduler")
+    job_ids = {j.job_id for j in scheduler.jobs}
+    assert "basket_discovery:basket_strategy_3" in job_ids
+    assert "basket_discovery:basket_strategy_5" in job_ids
