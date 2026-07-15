@@ -66,7 +66,7 @@ class BaseJob(ABC):
 
     def __init__(self) -> None:
         self._is_paused = False
-        self._state = JobState.BLOCKED
+        self._state = JobState.IDLE
         self._last_run_at: datetime | None = None
         self._next_run_at: datetime | None = None
 

@@ -303,7 +303,7 @@ def test_pause_and_resume_update_state():
             return None
 
     job = _StateJob()
-    assert job.state == JobState.BLOCKED
+    assert job.state == JobState.IDLE
     job.pause()
     assert job.state == JobState.PAUSED
     job.resume()
