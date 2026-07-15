@@ -108,7 +108,7 @@ def build_service_registry(settings: Settings) -> ServiceRegistry:
         )
         registry.register(strategy)
         job = BasketDiscoveryJob(
-            strategy_name=name,
+            strategy=strategy,
             exchange_client=exchange_client,
             db_pool=db,
             process_pool=scheduler.process_pool,

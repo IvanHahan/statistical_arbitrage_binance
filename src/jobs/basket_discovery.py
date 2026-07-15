@@ -1,6 +1,7 @@
 """Basket discovery job (ADR-016).
 
-A ``BaseJob`` (ADR-008 D3) that gates on the DB
+A ``BaseJob`` (ADR-008 D3) that gates first on its paired strategy
+being running, then on the DB
 (``discovered_basket_crud.get_active_baskets``), fetches historical
 data, runs Johansen analysis on a ``ProcessPoolExecutor``, persists
 results to PostgreSQL, prunes expired rows with no open positions, and
@@ -8,11 +9,13 @@ publishes ``baskets:updated`` so strategies reload from the DB.
 One job per basket strategy instance (ADR-017 D3).
 """
 
+from __future__ import annotations
+
 import asyncio
 import json
 from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timedelta, timezone
-from typing import Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, List, Optional, Tuple
 
 from src.basket_discovery.engine import (
     BasketDiscoveryConfig,
@@ -31,6 +34,9 @@ from src.services.event_bus import EventType, get_bus
 from src.utils.alerts import publish_alert
 from src.utils.logging import logger
 
+if TYPE_CHECKING:
+    from src.strategies.base_strategy import BaseStrategy
+
 
 class BasketDiscoveryJob(BaseJob):
     """Encapsulates the basket auto-discovery loop (ADR-016).
@@ -38,6 +44,9 @@ class BasketDiscoveryJob(BaseJob):
     The job owns ``discovered_baskets`` persistence: it upserts new
     discoveries, deletes expired rows that have no open positions, and
     notifies strategies via ``baskets:updated``.
+
+    Holds a reference to its paired basket strategy and refuses to run
+    while that strategy is not running.
     """
 
     @property
@@ -52,6 +61,7 @@ class BasketDiscoveryJob(BaseJob):
 
     def __init__(
         self,
+        strategy: Optional["BaseStrategy"] = None,
         strategy_name: str = "basket_strategy",
         exchange_client: Optional[BinanceClient] = None,
         db_pool: Optional[DatabasePool] = None,
@@ -62,7 +72,10 @@ class BasketDiscoveryJob(BaseJob):
         position_crud: Optional[PositionCRUD] = None,
     ):
         super().__init__()
-        self.strategy_name = strategy_name
+        self.strategy = strategy
+        self.strategy_name = (
+            strategy.strategy_name if strategy is not None else strategy_name
+        )
         self.exchange_client = exchange_client
         self.db_pool = db_pool
         self.process_pool = process_pool
@@ -219,7 +232,10 @@ class BasketDiscoveryJob(BaseJob):
         return (datetime.now(timezone.utc) - last_entry) < timedelta(hours=5)
 
     async def should_run(self) -> bool:
-        """Run only when DB gates pass; otherwise the scheduler marks blocked."""
+        """Run only when the paired strategy is running and DB gates pass."""
+        if self.strategy is None or not self.strategy.is_running:
+            return False
+
         if not await self._ensure_crud():
             return False
 
