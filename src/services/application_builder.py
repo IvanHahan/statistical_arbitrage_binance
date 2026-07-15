@@ -6,7 +6,6 @@ One function — no Runner. ``main`` builds the registry, then
 
 from __future__ import annotations
 
-from concurrent.futures import ProcessPoolExecutor
 from typing import Any
 
 from src.basket_discovery.models import BasketDiscoveryConfig
@@ -45,9 +44,6 @@ _BASKET_DISCOVERY_FALLBACK_SYMBOLS = [
     "DOTUSDT",
 ]
 
-# Owned by the builder for discovery jobs; shut down from main on exit.
-_process_pool: ProcessPoolExecutor | None = None
-
 
 def _basket_discovery_config(settings: Settings, name: str) -> Any:
     configs = getattr(settings, "basket_discoveries", None) or {}
@@ -67,9 +63,8 @@ def build_service_registry(settings: Settings) -> ServiceRegistry:
 
     Strategies are ``manually_started`` so ``registry.start_all()`` leaves
     them idle. Scheduler jobs are registered and marked ready before return.
+    The scheduler owns the shared process pool used by discovery jobs.
     """
-    global _process_pool
-
     from src.services.telegram_bot_service import TelegramBotService
     from src.services.telegram_notifier_service import TelegramNotifierService
 
@@ -77,7 +72,6 @@ def build_service_registry(settings: Settings) -> ServiceRegistry:
     redis = init_redis(settings.redis)
     exchange_client = BinanceClient(settings.binance)
     exchange_ws_client = BinanceWebSocketClient(settings.binance)
-    _process_pool = ProcessPoolExecutor(max_workers=2)
 
     registry = ServiceRegistry()
 
@@ -117,7 +111,7 @@ def build_service_registry(settings: Settings) -> ServiceRegistry:
             strategy_name=name,
             exchange_client=exchange_client,
             db_pool=db,
-            process_pool=_process_pool,
+            process_pool=scheduler.process_pool,
             fallback_symbols=_BASKET_DISCOVERY_FALLBACK_SYMBOLS,
             discovery_config=discovery_config,
             position_crud=position_crud,
@@ -178,12 +172,4 @@ def build_service_registry(settings: Settings) -> ServiceRegistry:
     return registry
 
 
-def shutdown_shared_resources() -> None:
-    """Shut down the process pool created by :func:`build_service_registry`."""
-    global _process_pool
-    if _process_pool is not None:
-        _process_pool.shutdown(wait=True)
-        _process_pool = None
-
-
-__all__ = ["build_service_registry", "shutdown_shared_resources"]
+__all__ = ["build_service_registry"]

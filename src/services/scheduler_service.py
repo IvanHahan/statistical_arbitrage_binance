@@ -2,7 +2,9 @@
 
 Manages a registry of domain :class:`~src.jobs.base.BaseJob` objects
 and uses :class:`apscheduler.schedulers.asyncio.AsyncIOScheduler` as the
-underlying trigger engine. Provides in-memory pause/resume per job and
+underlying trigger engine. Owns the shared
+:class:`~concurrent.futures.ProcessPoolExecutor` used by CPU-bound jobs
+(e.g. basket discovery). Provides in-memory pause/resume per job and
 execution status snapshots for the Telegram operator UI.
 """
 
@@ -11,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Iterable, List, Optional
@@ -30,6 +33,7 @@ from src.services.service import Service
 logger = logging.getLogger(__name__)
 
 SERVICE_ID = "scheduler"
+_DEFAULT_PROCESS_POOL_WORKERS = 2
 
 
 @dataclass(frozen=True)
@@ -59,6 +63,8 @@ class SchedulerService(Service):
         jobs: Optional[Iterable[BaseJob]] = None,
         *,
         apscheduler: Optional[AsyncIOScheduler] = None,
+        process_pool: Optional[ProcessPoolExecutor] = None,
+        process_pool_workers: int = _DEFAULT_PROCESS_POOL_WORKERS,
     ) -> None:
         super().__init__(service_id=SERVICE_ID, name="Scheduler")
         self._aps: AsyncIOScheduler = apscheduler or AsyncIOScheduler()
@@ -66,23 +72,43 @@ class SchedulerService(Service):
         self._engine_started: bool = False
         self._pending_paused: set[str] = set()
         self._jobs_ready = False
+        self._process_pool = process_pool
+        self._process_pool_workers = process_pool_workers
         if jobs is not None:
             for job in jobs:
                 self.register(job)
 
     def mark_jobs_ready(self) -> None:
-        """Allow :meth:`start` once ``Runner._setup`` has registered jobs."""
+        """Allow :meth:`start` once jobs have been registered by the builder."""
         self._jobs_ready = True
+
+    @property
+    def process_pool(self) -> ProcessPoolExecutor:
+        """Shared executor for CPU-bound scheduled jobs (created on first use)."""
+        if self._process_pool is None:
+            self._process_pool = ProcessPoolExecutor(
+                max_workers=self._process_pool_workers
+            )
+        return self._process_pool
 
     async def should_start(self) -> bool:
         return self._jobs_ready
 
     async def on_start(self) -> None:
+        _ = self.process_pool
         self.start_engine()
         self._mark_running()
 
     async def on_stop(self) -> None:
         self.stop_engine()
+        self._shutdown_process_pool()
+
+    def _shutdown_process_pool(self) -> None:
+        if self._process_pool is None:
+            return
+        self._process_pool.shutdown(wait=True)
+        self._process_pool = None
+        logger.info("Scheduler process pool shut down")
 
     # ------------------------------------------------------------------
     # Job registry

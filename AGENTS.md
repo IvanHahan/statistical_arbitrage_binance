@@ -16,7 +16,7 @@
 - **Event bus:** Redis Streams transport via `src/services/event_bus/` (in-process API + Redis backend)
 - **Storage:** PostgreSQL 15 via asyncpg (source of truth) + Redis (live PnL, ephemeral state)
 - **Exchange:** Binance Futures via `python-binance` `AsyncClient` + custom WS client
-- **Scheduling:** APScheduler `AsyncIOScheduler` owned by `src/services/scheduler_service.py` (`SchedulerService`; Runner is the only point that registers jobs; new scheduled work subclasses `BaseJob` in `src/jobs/`); `ProcessPoolExecutor` for CPU-bound analysis
+- **Scheduling:** APScheduler `AsyncIOScheduler` + shared `ProcessPoolExecutor` owned by `src/services/scheduler_service.py` (`SchedulerService`; builder registers jobs; new scheduled work subclasses `BaseJob` in `src/jobs/`)
 - **Web:** FastAPI on `main.py` (port 8000; `/health`, `/ready`)
 - **Migrations:** Alembic (`alembic/`)
 - **Telegram UI:** Pyrogram-based bot in `src/telegram_bot/`

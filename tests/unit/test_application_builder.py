@@ -70,7 +70,10 @@ def patched_infra():
         patch("src.services.application_builder.init_redis", return_value=MagicMock()),
         patch("src.services.application_builder.BinanceClient", MagicMock()),
         patch("src.services.application_builder.BinanceWebSocketClient", MagicMock()),
-        patch("src.services.application_builder.ProcessPoolExecutor", MagicMock()),
+        patch(
+            "src.services.scheduler_service.ProcessPoolExecutor",
+            MagicMock(),
+        ),
         patch(
             "src.services.application_builder.create_execution_engine",
             MagicMock(),

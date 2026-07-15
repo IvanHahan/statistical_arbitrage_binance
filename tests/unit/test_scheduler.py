@@ -582,3 +582,34 @@ def test_get_job_status_reflects_paused_state():
     assert status.is_paused is True
     assert job.is_paused is True
     assert status.registered is False
+
+
+# ----------------------------------------------------------------------
+# Process pool ownership
+# ----------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_on_stop_shuts_down_process_pool():
+    """``on_stop`` shuts down the shared process pool after the engine."""
+    pool = MagicMock()
+    sched = SchedulerService(apscheduler=MagicMock(), process_pool=pool)
+    sched.mark_jobs_ready()
+    await sched.on_start()
+    await sched.on_stop()
+    pool.shutdown.assert_called_once_with(wait=True)
+    assert sched._process_pool is None
+
+
+def test_process_pool_lazy_create():
+    """``process_pool`` creates an executor on first access when none injected."""
+    fake_pool = MagicMock()
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(
+            "src.services.scheduler_service.ProcessPoolExecutor",
+            MagicMock(return_value=fake_pool),
+        )
+        sched = SchedulerService(apscheduler=MagicMock())
+        assert sched._process_pool is None
+        assert sched.process_pool is fake_pool
+        assert sched.process_pool is fake_pool  # idempotent

@@ -6,10 +6,7 @@ from datetime import datetime
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
-from src.services.application_builder import (
-    build_service_registry,
-    shutdown_shared_resources,
-)
+from src.services.application_builder import build_service_registry
 from src.services.registry import (
     init_service_registry,
     reset_service_registry,
@@ -41,9 +38,8 @@ async def startup_event():
 
 @app.on_event("shutdown")
 async def shutdown_event():
-    """Stop registry services and shared process-pool resources."""
+    """Stop registry services (scheduler shuts down the process pool)."""
     await registry.stop_all()
-    shutdown_shared_resources()
     reset_service_registry()
 
 
