@@ -70,6 +70,26 @@ class PositionCRUD:
     def _leg_pnl_key(self, leg_id: str) -> str:
         return f"{self.LEG_PNL_PREFIX}{leg_id}"
 
+    @staticmethod
+    def _leg_from_row(leg_row: Any) -> PositionLeg:
+        """Map a ``position_legs`` row to a :class:`PositionLeg`."""
+        return PositionLeg(
+            id=leg_row["leg_id"],
+            position_id=leg_row["position_id"],
+            symbol=leg_row["symbol"],
+            side=leg_row["side"],
+            status=leg_row["status"],
+            entry_price=leg_row["entry_price"],
+            quantity=leg_row["quantity"],
+            current_price=leg_row["current_price"],
+            exit_price=leg_row["exit_price"],
+            realized_pnl=leg_row["realized_pnl"],
+            unrealized_pnl=leg_row["unrealized_pnl"],
+            expected_pnl=leg_row["expected_pnl"],
+            expected_exit_price=leg_row["expected_exit_price"],
+            expected_entry_price=leg_row["expected_entry_price"],
+        )
+
     async def store_pnl(self, position: Position) -> None:
         """Write live PnL for a position and its legs to Redis."""
         redis = self._redis
@@ -202,19 +222,20 @@ class PositionCRUD:
                     await conn.execute(
                         """
                         INSERT INTO position_legs (
-                            leg_id, position_id, symbol, side,
+                            leg_id, position_id, symbol, side, status,
                             entry_price, expected_entry_price, quantity,
                             current_price, exit_price, realized_pnl,
                             unrealized_pnl, expected_pnl
                         )
                         VALUES (
-                            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
+                            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13
                         )
                         """,
                         leg.id,
                         position_id,
                         leg.symbol,
                         leg.side,
+                        leg.status,
                         leg.entry_price,
                         leg.expected_entry_price,
                         leg.quantity,
@@ -274,7 +295,7 @@ class PositionCRUD:
             # Fetch position legs
             leg_rows = await conn.fetch(
                 """
-                SELECT leg_id, position_id, symbol, side, entry_price,
+                SELECT leg_id, position_id, symbol, side, status, entry_price,
                        quantity, current_price, exit_price,
                        realized_pnl, unrealized_pnl, expected_pnl,
                        expected_exit_price, expected_entry_price
@@ -285,24 +306,7 @@ class PositionCRUD:
                 position_id,
             )
 
-            legs = [
-                PositionLeg(
-                    id=leg_row["leg_id"],
-                    position_id=leg_row["position_id"],
-                    symbol=leg_row["symbol"],
-                    side=leg_row["side"],
-                    entry_price=leg_row["entry_price"],
-                    quantity=leg_row["quantity"],
-                    current_price=leg_row["current_price"],
-                    exit_price=leg_row["exit_price"],
-                    realized_pnl=leg_row["realized_pnl"],
-                    unrealized_pnl=leg_row["unrealized_pnl"],
-                    expected_pnl=leg_row["expected_pnl"],
-                    expected_exit_price=leg_row["expected_exit_price"],
-                    expected_entry_price=leg_row["expected_entry_price"],
-                )
-                for leg_row in leg_rows
-            ]
+            legs = [self._leg_from_row(leg_row) for leg_row in leg_rows]
 
             position = Position(
                 id=row["position_id"],
@@ -487,7 +491,7 @@ class PositionCRUD:
                 # Fetch legs for each position
                 leg_rows = await conn.fetch(
                     """
-                    SELECT leg_id, position_id, symbol, side, entry_price,
+                    SELECT leg_id, position_id, symbol, side, status, entry_price,
                             quantity, current_price, exit_price,
                             realized_pnl, unrealized_pnl, expected_pnl,
                             expected_exit_price, expected_entry_price
@@ -498,24 +502,7 @@ class PositionCRUD:
                     row["position_id"],
                 )
 
-                legs = [
-                    PositionLeg(
-                        id=leg_row["leg_id"],
-                        position_id=leg_row["position_id"],
-                        symbol=leg_row["symbol"],
-                        side=leg_row["side"],
-                        entry_price=leg_row["entry_price"],
-                        quantity=leg_row["quantity"],
-                        current_price=leg_row["current_price"],
-                        exit_price=leg_row["exit_price"],
-                        realized_pnl=leg_row["realized_pnl"],
-                        unrealized_pnl=leg_row["unrealized_pnl"],
-                        expected_pnl=leg_row["expected_pnl"],
-                        expected_exit_price=leg_row["expected_exit_price"],
-                        expected_entry_price=leg_row["expected_entry_price"],
-                    )
-                    for leg_row in leg_rows
-                ]
+                legs = [self._leg_from_row(leg_row) for leg_row in leg_rows]
 
                 positions.append(
                     Position(
@@ -675,6 +662,18 @@ class PositionCRUD:
                             leg_id,
                             position_id,
                         )
+
+                # Legs only allow OPEN/CLOSED; map any terminal position
+                # status onto CLOSED so Telegram/status UIs don't keep
+                # showing OPEN legs on a closed parent.
+                await conn.execute(
+                    """
+                    UPDATE position_legs
+                    SET status = 'CLOSED'
+                    WHERE position_id = $1
+                    """,
+                    position_id,
+                )
 
                 # Update position status and close time
                 await conn.execute(

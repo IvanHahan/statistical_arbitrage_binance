@@ -57,6 +57,7 @@ class TestPositionCRUDIntegration:
         )
         assert close_result is not None
         assert close_result.status == "CLOSED"
+        assert all(leg.status == "CLOSED" for leg in close_result.legs)
 
         # After closing, should not be in active positions
         active_positions_after = await position_crud.get_active_positions(

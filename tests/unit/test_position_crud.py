@@ -158,3 +158,76 @@ class TestPositionCRUDRedisKeyScheme:
 
     def test_leg_pnl_key(self, position_crud):
         assert position_crud._leg_pnl_key("leg-456") == "position:leg:pnl:leg-456"
+
+
+class TestPositionCRUDCloseLegs:
+    """Closing a position must mark and reload legs as CLOSED."""
+
+    def test_leg_from_row_reads_status(self):
+        leg = PositionCRUD._leg_from_row(
+            {
+                "leg_id": "leg-1",
+                "position_id": "pos-1",
+                "symbol": "BTCUSDT",
+                "side": "LONG",
+                "status": "CLOSED",
+                "entry_price": 1.0,
+                "quantity": 1.0,
+                "current_price": 0.0,
+                "exit_price": 2.0,
+                "realized_pnl": 1.0,
+                "unrealized_pnl": 0.0,
+                "expected_pnl": 1.0,
+                "expected_exit_price": 2.0,
+                "expected_entry_price": 1.0,
+            }
+        )
+        assert leg.status == "CLOSED"
+
+    @pytest.mark.asyncio
+    async def test_close_position_marks_legs_closed(
+        self, position_crud, mock_postgres_service
+    ):
+        conn = AsyncMock()
+        conn.fetchrow = AsyncMock(return_value=None)
+        conn.execute = AsyncMock()
+        conn.transaction = MagicMock()
+        conn.transaction.return_value.__aenter__ = AsyncMock(return_value=None)
+        conn.transaction.return_value.__aexit__ = AsyncMock(return_value=None)
+
+        cm = AsyncMock()
+        cm.__aenter__ = AsyncMock(return_value=conn)
+        cm.__aexit__ = AsyncMock(return_value=None)
+        mock_postgres_service.acquire = MagicMock(return_value=cm)
+
+        closed_position = Position(
+            id="pos-1",
+            strategy_type="test",
+            status="CLOSED",
+            legs=[
+                PositionLeg(
+                    id="leg-1",
+                    symbol="BTCUSDT",
+                    side="LONG",
+                    status="CLOSED",
+                    entry_price=1.0,
+                    expected_entry_price=1.0,
+                    quantity=1.0,
+                )
+            ],
+        )
+        position_crud.get_by_id = AsyncMock(return_value=closed_position)
+
+        result = await position_crud.close_position(
+            position_id="pos-1",
+            exit_prices={"leg-1": 2.0},
+            status="CLOSED",
+        )
+
+        assert result is not None
+        assert all(leg.status == "CLOSED" for leg in result.legs)
+        execute_sql = " ".join(
+            str(call.args[0]) for call in conn.execute.await_args_list
+        )
+        assert "UPDATE position_legs" in execute_sql
+        assert "status = 'CLOSED'" in execute_sql
