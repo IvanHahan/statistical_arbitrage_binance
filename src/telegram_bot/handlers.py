@@ -295,7 +295,6 @@ def format_position_message(position: Position) -> str:
     is_open = position.status.lower() == "open"
     status_emoji = "🟢" if is_open else "🔴"
 
-    # Determine profit emoji
     if is_open:
         pnl = position.total_unrealized_pnl
     else:
@@ -308,40 +307,38 @@ def format_position_message(position: Position) -> str:
     else:
         profit_emoji = "⚪️"
 
-    legs_info = "\n".join(
-        f"  {leg.symbol}: {leg.side} ({leg.status}), "
-        f"qty={leg.quantity}, entry={leg.entry_price}"
-        for leg in position.legs
-    )
+    budget = position.metadata.get("position_budget_usd")
+    budget_str = f"${budget:g}" if isinstance(budget, (int, float)) else "n/a"
+    legs_str = " ".join(leg.symbol for leg in position.legs)
 
     if is_open:
         return (
-            f"{status_emoji} Open Position {profit_emoji}\n"
+            f"{status_emoji} Open {profit_emoji}\n"
             f"ID: {position.id}\n"
             f"Strategy: {position.strategy_type}\n"
-            f"Status: {position.status}\n"
-            f"Unrealized PnL: {position.total_unrealized_pnl:.2f}\n"
-            f"Expected PnL: {position.total_expected_pnl:.2f}\n"
-            f"Entry Time: {position.entry_time}\n"
+            f"Budget: {budget_str}\n"
+            f"uPnL {position.total_unrealized_pnl:.2f}  "
+            f"ePnL {position.total_expected_pnl:.2f}\n"
+            f"Entry: {position.entry_time}\n"
             f"Reason: {position.metadata.get('reason', 'N/A')}\n"
-            f"Legs:\n{legs_info}"
+            f"{legs_str}"
         )
-    else:
-        partial_warning = ""
-        if position.metadata.get("partial_close"):
-            partial_warning = "\n⚠️ PARTIALLY CLOSED — some legs did not fill\n"
-        return (
-            f"{status_emoji} Closed Position {profit_emoji}"
-            f"{partial_warning}"
-            f"\nID: {position.id}\n"
-            f"Strategy: {position.strategy_type}\n"
-            f"Status: {position.status}\n"
-            f"Realized PnL: {position.total_realized_pnl:.2f}\n"
-            f"Expected PnL: {position.total_expected_pnl:.2f}\n"
-            f"Closed Time: {position.close_time}\n"
-            f"Reason: {position.metadata.get('reason', 'N/A')}\n"
-            f"Legs:\n{legs_info}"
-        )
+
+    partial_warning = ""
+    if position.metadata.get("partial_close"):
+        partial_warning = "\n⚠️ PARTIAL CLOSE — some legs did not fill\n"
+    return (
+        f"{status_emoji} Closed {profit_emoji}"
+        f"{partial_warning}"
+        f"\nID: {position.id}\n"
+        f"Strategy: {position.strategy_type}\n"
+        f"Budget: {budget_str}\n"
+        f"rPnL {position.total_realized_pnl:.2f}  "
+        f"ePnL {position.total_expected_pnl:.2f}\n"
+        f"Closed: {position.close_time}\n"
+        f"Reason: {position.metadata.get('reason', 'N/A')}\n"
+        f"{legs_str}"
+    )
 
 
 def _time_ago(iso_timestamp: str | None) -> str:
@@ -594,9 +591,13 @@ def format_position_concise(position: Position) -> str:
     emoji = "🟢" if is_open else "🔴"
     pnl = position.total_unrealized_pnl if is_open else position.total_realized_pnl
     pnl_str = f"{pnl:+.2f}"
-    legs = ", ".join(f"{leg.symbol} {leg.side}" for leg in position.legs)
+    legs = " ".join(leg.symbol for leg in position.legs)
+    budget = position.metadata.get("position_budget_usd")
+    budget_str = f"${budget:g}" if isinstance(budget, (int, float)) else ""
+    budget_part = f" {budget_str}" if budget_str else ""
     return (
-        f"{emoji} [{position.strategy_type}] {position.id[:8]} PnL {pnl_str} | {legs}"
+        f"{emoji} [{position.strategy_type}] {position.id[:8]} "
+        f"PnL {pnl_str}{budget_part} | {legs}"
     )
 
 
