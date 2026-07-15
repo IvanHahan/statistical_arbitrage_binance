@@ -27,8 +27,10 @@ from src.domain import (
     PositionLeg,
     TelegramNotification,
 )
-from src.position_reconciler.config import PositionReconcilerConfig
-from src.jobs import PositionReconcilerJob
+from src.jobs.position_reconciler import (
+    PositionReconcilerConfig,
+    PositionReconcilerJob,
+)
 from src.services.event_bus import EventBus, EventType, reset_bus, set_bus
 from src.services.scheduler_service import Scheduler
 

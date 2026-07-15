@@ -34,11 +34,11 @@ from src.domain import (
     TelegramNotification,
 )
 from src.infra.exchange.binance_client import BinanceClientError
-from src.position_reconciler.config import PositionReconcilerConfig
-from src.jobs import PositionReconcilerJob
-from src.position_reconciler.models import (
+from src.jobs.position_reconciler import (
     Discrepancy,
     DiscrepancyType,
+    PositionReconcilerConfig,
+    PositionReconcilerJob,
     ReconciliationReport,
 )
 from src.services.event_bus import EventBus, EventType, get_bus, reset_bus, set_bus

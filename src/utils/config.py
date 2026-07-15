@@ -17,7 +17,7 @@ from src.infra.db import DatabaseConfig
 from src.infra.exchange.binance_client import BinanceClientConfig
 from src.infra.redis_client import RedisConfig
 from src.services.market_collector_service import MarketCollectorConfig
-from src.position_reconciler.config import PositionReconcilerConfig
+from src.jobs.position_reconciler import PositionReconcilerConfig
 from src.services.position_monitor_service import PositionMonitorConfig
 from src.services.basket_strategy_service import BasketStrategyConfig
 from src.strategies.llm_strategy import LLMStrategyConfig

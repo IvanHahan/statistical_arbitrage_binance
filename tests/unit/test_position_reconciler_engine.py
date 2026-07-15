@@ -1,8 +1,8 @@
 """Unit tests for the position reconciler engine.
 
 The engine is a pure function — no I/O, no async, no logging. These
-tests cover every branch in :func:`src.position_reconciler.engine.reconcile`
-and aim for 100 % line coverage on the engine module.
+tests cover every branch in :func:`src.jobs.position_reconciler.reconcile`
+and aim for 100 % line coverage on the pure compare helpers.
 
 See ADR-004 § Decision 1 (detect-only) and § Decision 2 (read path
 via ``PositionCRUD``). See ADR-010 for the per-symbol netting
@@ -16,18 +16,16 @@ import pytest
 from pydantic import BaseModel
 
 from src.domain import Position, PositionInfo, PositionLeg
-from src.position_reconciler.engine import (
+from src.jobs.position_reconciler import (
+    Discrepancy,
+    DiscrepancyType,
+    ReconciliationReport,
     _aggregate_db_positions,
     _aggregate_exchange_positions,
     _side_from_signed,
     _signed_exchange_qty,
     _signed_leg_qty,
     reconcile,
-)
-from src.position_reconciler.models import (
-    Discrepancy,
-    DiscrepancyType,
-    ReconciliationReport,
 )
 
 # ---------------------------------------------------------------------------
