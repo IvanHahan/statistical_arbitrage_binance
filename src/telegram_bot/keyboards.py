@@ -11,10 +11,14 @@ from pyrogram.types import (
 
 from src.domain import Position
 
-# Persistent keyboard button texts
+# Persistent keyboard button texts (main reply keyboard)
 BTN_POSITIONS = "📊 Positions"
-BTN_STRATEGIES = "📋 Strategies"
 BTN_STATISTICS = "📈 Statistics"
+BTN_SERVICES = "🧩 Services"
+BTN_JOBS = "⏱ Jobs"
+BTN_STRATEGIES = "📋 Strategies"
+
+# Kept for slash-command / cached-keyboard compatibility (not on main keyboard)
 BTN_CLOSE_ALL = "❌ Close All"
 BTN_HELP = "❓ Help"
 BTN_BACK = "🔙 Back"
@@ -22,14 +26,14 @@ BTN_MAIN_STATS = "🏠 Main Statistics"
 BTN_PER_STRATEGY_PNL = "📊 Per Strategy Stats"
 BTN_PER_SYMBOL_PNL = "📈 Per Symbol Stats"
 
-# Status submenu buttons
+# Legacy Status submenu buttons (still handled if an old reply keyboard is cached)
 BTN_STATUS = "📡 Status"
 BTN_STATUS_COLLECTOR = "📡 Collector"
 BTN_STATUS_STRATEGY = "📊 Strategy"
 BTN_STATUS_RISK = "🛡 Risk"
 BTN_STATUS_SCHEDULER = "⏱ Scheduler"
-BTN_STATUS_SERVICES = "🧩 Services"
-BTN_STATUS_JOBS = "⏱ Jobs"
+BTN_STATUS_SERVICES = BTN_SERVICES
+BTN_STATUS_JOBS = BTN_JOBS
 BTN_STATUS_BASKETS = "📋 Baskets"
 
 # Dry-run badge — pinned as the top row of every reply keyboard when
@@ -103,6 +107,12 @@ def _dry_run_header_row(dry_run: bool) -> list:
 def get_main_keyboard(dry_run: bool = False) -> ReplyKeyboardMarkup:
     """Build persistent reply keyboard for main actions.
 
+    Layout (operator IA overhaul)::
+
+        Positions | Statistics
+        Services  | Jobs
+        Strategies
+
     Per ADR-011: the image's mode (testnet/live) is selected at build
     time, not at runtime. The mode indicator + runtime switch are gone
     from the keyboard. To change modes, restart the other image.
@@ -110,15 +120,17 @@ def get_main_keyboard(dry_run: bool = False) -> ReplyKeyboardMarkup:
     Per ADR-015 D1: when ``dry_run=True`` the keyboard gets a
     "🧪 DRY-RUN" header row at the top so the operator can confirm
     the mode at a glance while the bot is the active reply keyboard.
+
+    Close All / Help / Status live off the slash commands (and residual
+    handlers for cached old keyboards). Baskets parks under Strategies
+    (inline); Collector / Risk park under Services (inline).
     """
     return ReplyKeyboardMarkup(
         [
             *_dry_run_header_row(dry_run),
-            [KeyboardButton(BTN_POSITIONS)],
-            [KeyboardButton(BTN_STATISTICS)],
-            [KeyboardButton(BTN_STATUS)],
-            [KeyboardButton(BTN_CLOSE_ALL)],
-            [KeyboardButton(BTN_HELP)],
+            [KeyboardButton(BTN_POSITIONS), KeyboardButton(BTN_STATISTICS)],
+            [KeyboardButton(BTN_SERVICES), KeyboardButton(BTN_JOBS)],
+            [KeyboardButton(BTN_STRATEGIES)],
         ],
         resize_keyboard=True,
         is_persistent=True,
@@ -505,86 +517,92 @@ def get_shutdown_confirm_keyboard(strategy_name: str) -> InlineKeyboardMarkup:
 def get_strategy_status_keyboard(
     strategy_states: Dict[str, StrategyState],
 ) -> InlineKeyboardMarkup:
-    """Build inline keyboard for Status → Strategy with per-strategy controls.
+    """Build inline keyboard for Strategies with per-strategy controls.
 
     Each strategy gets a status row (tap for detail) plus action buttons:
 
     - Stopped → ``▶ Start`` (full) and ``▶ Exit only``
     - Running full → ``⏹ Stop`` and ``⏸ Exit only``
     - Running exit-only → ``⏹ Stop`` and ``▶ Full``
+
+    Footer always includes Baskets (ex-Status hub) and Refresh.
     """
-    if not strategy_states:
-        return InlineKeyboardMarkup(
-            [[InlineKeyboardButton("No strategies", callback_data="noop")]]
-        )
-
     rows: list[list[InlineKeyboardButton]] = []
-    for name, state in sorted(strategy_states.items()):
-        is_listening = bool(state.is_listening)
-        if is_listening and state.running_mode == RUNNING_MODE_EXIT_ONLY:
-            emoji = "🟡"
-        else:
-            emoji = "🟢" if is_listening else "🔴"
-
+    if not strategy_states:
         rows.append(
-            [
-                InlineKeyboardButton(
-                    f"{emoji} {name}",
-                    callback_data=f"stat_status:{name}",
-                )
-            ]
+            [InlineKeyboardButton("No strategies", callback_data="noop")]
         )
+    else:
+        for name, state in sorted(strategy_states.items()):
+            is_listening = bool(state.is_listening)
+            if is_listening and state.running_mode == RUNNING_MODE_EXIT_ONLY:
+                emoji = "🟡"
+            else:
+                emoji = "🟢" if is_listening else "🔴"
 
-        if not is_listening:
             rows.append(
                 [
                     InlineKeyboardButton(
-                        "▶ Start",
-                        callback_data=(
-                            f"start_level:{name}:{RUNNING_MODE_FULL}"
-                        ),
-                    ),
-                    InlineKeyboardButton(
-                        "▶ Exit only",
-                        callback_data=(
-                            f"start_level:{name}:{RUNNING_MODE_EXIT_ONLY}"
-                        ),
-                    ),
+                        f"{emoji} {name}",
+                        callback_data=f"stat_status:{name}",
+                    )
                 ]
             )
-        else:
-            action_row = [
-                InlineKeyboardButton(
-                    "⏹ Stop",
-                    callback_data=f"pause:{name}",
-                )
-            ]
-            if state.running_mode == RUNNING_MODE_FULL:
-                action_row.append(
-                    InlineKeyboardButton(
-                        "⏸ Exit only",
-                        callback_data=(
-                            f"running_mode:{name}:{RUNNING_MODE_EXIT_ONLY}"
+
+            if not is_listening:
+                rows.append(
+                    [
+                        InlineKeyboardButton(
+                            "▶ Start",
+                            callback_data=(
+                                f"start_level:{name}:{RUNNING_MODE_FULL}"
+                            ),
                         ),
-                    )
+                        InlineKeyboardButton(
+                            "▶ Exit only",
+                            callback_data=(
+                                f"start_level:{name}:{RUNNING_MODE_EXIT_ONLY}"
+                            ),
+                        ),
+                    ]
                 )
             else:
-                action_row.append(
+                action_row = [
                     InlineKeyboardButton(
-                        "▶ Full",
-                        callback_data=(
-                            f"running_mode:{name}:{RUNNING_MODE_FULL}"
-                        ),
+                        "⏹ Stop",
+                        callback_data=f"pause:{name}",
                     )
-                )
-            rows.append(action_row)
+                ]
+                if state.running_mode == RUNNING_MODE_FULL:
+                    action_row.append(
+                        InlineKeyboardButton(
+                            "⏸ Exit only",
+                            callback_data=(
+                                f"running_mode:{name}:{RUNNING_MODE_EXIT_ONLY}"
+                            ),
+                        )
+                    )
+                else:
+                    action_row.append(
+                        InlineKeyboardButton(
+                            "▶ Full",
+                            callback_data=(
+                                f"running_mode:{name}:{RUNNING_MODE_FULL}"
+                            ),
+                        )
+                    )
+                rows.append(action_row)
 
     rows.append(
         [
             InlineKeyboardButton(
+                "📋 Baskets",
+                callback_data="strategies_baskets",
+            ),
+            InlineKeyboardButton(
                 "🔄 Refresh",
                 callback_data="strategies_status_refresh",
-            )
+            ),
         ]
     )
     return InlineKeyboardMarkup(rows)
@@ -605,7 +623,7 @@ def get_strategy_status_back_keyboard() -> InlineKeyboardMarkup:
 
 
 def get_baskets_status_keyboard(has_active_baskets: bool) -> InlineKeyboardMarkup:
-    """Inline keyboard for Status → Baskets submenu.
+    """Inline keyboard for Strategies → Baskets submenu.
 
     When ``has_active_baskets`` is False the invalidate button is omitted
     so the operator cannot fire a no-op invalidation.
@@ -621,7 +639,16 @@ def get_baskets_status_keyboard(has_active_baskets: bool) -> InlineKeyboardMarku
             ]
         )
     rows.append(
-        [InlineKeyboardButton("🔄 Refresh", callback_data="baskets_status_refresh")]
+        [
+            InlineKeyboardButton(
+                "🔙 Back to strategies",
+                callback_data="stat_status_back",
+            ),
+            InlineKeyboardButton(
+                "🔄 Refresh",
+                callback_data="baskets_status_refresh",
+            ),
+        ]
     )
     return InlineKeyboardMarkup(rows)
 
@@ -654,8 +681,23 @@ def _service_is_running(state: str) -> bool:
 
 
 def get_services_status_keyboard(snapshots) -> InlineKeyboardMarkup:
-    """Inline keyboard for Status → Services with per-service start/stop."""
-    rows: list[list[InlineKeyboardButton]] = []
+    """Inline keyboard for Services with per-service start/stop.
+
+    Collector and Risk (ex-Status hub) sit as a header row above the
+    start/stop controls so those diagnostics stay one tap away.
+    """
+    rows: list[list[InlineKeyboardButton]] = [
+        [
+            InlineKeyboardButton(
+                "📡 Collector",
+                callback_data="services_collector",
+            ),
+            InlineKeyboardButton(
+                "🛡 Risk",
+                callback_data="services_risk",
+            ),
+        ]
+    ]
     for snap in snapshots:
         running = _service_is_running(snap.state)
         action = "stop" if running else "start"
@@ -672,6 +714,20 @@ def get_services_status_keyboard(snapshots) -> InlineKeyboardMarkup:
         [InlineKeyboardButton("🔄 Refresh", callback_data="services_status_refresh")]
     )
     return InlineKeyboardMarkup(rows)
+
+
+def get_services_detail_back_keyboard() -> InlineKeyboardMarkup:
+    """Inline keyboard to return from Collector/Risk detail to Services."""
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton(
+                    "🔙 Back to services",
+                    callback_data="services_status_refresh",
+                )
+            ]
+        ]
+    )
 
 
 def _job_short_label(job_id: str) -> str:

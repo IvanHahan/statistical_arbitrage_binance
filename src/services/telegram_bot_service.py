@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Optional
 
 from pyrogram import Client, filters
 from pyrogram.types import Message
@@ -22,6 +21,7 @@ from src.telegram_bot.handlers import (
     handle_get_positions,
     handle_help,
     handle_help_button,
+    handle_jobs_button,
     handle_list_strategies,
     handle_main_stats_button,
     handle_menu,
@@ -31,6 +31,7 @@ from src.telegram_bot.handlers import (
     handle_pause_strategy,
     handle_ping,
     handle_positions_button,
+    handle_services_button,
     handle_start_strategy,
     handle_statistics_button,
     handle_status_button,
@@ -38,9 +39,8 @@ from src.telegram_bot.handlers import (
     handle_status_collector_button,
     handle_status_risk_button,
     handle_status_scheduler_button,
-    handle_status_services_button,
-    handle_status_jobs_button,
     handle_status_strategy_button,
+    handle_strategies_button,
     handler_per_strategy_stats_button,
     handler_per_symbol_stats_button,
 )
@@ -48,19 +48,20 @@ from src.telegram_bot.keyboards import (
     BTN_BACK,
     BTN_CLOSE_ALL,
     BTN_HELP,
+    BTN_JOBS,
     BTN_MAIN_STATS,
     BTN_PER_STRATEGY_PNL,
     BTN_PER_SYMBOL_PNL,
     BTN_POSITIONS,
+    BTN_SERVICES,
     BTN_STATISTICS,
     BTN_STATUS,
     BTN_STATUS_BASKETS,
     BTN_STATUS_COLLECTOR,
     BTN_STATUS_RISK,
     BTN_STATUS_SCHEDULER,
-    BTN_STATUS_SERVICES,
-    BTN_STATUS_JOBS,
     BTN_STATUS_STRATEGY,
+    BTN_STRATEGIES,
     get_main_keyboard,
 )
 from src.telegram_bot.utils import split_message
@@ -112,12 +113,13 @@ class TelegramBotService(Service):
         self.bot.on_message(filters.regex(f"^{BTN_POSITIONS}$"))(
             handle_positions_button
         )
-        self.bot.on_message(filters.regex(f"^{BTN_CLOSE_ALL}$"))(
-            handle_close_all_button
-        )
-        self.bot.on_message(filters.regex(f"^{BTN_HELP}$"))(handle_help_button)
         self.bot.on_message(filters.regex(f"^{BTN_STATISTICS}$"))(
             handle_statistics_button
+        )
+        self.bot.on_message(filters.regex(f"^{BTN_SERVICES}$"))(handle_services_button)
+        self.bot.on_message(filters.regex(f"^{BTN_JOBS}$"))(handle_jobs_button)
+        self.bot.on_message(filters.regex(f"^{BTN_STRATEGIES}$"))(
+            handle_strategies_button
         )
         self.bot.on_message(filters.regex(f"^{BTN_BACK}$"))(handle_back_button)
         self.bot.on_message(filters.regex(f"^{BTN_MAIN_STATS}$"))(
@@ -129,6 +131,11 @@ class TelegramBotService(Service):
         self.bot.on_message(filters.regex(f"^{BTN_PER_SYMBOL_PNL}$"))(
             handler_per_symbol_stats_button
         )
+        # Residual handlers for slash commands / cached old reply keyboards
+        self.bot.on_message(filters.regex(f"^{BTN_CLOSE_ALL}$"))(
+            handle_close_all_button
+        )
+        self.bot.on_message(filters.regex(f"^{BTN_HELP}$"))(handle_help_button)
         self.bot.on_message(filters.regex(f"^{BTN_STATUS}$"))(handle_status_button)
         self.bot.on_message(filters.regex(f"^{BTN_STATUS_COLLECTOR}$"))(
             handle_status_collector_button
@@ -138,12 +145,6 @@ class TelegramBotService(Service):
         )
         self.bot.on_message(filters.regex(f"^{BTN_STATUS_RISK}$"))(
             handle_status_risk_button
-        )
-        self.bot.on_message(filters.regex(f"^{BTN_STATUS_SERVICES}$"))(
-            handle_status_services_button
-        )
-        self.bot.on_message(filters.regex(f"^{BTN_STATUS_JOBS}$"))(
-            handle_status_jobs_button
         )
         self.bot.on_message(filters.regex(f"^{BTN_STATUS_SCHEDULER}$"))(
             handle_status_scheduler_button

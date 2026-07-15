@@ -37,6 +37,7 @@ from .keyboards import (
     get_main_keyboard,
     get_positions_keyboard,
     get_positions_strategy_keyboard,
+    get_services_detail_back_keyboard,
     get_services_status_keyboard,
     get_shutdown_confirm_keyboard,
     get_status_keyboard,
@@ -903,8 +904,11 @@ async def handle_help(client: Client, message: Message) -> None:
         "/stop - Stop the trading bot\n"
         "/help - Show this help message\n"
         "/menu - Show the main operator keyboard\n"
-        "/strategies - List available strategies (use Status → Strategy to control them)\n"
-        "/get_positions - Show all active positions"
+        "/strategies - List available strategies "
+        "(use Strategies on the keyboard to control them)\n"
+        "/get_positions - Show all active positions\n"
+        "\n"
+        "Main keyboard: Positions · Statistics · Services · Jobs · Strategies"
     )
     await message.reply_text(help_text)
 
@@ -1019,22 +1023,18 @@ async def handle_statistics_button(client: Client, message: Message) -> None:
 
 
 async def handle_status_button(client: Client, message: Message) -> None:
-    """Handle Status button — show status submenu."""
+    """Legacy Status hub — kept for cached old reply keyboards."""
     await message.reply_text(
         "📡 Status Menu\n\nSelect a component:",
         reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
     )
 
 
-async def handle_status_collector_button(client: Client, message: Message) -> None:
-    """Handle Collector status button — show market collector metrics."""
+def _format_collector_status_text() -> str | None:
+    """Return market-collector status text, or ``None`` if unavailable."""
     registry = get_service_registry()
     if registry is None or "market_collector" not in registry:
-        await message.reply_text(
-            "⚠️ Market collector not available.",
-            reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
-        )
-        return
+        return None
 
     collector = registry.get("market_collector")
     metrics = collector.get_metrics()
@@ -1064,7 +1064,6 @@ async def handle_status_collector_button(client: Client, message: Message) -> No
     if last_update_ms is not None:
         lines.append(f"Last update: {last_update_ms}ms ago")
 
-    # Per-symbol last tick times
     last_ticks = metrics.get("last_tick_per_symbol", {})
     if last_ticks:
         lines.append("")
@@ -1072,45 +1071,16 @@ async def handle_status_collector_button(client: Client, message: Message) -> No
         for sym, ts in sorted(last_ticks.items()):
             lines.append(f"  • {sym} — {_time_ago(ts)}")
 
-    await _safe_reply(
-        message,
-        "\n".join(lines),
-        reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
-    )
+    return "\n".join(lines)
 
 
-async def handle_status_strategy_button(client: Client, message: Message) -> None:
-    """Handle Strategy status button — list strategies with start/stop controls."""
-    registry = get_service_registry()
-    if registry is None:
-        await message.reply_text(
-            "⚠️ Service registry not available.",
-            reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
-        )
-        return
-
-    if not _strategy_states():
-        await message.reply_text(
-            "⚠️ No strategies available.",
-            reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
-        )
-        return
-
-    await _render_strategy_status(client, message)
-
-
-async def handle_status_risk_button(client: Client, message: Message) -> None:
-    """Handle Position Monitor status button — show position monitor metrics."""
+def _format_risk_status_text() -> str | None:
+    """Return position-monitor status text, or ``None`` if unavailable."""
     position_monitor = _position_monitor()
     if position_monitor is None:
-        await message.reply_text(
-            "⚠️ Position monitor not available.",
-            reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
-        )
-        return
+        return None
 
     metrics = position_monitor.get_metrics()
-
     is_running = metrics.get("is_running", False)
     enabled = metrics.get("enabled", False)
     status_emoji = "🟢" if is_running else "🔴"
@@ -1123,7 +1093,6 @@ async def handle_status_risk_button(client: Client, message: Message) -> None:
         f"Symbols: {metrics.get('total_symbols', 0)}",
     ]
 
-    # Per-symbol last tick times
     last_ticks = metrics.get("last_tick_per_symbol", {})
     if last_ticks:
         lines.append("")
@@ -1131,20 +1100,68 @@ async def handle_status_risk_button(client: Client, message: Message) -> None:
         for sym, ts in sorted(last_ticks.items()):
             lines.append(f"  • {sym} — {_time_ago(ts)}")
 
+    return "\n".join(lines)
+
+
+async def handle_status_collector_button(client: Client, message: Message) -> None:
+    """Legacy Collector reply button — kept for cached Status keyboards."""
+    text = _format_collector_status_text()
+    if text is None:
+        await message.reply_text(
+            "⚠️ Market collector not available.",
+            reply_markup=get_main_keyboard(dry_run=_is_dry_run_active()),
+        )
+        return
+
     await _safe_reply(
         message,
-        "\n".join(lines),
-        reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
+        text,
+        reply_markup=get_main_keyboard(dry_run=_is_dry_run_active()),
+    )
+
+
+async def handle_strategies_button(client: Client, message: Message) -> None:
+    """Handle Strategies button — list strategies with start/stop controls."""
+    registry = get_service_registry()
+    if registry is None:
+        await message.reply_text(
+            "⚠️ Service registry not available.",
+            reply_markup=get_main_keyboard(dry_run=_is_dry_run_active()),
+        )
+        return
+
+    await _render_strategy_status(client, message)
+
+
+async def handle_status_strategy_button(client: Client, message: Message) -> None:
+    """Legacy Strategy reply button — delegates to Strategies."""
+    await handle_strategies_button(client, message)
+
+
+async def handle_status_risk_button(client: Client, message: Message) -> None:
+    """Legacy Risk reply button — kept for cached Status keyboards."""
+    text = _format_risk_status_text()
+    if text is None:
+        await message.reply_text(
+            "⚠️ Position monitor not available.",
+            reply_markup=get_main_keyboard(dry_run=_is_dry_run_active()),
+        )
+        return
+
+    await _safe_reply(
+        message,
+        text,
+        reply_markup=get_main_keyboard(dry_run=_is_dry_run_active()),
     )
 
 
 async def handle_status_scheduler_button(client: Client, message: Message) -> None:
-    """Handle Scheduler status button — show scheduled jobs and run times."""
+    """Legacy Scheduler reply button — kept for cached Status keyboards."""
     scheduler = _scheduler()
     if not scheduler:
         await message.reply_text(
             "⚠️ Scheduler not available.",
-            reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
+            reply_markup=get_main_keyboard(dry_run=_is_dry_run_active()),
         )
         return
 
@@ -1192,18 +1209,18 @@ async def handle_status_scheduler_button(client: Client, message: Message) -> No
     await _safe_reply(
         message,
         "\n".join(lines),
-        reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
+        reply_markup=get_main_keyboard(dry_run=_is_dry_run_active()),
     )
 
 
-async def handle_status_services_button(client: Client, message: Message) -> None:
-    """Handle Services status button — list registered services with controls."""
+async def handle_services_button(client: Client, message: Message) -> None:
+    """Handle Services button — list registered services with controls."""
     registry = get_service_registry()
     if registry is None:
         await _safe_reply(
             message,
             "⚠️ Service registry not available.",
-            reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
+            reply_markup=get_main_keyboard(dry_run=_is_dry_run_active()),
         )
         return
 
@@ -1215,14 +1232,19 @@ async def handle_status_services_button(client: Client, message: Message) -> Non
     )
 
 
-async def handle_status_jobs_button(client: Client, message: Message) -> None:
-    """Handle Jobs status button — list scheduler jobs with controls."""
+async def handle_status_services_button(client: Client, message: Message) -> None:
+    """Alias for :func:`handle_services_button` (legacy Status label)."""
+    await handle_services_button(client, message)
+
+
+async def handle_jobs_button(client: Client, message: Message) -> None:
+    """Handle Jobs button — list scheduler jobs with controls."""
     scheduler = _scheduler()
     if not scheduler:
         await _safe_reply(
             message,
             "⚠️ Scheduler not available.",
-            reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
+            reply_markup=get_main_keyboard(dry_run=_is_dry_run_active()),
         )
         return
 
@@ -1233,13 +1255,18 @@ async def handle_status_jobs_button(client: Client, message: Message) -> None:
     )
 
 
+async def handle_status_jobs_button(client: Client, message: Message) -> None:
+    """Alias for :func:`handle_jobs_button` (legacy Status label)."""
+    await handle_jobs_button(client, message)
+
+
 async def handle_status_baskets_button(client: Client, message: Message) -> None:
-    """Handle Baskets status button — list active baskets and offer invalidation."""
+    """Legacy Baskets reply button — kept for cached Status keyboards."""
     runner = get_runner()
     if not runner or not getattr(runner, "strategies", None):
         await message.reply_text(
             "⚠️ No strategies available.",
-            reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
+            reply_markup=get_main_keyboard(dry_run=_is_dry_run_active()),
         )
         return
 
@@ -1247,7 +1274,7 @@ async def handle_status_baskets_button(client: Client, message: Message) -> None
     if not basket_strategies:
         await message.reply_text(
             "⚠️ No basket strategies configured.",
-            reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
+            reply_markup=get_main_keyboard(dry_run=_is_dry_run_active()),
         )
         return
 
@@ -1504,8 +1531,14 @@ async def handle_callback(client: Client, callback_query: CallbackQuery) -> None
         await _handle_stat_status_detail_callback(client, callback_query, data, runner)
     elif data == "strategies_status_refresh":
         await _handle_strategies_status_refresh_callback(callback_query, runner)
+    elif data == "strategies_baskets":
+        await _handle_strategies_baskets_callback(callback_query, runner)
     elif data == "services_status_refresh":
         await _handle_services_status_refresh_callback(client, callback_query)
+    elif data == "services_collector":
+        await _handle_services_collector_callback(client, callback_query)
+    elif data == "services_risk":
+        await _handle_services_risk_callback(client, callback_query)
     elif data.startswith("svc_start:"):
         await _handle_service_start_callback(client, callback_query, data)
     elif data.startswith("svc_stop:"):
@@ -2372,12 +2405,23 @@ async def _handle_invalidate_all_baskets_cancel_callback(
 async def _handle_baskets_status_refresh_callback(
     callback_query: CallbackQuery, runner: Any
 ) -> None:
-    """Refresh the Status → Baskets view from live strategy state."""
+    """Refresh the Strategies → Baskets view from live strategy state."""
     await callback_query.answer("Refreshed.")
     try:
         await _render_baskets_status(callback_query, runner)
     except Exception as e:
         logger.debug(f"edit_message_text noop on baskets refresh: {e}")
+
+
+async def _handle_strategies_baskets_callback(
+    callback_query: CallbackQuery, runner: Any
+) -> None:
+    """Strategies footer → Baskets drill-down."""
+    await callback_query.answer()
+    try:
+        await _render_baskets_status(callback_query, runner)
+    except Exception as e:
+        logger.debug(f"edit_message_text noop on strategies baskets: {e}")
 
 
 async def _handle_services_status_refresh_callback(
@@ -2388,6 +2432,42 @@ async def _handle_services_status_refresh_callback(
         await _render_services_status(client, callback_query)
     except Exception as e:
         logger.debug(f"edit_message_text noop on services refresh: {e}")
+
+
+async def _handle_services_collector_callback(
+    client: Client, callback_query: CallbackQuery
+) -> None:
+    """Services header → Collector detail."""
+    text = _format_collector_status_text()
+    if text is None:
+        await callback_query.answer("Market collector not available.", show_alert=True)
+        return
+    await callback_query.answer()
+    await _safe_edit_or_send(
+        client,
+        callback_query,
+        text,
+        reply_markup=get_services_detail_back_keyboard(),
+    )
+
+
+async def _handle_services_risk_callback(
+    client: Client, callback_query: CallbackQuery
+) -> None:
+    """Services header → Risk (position monitor) detail."""
+    text = _format_risk_status_text()
+    if text is None:
+        await callback_query.answer(
+            "Position monitor not available.", show_alert=True
+        )
+        return
+    await callback_query.answer()
+    await _safe_edit_or_send(
+        client,
+        callback_query,
+        text,
+        reply_markup=get_services_detail_back_keyboard(),
+    )
 
 
 async def _handle_service_start_callback(

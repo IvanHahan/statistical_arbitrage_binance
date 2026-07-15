@@ -120,6 +120,8 @@ def test_baskets_status_keyboard_with_active_baskets():
     assert "🚫 Invalidate All Baskets" in texts
     assert "invalidate_all_baskets" in data
     assert "baskets_status_refresh" in data
+    assert "stat_status_back" in data
+    assert "🔙 Back to strategies" in texts
 
 
 def test_baskets_status_keyboard_without_active_baskets():
@@ -130,6 +132,7 @@ def test_baskets_status_keyboard_without_active_baskets():
     assert "🚫 Invalidate All Baskets" not in texts
     assert "invalidate_all_baskets" not in data
     assert "baskets_status_refresh" in data
+    assert "stat_status_back" in data
 
 
 def test_invalidate_all_baskets_confirm_keyboard():

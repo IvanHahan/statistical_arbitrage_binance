@@ -17,9 +17,14 @@ from src.services.scheduler_service import SchedulerJobStatus
 from src.services.service import ServiceSnapshot
 from src.telegram_bot.keyboards import (
     BTN_DRY_RUN_BADGE,
+    BTN_JOBS,
+    BTN_POSITIONS,
+    BTN_SERVICES,
+    BTN_STATISTICS,
     BTN_STATUS_BASKETS,
     BTN_STATUS_JOBS,
     BTN_STATUS_SERVICES,
+    BTN_STRATEGIES,
     RUNNING_MODE_EXIT_ONLY,
     RUNNING_MODE_FULL,
     StrategyState,
@@ -167,6 +172,7 @@ def test_status_keyboard_includes_services_and_jobs_buttons():
     assert BTN_STATUS_SERVICES in texts
     assert BTN_STATUS_JOBS in texts
 
+
 def test_status_keyboard_includes_baskets_button():
     """The status submenu includes the Baskets button."""
     markup = get_status_keyboard()
@@ -175,7 +181,7 @@ def test_status_keyboard_includes_baskets_button():
 
 
 # ---------------------------------------------------------------------------
-# Status → Strategy controls
+# Strategies controls (ex Status → Strategy)
 # ---------------------------------------------------------------------------
 
 
@@ -188,6 +194,18 @@ def test_strategy_status_keyboard_stopped_strategy_offers_start_buttons():
     assert "start_level:trend:exit_only" in data
     assert "▶ Start" in texts
     assert "▶ Exit only" in texts
+    assert "strategies_status_refresh" in data
+    assert "strategies_baskets" in data
+    assert "📋 Baskets" in texts
+
+
+def test_strategy_status_keyboard_empty_still_offers_baskets():
+    markup = get_strategy_status_keyboard({})
+    data = _callback_data(markup)
+    texts = _button_texts(markup)
+
+    assert "No strategies" in texts
+    assert "strategies_baskets" in data
     assert "strategies_status_refresh" in data
 
 
@@ -356,28 +374,25 @@ def test_dry_run_badge_constant_is_known_label():
 
 
 def test_main_keyboard_default_omits_dry_run_badge():
-    """The default ``get_main_keyboard()`` (no arg) renders the
-    pre-T-039 layout: no badge row, original 5 rows of action
-    buttons (Positions, Statistics, Status, Close All, Help).
-    """
+    """Main keyboard is Positions|Statistics / Services|Jobs / Strategies."""
     rows = _reply_rows(get_main_keyboard())
     assert rows[0] != [BTN_DRY_RUN_BADGE]
     assert BTN_DRY_RUN_BADGE not in [t for row in rows for t in row]
-    assert "📋 Strategies" not in [t for row in rows for t in row]
-    # Sanity: the original 5 rows are still there.
-    assert len(rows) == 5
+    assert rows == [
+        [BTN_POSITIONS, BTN_STATISTICS],
+        [BTN_SERVICES, BTN_JOBS],
+        [BTN_STRATEGIES],
+    ]
 
 
 def test_main_keyboard_dry_run_true_prepends_badge_row():
-    """When ``dry_run=True`` the main keyboard gets a single-cell
-    top row with the badge label. The original 5 rows are preserved
-    below it.
-    """
+    """When ``dry_run=True`` the main keyboard gets a badge row on top."""
     rows = _reply_rows(get_main_keyboard(dry_run=True))
     assert rows[0] == [BTN_DRY_RUN_BADGE]
-    # Original 5 rows + 1 badge row.
-    assert len(rows) == 6
-    assert rows[1] == ["📊 Positions"]
+    assert len(rows) == 4
+    assert rows[1] == [BTN_POSITIONS, BTN_STATISTICS]
+    assert rows[2] == [BTN_SERVICES, BTN_JOBS]
+    assert rows[3] == [BTN_STRATEGIES]
 
 
 def test_statistics_keyboard_default_omits_dry_run_badge():
@@ -436,9 +451,14 @@ def test_services_status_keyboard_toggle_actions():
     ]
     markup = get_services_status_keyboard(snapshots)
     data = _callback_data(markup)
+    texts = _button_texts(markup)
     assert "svc_stop:redis" in data
     assert "svc_start:postgres" in data
     assert "services_status_refresh" in data
+    assert "services_collector" in data
+    assert "services_risk" in data
+    assert "📡 Collector" in texts
+    assert "🛡 Risk" in texts
 
 
 def test_jobs_status_keyboard_pause_resume_run_actions():
