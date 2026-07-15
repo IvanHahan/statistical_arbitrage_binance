@@ -13,10 +13,10 @@
 ## Stack
 - **Language / runtime:** Python 3.11+
 - **Concurrency:** asyncio (single event loop; no sync I/O on the hot path)
-- **Event bus:** Redis Streams (`src/streams/`)
+- **Event bus:** Redis Streams transport via `src/services/event_bus/` (in-process API + Redis backend)
 - **Storage:** PostgreSQL 15 via asyncpg (source of truth) + Redis (live PnL, ephemeral state)
 - **Exchange:** Binance Futures via `python-binance` `AsyncClient` + custom WS client
-- **Scheduling:** APScheduler `AsyncIOScheduler` owned by `src/scheduler/Scheduler` (Runner is the only point that registers jobs; new scheduled work subclasses `BaseJob`); `ProcessPoolExecutor` for CPU-bound analysis
+- **Scheduling:** APScheduler `AsyncIOScheduler` + shared `ProcessPoolExecutor` owned by `src/services/scheduler_service.py` (`SchedulerService`; builder registers jobs; new scheduled work subclasses `BaseJob` in `src/jobs/`)
 - **Web:** FastAPI on `main.py` (port 8000; `/health`, `/ready`)
 - **Migrations:** Alembic (`alembic/`)
 - **Telegram UI:** Pyrogram-based bot in `src/telegram_bot/`
@@ -40,8 +40,8 @@
 - setup:          `make setup`          (install-dev + docker-up)
 
 After any code change run `make lint && make type-check && make test-unit` at minimum.
-Run `make test-integration` if you touched `src/streams/`, `src/execution/`,
-`src/market_collector/`, `src/position_manager/`, `src/basket_discovery/`, or `src/trade_manager.py`.
+Run `make test-integration` if you touched `src/services/event_bus/`, `src/execution/`,
+`src/services/market_collector_service.py`, `src/position_manager/`, `src/basket_discovery/`, or `src/trade_manager.py`.
 
 ## Repo layout
 ```
@@ -52,17 +52,13 @@ Dockerfile                  Single shared build target. Produces the one `tradin
 src/
 ├── main.py              FastAPI entry point
 ├── runner.py            Orchestrator: ProcessPoolExecutor + lifecycle; registers jobs with the Scheduler
-├── scheduler/           BaseJob + Scheduler (unified scheduler abstraction, see ADR-008)
+├── jobs/                BaseJob + scheduled jobs (basket discovery, position reconciler; see ADR-008)
 ├── domain.py            Pydantic models (Signal, Position, Order, TickData, …)
 ├── trade_manager.py     Signal → execution → position sync
-├── portfolio_manager.py PnL aggregation per strategy/symbol
-├── market_collector/    Stateless: Binance WS ingestion, tick validation, publishing
+├── services/            Long-lived services (event bus, market collector, trading, portfolio, position manager, …)
 ├── strategies/          Stateless: basket (Johansen cointegration), trend, llm, price_tracker
 ├── execution/           Stateless: atomic multi-leg orders (exchange + paper)
-├── basket_discovery/    engine + job (ProcessPoolExecutor) + models
-├── streams/             Redis Streams publisher/consumer + parsers + stream-key constants
-├── position_manager/    Stateful: hybrid (Redis live + PostgreSQL persist) + in-memory
-├── risk_manager/        Stateful: stop-loss / take-profit / trailing / timeout
+├── basket_discovery/    engine + models (jobs live in `src/jobs/`)
 ├── telegram_bot/        Stateless: operator UI (commands, keyboards, discovery flow)
 ├── infra/               exchange (binance), db (asyncpg pool), redis_client
 ├── data_operations/     DB CRUD: discovered_baskets, positions
@@ -120,9 +116,9 @@ active work see `docs/TRACKER.md`; for session-to-session continuity see `docs/H
 - Marking a TRACKER task ✅ without the full evidence chain (PR + CI run + coverage % per methodology §6).
 - Re-introducing a `src/event_bus/` package (removed in T-023; bring it back only with a new ADR that supersedes that decision).
 - Re-introducing a `src/symbol_registry/` package or the orphan `symbols:added` / `symbols:removed` streams (removed in T-024 Path B; bring them back only with a new ADR that supersedes the T-024 decision).
-- Bypassing `src/scheduler/Scheduler` to write directly to `AsyncIOScheduler` (ADR-008 D2: `Scheduler` is the single writer; new scheduled work goes through `BaseJob` + `Scheduler`).
+- Bypassing `src/services/scheduler_service.py` (`SchedulerService`) to write directly to `AsyncIOScheduler` (ADR-008 D2: `SchedulerService` is the single writer; new scheduled work goes through `BaseJob` + `SchedulerService`).
 - **Note:** the **basket** discovery job is **multi-instance by design** under [ADR-017](docs/adrs/adr-017-multi-instance-basket-strategy.md) D3 — `Runner` holds `Dict[str, BasketDiscoveryJob]` keyed by strategy name, with `job_id = f"basket_discovery:{strategy_name}"` (one job per `BasketStrategy` instance, one per basket size). Re-introducing a *single* basket strategy as the only model requires a new ADR that supersedes ADR-017.
-- Reaching into `BasketStrategy` (or any other strategy) from `BasketDiscoveryJob` — the job's view of "should I run?" is a DB query against `discovered_basket_crud.get_active_baskets(strategy_type=name)` (ADR-016 D6 / ADR-017 D3). The strategy's keep/obsolete decisions live in `on_discovered_baskets` and `cleanup_baskets` on the `baskets:updated` / `baskets:invalidate` events. Re-introducing any `self._strategy` reach-in on the job requires a new ADR that supersedes ADR-009 D1/D2.
+- Reaching into `BasketStrategy` from `BasketDiscoveryJob` for keep/obsolete / discovery policy decisions — those live in `on_discovered_baskets` and `cleanup_baskets` on the `baskets:updated` / `baskets:invalidate` events (ADR-009 D1/D2). The job may hold a strategy reference **only** to gate on `strategy.is_running` before its DB demand checks; re-introducing strategy reach-in for discovery policy itself requires a new ADR that supersedes ADR-009 D1/D2.
 - Bypassing the one-image two-env-files model by re-introducing `Runner.switch_mode` or any runtime mode flag (testnet/live, `Mode.TESTNET` / `Mode.LIVE`, `RunnerBusy`, `Runner._mode_lock`, `/mode` command, `handle_switch_mode` / `handle_mode_status` handlers, `_get_mode_label` keyboard helper, `[🧪 Testnet | 🔄 Switch to …]` keyboard row, per-mode `testnet_*` / `live_*` config pairs on `BinanceClientConfig` / `DatabaseConfig` / `RedisConfig`, per-mode `Dockerfile.testnet` / `Dockerfile.live`, per-mode `build-testnet` / `build-live` Makefile targets, or the per-mode `DATABASE__TESTNET_*` / `DATABASE__LIVE_*` / `REDIS__TESTNET_*` / `REDIS__LIVE_*` / `BINANCE_TESTNET_*` / `BINANCE_LIVE_*` env vars). The one-image two-env-files model is binding under [ADR-012](docs/adrs/adr-012-one-image-two-env-files.md) (which supersedes [ADR-011](docs/adrs/adr-011-one-image-per-mode.md) § D1 — the two-image model — but preserves ADR-011 § D2-D8: no runtime switch, single-set creds, Telegram UI cleanup, anti-pattern rule). The static-guard test `tests/unit/test_runner_no_switch_mode.py` enforces the no-runtime-switch invariant. Re-introducing the runtime mode switch, the per-mode double env vars, or the per-mode Dockerfiles requires a new ADR that supersedes ADR-011 + ADR-012.
 - Reaching into `strategy.pause_level` (or calling `strategy.set_pause_level(...)` / `strategy.pause_entries()` / `strategy.resume()` directly) from the Telegram bot, the runner's old pause path, or any non-strategy caller — the single dispatcher is `Runner.set_pause_level(name, level)` per [ADR-014](docs/adrs/adr-014-pause-levels.md) D1 + D3. Strategies that do not implement `set_pause_level` (e.g. `trend_strategy`, `multivariant_strategy`) are silently skipped by the dispatcher; reach-in via the `pause_level` attribute would bypass that guard. Re-introducing direct strategy-state reach-in for the pause-level state requires a new ADR that supersedes ADR-014 D1/D3.
 - Treating the new "⏹ Shut" Telegram path as anything other than a wrapper around the existing `Runner.pause_strategy(name)` full-stop (consumer off + basket-discovery job paused) — per [ADR-014](docs/adrs/adr-014-pause-levels.md) D4 the submenu's "Shut" row is a two-tap confirm that delegates to the existing `pause_strategy` path, not a new full-stop path. The new `Runner.set_pause_level(name, level)` is for the *partial*-pause levels only (`PauseLevel.ENTRIES` / `PauseLevel.ENTRIES_AND_EXITS`); the "completely shut" semantic is owned by `Runner.pause_strategy` and changing it requires a new ADR.

@@ -2,43 +2,91 @@
 
 import json
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any, Optional, cast
 
 from loguru import logger
 from pyrogram import Client
 from pyrogram.types import CallbackQuery, Message
 
 from src.domain import Position
-from src.position_manager import get_position_manager
-from src.runner import get_runner
-from src.strategies.basket_strategy import BasketStrategy
-from src.streams.listeners import StreamKey
+from src.data_operations.positions import PositionCRUD
+from src.services.portfolio import get_portfolio_statistics
+from src.services.basket_strategy_service import BasketStrategyService
+from src.services.market_collector_service import collector_state_label
+from src.services.position_monitor_service import PositionMonitorService
+from src.services.postgres_service import PostgresService
+from src.services.redis_service import RedisService
+from src.services.registry import get_service_registry, reset_service_registry
+from src.services.scheduler_service import SchedulerService
+from src.services.trading_service import TradingService
+from src.strategies.base_strategy import BaseStrategy
 from src.telegram_bot.utils import TELEGRAM_MAX_MESSAGE_LENGTH, split_message
-from src.trade_manager import get_trade_manager
 from src.utils.visualization import draw_bar_chart, draw_pie_chart
 
 from .keyboards import (
-    PAUSE_LEVEL_ENTRIES,
-    PAUSE_LEVEL_ENTRIES_AND_EXITS,
-    PAUSE_LEVEL_NONE,
+    RUNNING_MODE_EXIT_ONLY,
+    RUNNING_MODE_FULL,
     StrategyState,
     get_baskets_status_keyboard,
     get_close_all_confirm_keyboard,
     get_close_position_confirm_keyboard,
     get_close_profitable_confirm_keyboard,
     get_invalidate_all_baskets_confirm_keyboard,
+    get_jobs_status_keyboard,
     get_main_keyboard,
     get_positions_keyboard,
     get_positions_strategy_keyboard,
+    get_services_detail_back_keyboard,
+    get_services_status_keyboard,
+    get_statistics_keyboard,
+    job_state_emoji,
     get_shutdown_confirm_keyboard,
     get_status_keyboard,
-    get_strategies_keyboard,
     get_strategy_pause_submenu,
     get_strategy_start_submenu,
     get_strategy_status_back_keyboard,
     get_strategy_status_keyboard,
-    pause_level_label,
+    running_mode_label,
+    _service_is_running,
 )
+
+
+def _registry_service(service_id: str) -> Any | None:
+    """Return a registered service by id, or ``None`` when unavailable."""
+    registry = get_service_registry()
+    if registry is None or service_id not in registry:
+        return None
+    return registry.get(service_id)
+
+
+def _scheduler() -> SchedulerService | None:
+    service = _registry_service("scheduler")
+    return cast(SchedulerService, service) if service is not None else None
+
+
+def _trading_service() -> TradingService | None:
+    service = _registry_service("trading")
+    return cast(TradingService, service) if service is not None else None
+
+
+def _position_monitor() -> PositionMonitorService | None:
+    service = _registry_service("position_monitor")
+    return cast(PositionMonitorService, service) if service is not None else None
+
+
+def _get_position_crud() -> PositionCRUD:
+    """Construct a fresh ``PositionCRUD`` from the registered services.
+
+    ``PositionCRUD`` is stateless; pool lifecycle lives on
+    ``PostgresService`` / ``RedisService``. Constructing it per call
+    keeps handlers from holding a cached reference.
+    """
+    registry = get_service_registry()
+    if registry is None:
+        raise RuntimeError("Service registry not initialized")
+    postgres = cast(PostgresService, registry.get("postgres"))
+    redis_service = cast(RedisService | None, registry.get("redis"))
+    return PositionCRUD(postgres, redis_service)
 
 
 async def _safe_edit_or_send(
@@ -71,41 +119,135 @@ async def _safe_reply(message: Message, text: str, reply_markup: Any = None) -> 
         await message.reply_text(chunk, **kwargs)
 
 
-def _strategy_states(runner: Any) -> dict[str, StrategyState]:
-    """Build the ``{strategy_name: StrategyState}`` mapping for the
-    strategies keyboard.
+def _iter_registry_strategies() -> dict[str, BaseStrategy]:
+    """Return registered strategy services keyed by strategy name."""
+    registry = get_service_registry()
+    if registry is None:
+        return {}
 
-    Reads the live ``runner.strategies`` dict exactly once per call and
-    returns a snapshot of each strategy's ``is_listening`` flag and
-    ``pause_level`` (the new ADR-014 D1/D4 fields). Empty when
-    ``runner`` is None or has no strategies.
+    strategies: dict[str, BaseStrategy] = {}
+    for snap in registry.get_status():
+        service = registry.get(snap.service_id)
+        if isinstance(service, BaseStrategy):
+            strategies[snap.service_id] = service
+    return strategies
 
-    Strategies that do not implement ``set_pause_level`` (i.e. not
-    ``BasketStrategy``) get ``pause_level="none"`` and a normal
-    ``is_listening`` snapshot — the new 3-way button logic
-    (Pause… / Resume / Change pause) only appears for strategies
-    that opted into the pause-level contract.
 
-    Used by all ``get_strategies_keyboard`` call sites in this module
-    to keep the keyboard builder pure (T-022 cleanup + ADR-014 D4
-    invariant).
+def _strategy(name: str) -> BaseStrategy | None:
+    """Return a registered strategy by name, or ``None`` if missing."""
+    service = _registry_service(name)
+    return cast(BaseStrategy, service) if isinstance(service, BaseStrategy) else None
+
+
+async def _start_strategy(name: str) -> bool:
+    """Start a strategy from the service registry. Returns False if missing."""
+    strategy = _strategy(name)
+    if strategy is None:
+        logger.error("Strategy '{}' not found.", name)
+        return False
+
+    if isinstance(strategy, BasketStrategyService):
+        await strategy.arm_and_start()
+    else:
+        strategy.start_listening()
+
+    logger.info(
+        "Started strategy '{}': is_running={}",
+        name,
+        getattr(strategy, "is_running", False),
+    )
+    return True
+
+
+async def _pause_strategy(name: str) -> bool:
+    """Fully shut a strategy via the service registry. Returns False if missing."""
+    strategy = _strategy(name)
+    if strategy is None:
+        logger.error("Strategy '{}' not found.", name)
+        return False
+
+    if isinstance(strategy, BasketStrategyService):
+        await strategy.disarm_and_stop()
+    else:
+        strategy.stop_listening()
+    return True
+
+
+async def _pause_all_strategies() -> None:
+    """Fully shut every strategy registered in the service registry."""
+    for name in list(_iter_registry_strategies()):
+        await _pause_strategy(name)
+
+
+async def _stop_trading_system() -> bool:
+    """Stop strategies, scheduler, and trading services via the registry.
+
+    Mirrors the operator-visible parts of :meth:`Runner.stop` without
+    reaching into the runner singleton (process pool shutdown stays
+    on the runner lifecycle). Leaves the Telegram bot and infra
+    services running so the handler can finish replying.
+
+    Returns ``False`` when the registry is not initialized.
     """
-    strategies = getattr(runner, "strategies", None) or {}
+    registry = get_service_registry()
+    if registry is None:
+        return False
+
+    await _pause_all_strategies()
+
+    scheduler = _scheduler()
+    if scheduler is not None:
+        await scheduler.stop()
+
+    for service_id in (
+        "market_collector",
+        "position_monitor",
+        "trading",
+        "portfolio",
+    ):
+        if service_id in registry:
+            await registry.stop(service_id)
+
+    reset_service_registry()
+    return True
+
+
+def _set_running_mode(name: str, mode: str) -> bool:
+    """Set full/exit-only mode on a listening strategy. Returns False if missing."""
+    strategy = _strategy(name)
+    if strategy is None:
+        logger.error("Strategy '{}' not found.", name)
+        return False
+    if mode == RUNNING_MODE_FULL:
+        strategy.run_full()
+    elif mode == RUNNING_MODE_EXIT_ONLY:
+        strategy.run_exit_only()
+    else:
+        logger.error("Unknown running mode {!r} for '{}'", mode, name)
+        return False
+    return True
+
+
+def _strategy_states() -> dict[str, StrategyState]:
+    """Build the ``{strategy_name: StrategyState}`` mapping for the keyboard."""
     result: dict[str, StrategyState] = {}
-    for name, strat in strategies.items():
-        is_listening = bool(getattr(strat, "is_listening", False))
-        pause_level = getattr(strat, "pause_level", PAUSE_LEVEL_NONE)
-        # PauseLevel is a str Enum; .value is the string form.
-        pause_value = (
-            pause_level.value if hasattr(pause_level, "value") else str(pause_level)
+    for name, strat in _iter_registry_strategies().items():
+        is_listening = bool(getattr(strat, "is_running", False))
+        running_mode = (
+            getattr(strat, "running_mode", RUNNING_MODE_FULL)
+            if is_listening
+            else RUNNING_MODE_FULL
         )
-        result[name] = StrategyState(is_listening=is_listening, pause_level=pause_value)
+        result[name] = StrategyState(
+            is_listening=is_listening,
+            running_mode=running_mode,
+        )
     return result
 
 
 def _is_dry_run_active() -> bool:
     """Read the global ``ExecutionConfig.dry_run`` flag with a safe
-    default of ``False`` when the runner is not initialised
+    default of ``False`` when the trading service is not registered
     (ADR-015 D1 / D5).
 
     Used by both the chat-text ``_dry_run_badge`` prefix and the
@@ -116,11 +258,11 @@ def _is_dry_run_active() -> bool:
     dispatcher, no Telegram UI; the only way to change it is to
     edit the env file and restart the container.
     """
-    runner = get_runner()
-    if runner is None:
+    trading_service = _trading_service()
+    if trading_service is None:
         return False
     try:
-        return bool(runner.config.execution.dry_run)
+        return bool(trading_service.execution_engine.config.dry_run)
     except AttributeError:
         return False
 
@@ -131,30 +273,21 @@ def _dry_run_badge() -> str:
 
     The flag is structurally immutable at runtime — there is no
     setter on any component, no Telegram UI, no flip-ON guard. The
-    bot only reads the value via ``Runner.config.execution.dry_run``
-    and surfaces it in operator-facing text. When the runner is
-    not initialised or the flag is off, the prefix is empty so the
-    main menu copy is unchanged.
+    bot reads the value via the registered :class:`TradingService`'s
+    ``execution_engine.config.dry_run`` and surfaces it in
+    operator-facing text. When the trading service is not registered
+    or the flag is off, the prefix is empty so the main menu copy is
+    unchanged.
     """
     return "🧪 DRY-RUN\n" if _is_dry_run_active() else ""
 
 
-def _read_pause_level(runner: Any, strategy_name: str) -> str:
-    """Read the current ``pause_level`` value for a strategy, with a
-    safe default of ``PAUSE_LEVEL_NONE`` if the strategy is missing
-    or does not implement pause levels.
-
-    Kept as a module-local helper so the submenu-rendering call sites
-    do not duplicate the ``getattr + .value + str()`` chain.
-    """
-    strategies = getattr(runner, "strategies", None) or {}
-    strat = strategies.get(strategy_name)
+def _read_running_mode(strategy_name: str) -> str:
+    """Read the current running mode for a strategy from the registry."""
+    strat = _strategy(strategy_name)
     if strat is None:
-        return PAUSE_LEVEL_NONE
-    level = getattr(strat, "pause_level", PAUSE_LEVEL_NONE)
-    if hasattr(level, "value"):
-        return str(level.value)
-    return str(level)
+        return RUNNING_MODE_FULL
+    return str(getattr(strat, "running_mode", RUNNING_MODE_FULL))
 
 
 def format_position_message(position: Position) -> str:
@@ -279,6 +412,182 @@ def _humanize_seconds(seconds: float) -> str:
     return f"{days}d {hours}h"
 
 
+def _format_scheduled_dt(dt: Optional[datetime]) -> str:
+    """Format a scheduled datetime for operator readouts."""
+    if dt is None:
+        return "n/a"
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def _format_next_run(status) -> str:
+    """Human-readable next-run line for a scheduler job snapshot."""
+    if not status.registered or status.next_run_time is None:
+        return "n/a"
+    try:
+        next_run = status.next_run_time
+        if next_run.tzinfo is None:
+            next_run = next_run.replace(tzinfo=timezone.utc)
+        delta = (next_run - datetime.now(timezone.utc)).total_seconds()
+        when = "overdue" if delta < 0 else f"in {_humanize_seconds(delta)}"
+        return f"{when} ({_format_scheduled_dt(next_run)})"
+    except Exception:
+        return "unknown"
+
+
+def _get_registered_service(service_id: str) -> Any | None:
+    return _registry_service(service_id)
+
+
+def _format_services_status_text(snapshots: list[Any]) -> str:
+    """Compact Services list header — strategies are excluded (see Strategies)."""
+    lines = ["🧩 Services", ""]
+    if not snapshots:
+        lines.append("No services registered.")
+        return "\n".join(lines)
+
+    lines.append("Tap Status for details; Start / Stop to control:")
+    lines.append("")
+    for snap in snapshots:
+        running = _service_is_running(snap.state)
+        emoji = "🟢" if running else "🔴"
+        lines.append(f"{emoji} {snap.name} — {snap.state}")
+
+    return "\n".join(lines)
+
+
+def _infra_service_snapshots(snapshots: list[Any]) -> list[Any]:
+    """Exclude manually-started strategies from the Services menu."""
+    return [snap for snap in snapshots if not snap.manually_started]
+
+
+def _format_service_snapshot_detail(snap: Any) -> list[str]:
+    """Base lines shared by every per-service Status view."""
+    running = _service_is_running(snap.state)
+    emoji = "🟢" if running else "🔴"
+    lines = [
+        f"🧩 {snap.name}",
+        f"{emoji} State: {snap.state}",
+        f"Id: {snap.service_id}",
+    ]
+    if snap.manually_started:
+        lines.append("Manually started: yes")
+    if snap.started_at is not None:
+        lines.append(f"Started: {_format_scheduled_dt(snap.started_at)}")
+    if snap.last_error:
+        lines.append(f"Last error: {snap.last_error}")
+    return lines
+
+
+def _format_service_detail_text(service_id: str) -> str | None:
+    """Detailed status for one service, or ``None`` if missing."""
+    registry = get_service_registry()
+    if registry is None or service_id not in registry:
+        return None
+
+    # Prefer rich formatters for known metric-heavy services.
+    if service_id == "market_collector":
+        rich = _format_collector_status_text()
+        if rich is not None:
+            return rich
+    if service_id == "position_monitor":
+        rich = _format_risk_status_text()
+        if rich is not None:
+            return rich
+
+    service = registry.get(service_id)
+    snap = service.snapshot()
+    lines = _format_service_snapshot_detail(snap)
+
+    get_metrics = getattr(service, "get_metrics", None)
+    if callable(get_metrics):
+        try:
+            metrics = get_metrics()
+        except Exception as exc:  # noqa: BLE001
+            lines.append("")
+            lines.append(f"Metrics unavailable: {exc}")
+        else:
+            if isinstance(metrics, dict) and metrics:
+                lines.append("")
+                lines.append("Metrics:")
+                for key, value in sorted(metrics.items()):
+                    if isinstance(value, (dict, list)):
+                        continue
+                    lines.append(f"  • {key}: {value}")
+
+    return "\n".join(lines)
+
+
+def _format_jobs_status_text(scheduler: Any) -> str:
+    status_emoji = "🟢" if scheduler.started else "🔴"
+    status_label = "Started" if scheduler.started else "Stopped"
+    lines = [
+        "⏱ Scheduled Jobs",
+        f"{status_emoji} Scheduler {status_label}",
+        "",
+    ]
+
+    statuses = scheduler.get_job_status()
+    if not statuses:
+        lines.append("No jobs configured.")
+        return "\n".join(lines)
+
+    for status in statuses:
+        emoji = job_state_emoji(status.state)
+        lines.append(f"{emoji} {status.name} ({status.job_id})")
+        lines.append(
+            f"  interval: {status.interval_sec:.0f}s | "
+            f"state: {emoji} {status.state.value} | "
+            f"enabled: {'yes' if status.enabled else 'no'} | "
+            f"registered: {'yes' if status.registered else 'no'}"
+        )
+        lines.append(f"  next run: {_format_next_run(status)}")
+        last_run = status.last_run_at
+        if last_run is None:
+            lines.append("  last run: never")
+        else:
+            lines.append(
+                f"  last run: {_time_ago_dt(last_run)} "
+                f"({_format_scheduled_dt(last_run)})"
+            )
+        lines.append("")
+
+    return "\n".join(lines).rstrip()
+
+
+async def _render_services_status(
+    client: Client, callback_query: CallbackQuery
+) -> None:
+    registry = get_service_registry()
+    if registry is None:
+        await callback_query.answer("Service registry not available.", show_alert=True)
+        return
+    snapshots = _infra_service_snapshots(registry.get_status())
+    await _safe_edit_or_send(
+        client,
+        callback_query,
+        _format_services_status_text(snapshots),
+        reply_markup=get_services_status_keyboard(snapshots),
+    )
+
+
+async def _render_jobs_status(
+    client: Client, callback_query: CallbackQuery
+) -> None:
+    scheduler = _scheduler()
+    if scheduler is None:
+        await callback_query.answer("Scheduler not available.", show_alert=True)
+        return
+    jobs = scheduler.get_job_status()
+    await _safe_edit_or_send(
+        client,
+        callback_query,
+        _format_jobs_status_text(scheduler),
+        reply_markup=get_jobs_status_keyboard(jobs),
+    )
+
+
 def format_position_concise(position: Position) -> str:
     """One-line compact position summary for the All Positions view."""
     is_open = position.status.lower() == "open"
@@ -291,9 +600,64 @@ def format_position_concise(position: Position) -> str:
     )
 
 
+def _format_strategy_status_list_text() -> str:
+    """Compact Strategies list header — same shape as Services."""
+    states = _strategy_states()
+    if not states:
+        return "📋 Strategies\n\nNo strategies available."
+
+    lines = [
+        "📋 Strategies",
+        "",
+        "Tap Status for details; Start / Stop to control:",
+        "",
+    ]
+    for name, state in sorted(states.items()):
+        if state.is_listening and state.running_mode == RUNNING_MODE_EXIT_ONLY:
+            emoji = "🟡"
+            mode_label = running_mode_label(state.running_mode)
+        elif state.is_listening:
+            emoji = "🟢"
+            mode_label = running_mode_label(state.running_mode)
+        else:
+            emoji = "🔴"
+            mode_label = "stopped"
+        lines.append(f"{emoji} {name} — {mode_label}")
+    return "\n".join(lines)
+
+
+async def _render_strategy_status(
+    client: Client | None,
+    target: Message | CallbackQuery,
+) -> None:
+    """Render the Status → Strategy view with live controls."""
+    text = _format_strategy_status_list_text()
+    markup = get_strategy_status_keyboard(_strategy_states())
+    if isinstance(target, CallbackQuery):
+        try:
+            await target.edit_message_text(text, reply_markup=markup)
+        except Exception as e:
+            logger.debug(f"edit_message_text noop on strategy status: {e}")
+    else:
+        await _safe_reply(target, text, reply_markup=markup)
+
+
+async def _edit_message_with_strategy_status_keyboard(
+    callback_query: CallbackQuery, text: str
+) -> None:
+    """Edit the callback message to ``text`` + the live strategy status keyboard."""
+    try:
+        await callback_query.edit_message_text(
+            text,
+            reply_markup=get_strategy_status_keyboard(_strategy_states()),
+        )
+    except Exception as e:
+        logger.debug(f"edit_message_text noop: {e}")
+
+
 def _format_strategy_status(name: str, strategy: Any) -> str:
     """Format status text for a single strategy."""
-    is_listening = bool(getattr(strategy, "is_listening", False))
+    is_listening = bool(getattr(strategy, "is_running", False))
     status_emoji = "🟢" if is_listening else "🔴"
     lines: list[str] = [f"{status_emoji} {name}"]
 
@@ -302,7 +666,7 @@ def _format_strategy_status(name: str, strategy: Any) -> str:
         pause_label = metrics.get("pause_label", "Full")
         entries_paused = metrics.get("entries_paused", False)
         exits_paused = metrics.get("exits_paused", False)
-        is_basket = isinstance(strategy, BasketStrategy)
+        is_basket = isinstance(strategy, BasketStrategyService)
 
         lines.append(f"  Listening: {'yes' if is_listening else 'no'}")
         if is_listening:
@@ -364,31 +728,28 @@ def _format_strategy_status(name: str, strategy: Any) -> str:
     return "\n".join(lines)
 
 
-def _iter_basket_strategies(runner: Any):
-    """Yield ``(name, BasketStrategy)`` for every basket strategy on the runner."""
-    strategies = getattr(runner, "strategies", None) or {}
-    for name, strategy in strategies.items():
-        if isinstance(strategy, BasketStrategy):
+def _iter_basket_strategies():
+    """Yield ``(name, strategy)`` for basket strategies in the registry."""
+    for name, strategy in _iter_registry_strategies().items():
+        if isinstance(strategy, BasketStrategyService):
             yield name, strategy
 
 
-def _collect_active_baskets_by_strategy(
-    runner: Any,
-) -> dict[str, list[tuple[str, ...]]]:
+def _collect_active_baskets_by_strategy() -> dict[str, list[tuple[str, ...]]]:
     """Return active baskets grouped by basket-strategy name."""
     grouped: dict[str, list[tuple[str, ...]]] = {}
-    for name, strategy in _iter_basket_strategies(runner):
+    for name, strategy in _iter_basket_strategies():
         assets_list = [
-            basket.assets for basket in strategy.basket_manager.active_baskets
+            basket.assets for basket in strategy.active_baskets
         ]
         if assets_list:
             grouped[name] = assets_list
     return grouped
 
 
-def _format_baskets_status_text(runner: Any) -> str:
-    """Build the Status → Baskets readout across all basket strategies."""
-    grouped = _collect_active_baskets_by_strategy(runner)
+def _format_baskets_status_text() -> str:
+    """Build the Baskets readout across all basket strategies."""
+    grouped = _collect_active_baskets_by_strategy()
     lines = ["📋 Active Baskets (all basket strategies)", ""]
 
     if not grouped:
@@ -409,17 +770,18 @@ def _format_baskets_status_text(runner: Any) -> str:
 
 
 async def _publish_baskets_invalidate(
-    runner: Any,
     strategy_name: str,
     invalidated_baskets: list[tuple[str, ...]],
 ) -> None:
-    """Publish a ``baskets:invalidate`` event for one basket strategy."""
-    publisher = getattr(runner, "publisher", None)
-    if publisher is None or not invalidated_baskets:
+    """Publish a basket-invalidate event for one basket strategy."""
+    bus_service = _get_registered_service("event_bus")
+    if bus_service is None or not invalidated_baskets:
         return
 
-    await publisher.publish(
-        StreamKey.BASKETS_INVALIDATE,
+    from src.services.event_bus import EventType
+
+    await bus_service.publish(
+        EventType.BASKETS_INVALIDATE,
         {
             "data": json.dumps(
                 {
@@ -434,14 +796,11 @@ async def _publish_baskets_invalidate(
     )
 
 
-async def _render_baskets_status(
-    callback_query: CallbackQuery,
-    runner: Any,
-) -> None:
+async def _render_baskets_status(callback_query: CallbackQuery) -> None:
     """Edit the callback message to show the current basket status view."""
-    grouped = _collect_active_baskets_by_strategy(runner)
+    grouped = _collect_active_baskets_by_strategy()
     await callback_query.edit_message_text(
-        _format_baskets_status_text(runner),
+        _format_baskets_status_text(),
         reply_markup=get_baskets_status_keyboard(has_active_baskets=bool(grouped)),
     )
 
@@ -483,8 +842,11 @@ async def handle_open(client: Client, message: Message) -> None:
         return
 
     try:
-        trade_manager = get_trade_manager()
-        signal = await trade_manager.open_position(symbol, direction)
+        trading_service = _trading_service()
+        if trading_service is None:
+            await message.reply_text("Trading service not initialized.")
+            return
+        signal = await trading_service.open_position(symbol, direction)
 
         await message.reply_text(
             f"✅ {direction} position opening signal sent for {symbol}.\n"
@@ -502,23 +864,25 @@ async def get_chat_id(client: Client, message: Message) -> None:
 
 async def handle_close_all(client: Client, message: Message) -> None:
     """Close all active trading positions."""
-    active_positions = await get_position_manager().get_all_active_positions()
+    active_positions = await _get_position_crud().get_all_active_positions()
 
     if not active_positions:
         await message.reply_text("No active positions to close.")
         return
 
+    trading_service = _trading_service()
+    if trading_service is None:
+        await message.reply_text("Trading service not initialized.")
+        return
     await message.reply_text("Closing all positions...")
-    await get_trade_manager().close_all_positions()
+    await trading_service.close_all_positions()
     await message.reply_text("All positions have been closed.")
 
 
 async def handle_pause_all(client: Client, message: Message) -> None:
     """Pause all trading strategies."""
     await message.reply_text("Pausing trading...")
-    runner = get_runner()
-    if runner is not None:
-        await runner.pause_all_strategies()
+    await _pause_all_strategies()
     await message.reply_text("Trading paused.")
 
 
@@ -530,9 +894,10 @@ async def handle_start_strategy(client: Client, message: Message) -> None:
 
     strategy_name = message.command[1]
     await message.reply_text(f"Starting strategy '{strategy_name}'...")
-    runner = get_runner()
-    if runner is not None:
-        await runner.start_strategy(strategy_name)
+    started = await _start_strategy(strategy_name)
+    if not started:
+        await message.reply_text(f"⚠️ Strategy '{strategy_name}' not found.")
+        return
     await message.reply_text(f"Strategy '{strategy_name}' started.")
 
 
@@ -544,105 +909,70 @@ async def handle_pause_strategy(client: Client, message: Message) -> None:
 
     strategy_name = message.command[1]
     await message.reply_text(f"Pausing strategy '{strategy_name}'...")
-    runner = get_runner()
-    if runner is not None:
-        await runner.pause_strategy(strategy_name)
+    paused = await _pause_strategy(strategy_name)
+    if not paused:
+        await message.reply_text(f"⚠️ Strategy '{strategy_name}' not found.")
+        return
     await message.reply_text(f"Strategy '{strategy_name}' paused.")
 
 
-async def handle_pause_level(client: Client, message: Message) -> None:
-    """Set the pause level on a strategy (T-038 / ADR-014 D4).
+async def handle_running_mode(client: Client, message: Message) -> None:
+    """Set the running mode on a listening strategy.
 
-    Usage: ``/pause_level <strategy_name> <level>`` where
-    ``<level>`` is one of:
-
-    - ``entries`` — block new positions; exits + accumulation
-    - ``all`` (alias for ``entries_and_exits``) — block both;
-      accumulation only
-    - ``shut`` — fully stop the strategy (same as
-      ``/pause_strategy <name>``)
-    - ``none`` — back to full operation (alias for ``/start_strategy <name>``)
-
-    The consumer keeps running in ``entries`` and ``all`` modes, so
-    the price trackers keep accumulating. The risk manager stays
-    armed in all levels. See ADR-014 for the binding decisions.
+    Usage: ``/running_mode <strategy_name> <mode>`` where ``<mode>`` is
+    ``full``, ``exit_only``, or ``shut``.
     """
     if len(message.command) < 3:
         await message.reply_text(
-            "Usage: /pause_level <strategy_name> <level>\n"
-            "Levels: entries | all | none | shut"
+            "Usage: /running_mode <strategy_name> <mode>\n"
+            "Modes: full | exit_only | shut"
         )
         return
 
     strategy_name = message.command[1]
-    raw_level = message.command[2].lower()
+    raw_mode = message.command[2].lower()
 
-    runner = get_runner()
-    if runner is None:
-        await message.reply_text("⚠️ Runner is not initialized.")
+    if _strategy(strategy_name) is None:
+        await message.reply_text(f"⚠️ Strategy '{strategy_name}' not found.")
         return
 
-    if raw_level == "shut":
-        # The "⏹ Shut" path goes through the existing
-        # pause_strategy dispatcher (full stop + basket-discovery
-        # job pause). The new set_pause_level dispatcher is for
-        # the partial-pause levels only.
+    if raw_mode == "shut":
         await message.reply_text(f"Shutting '{strategy_name}'...")
-        await runner.pause_strategy(strategy_name)
+        await _pause_strategy(strategy_name)
         await message.reply_text(f"⏹ '{strategy_name}' is now fully shut.")
         return
 
-    if raw_level == "none":
-        from src.strategies.base_strategy import PauseLevel
-
-        await message.reply_text(f"Resuming '{strategy_name}' to full operation...")
-        await runner.set_pause_level(strategy_name, PauseLevel.NONE)
-        await message.reply_text(f"▶️ '{strategy_name}' resumed to full operation.")
+    if raw_mode == "full":
+        await message.reply_text(f"Setting '{strategy_name}' to full operation...")
+        _set_running_mode(strategy_name, RUNNING_MODE_FULL)
+        await message.reply_text(f"▶️ '{strategy_name}' is running full.")
         return
 
-    if raw_level == "entries":
-        from src.strategies.base_strategy import PauseLevel
-
-        await message.reply_text(f"Pausing new entries on '{strategy_name}'...")
-        await runner.set_pause_level(strategy_name, PauseLevel.ENTRIES)
+    if raw_mode in ("exit_only", "exit-only", "entries"):
+        await message.reply_text(f"Setting '{strategy_name}' to exit-only...")
+        _set_running_mode(strategy_name, RUNNING_MODE_EXIT_ONLY)
         await message.reply_text(
-            f"⏸ '{strategy_name}': new entries blocked; exits + "
-            f"accumulation still running."
-        )
-        return
-
-    if raw_level in ("all", "entries_and_exits", "entries-and-exits"):
-        from src.strategies.base_strategy import PauseLevel
-
-        await message.reply_text(f"Pausing entries+exits on '{strategy_name}'...")
-        await runner.set_pause_level(strategy_name, PauseLevel.ENTRIES_AND_EXITS)
-        await message.reply_text(
-            f"⏸ '{strategy_name}': entries + exits blocked; "
-            f"accumulation still running."
+            f"⏸ '{strategy_name}': new entries blocked; exits still running."
         )
         return
 
     await message.reply_text(
-        f"⚠️ Unknown pause level: {raw_level}\n"
-        f"Valid levels: entries | all | none | shut"
+        f"⚠️ Unknown running mode: {raw_mode}\n"
+        f"Valid modes: full | exit_only | shut"
     )
 
 
-async def handle_start_all(client: Client, message: Message) -> None:
-    """Start all trading strategies."""
-    await message.reply_text("Starting trading...")
-    runner = get_runner()
-    if runner is not None:
-        await runner.start_all_strategies()
-    await message.reply_text("Trading started.")
+async def handle_pause_level(client: Client, message: Message) -> None:
+    """Backward-compatible alias for :func:`handle_running_mode`."""
+    await handle_running_mode(client, message)
 
 
 async def handle_stop(client: Client, message: Message) -> None:
     """Stop the trading bot and all its components."""
     await message.reply_text("Stopping bot...")
-    runner = get_runner()
-    if runner is not None:
-        await runner.stop()
+    if not await _stop_trading_system():
+        await message.reply_text("Service registry not initialized.")
+        return
     await message.reply_text("Bot stopped.")
 
 
@@ -657,16 +987,18 @@ async def handle_help(client: Client, message: Message) -> None:
         "/pause_all_strategies - Pause all trading strategies\n"
         "/start_strategy <strategy_name> - Start a specific trading strategy\n"
         "/pause_strategy <strategy_name> - Fully shut a specific trading strategy\n"
-        "/pause_level <strategy_name> <level> - Set a partial pause level\n"
+        "/running_mode <strategy_name> <mode> - Set full or exit-only mode\n"
         "  Levels: entries (no new positions) | all (no decisions) | "
         "none (back to full) | shut (fully stop)\n"
-        "/start_all_strategies - Start all trading strategies\n"
         "/start - Start the trading bot\n"
         "/stop - Stop the trading bot\n"
         "/help - Show this help message\n"
-        "/menu - Show a keyboard to start/pause strategies\n"
-        "/strategies - List available strategies and status\n"
-        "/get_positions - Show all active positions"
+        "/menu - Show the main operator keyboard\n"
+        "/strategies - List available strategies "
+        "(use Strategies on the keyboard to control them)\n"
+        "/get_positions - Show all active positions\n"
+        "\n"
+        "Main keyboard: Positions · Statistics · Services · Jobs · Strategies"
     )
     await message.reply_text(help_text)
 
@@ -681,17 +1013,17 @@ async def handle_menu(client: Client, message: Message) -> None:
 
 async def handle_list_strategies(client: Client, message: Message) -> None:
     """List all available strategies with their current status."""
-    runner = get_runner()
-
-    if not runner or not getattr(runner, "strategies", None):
-        await message.reply_text("No strategies configured or runner not initialized.")
+    strategies = _iter_registry_strategies()
+    if not strategies:
+        await message.reply_text(
+            "No strategies configured or registry not initialized."
+        )
         return
 
     lines = ["Available strategies:"]
-    for name, strat in runner.strategies.items():
-        status = "Active" if getattr(strat, "is_listening", False) else "Paused"
+    for name, strat in strategies.items():
+        status = "Active" if getattr(strat, "is_running", False) else "Paused"
 
-        # Add strategy-specific details
         extra_info = None
         if hasattr(strat, "assets"):
             extra_info = f"assets={getattr(strat, 'assets')}"
@@ -706,7 +1038,7 @@ async def handle_list_strategies(client: Client, message: Message) -> None:
 
 async def handle_get_positions(client: Client, message: Message) -> None:
     """Show positions submenu — select a strategy or view all."""
-    positions = await get_position_manager().get_all_active_positions()
+    positions = await _get_position_crud().get_all_active_positions()
     if not positions:
         await message.reply_text("No active positions.")
         return
@@ -745,68 +1077,20 @@ async def handle_positions_button(client: Client, message: Message) -> None:
     await handle_get_positions(client, message)
 
 
-async def handle_strategies_button(client: Client, message: Message) -> None:
-    """Handle Strategies button - show strategies with inline control buttons."""
-    runner = get_runner()
-    if not runner or not getattr(runner, "strategies", None):
-        await message.reply_text("No strategies configured or runner not initialized.")
-        return
-
-    lines = ["📋 Available strategies:"]
-    for name, strat in runner.strategies.items():
-        status = "🟢 Active" if getattr(strat, "is_listening", False) else "🔴 Paused"
-        extra_info = None
-        if hasattr(strat, "assets"):
-            extra_info = f"assets={getattr(strat, 'assets')}"
-
-        line = f"• {name}: {status}"
-        if extra_info:
-            line += f" ({extra_info})"
-        lines.append(line)
-
-    await _safe_reply(
-        message,
-        "\n".join(lines),
-        reply_markup=get_strategies_keyboard(_strategy_states(runner)),
-    )
-
-
-async def handle_start_all_button(client: Client, message: Message) -> None:
-    """Handle Start All button from persistent keyboard."""
-    await message.reply_text("Starting all strategies...")
-    try:
-        runner = get_runner()
-        if runner is not None:
-            await runner.start_all_strategies()
-        await message.reply_text("✅ All strategies started.")
-    except Exception as e:
-        logger.error(f"Failed to start all strategies: {e}")
-        await message.reply_text(f"⚠️ Failed to start all strategies: {e}")
-
-
-async def handle_pause_all_button(client: Client, message: Message) -> None:
-    """Handle Pause All button from persistent keyboard."""
-    await message.reply_text("Pausing all strategies...")
-    try:
-        runner = get_runner()
-        if runner is not None:
-            await runner.pause_all_strategies()
-        await message.reply_text("🛑 All strategies paused.")
-    except Exception as e:
-        logger.error(f"Failed to pause all strategies: {e}")
-        await message.reply_text(f"⚠️ Failed to pause all strategies: {e}")
-
-
 async def handle_close_all_button(client: Client, message: Message) -> None:
     """Handle Close All button from persistent keyboard."""
-    active_positions = await get_position_manager().get_all_active_positions()
+    active_positions = await _get_position_crud().get_all_active_positions()
     if not active_positions:
         await message.reply_text("No active positions to close.")
         return
 
     await message.reply_text(f"Closing {len(active_positions)} position(s)...")
     try:
-        await get_trade_manager().close_all_positions()
+        trading_service = _trading_service()
+        if trading_service is None:
+            await message.reply_text("Trading service not initialized.")
+            return
+        await trading_service.close_all_positions()
         await message.reply_text("✅ All positions have been closed.")
     except Exception as e:
         logger.error(f"Failed to close all positions: {e}")
@@ -819,48 +1103,49 @@ async def handle_help_button(client: Client, message: Message) -> None:
 
 
 async def handle_statistics_button(client: Client, message: Message) -> None:
-    """Handle Statistics button from persistent keyboard."""
-    from .keyboards import get_statistics_keyboard
-
-    await message.reply_text(
-        "📈 Statistics Menu\n\nSelect an option:",
-        reply_markup=get_statistics_keyboard(dry_run=_is_dry_run_active()),
+    """Handle Statistics button — inline menu; main reply keyboard stays."""
+    await _safe_reply(
+        message,
+        "📈 Statistics\n\nSelect an option:",
+        reply_markup=get_statistics_keyboard(),
     )
 
 
 async def handle_status_button(client: Client, message: Message) -> None:
-    """Handle Status button — show status submenu."""
+    """Legacy Status hub — kept for cached old reply keyboards."""
     await message.reply_text(
         "📡 Status Menu\n\nSelect a component:",
         reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
     )
 
 
-async def handle_status_collector_button(client: Client, message: Message) -> None:
-    """Handle Collector status button — show market collector metrics."""
-    runner = get_runner()
-    if runner is None or runner.market_collector is None:
-        await message.reply_text(
-            "⚠️ Market collector not available.",
-            reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
-        )
-        return
+def _format_collector_status_text() -> str | None:
+    """Return market-collector status text, or ``None`` if unavailable."""
+    registry = get_service_registry()
+    if registry is None or "market_collector" not in registry:
+        return None
 
-    metrics = runner.market_collector.get_metrics()
+    collector = registry.get("market_collector")
+    metrics = collector.get_metrics()
 
-    running = metrics.get("running", False)
+    state_name = metrics.get("state", "STOPPED")
     connection = metrics.get("connection_state", "unknown")
-    status_emoji = "🟢" if running else "🔴"
+    if state_name == "RUNNING_COLLECTING":
+        status_emoji = "🟢"
+    elif state_name == "RUNNING_STANDBY":
+        status_emoji = "🟡"
+    else:
+        status_emoji = "🔴"
     conn_emoji = (
         "🟢"
         if connection == "connected"
         else "🟡" if connection == "connecting" else "🔴"
     )
 
+    state_label = collector_state_label(state_name)
     lines = [
         "📡 Market Collector Status",
-        f"{status_emoji} {'Running' if running else 'Stopped'} | "
-        f"{conn_emoji} {connection.title()}",
+        f"{status_emoji} {state_label} | {conn_emoji} {connection.title()}",
         f"Symbols: {len(metrics.get('symbols', []))}",
     ]
 
@@ -868,7 +1153,6 @@ async def handle_status_collector_button(client: Client, message: Message) -> No
     if last_update_ms is not None:
         lines.append(f"Last update: {last_update_ms}ms ago")
 
-    # Per-symbol last tick times
     last_ticks = metrics.get("last_tick_per_symbol", {})
     if last_ticks:
         lines.append("")
@@ -876,61 +1160,28 @@ async def handle_status_collector_button(client: Client, message: Message) -> No
         for sym, ts in sorted(last_ticks.items()):
             lines.append(f"  • {sym} — {_time_ago(ts)}")
 
-    await _safe_reply(
-        message,
-        "\n".join(lines),
-        reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
-    )
+    return "\n".join(lines)
 
 
-async def handle_status_strategy_button(client: Client, message: Message) -> None:
-    """Handle Strategy status button — show strategy list with inline drill-down."""
-    runner = get_runner()
-    if not runner or not getattr(runner, "strategies", None):
-        await message.reply_text(
-            "⚠️ No strategies available.",
-            reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
-        )
-        return
+def _format_risk_status_text() -> str | None:
+    """Return position-monitor status text, or ``None`` if unavailable."""
+    position_monitor = _position_monitor()
+    if position_monitor is None:
+        return None
 
-    lines = ["📊 Strategy Status — select a strategy:"]
-    for name, strategy in runner.strategies.items():
-        is_listening = getattr(strategy, "is_listening", False)
-        status_emoji = "🟢" if is_listening else "🔴"
-        lines.append(f"{status_emoji} {name}")
-
-    await _safe_reply(
-        message,
-        "\n".join(lines),
-        reply_markup=get_strategy_status_keyboard(runner.strategies),
-    )
-
-
-async def handle_status_risk_button(client: Client, message: Message) -> None:
-    """Handle Risk Manager status button — show risk manager metrics."""
-    runner = get_runner()
-    if runner is None or runner.risk_manager is None:
-        await message.reply_text(
-            "⚠️ Risk manager not available.",
-            reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
-        )
-        return
-
-    metrics = runner.risk_manager.get_metrics()
-
-    is_listening = metrics.get("is_listening", False)
+    metrics = position_monitor.get_metrics()
+    is_running = metrics.get("is_running", False)
     enabled = metrics.get("enabled", False)
-    status_emoji = "🟢" if is_listening else "🔴"
+    status_emoji = "🟢" if is_running else "🔴"
 
     lines = [
-        "🛡 Risk Manager Status",
-        f"{status_emoji} {'Listening' if is_listening else 'Stopped'}",
+        "🛡 Position Monitor Status",
+        f"{status_emoji} {'Listening' if is_running else 'Stopped'}",
         f"Enabled: {'yes' if enabled else 'no'}",
         f"Stop-loss mode: {metrics.get('stop_loss_mode', 'unknown')}",
         f"Symbols: {metrics.get('total_symbols', 0)}",
     ]
 
-    # Per-symbol last tick times
     last_ticks = metrics.get("last_tick_per_symbol", {})
     if last_ticks:
         lines.append("")
@@ -938,24 +1189,71 @@ async def handle_status_risk_button(client: Client, message: Message) -> None:
         for sym, ts in sorted(last_ticks.items()):
             lines.append(f"  • {sym} — {_time_ago(ts)}")
 
+    return "\n".join(lines)
+
+
+async def handle_status_collector_button(client: Client, message: Message) -> None:
+    """Legacy Collector reply button — kept for cached Status keyboards."""
+    text = _format_collector_status_text()
+    if text is None:
+        await message.reply_text(
+            "⚠️ Market collector not available.",
+            reply_markup=get_main_keyboard(dry_run=_is_dry_run_active()),
+        )
+        return
+
     await _safe_reply(
         message,
-        "\n".join(lines),
-        reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
+        text,
+        reply_markup=get_main_keyboard(dry_run=_is_dry_run_active()),
+    )
+
+
+async def handle_strategies_button(client: Client, message: Message) -> None:
+    """Handle Strategies button — list strategies with start/stop controls."""
+    registry = get_service_registry()
+    if registry is None:
+        await message.reply_text(
+            "⚠️ Service registry not available.",
+            reply_markup=get_main_keyboard(dry_run=_is_dry_run_active()),
+        )
+        return
+
+    await _render_strategy_status(client, message)
+
+
+async def handle_status_strategy_button(client: Client, message: Message) -> None:
+    """Legacy Strategy reply button — delegates to Strategies."""
+    await handle_strategies_button(client, message)
+
+
+async def handle_status_risk_button(client: Client, message: Message) -> None:
+    """Legacy Risk reply button — kept for cached Status keyboards."""
+    text = _format_risk_status_text()
+    if text is None:
+        await message.reply_text(
+            "⚠️ Position monitor not available.",
+            reply_markup=get_main_keyboard(dry_run=_is_dry_run_active()),
+        )
+        return
+
+    await _safe_reply(
+        message,
+        text,
+        reply_markup=get_main_keyboard(dry_run=_is_dry_run_active()),
     )
 
 
 async def handle_status_scheduler_button(client: Client, message: Message) -> None:
-    """Handle Scheduler status button — show scheduled jobs and run times."""
-    runner = get_runner()
-    if not runner or not getattr(runner, "scheduler", None):
+    """Legacy Scheduler reply button — kept for cached Status keyboards."""
+    scheduler = _scheduler()
+    if not scheduler:
         await message.reply_text(
             "⚠️ Scheduler not available.",
-            reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
+            reply_markup=get_main_keyboard(dry_run=_is_dry_run_active()),
         )
         return
 
-    scheduler = runner.scheduler
     status_emoji = "🟢" if scheduler.started else "🔴"
     status_label = "Started" if scheduler.started else "Stopped"
     lines = [
@@ -971,9 +1269,11 @@ async def handle_status_scheduler_button(client: Client, message: Message) -> No
 
     now = datetime.now(timezone.utc)
     for status in statuses:
-        lines.append(f"• {status.job_id}")
+        emoji = job_state_emoji(status.state)
+        lines.append(f"{emoji} {status.job_id}")
         lines.append(
             f"  interval: {status.interval_sec:.0f}s | "
+            f"state: {emoji} {status.state.value} | "
             f"enabled: {'yes' if status.enabled else 'no'} | "
             f"registered: {'yes' if status.registered else 'no'}"
         )
@@ -999,31 +1299,79 @@ async def handle_status_scheduler_button(client: Client, message: Message) -> No
     await _safe_reply(
         message,
         "\n".join(lines),
-        reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
+        reply_markup=get_main_keyboard(dry_run=_is_dry_run_active()),
     )
 
 
-async def handle_status_baskets_button(client: Client, message: Message) -> None:
-    """Handle Baskets status button — list active baskets and offer invalidation."""
-    runner = get_runner()
-    if not runner or not getattr(runner, "strategies", None):
-        await message.reply_text(
-            "⚠️ No strategies available.",
-            reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
+async def handle_services_button(client: Client, message: Message) -> None:
+    """Handle Services — inline keyboard; strategies excluded (see Strategies)."""
+    registry = get_service_registry()
+    if registry is None:
+        await _safe_reply(
+            message,
+            "⚠️ Service registry not available.",
+            reply_markup=get_main_keyboard(dry_run=_is_dry_run_active()),
         )
         return
 
-    basket_strategies = list(_iter_basket_strategies(runner))
+    snapshots = _infra_service_snapshots(registry.get_status())
+    # InlineKeyboardMarkup only — do not pass a ReplyKeyboardMarkup so
+    # the persistent main keyboard is not replaced.
+    await _safe_reply(
+        message,
+        _format_services_status_text(snapshots),
+        reply_markup=get_services_status_keyboard(snapshots),
+    )
+
+
+async def handle_status_services_button(client: Client, message: Message) -> None:
+    """Alias for :func:`handle_services_button` (legacy Status label)."""
+    await handle_services_button(client, message)
+
+
+async def handle_jobs_button(client: Client, message: Message) -> None:
+    """Handle Jobs button — list scheduler jobs with controls."""
+    scheduler = _scheduler()
+    if not scheduler:
+        await _safe_reply(
+            message,
+            "⚠️ Scheduler not available.",
+            reply_markup=get_main_keyboard(dry_run=_is_dry_run_active()),
+        )
+        return
+
+    await _safe_reply(
+        message,
+        _format_jobs_status_text(scheduler),
+        reply_markup=get_jobs_status_keyboard(scheduler.get_job_status()),
+    )
+
+
+async def handle_status_jobs_button(client: Client, message: Message) -> None:
+    """Alias for :func:`handle_jobs_button` (legacy Status label)."""
+    await handle_jobs_button(client, message)
+
+
+async def handle_status_baskets_button(client: Client, message: Message) -> None:
+    """Legacy Baskets reply button — kept for cached Status keyboards."""
+    if not _iter_registry_strategies():
+        await message.reply_text(
+            "⚠️ No strategies available.",
+            reply_markup=get_main_keyboard(dry_run=_is_dry_run_active()),
+        )
+        return
+
+    basket_strategies = list(_iter_basket_strategies())
     if not basket_strategies:
         await message.reply_text(
             "⚠️ No basket strategies configured.",
-            reply_markup=get_status_keyboard(dry_run=_is_dry_run_active()),
+            reply_markup=get_main_keyboard(dry_run=_is_dry_run_active()),
         )
         return
 
-    grouped = _collect_active_baskets_by_strategy(runner)
+    grouped = _collect_active_baskets_by_strategy()
     await message.reply_text(
-        _format_baskets_status_text(runner),
+        _format_baskets_status_text(),
         reply_markup=get_baskets_status_keyboard(has_active_baskets=bool(grouped)),
     )
 
@@ -1036,20 +1384,8 @@ async def handle_back_button(client: Client, message: Message) -> None:
     )
 
 
-async def handle_main_stats_button(client: Client, message: Message) -> None:
-    """Handle Main Statistics button."""
-    from .keyboards import get_statistics_keyboard
-
-    runner = get_runner()
-    if runner is None or runner.portfolio_manager is None:
-        await message.reply_text("⚠️ Portfolio manager not available.")
-        return
-
-    portfolio_manager = runner.portfolio_manager
-    stats = await portfolio_manager.get_statistics()
-
-    # Format and display main statistics
-    stats_text = (
+def _format_main_stats_text(stats: dict[str, Any]) -> str:
+    return (
         "🏠 Main Statistics\n\n"
         f"• Exchange Unrealized PnL: {stats['exchange_unrealized_profit']:.2f}\n"
         f"• Computed Unrealized PnL: {stats['total_unrealized_pnl']:.2f}\n"
@@ -1058,38 +1394,8 @@ async def handle_main_stats_button(client: Client, message: Message) -> None:
         f"• Total Realized Loss: {stats['total_realized_loss']:.2f}"
     )
 
-    chart_image = draw_pie_chart(
-        {
-            "Profit": stats["total_realized_profit"],
-            "Loss": abs(stats["total_realized_loss"]),
-        },
-        title="Realized Profit/Loss Distribution",
-    )
 
-    if chart_image is not None:
-        await message.reply_photo(photo=chart_image, caption="📉 Realized Profit/Loss")
-    else:
-        await message.reply_text("📉 No realized PnL data yet — chart unavailable.")
-
-    await message.reply_text(
-        stats_text,
-        reply_markup=get_statistics_keyboard(dry_run=_is_dry_run_active()),
-    )
-
-
-async def handler_per_strategy_stats_button(client: Client, message: Message) -> None:
-    """Handle Per Strategy Statistics button."""
-    from .keyboards import get_statistics_keyboard
-
-    runner = get_runner()
-    if runner is None or runner.portfolio_manager is None:
-        await message.reply_text("⚠️ Portfolio manager not available.")
-        return
-
-    portfolio_manager = runner.portfolio_manager
-    stats = await portfolio_manager.get_statistics()
-
-    # Format and display per-strategy statistics
+def _format_per_strategy_stats_text(stats: dict[str, Any]) -> str:
     lines = ["📊 Per Strategy Statistics\n"]
     for strategy, strat_stats in stats["per_strategy"].items():
         lines.append(
@@ -1099,49 +1405,10 @@ async def handler_per_strategy_stats_button(client: Client, message: Message) ->
             f"    - Realized Profit: {strat_stats['realized_profit']:.2f}\n"
             f"    - Realized Loss: {strat_stats['realized_loss']:.2f}"
         )
-
-    # Prepare data for per-strategy PnL bar chart
-    strategy_names = []
-    total_pnls = []
-    for strategy, strat_stats in stats["per_strategy"].items():
-        strategy_names.append(strategy)
-        # Total PnL = Realized + Unrealized
-        total_pnl = strat_stats["realized_pnl"] + strat_stats["unrealized_pnl"]
-        total_pnls.append(total_pnl)
-
-    # Draw horizontal bar chart for total PnL per strategy
-    chart_image = draw_bar_chart(
-        {strategy: pnl for strategy, pnl in zip(strategy_names, total_pnls)},
-        title="Total PnL per Strategy",
-        xlabel="PnL",
-        ylabel="Strategy",
-    )
-
-    if chart_image is not None:
-        await message.reply_photo(photo=chart_image, caption="📊 Per Strategy PnL")
-    else:
-        await message.reply_text("📊 No strategy PnL data yet — chart unavailable.")
-
-    await _safe_reply(
-        message,
-        "\n".join(lines),
-        reply_markup=get_statistics_keyboard(dry_run=_is_dry_run_active()),
-    )
+    return "\n".join(lines)
 
 
-async def handler_per_symbol_stats_button(client: Client, message: Message) -> None:
-    """Handle Per Symbol Statistics button."""
-    from .keyboards import get_statistics_keyboard
-
-    runner = get_runner()
-    if runner is None or runner.portfolio_manager is None:
-        await message.reply_text("⚠️ Portfolio manager not available.")
-        return
-
-    portfolio_manager = runner.portfolio_manager
-    stats = await portfolio_manager.get_statistics()
-
-    # Format and display per-symbol statistics
+def _format_per_symbol_stats_text(stats: dict[str, Any]) -> str:
     lines = ["📈 Per Symbol Statistics\n"]
     for symbol, sym_stats in stats["per_symbol"].items():
         lines.append(
@@ -1151,34 +1418,144 @@ async def handler_per_symbol_stats_button(client: Client, message: Message) -> N
             f"    - Realized Profit: {sym_stats['realized_profit']:.2f}\n"
             f"    - Realized Loss: {sym_stats['realized_loss']:.2f}"
         )
+    return "\n".join(lines)
 
-    # Prepare data for per-symbol PnL bar chart
-    symbol_names = []
-    total_pnls = []
-    for symbol, sym_stats in stats["per_symbol"].items():
-        symbol_names.append(symbol)
-        # Total PnL = Realized + Unrealized
-        total_pnl = sym_stats["realized_pnl"] + sym_stats["unrealized_pnl"]
-        total_pnls.append(total_pnl)
 
-    # Draw horizontal bar chart for total PnL per symbol
+async def _deliver_main_stats(
+    *,
+    reply_photo,
+    reply_text,
+) -> None:
+    try:
+        stats = await get_portfolio_statistics()
+    except RuntimeError:
+        await reply_text("⚠️ Portfolio manager not available.")
+        return
+
+    chart_image = draw_pie_chart(
+        {
+            "Profit": stats["total_realized_profit"],
+            "Loss": abs(stats["total_realized_loss"]),
+        },
+        title="Realized Profit/Loss Distribution",
+    )
+    if chart_image is not None:
+        await reply_photo(chart_image, "📉 Realized Profit/Loss")
+    else:
+        await reply_text("📉 No realized PnL data yet — chart unavailable.")
+    await reply_text(
+        _format_main_stats_text(stats),
+        reply_markup=get_statistics_keyboard(),
+    )
+
+
+async def _deliver_per_strategy_stats(
+    *,
+    reply_photo,
+    reply_text,
+) -> None:
+    try:
+        stats = await get_portfolio_statistics()
+    except RuntimeError:
+        await reply_text("⚠️ Portfolio manager not available.")
+        return
+
+    strategy_pnls = {
+        strategy: strat_stats["realized_pnl"] + strat_stats["unrealized_pnl"]
+        for strategy, strat_stats in stats["per_strategy"].items()
+    }
     chart_image = draw_bar_chart(
-        {symbol: pnl for symbol, pnl in zip(symbol_names, total_pnls)},
+        strategy_pnls,
+        title="Total PnL per Strategy",
+        xlabel="PnL",
+        ylabel="Strategy",
+    )
+    if chart_image is not None:
+        await reply_photo(chart_image, "📊 Per Strategy PnL")
+    else:
+        await reply_text("📊 No strategy PnL data yet — chart unavailable.")
+    await reply_text(
+        _format_per_strategy_stats_text(stats),
+        reply_markup=get_statistics_keyboard(),
+    )
+
+
+async def _deliver_per_symbol_stats(
+    *,
+    reply_photo,
+    reply_text,
+) -> None:
+    try:
+        stats = await get_portfolio_statistics()
+    except RuntimeError:
+        await reply_text("⚠️ Portfolio manager not available.")
+        return
+
+    symbol_pnls = {
+        symbol: sym_stats["realized_pnl"] + sym_stats["unrealized_pnl"]
+        for symbol, sym_stats in stats["per_symbol"].items()
+    }
+    chart_image = draw_bar_chart(
+        symbol_pnls,
         title="Total PnL per Symbol",
         xlabel="PnL",
         ylabel="Symbol",
     )
-
     if chart_image is not None:
-        await message.reply_photo(photo=chart_image, caption="📈 Per Symbol PnL")
+        await reply_photo(chart_image, "📈 Per Symbol PnL")
     else:
-        await message.reply_text("📈 No symbol PnL data yet — chart unavailable.")
-
-    await _safe_reply(
-        message,
-        "\n".join(lines),
-        reply_markup=get_statistics_keyboard(dry_run=_is_dry_run_active()),
+        await reply_text("📈 No symbol PnL data yet — chart unavailable.")
+    await reply_text(
+        _format_per_symbol_stats_text(stats),
+        reply_markup=get_statistics_keyboard(),
     )
+
+
+def _stats_reply_adapters_from_message(message: Message):
+    async def reply_photo(photo: Any, caption: str) -> None:
+        await message.reply_photo(photo=photo, caption=caption)
+
+    async def reply_text(text: str, reply_markup: Any = None) -> None:
+        if reply_markup is None:
+            await message.reply_text(text)
+        else:
+            await _safe_reply(message, text, reply_markup=reply_markup)
+
+    return reply_photo, reply_text
+
+
+def _stats_reply_adapters_from_callback(
+    client: Client, callback_query: CallbackQuery
+):
+    chat_id = callback_query.message.chat.id
+
+    async def reply_photo(photo: Any, caption: str) -> None:
+        await client.send_photo(chat_id=chat_id, photo=photo, caption=caption)
+
+    async def reply_text(text: str, reply_markup: Any = None) -> None:
+        await _safe_edit_or_send(
+            client, callback_query, text, reply_markup=reply_markup
+        )
+
+    return reply_photo, reply_text
+
+
+async def handle_main_stats_button(client: Client, message: Message) -> None:
+    """Legacy Main Statistics reply button (cached old keyboards)."""
+    reply_photo, reply_text = _stats_reply_adapters_from_message(message)
+    await _deliver_main_stats(reply_photo=reply_photo, reply_text=reply_text)
+
+
+async def handler_per_strategy_stats_button(client: Client, message: Message) -> None:
+    """Legacy Per Strategy Statistics reply button (cached old keyboards)."""
+    reply_photo, reply_text = _stats_reply_adapters_from_message(message)
+    await _deliver_per_strategy_stats(reply_photo=reply_photo, reply_text=reply_text)
+
+
+async def handler_per_symbol_stats_button(client: Client, message: Message) -> None:
+    """Legacy Per Symbol Statistics reply button (cached old keyboards)."""
+    reply_photo, reply_text = _stats_reply_adapters_from_message(message)
+    await _deliver_per_symbol_stats(reply_photo=reply_photo, reply_text=reply_text)
 
 
 # =============================================================================
@@ -1199,53 +1576,41 @@ async def handle_callback(client: Client, callback_query: CallbackQuery) -> None
         await callback_query.answer("No action specified.")
         return
 
-    runner = get_runner()
-    if not runner:
-        await callback_query.answer("Runner is not initialized.")
-        return
-
     # Route to appropriate handler
     if data.startswith("start_menu:"):
-        await _handle_start_menu_callback(callback_query, data, runner)
+        await _handle_start_menu_callback(callback_query, data)
     elif data.startswith("start_level:"):
-        await _handle_start_level_callback(callback_query, data, runner)
+        await _handle_start_level_callback(callback_query, data)
     elif data.startswith("start:"):
-        await _handle_start_strategy_callback(callback_query, data, runner)
+        await _handle_start_strategy_callback(callback_query, data)
     elif data.startswith("pause_menu:"):
         # T-038 / ADR-014 D4: open the per-strategy pause submenu.
-        await _handle_pause_menu_callback(callback_query, data, runner)
+        await _handle_pause_menu_callback(callback_query, data)
+    elif data.startswith("running_mode:"):
+        await _handle_running_mode_callback(callback_query, data)
     elif data.startswith("pause_level:"):
-        # T-038 / ADR-014 D4: apply a partial-pause level
-        # (entries / entries+exits).
-        await _handle_pause_level_callback(callback_query, data, runner)
+        await _handle_running_mode_callback(callback_query, data)
     elif data.startswith("resume:"):
         # T-038 / ADR-014 D4: back to PauseLevel.NONE (full operation).
-        await _handle_resume_callback(callback_query, data, runner)
+        await _handle_resume_callback(callback_query, data)
     elif data.startswith("pause_shutdown_confirm:"):
         # T-038 / ADR-014 D4: second tap on the "⏹ Shut" action.
-        await _handle_pause_shutdown_confirm_callback(callback_query, data, runner)
+        await _handle_pause_shutdown_confirm_callback(callback_query, data)
     elif data.startswith("pause_shutdown_cancel:"):
         # T-038 / ADR-014 D4: cancel the "⏹ Shut" confirm; restore
         # the submenu.
-        await _handle_pause_shutdown_cancel_callback(callback_query, data, runner)
+        await _handle_pause_shutdown_cancel_callback(callback_query, data)
     elif data.startswith("pause_shutdown:"):
         # T-038 / ADR-014 D4: first tap on "⏹ Shut"; swap in the
         # confirm/cancel keyboard.
-        await _handle_pause_shutdown_callback(callback_query, data, runner)
-    elif data == "strategies_back":
-        # T-038 / ADR-014 D4: submenu back button; re-render the
-        # strategies keyboard from the live state.
-        await _handle_strategies_back_callback(callback_query, runner)
+        await _handle_pause_shutdown_callback(callback_query, data)
+    elif data == "strategies_back" or data == "stat_status_back":
+        await _handle_stat_status_back_callback(callback_query)
     elif data.startswith("pause:"):
-        # Pre-T-038 path: the bulk "Pause all" callback or any
-        # legacy ``pause:<name>`` caller (preserves muscle-memory
+        # Legacy ``pause:<name>`` callback (preserves muscle-memory
         # for the "/pause_strategy" slash command and any external
         # script that still issues the old callback).
-        await _handle_pause_strategy_callback(callback_query, data, runner)
-    elif data == "start_all":
-        await _handle_start_all_callback(callback_query, runner)
-    elif data == "pause_all":
-        await _handle_pause_all_callback(callback_query, runner)
+        await _handle_pause_strategy_callback(callback_query, data)
     elif data == "noop":
         await callback_query.answer("No strategies available.")
     elif data == "get_positions_menu":
@@ -1275,19 +1640,42 @@ async def handle_callback(client: Client, callback_query: CallbackQuery) -> None
     elif data.startswith("close_profitable_positions"):
         await _handle_close_profitable_positions_callback(callback_query, data)
     elif data == "invalidate_all_baskets":
-        await _handle_invalidate_all_baskets_callback(callback_query, runner)
+        await _handle_invalidate_all_baskets_callback(callback_query)
     elif data == "invalidate_all_baskets_confirm":
-        await _handle_invalidate_all_baskets_confirm_callback(callback_query, runner)
+        await _handle_invalidate_all_baskets_confirm_callback(callback_query)
     elif data == "invalidate_all_baskets_cancel":
-        await _handle_invalidate_all_baskets_cancel_callback(callback_query, runner)
+        await _handle_invalidate_all_baskets_cancel_callback(callback_query)
     elif data == "baskets_status_refresh":
-        await _handle_baskets_status_refresh_callback(callback_query, runner)
+        await _handle_baskets_status_refresh_callback(callback_query)
     elif data.startswith("stat_status:"):
         # Status → Strategy drill-down — show per-strategy detail.
-        await _handle_stat_status_detail_callback(client, callback_query, data, runner)
-    elif data == "stat_status_back":
-        # Status → Strategy back — re-render the strategy list.
-        await _handle_stat_status_back_callback(callback_query, runner)
+        await _handle_stat_status_detail_callback(client, callback_query, data)
+    elif data == "strategies_status_refresh":
+        await _handle_strategies_status_refresh_callback(callback_query)
+    elif data == "strategies_baskets":
+        await _handle_strategies_baskets_callback(callback_query)
+    elif data == "services_status_refresh":
+        await _handle_services_status_refresh_callback(client, callback_query)
+    elif data.startswith("svc_status:"):
+        await _handle_service_status_callback(client, callback_query, data)
+    elif data.startswith("svc_start:"):
+        await _handle_service_start_callback(client, callback_query, data)
+    elif data.startswith("svc_stop:"):
+        await _handle_service_stop_callback(client, callback_query, data)
+    elif data == "jobs_status_refresh":
+        await _handle_jobs_status_refresh_callback(client, callback_query)
+    elif data == "stats_main":
+        await _handle_stats_main_callback(client, callback_query)
+    elif data == "stats_strategy":
+        await _handle_stats_strategy_callback(client, callback_query)
+    elif data == "stats_symbol":
+        await _handle_stats_symbol_callback(client, callback_query)
+    elif data.startswith("job_pause:"):
+        await _handle_job_pause_callback(client, callback_query, data)
+    elif data.startswith("job_resume:"):
+        await _handle_job_resume_callback(client, callback_query, data)
+    elif data.startswith("job_run:"):
+        await _handle_job_run_callback(client, callback_query, data)
     else:
         await callback_query.answer("Unknown action")
 
@@ -1297,11 +1685,11 @@ async def _handle_close_position_callback(
 ) -> None:
     """First tap on a per-position close button; show confirmation."""
     position_id = data.split(":", 1)[1]
-    position_manager = get_position_manager()
-    if position_manager is None:
+    position_crud = _get_position_crud()
+    if position_crud is None:
         await callback_query.answer("Position manager not initialized.")
         return
-    position = await position_manager.get_position_by_id(position_id)
+    position = await position_crud.get_by_id(position_id)
 
     if position is None:
         await callback_query.answer("Position not found.")
@@ -1326,19 +1714,19 @@ async def _handle_close_position_confirm_callback(
 ) -> None:
     """Second tap on a per-position close button; execute the close."""
     position_id = data.split(":", 1)[1]
-    trade_manager = get_trade_manager()
-    position_manager = get_position_manager()
-    if trade_manager is None or position_manager is None:
+    trading_service = _trading_service()
+    position_crud = _get_position_crud()
+    if trading_service is None or position_crud is None:
         await callback_query.answer("Manager not initialized.")
         return
 
     await callback_query.answer(f"Closing position {position_id[:8]}...")
 
     try:
-        await trade_manager.close_position(position_id)
+        await trading_service.close_position(position_id)
 
         # Refresh — go back to strategy selection
-        positions = await position_manager.get_all_active_positions()
+        positions = await position_crud.get_all_active_positions()
         await _render_positions_strategy_list(callback_query, positions)
     except Exception as e:
         logger.error(f"Failed to close position '{position_id}': {e}")
@@ -1351,12 +1739,12 @@ async def _handle_close_position_cancel_callback(
     callback_query: CallbackQuery, data: str
 ) -> None:
     """Cancel tap on a per-position close; return to strategy selection."""
-    position_manager = get_position_manager()
-    if position_manager is None:
+    position_crud = _get_position_crud()
+    if position_crud is None:
         await callback_query.answer("Position manager not initialized.")
         return
     await callback_query.answer("Cancelled position close.")
-    positions = await position_manager.get_all_active_positions()
+    positions = await position_crud.get_all_active_positions()
     await _render_positions_strategy_list(callback_query, positions)
 
 
@@ -1365,11 +1753,11 @@ async def _handle_close_all_positions_callback(
 ) -> None:
     """First tap on the bulk close-all button; show confirmation."""
     strategy_name = _parse_close_callback_strategy(data, "close_all_positions")
-    position_manager = get_position_manager()
-    if position_manager is None:
+    position_crud = _get_position_crud()
+    if position_crud is None:
         await callback_query.answer("Position manager not initialized.")
         return
-    positions = await position_manager.get_all_active_positions()
+    positions = await position_crud.get_all_active_positions()
     if not positions:
         await callback_query.answer("No positions to close.")
         return
@@ -1393,19 +1781,19 @@ async def _handle_close_all_positions_confirm_callback(
     callback_query: CallbackQuery, data: str
 ) -> None:
     """Second tap on close all; execute the close."""
-    trade_manager = get_trade_manager()
-    if trade_manager is None:
-        await callback_query.answer("Trade manager not initialized.")
+    trading_service = _trading_service()
+    if trading_service is None:
+        await callback_query.answer("Trading service not initialized.")
         return
 
     await callback_query.answer("Closing all positions...")
 
     try:
-        await trade_manager.close_all_positions()
+        await trading_service.close_all_positions()
 
         await callback_query.edit_message_text(
             "✅ All positions have been closed.",
-            reply_markup=get_strategies_keyboard(_strategy_states(get_runner())),
+            reply_markup=get_strategy_status_keyboard(_strategy_states()),
         )
     except Exception as e:
         logger.error(f"Failed to close all positions: {e}")
@@ -1419,13 +1807,13 @@ async def _handle_close_all_positions_cancel_callback(
 ) -> None:
     """Cancel tap on close all; restore the original positions view."""
     strategy_name = _parse_close_callback_strategy(data, "close_all_positions_cancel")
-    position_manager = get_position_manager()
-    if position_manager is None:
+    position_crud = _get_position_crud()
+    if position_crud is None:
         await callback_query.answer("Position manager not initialized.")
         return
 
     await callback_query.answer("Cancelled close all.")
-    positions = await position_manager.get_all_active_positions()
+    positions = await position_crud.get_all_active_positions()
     if strategy_name != "all":
         positions = [p for p in positions if p.strategy_type == strategy_name]
     if not positions:
@@ -1453,11 +1841,11 @@ async def _handle_close_profitable_positions_callback(
 ) -> None:
     """First tap on the close-profitable button; show confirmation."""
     strategy_name = _parse_close_callback_strategy(data, "close_profitable_positions")
-    position_manager = get_position_manager()
-    if position_manager is None:
+    position_crud = _get_position_crud()
+    if position_crud is None:
         await callback_query.answer("Position manager not initialized.")
         return
-    positions = await position_manager.get_all_active_positions()
+    positions = await position_crud.get_all_active_positions()
     profitable = [p for p in positions if p.total_unrealized_pnl > 0]
     if not profitable:
         await callback_query.answer("No profitable positions to close.")
@@ -1484,23 +1872,23 @@ async def _handle_close_profitable_positions_confirm_callback(
     callback_query: CallbackQuery, data: str
 ) -> None:
     """Second tap on close profitable; execute the close."""
-    trade_manager = get_trade_manager()
-    position_manager = get_position_manager()
-    if trade_manager is None or position_manager is None:
+    trading_service = _trading_service()
+    position_crud = _get_position_crud()
+    if trading_service is None or position_crud is None:
         await callback_query.answer("Manager not initialized.")
         return
 
     await callback_query.answer("Closing profitable positions...")
 
     try:
-        count = await trade_manager.close_profitable_positions()
+        count = await trading_service.close_profitable_positions()
 
         if count == 0:
             await callback_query.answer("No profitable positions to close.")
             return
 
         # Refresh — go back to strategy selection
-        positions = await position_manager.get_all_active_positions()
+        positions = await position_crud.get_all_active_positions()
         await _render_positions_strategy_list(callback_query, positions)
     except Exception as e:
         logger.error(f"Failed to close profitable positions: {e}")
@@ -1516,13 +1904,13 @@ async def _handle_close_profitable_positions_cancel_callback(
     strategy_name = _parse_close_callback_strategy(
         data, "close_profitable_positions_cancel"
     )
-    position_manager = get_position_manager()
-    if position_manager is None:
+    position_crud = _get_position_crud()
+    if position_crud is None:
         await callback_query.answer("Position manager not initialized.")
         return
 
     await callback_query.answer("Cancelled close profitable.")
-    positions = await position_manager.get_all_active_positions()
+    positions = await position_crud.get_all_active_positions()
     if strategy_name != "all":
         positions = [p for p in positions if p.strategy_type == strategy_name]
     if not positions:
@@ -1547,7 +1935,7 @@ async def _handle_close_profitable_positions_cancel_callback(
 
 async def _handle_get_positions_callback(callback_query: CallbackQuery) -> None:
     """Refresh — re-render the strategy-selection submenu."""
-    positions = await get_position_manager().get_all_active_positions()
+    positions = await _get_position_crud().get_all_active_positions()
 
     await callback_query.answer()
 
@@ -1555,7 +1943,7 @@ async def _handle_get_positions_callback(callback_query: CallbackQuery) -> None:
         try:
             await callback_query.edit_message_text(
                 "No active positions.",
-                reply_markup=get_strategies_keyboard(_strategy_states(get_runner())),
+                reply_markup=get_strategy_status_keyboard(_strategy_states()),
             )
         except Exception as e:
             logger.error(f"[PositionsCallback] edit_message_text failed: {e}")
@@ -1588,7 +1976,7 @@ async def _render_positions_strategy_list(
         try:
             await callback_query.edit_message_text(
                 "No active positions.",
-                reply_markup=get_strategies_keyboard(_strategy_states(get_runner())),
+                reply_markup=get_strategy_status_keyboard(_strategy_states()),
             )
         except Exception as e:
             logger.error(f"[Positions] edit_message_text failed: {e}")
@@ -1617,7 +2005,7 @@ async def _handle_positions_strategy_callback(
     client: Client, callback_query: CallbackQuery, data: str
 ) -> None:
     """Show positions for a single strategy (verbose) or all (concise)."""
-    positions = await get_position_manager().get_all_active_positions()
+    positions = await _get_position_crud().get_all_active_positions()
     if not positions:
         await callback_query.answer("No active positions.")
         return
@@ -1656,13 +2044,13 @@ async def _handle_positions_strategy_callback(
 
 async def _handle_positions_back_callback(callback_query: CallbackQuery) -> None:
     """Go back to the strategy-selection view."""
-    positions = await get_position_manager().get_all_active_positions()
+    positions = await _get_position_crud().get_all_active_positions()
     await callback_query.answer()
     await _render_positions_strategy_list(callback_query, positions)
 
 
 async def _handle_start_menu_callback(
-    callback_query: CallbackQuery, data: str, runner: Any
+    callback_query: CallbackQuery, data: str
 ) -> None:
     """Open the per-strategy start-mode submenu.
 
@@ -1690,135 +2078,108 @@ async def _handle_start_menu_callback(
 
 
 async def _handle_start_level_callback(
-    callback_query: CallbackQuery, data: str, runner: Any
+    callback_query: CallbackQuery, data: str
 ) -> None:
-    """Start a strategy in the chosen mode (full or exit-only).
-
-    Callback format: ``start_level:<strategy>:<level>``. Starts the
-    consumer via :meth:`Runner.start_strategy`, then applies
-    :meth:`Runner.set_pause_level` when exit-only is requested
-    (``start_listening`` always resets to ``PauseLevel.NONE`` first).
-    """
+    """Start a strategy in the chosen mode (full or exit-only)."""
     parsed = _parse_start_level_callback(data)
     if parsed is None:
         await callback_query.answer("Invalid start-mode data.")
         return
-    strategy_name, level = parsed
+    strategy_name, mode = parsed
 
-    if level not in (PAUSE_LEVEL_NONE, PAUSE_LEVEL_ENTRIES):
-        await callback_query.answer(f"Unknown start mode: {level}")
+    if mode in ("none", RUNNING_MODE_FULL):
+        normalized_mode = RUNNING_MODE_FULL
+    elif mode in ("entries", RUNNING_MODE_EXIT_ONLY, "exit_only"):
+        normalized_mode = RUNNING_MODE_EXIT_ONLY
+    else:
+        await callback_query.answer(f"Unknown start mode: {mode}")
         return
 
-    from src.strategies.base_strategy import PauseLevel
-
-    level_enum = PauseLevel(level)
     mode_label = (
         "entries + exits"
-        if level == PAUSE_LEVEL_NONE
+        if normalized_mode == RUNNING_MODE_FULL
         else "exit only"
     )
     await callback_query.answer(f"Starting {strategy_name} ({mode_label})...")
 
     try:
-        await runner.start_strategy(strategy_name)
-        if level_enum != PauseLevel.NONE:
-            await runner.set_pause_level(strategy_name, level_enum)
+        started = await _start_strategy(strategy_name)
+        if not started:
+            await callback_query.edit_message_text(
+                f"⚠️ Strategy '{strategy_name}' not found.",
+                reply_markup=get_strategy_status_keyboard(_strategy_states()),
+            )
+            return
+        if normalized_mode == RUNNING_MODE_EXIT_ONLY:
+            _set_running_mode(strategy_name, RUNNING_MODE_EXIT_ONLY)
         status_label = (
             "started (full operation)"
-            if level_enum == PauseLevel.NONE
-            else f"started ({pause_level_label(level)})"
+            if normalized_mode == RUNNING_MODE_FULL
+            else f"started ({running_mode_label(normalized_mode)})"
         )
         await callback_query.edit_message_text(
             f"✅ Strategy '{strategy_name}' {status_label}.",
-            reply_markup=get_strategies_keyboard(_strategy_states(runner)),
+            reply_markup=get_strategy_status_keyboard(_strategy_states()),
         )
     except Exception as e:
         logger.error(f"Failed to start strategy '{strategy_name}': {e}")
         await callback_query.edit_message_text(
             f"⚠️ Failed to start '{strategy_name}': {e}",
-            reply_markup=get_strategies_keyboard(_strategy_states(runner)),
+            reply_markup=get_strategy_status_keyboard(_strategy_states()),
         )
 
 
 async def _handle_start_strategy_callback(
-    callback_query: CallbackQuery, data: str, runner: Any
+    callback_query: CallbackQuery, data: str
 ) -> None:
     """Handle callback to start a single strategy."""
     name = data.split(":", 1)[1]
     await callback_query.answer(f"Starting {name}...")
 
     try:
-        await runner.start_strategy(name)
+        started = await _start_strategy(name)
+        if not started:
+            await callback_query.edit_message_text(
+                f"⚠️ Strategy '{name}' not found.",
+                reply_markup=get_strategy_status_keyboard(_strategy_states()),
+            )
+            return
         await callback_query.edit_message_text(
             f"✅ Strategy '{name}' started.",
-            reply_markup=get_strategies_keyboard(_strategy_states(runner)),
+            reply_markup=get_strategy_status_keyboard(_strategy_states()),
         )
     except Exception as e:
         logger.error(f"Failed to start strategy '{name}': {e}")
         await callback_query.edit_message_text(
             f"⚠️ Failed to start '{name}': {e}",
-            reply_markup=get_strategies_keyboard(_strategy_states(runner)),
+            reply_markup=get_strategy_status_keyboard(_strategy_states()),
         )
 
 
 async def _handle_pause_strategy_callback(
-    callback_query: CallbackQuery, data: str, runner: Any
+    callback_query: CallbackQuery, data: str
 ) -> None:
     """Handle callback to pause a single strategy."""
     name = data.split(":", 1)[1]
     await callback_query.answer(f"Pausing {name}...")
 
     try:
-        await runner.pause_strategy(name)
+        paused = await _pause_strategy(name)
+        if not paused:
+            await callback_query.edit_message_text(
+                f"⚠️ Strategy '{name}' not found.",
+                reply_markup=get_strategy_status_keyboard(_strategy_states()),
+            )
+            return
         await callback_query.edit_message_text(
             f"🛑 Strategy '{name}' paused.",
-            reply_markup=get_strategies_keyboard(_strategy_states(runner)),
+            reply_markup=get_strategy_status_keyboard(_strategy_states()),
         )
     except Exception as e:
         logger.error(f"Failed to pause strategy '{name}': {e}")
         await callback_query.edit_message_text(
             f"⚠️ Failed to pause '{name}': {e}",
-            reply_markup=get_strategies_keyboard(_strategy_states(runner)),
-        )
-
-
-async def _handle_start_all_callback(
-    callback_query: CallbackQuery, runner: Any
-) -> None:
-    """Handle callback to start all strategies."""
-    await callback_query.answer("Starting all strategies...")
-
-    try:
-        await runner.start_all_strategies()
-        await callback_query.edit_message_text(
-            "✅ All strategies started.",
-            reply_markup=get_strategies_keyboard(_strategy_states(runner)),
-        )
-    except Exception as e:
-        logger.error(f"Failed to start all strategies: {e}")
-        await callback_query.edit_message_text(
-            f"⚠️ Failed to start all strategies: {e}",
-            reply_markup=get_strategies_keyboard(_strategy_states(runner)),
-        )
-
-
-async def _handle_pause_all_callback(
-    callback_query: CallbackQuery, runner: Any
-) -> None:
-    """Handle callback to pause all strategies."""
-    await callback_query.answer("Pausing all strategies...")
-
-    try:
-        await runner.pause_all_strategies()
-        await callback_query.edit_message_text(
-            "🛑 All strategies paused.",
-            reply_markup=get_strategies_keyboard(_strategy_states(runner)),
-        )
-    except Exception as e:
-        logger.error(f"Failed to pause all strategies: {e}")
-        await callback_query.edit_message_text(
-            f"⚠️ Failed to pause all strategies: {e}",
-            reply_markup=get_strategies_keyboard(_strategy_states(runner)),
+            reply_markup=get_strategy_status_keyboard(_strategy_states()),
         )
 
 
@@ -1858,20 +2219,23 @@ def _parse_start_level_callback(
     return (name, level)
 
 
-def _parse_pause_level_callback(
+def _parse_running_mode_callback(
     data: str,
 ) -> Optional[tuple[str, str]]:
-    """Parse ``pause_level:<strategy>:<level>`` callback data into a
-    ``(strategy_name, level)`` tuple. Returns ``None`` on format
-    mismatch.
-    """
+    """Parse ``running_mode:<strategy>:<mode>`` or legacy pause callback."""
     parts = data.split(":")
     if len(parts) != 3:
         return None
-    prefix, name, level = parts
-    if prefix != "pause_level" or not name or not level:
+    prefix, name, mode = parts
+    if prefix not in ("running_mode", "pause_level") or not name or not mode:
         return None
-    return (name, level)
+    if mode == "none":
+        mode = RUNNING_MODE_FULL
+    elif mode == "entries":
+        mode = RUNNING_MODE_EXIT_ONLY
+    elif mode == "entries_and_exits":
+        mode = RUNNING_MODE_EXIT_ONLY
+    return (name, mode)
 
 
 def _parse_close_callback_strategy(data: str, prefix: str) -> str:
@@ -1890,7 +2254,7 @@ def _parse_close_callback_strategy(data: str, prefix: str) -> str:
 
 
 async def _edit_message_with_strategies_keyboard(
-    callback_query: CallbackQuery, runner: Any, text: str
+    callback_query: CallbackQuery, text: str
 ) -> None:
     """Edit the callback message to ``text`` + the live strategies
     keyboard. Centralizes the "edit + show strategies" pattern for
@@ -1899,7 +2263,7 @@ async def _edit_message_with_strategies_keyboard(
     try:
         await callback_query.edit_message_text(
             text,
-            reply_markup=get_strategies_keyboard(_strategy_states(runner)),
+            reply_markup=get_strategy_status_keyboard(_strategy_states()),
         )
     except Exception as e:
         # Telegram rejects repeated edits with the same markup. This
@@ -1908,7 +2272,7 @@ async def _edit_message_with_strategies_keyboard(
 
 
 async def _handle_pause_menu_callback(
-    callback_query: CallbackQuery, data: str, runner: Any
+    callback_query: CallbackQuery, data: str
 ) -> None:
     """Open the per-strategy pause submenu (ADR-014 D4).
 
@@ -1922,105 +2286,87 @@ async def _handle_pause_menu_callback(
         return
 
     await callback_query.answer()
-    current_level = _read_pause_level(runner, strategy_name)
+    current_mode = _read_running_mode(strategy_name)
     text = (
-        f"⏸ Pause options for `{strategy_name}`\n\n"
-        f"The consumer keeps running in all options below — your "
-        f"accumulated prices are preserved. The risk manager still "
-        f"force-closes on SL / TP / timeout in every option."
+        f"⏸ Running mode for `{strategy_name}`\n\n"
+        f"Choose whether the strategy may open new positions."
     )
     try:
         await callback_query.edit_message_text(
             text,
-            reply_markup=get_strategy_pause_submenu(strategy_name, current_level),
+            reply_markup=get_strategy_pause_submenu(strategy_name, current_mode),
         )
     except Exception as e:
         logger.debug(f"edit_message_text noop on pause menu: {e}")
 
 
-async def _handle_pause_level_callback(
-    callback_query: CallbackQuery, data: str, runner
+async def _handle_running_mode_callback(
+    callback_query: CallbackQuery, data: str
 ) -> None:
-    """Apply a partial-pause level (entries / entries+exits).
-
-    Callback format: ``pause_level:<strategy>:<level>``. Goes
-    through :meth:`Runner.set_pause_level` (the single dispatcher
-    per ADR-014 D3); the handler never reaches into
-    ``strategy.pause_level`` directly.
-    """
-    parsed = _parse_pause_level_callback(data)
+    """Apply a running mode via the registry strategy helpers."""
+    parsed = _parse_running_mode_callback(data)
     if parsed is None:
-        await callback_query.answer("Invalid pause-level data.")
+        await callback_query.answer("Invalid running-mode data.")
         return
-    strategy_name, level = parsed
+    strategy_name, mode = parsed
 
-    # Validate the level (defensive: a stale callback with an
-    # unknown level should not crash the bot).
-    if level not in (
-        PAUSE_LEVEL_ENTRIES,
-        PAUSE_LEVEL_ENTRIES_AND_EXITS,
-    ):
-        await callback_query.answer(f"Unknown pause level: {level}")
+    if mode not in (RUNNING_MODE_FULL, RUNNING_MODE_EXIT_ONLY):
+        await callback_query.answer(f"Unknown running mode: {mode}")
         return
 
-    # Lazy import the enum class to avoid a top-level cycle between
-    # this module and the strategy module.
-    from src.strategies.base_strategy import PauseLevel
-
-    level_enum = PauseLevel(level)
-    await callback_query.answer(f"Pausing {strategy_name} → {pause_level_label(level)}")
+    await callback_query.answer(
+        f"Setting {strategy_name} → {running_mode_label(mode)}"
+    )
     try:
-        await runner.set_pause_level(strategy_name, level_enum)
+        if not _set_running_mode(strategy_name, mode):
+            await _edit_message_with_strategies_keyboard(
+                callback_query,
+                f"⚠️ Strategy `{strategy_name}` not found.",
+            )
+            return
         await _edit_message_with_strategies_keyboard(
             callback_query,
-            runner,
-            f"⏸ `{strategy_name}` → {pause_level_label(level)}\n"
-            f"Consumer keeps running; accumulated prices preserved. "
-            f"Risk manager stays armed.",
+            f"✅ `{strategy_name}` → {running_mode_label(mode)}",
         )
     except Exception as e:
-        logger.error(f"Failed to set pause level on '{strategy_name}': {e}")
+        logger.error(f"Failed to set running mode on '{strategy_name}': {e}")
         await _edit_message_with_strategies_keyboard(
             callback_query,
-            runner,
-            f"⚠️ Failed to pause `{strategy_name}`: {e}",
+            f"⚠️ Failed to set mode on `{strategy_name}`: {e}",
         )
 
 
 async def _handle_resume_callback(
-    callback_query: CallbackQuery, data: str, runner
+    callback_query: CallbackQuery, data: str
 ) -> None:
-    """Back to ``PauseLevel.NONE`` (full operation).
-
-    Callback format: ``resume:<strategy>``. Same dispatcher as the
-    pause-level callbacks; the level is fixed to ``NONE``.
-    """
+    """Back to full operation."""
     strategy_name = _parse_strategy_from_callback(data, "resume")
     if strategy_name is None:
         await callback_query.answer("Invalid strategy.")
         return
 
-    from src.strategies.base_strategy import PauseLevel
-
     await callback_query.answer(f"Resuming {strategy_name}...")
     try:
-        await runner.set_pause_level(strategy_name, PauseLevel.NONE)
+        if not _set_running_mode(strategy_name, RUNNING_MODE_FULL):
+            await _edit_message_with_strategies_keyboard(
+                callback_query,
+                f"⚠️ Strategy `{strategy_name}` not found.",
+            )
+            return
         await _edit_message_with_strategies_keyboard(
             callback_query,
-            runner,
             f"▶️ `{strategy_name}` resumed to full operation.",
         )
     except Exception as e:
         logger.error(f"Failed to resume '{strategy_name}': {e}")
         await _edit_message_with_strategies_keyboard(
             callback_query,
-            runner,
             f"⚠️ Failed to resume `{strategy_name}`: {e}",
         )
 
 
 async def _handle_pause_shutdown_callback(
-    callback_query: CallbackQuery, data: str, runner
+    callback_query: CallbackQuery, data: str
 ) -> None:
     """First tap on "⏹ Shut"; swap the submenu row in for the
     Confirm/Cancel keyboard (two-tap pattern, ADR-014 D4).
@@ -2042,14 +2388,13 @@ async def _handle_pause_shutdown_callback(
 
 
 async def _handle_pause_shutdown_confirm_callback(
-    callback_query: CallbackQuery, data: str, runner
+    callback_query: CallbackQuery, data: str
 ) -> None:
     """Second tap on "⏹ Shut" — fully stop the strategy.
 
-    Goes through :meth:`Runner.pause_strategy` (the existing
-    full-stop path). Mirrors ``_handle_invalidate_confirm_callback``
-    in shape (two-tap, then edit the message with the live
-    strategies keyboard).
+    Goes through :func:`_pause_strategy` (the existing full-stop
+    path). Mirrors ``_handle_invalidate_confirm_callback`` in shape
+    (two-tap, then edit the message with the live strategies keyboard).
     """
     strategy_name = _parse_strategy_from_callback(data, "pause_shutdown_confirm")
     if strategy_name is None:
@@ -2058,10 +2403,15 @@ async def _handle_pause_shutdown_confirm_callback(
 
     await callback_query.answer(f"Shutting {strategy_name}...")
     try:
-        await runner.pause_strategy(strategy_name)
+        paused = await _pause_strategy(strategy_name)
+        if not paused:
+            await _edit_message_with_strategies_keyboard(
+                callback_query,
+                f"⚠️ Strategy `{strategy_name}` not found.",
+            )
+            return
         await _edit_message_with_strategies_keyboard(
             callback_query,
-            runner,
             f"⏹ `{strategy_name}` is now fully shut. "
             f"Use Start to bring it back to full operation.",
         )
@@ -2069,13 +2419,12 @@ async def _handle_pause_shutdown_confirm_callback(
         logger.error(f"Failed to shut '{strategy_name}': {e}")
         await _edit_message_with_strategies_keyboard(
             callback_query,
-            runner,
             f"⚠️ Failed to shut `{strategy_name}`: {e}",
         )
 
 
 async def _handle_pause_shutdown_cancel_callback(
-    callback_query: CallbackQuery, data: str, runner
+    callback_query: CallbackQuery, data: str
 ) -> None:
     """Cancel tap on the "⏹ Shut" confirm; restore the submenu.
 
@@ -2087,38 +2436,21 @@ async def _handle_pause_shutdown_cancel_callback(
         return
 
     await callback_query.answer(f"Cancelled shut of {strategy_name}")
-    current_level = _read_pause_level(runner, strategy_name)
+    current_mode = _read_running_mode(strategy_name)
     try:
         await callback_query.edit_message_reply_markup(
-            get_strategy_pause_submenu(strategy_name, current_level)
+            get_strategy_pause_submenu(strategy_name, current_mode)
         )
     except Exception as e:
         logger.debug(f"edit_message_reply_markup noop on shut cancel: {e}")
 
 
-async def _handle_strategies_back_callback(
-    callback_query: CallbackQuery, runner
-) -> None:
-    """Submenu back button: re-render the strategies keyboard."""
-    await callback_query.answer("Back to strategies")
-    await _edit_message_with_strategies_keyboard(
-        callback_query,
-        runner,
-        "📋 Available strategies:",
-    )
-
-
 async def _handle_stat_status_detail_callback(
-    client: Client, callback_query: CallbackQuery, data: str, runner: Any
+    client: Client, callback_query: CallbackQuery, data: str
 ) -> None:
-    """Show per-strategy status detail (Status → Strategy drill-down).
-
-    Uses the same ``_format_strategy_status`` helper that renders
-    pause level, basket/pair assets, history progress, and last-tick
-    times for a single strategy.
-    """
+    """Show per-strategy status detail (Strategies drill-down)."""
     name = data.split(":", 1)[1]
-    strategy = runner.strategies.get(name) if runner else None
+    strategy = _strategy(name)
     if not strategy:
         await callback_query.answer(f"Strategy '{name}' not found.")
         return
@@ -2134,32 +2466,32 @@ async def _handle_stat_status_detail_callback(
 
 
 async def _handle_stat_status_back_callback(
-    callback_query: CallbackQuery, runner: Any
+    callback_query: CallbackQuery,
 ) -> None:
-    """Go back to the strategy status list."""
+    """Go back to the strategy status list with controls."""
     await callback_query.answer()
-    strategies = getattr(runner, "strategies", None) if runner else None
-    if not strategies:
+    if not _iter_registry_strategies():
         await callback_query.edit_message_text("No strategies available.")
         return
+    await _render_strategy_status(None, callback_query)
 
-    lines = ["📊 Strategy Status — select a strategy:"]
-    for name, strategy in strategies.items():
-        is_listening = bool(getattr(strategy, "is_listening", False))
-        status_emoji = "🟢" if is_listening else "🔴"
-        lines.append(f"{status_emoji} {name}")
 
-    await callback_query.edit_message_text(
-        "\n".join(lines),
-        reply_markup=get_strategy_status_keyboard(strategies),
-    )
+async def _handle_strategies_status_refresh_callback(
+    callback_query: CallbackQuery,
+) -> None:
+    """Refresh the Strategies view from live registry state."""
+    await callback_query.answer("Refreshed.")
+    if not _iter_registry_strategies():
+        await callback_query.edit_message_text("No strategies available.")
+        return
+    await _render_strategy_status(None, callback_query)
 
 
 async def _handle_invalidate_all_baskets_callback(
-    callback_query: CallbackQuery, runner: Any
+    callback_query: CallbackQuery,
 ) -> None:
     """First tap on invalidate-all; show the two-tap confirm keyboard."""
-    grouped = _collect_active_baskets_by_strategy(runner)
+    grouped = _collect_active_baskets_by_strategy()
     if not grouped:
         await callback_query.answer("No active baskets to invalidate.")
         return
@@ -2181,21 +2513,21 @@ async def _handle_invalidate_all_baskets_callback(
 
 
 async def _handle_invalidate_all_baskets_confirm_callback(
-    callback_query: CallbackQuery, runner: Any
+    callback_query: CallbackQuery,
 ) -> None:
     """Second tap on invalidate-all; publish ``baskets:invalidate`` per strategy."""
-    grouped = _collect_active_baskets_by_strategy(runner)
+    grouped = _collect_active_baskets_by_strategy()
     if not grouped:
         await callback_query.answer("No active baskets to invalidate.")
         return
 
-    if getattr(runner, "publisher", None) is None:
+    if _get_registered_service("event_bus") is None:
         await callback_query.answer("Publisher not initialized.", show_alert=True)
         return
 
     total = 0
     for strategy_name, baskets in grouped.items():
-        await _publish_baskets_invalidate(runner, strategy_name, baskets)
+        await _publish_baskets_invalidate(strategy_name, baskets)
         total += len(baskets)
 
     await callback_query.answer(f"Invalidated {total} basket(s).")
@@ -2211,22 +2543,207 @@ async def _handle_invalidate_all_baskets_confirm_callback(
 
 
 async def _handle_invalidate_all_baskets_cancel_callback(
-    callback_query: CallbackQuery, runner: Any
+    callback_query: CallbackQuery,
 ) -> None:
     """Cancel tap on invalidate-all; restore the basket status view."""
     await callback_query.answer("Cancelled.")
     try:
-        await _render_baskets_status(callback_query, runner)
+        await _render_baskets_status(callback_query)
     except Exception as e:
         logger.debug(f"edit_message_text noop on invalidate-all cancel: {e}")
 
 
 async def _handle_baskets_status_refresh_callback(
-    callback_query: CallbackQuery, runner: Any
+    callback_query: CallbackQuery,
 ) -> None:
-    """Refresh the Status → Baskets view from live strategy state."""
+    """Refresh the Strategies → Baskets view from live strategy state."""
     await callback_query.answer("Refreshed.")
     try:
-        await _render_baskets_status(callback_query, runner)
+        await _render_baskets_status(callback_query)
     except Exception as e:
         logger.debug(f"edit_message_text noop on baskets refresh: {e}")
+
+
+async def _handle_strategies_baskets_callback(
+    callback_query: CallbackQuery,
+) -> None:
+    """Strategies footer → Baskets drill-down."""
+    await callback_query.answer()
+    try:
+        await _render_baskets_status(callback_query)
+    except Exception as e:
+        logger.debug(f"edit_message_text noop on strategies baskets: {e}")
+
+
+async def _handle_services_status_refresh_callback(
+    client: Client, callback_query: CallbackQuery
+) -> None:
+    await callback_query.answer("Refreshed.")
+    try:
+        await _render_services_status(client, callback_query)
+    except Exception as e:
+        logger.debug(f"edit_message_text noop on services refresh: {e}")
+
+
+async def _handle_service_status_callback(
+    client: Client, callback_query: CallbackQuery, data: str
+) -> None:
+    """Per-service Status drill-down from the Services inline keyboard."""
+    service_id = data[len("svc_status:") :]
+    text = _format_service_detail_text(service_id)
+    if text is None:
+        await callback_query.answer(
+            f"Service '{service_id}' not available.", show_alert=True
+        )
+        return
+    await callback_query.answer()
+    await _safe_edit_or_send(
+        client,
+        callback_query,
+        text,
+        reply_markup=get_services_detail_back_keyboard(),
+    )
+
+
+async def _handle_service_start_callback(
+    client: Client, callback_query: CallbackQuery, data: str
+) -> None:
+    service_id = data[len("svc_start:") :]
+    registry = get_service_registry()
+    if registry is None:
+        await callback_query.answer("Service registry not available.", show_alert=True)
+        return
+    try:
+        await registry.start(service_id)
+        await callback_query.answer(f"Started {service_id}.")
+    except Exception as exc:
+        logger.exception("Failed to start service {}", service_id)
+        await callback_query.answer(f"Failed to start: {exc}", show_alert=True)
+        return
+    try:
+        await _render_services_status(client, callback_query)
+    except Exception as e:
+        logger.debug(f"edit_message_text noop on service start: {e}")
+
+
+async def _handle_service_stop_callback(
+    client: Client, callback_query: CallbackQuery, data: str
+) -> None:
+    service_id = data[len("svc_stop:") :]
+    registry = get_service_registry()
+    if registry is None:
+        await callback_query.answer("Service registry not available.", show_alert=True)
+        return
+    try:
+        await registry.stop(service_id)
+        await callback_query.answer(f"Stopped {service_id}.")
+    except Exception as exc:
+        logger.exception("Failed to stop service {}", service_id)
+        await callback_query.answer(f"Failed to stop: {exc}", show_alert=True)
+        return
+    try:
+        await _render_services_status(client, callback_query)
+    except Exception as e:
+        logger.debug(f"edit_message_text noop on service stop: {e}")
+
+
+async def _handle_jobs_status_refresh_callback(
+    client: Client, callback_query: CallbackQuery
+) -> None:
+    await callback_query.answer("Refreshed.")
+    try:
+        await _render_jobs_status(client, callback_query)
+    except Exception as e:
+        logger.debug(f"edit_message_text noop on jobs refresh: {e}")
+
+
+async def _handle_stats_main_callback(
+    client: Client, callback_query: CallbackQuery
+) -> None:
+    await callback_query.answer()
+    reply_photo, reply_text = _stats_reply_adapters_from_callback(
+        client, callback_query
+    )
+    await _deliver_main_stats(reply_photo=reply_photo, reply_text=reply_text)
+
+
+async def _handle_stats_strategy_callback(
+    client: Client, callback_query: CallbackQuery
+) -> None:
+    await callback_query.answer()
+    reply_photo, reply_text = _stats_reply_adapters_from_callback(
+        client, callback_query
+    )
+    await _deliver_per_strategy_stats(
+        reply_photo=reply_photo, reply_text=reply_text
+    )
+
+
+async def _handle_stats_symbol_callback(
+    client: Client, callback_query: CallbackQuery
+) -> None:
+    await callback_query.answer()
+    reply_photo, reply_text = _stats_reply_adapters_from_callback(
+        client, callback_query
+    )
+    await _deliver_per_symbol_stats(reply_photo=reply_photo, reply_text=reply_text)
+
+
+async def _handle_job_pause_callback(
+    client: Client, callback_query: CallbackQuery, data: str
+) -> None:
+    job_id = data[len("job_pause:") :]
+    scheduler = _scheduler()
+    if scheduler is None:
+        await callback_query.answer("Scheduler not available.", show_alert=True)
+        return
+    scheduler.pause_job(job_id)
+    await callback_query.answer(f"Paused {job_id}.")
+    try:
+        await _render_jobs_status(client, callback_query)
+    except Exception as e:
+        logger.debug(f"edit_message_text noop on job pause: {e}")
+
+
+async def _handle_job_resume_callback(
+    client: Client, callback_query: CallbackQuery, data: str
+) -> None:
+    job_id = data[len("job_resume:") :]
+    scheduler = _scheduler()
+    if scheduler is None:
+        await callback_query.answer("Scheduler not available.", show_alert=True)
+        return
+    scheduler.resume_job(job_id)
+    await callback_query.answer(f"Resumed {job_id}.")
+    try:
+        await _render_jobs_status(client, callback_query)
+    except Exception as e:
+        logger.debug(f"edit_message_text noop on job resume: {e}")
+
+
+async def _handle_job_run_callback(
+    client: Client, callback_query: CallbackQuery, data: str
+) -> None:
+    job_id = data[len("job_run:") :]
+    scheduler = _scheduler()
+    if scheduler is None:
+        await callback_query.answer("Scheduler not available.", show_alert=True)
+        return
+    job = next((j for j in scheduler.jobs if j.job_id == job_id), None)
+    if job is not None and job.is_paused:
+        await callback_query.answer("Job is paused; resume first.", show_alert=True)
+        return
+    try:
+        scheduler.run_job_now(job_id)
+        await callback_query.answer(f"Triggered {job_id}.")
+    except KeyError:
+        await callback_query.answer(f"Unknown job: {job_id}", show_alert=True)
+        return
+    except Exception as exc:
+        logger.exception("Failed to run job {}", job_id)
+        await callback_query.answer(f"Failed to run: {exc}", show_alert=True)
+        return
+    try:
+        await _render_jobs_status(client, callback_query)
+    except Exception as e:
+        logger.debug(f"edit_message_text noop on job run: {e}")

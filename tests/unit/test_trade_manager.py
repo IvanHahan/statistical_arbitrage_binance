@@ -5,7 +5,7 @@ Tests cover:
 - Close failure cooldown to prevent death loops
 - Signal routing and position sync
 - Operator alert on open/close execution failure (published on
-  ``telegram:notify`` stream per ADR-007)
+  the event bus as ``telegram_notification``)
 - Binance error-code extraction in failure alerts (T-016)
 """
 
@@ -27,46 +27,45 @@ from src.domain import (
     TradeLeg,
 )
 from src.execution import BaseExecutionEngine
-from src.position_manager import BasePositionManager
-from src.streams.consumer import BaseConsumer
-from src.streams.listeners import StreamKey
-from src.streams.publisher import BasePublisher
-from src.trade_manager import (
+from src.data_operations.positions import PositionCRUD
+from src.services.event_bus import EventType
+from tests.unit.conftest import CapturingEventBus
+from tests.unit.trading_service_helpers import make_mock_event_bus_service
+from src.services.trading_service import (
     MAX_LOCK_DURATION_SEC,
     TELEGRAM_MAX_MESSAGE_LENGTH,
     TRADE_MANAGER_STREAM,
-    TRADES_STREAM,
-    TRADING_LOCK_STREAM,
-    TRADING_UNLOCK_STREAM,
     CloseFailureRecord,
-    TradeManager,
     TradeManagerConfig,
+    TradingService,
     _extract_error_code,
 )
 
 
 @pytest.fixture
-def mock_consumer():
-    """Create mock consumer."""
-    consumer = AsyncMock(spec=BaseConsumer)
-    consumer.register_callback = AsyncMock()
-    return consumer
+def mock_event_bus_service():
+    """Create a mock RedisEventBusService for TradingService."""
+    return make_mock_event_bus_service()
 
 
 @pytest.fixture
-def mock_publisher():
-    """Create mock publisher."""
-    publisher = AsyncMock(spec=BasePublisher)
-    publisher.publish = AsyncMock(return_value="test-entry-id")
-    return publisher
+def mock_publisher(mock_event_bus_service):
+    """Backward-compatible alias for tests asserting event-bus publishes."""
+    return mock_event_bus_service
 
 
 @pytest.fixture
-def mock_position_manager():
-    """Create mock position manager."""
-    pm = AsyncMock(spec=BasePositionManager)
+def mock_bus(capturing_event_bus: CapturingEventBus) -> CapturingEventBus:
+    return capturing_event_bus
+
+
+@pytest.fixture
+def mock_position_crud():
+    """Create mock PositionCRUD for TradingService."""
+    pm = AsyncMock(spec=PositionCRUD)
     pm.get_all_active_positions = AsyncMock(return_value=[])
-    pm.create_position = AsyncMock()
+    pm.has_active_positions = AsyncMock(return_value=False)
+    pm.create = AsyncMock()
     pm.close_position = AsyncMock()
     return pm
 
@@ -80,20 +79,19 @@ def mock_execution_engine():
 
 @pytest_asyncio.fixture
 async def trade_manager(
-    mock_consumer, mock_publisher, mock_position_manager, mock_execution_engine
+    mock_event_bus_service, mock_position_crud, mock_execution_engine
 ):
-    """Create a TradeManager with all mocks."""
+    """Create a TradingService with all mocks."""
     config = TradeManagerConfig(
         position_budget_usd=1000.0,
         max_positions=2,
         max_close_failures=3,
         close_failure_cooldown_sec=300.0,
     )
-    return TradeManager(
+    return TradingService(
         config=config,
-        consumer=mock_consumer,
-        publisher=mock_publisher,
-        position_manager=mock_position_manager,
+        event_bus_service=mock_event_bus_service,
+        position_crud=mock_position_crud,
         execution_engine=mock_execution_engine,
     )
 
@@ -204,11 +202,11 @@ async def test_failed_close_does_not_crash(
     sample_close_signal,
     failed_execution_result,
     mock_execution_engine,
-    mock_position_manager,
+    mock_position_crud,
 ):
     """Failed CLOSE execution must not crash with 'NoneType has no attribute...'."""
     # Position exists in active positions
-    mock_position_manager.get_all_active_positions = AsyncMock(
+    mock_position_crud.get_all_active_positions = AsyncMock(
         return_value=[
             Position(
                 id="test-position-id",
@@ -244,15 +242,15 @@ async def test_failed_close_does_not_crash(
 
 
 @pytest.mark.asyncio
-async def test_successful_open_publishes_to_trades_stream(
+async def test_successful_open_publishes_executed_trade_event(
     trade_manager,
     sample_open_signal,
     filled_execution_result,
     mock_execution_engine,
-    mock_publisher,
-    mock_position_manager,
+    mock_position_crud,
+    mock_bus,
 ):
-    """Successful OPEN should publish position to trades stream."""
+    """Successful OPEN should publish position as an executed_trade event."""
     mock_execution_engine.execute = AsyncMock(return_value=filled_execution_result)
 
     created_position = Position(
@@ -279,16 +277,18 @@ async def test_successful_open_publishes_to_trades_stream(
         ],
         metadata={"ratio": 16.67},
     )
-    mock_position_manager.create_position = AsyncMock(return_value=created_position)
+    mock_position_crud.create = AsyncMock(return_value=created_position)
 
     await trade_manager.on_trade_signal(sample_open_signal)
 
     # sync_position publishes to positions:opened, then on_trade_signal
-    # publishes to TRADES_STREAM
-    trades_calls = [
-        c for c in mock_publisher.publish.call_args_list if c[0][0] == TRADES_STREAM
+    # publishes executed_trade on the event bus
+    trade_calls = [
+        c
+        for c in trade_manager._event_bus_service.publish.await_args_list
+        if c.args[0] == EventType.EXECUTED_TRADE
     ]
-    assert len(trades_calls) == 1
+    assert len(trade_calls) == 1
 
 
 # ============================================================================
@@ -302,10 +302,10 @@ async def test_close_failure_tracked(
     sample_close_signal,
     failed_execution_result,
     mock_execution_engine,
-    mock_position_manager,
+    mock_position_crud,
 ):
     """Failed close should increment failure count."""
-    mock_position_manager.get_all_active_positions = AsyncMock(
+    mock_position_crud.get_all_active_positions = AsyncMock(
         return_value=[
             Position(
                 id="test-position-id",
@@ -340,7 +340,7 @@ async def test_close_success_clears_failure_record(
     sample_close_signal,
     filled_execution_result,
     mock_execution_engine,
-    mock_position_manager,
+    mock_position_crud,
 ):
     """Successful close should clear failure record."""
     # Pre-populate a failure record
@@ -348,7 +348,7 @@ async def test_close_success_clears_failure_record(
     trade_manager._close_failures["test-position-id"].count = 2
     trade_manager._close_failures["test-position-id"].last_failure_time = 0.0
 
-    mock_position_manager.get_all_active_positions = AsyncMock(
+    mock_position_crud.get_all_active_positions = AsyncMock(
         return_value=[
             Position(
                 id="test-position-id",
@@ -383,7 +383,7 @@ async def test_close_success_clears_failure_record(
             ),
         ],
     )
-    mock_position_manager.close_position = AsyncMock(return_value=closed_position)
+    mock_position_crud.close_position = AsyncMock(return_value=closed_position)
 
     await trade_manager.on_trade_signal(sample_close_signal)
 
@@ -396,10 +396,10 @@ async def test_close_cooldown_blocks_repeated_attempts(
     sample_close_signal,
     failed_execution_result,
     mock_execution_engine,
-    mock_position_manager,
+    mock_position_crud,
 ):
     """After max_close_failures, subsequent close signals should be skipped."""
-    mock_position_manager.get_all_active_positions = AsyncMock(
+    mock_position_crud.get_all_active_positions = AsyncMock(
         return_value=[
             Position(
                 id="test-position-id",
@@ -440,10 +440,10 @@ async def test_close_cooldown_allows_after_timeout(
     sample_close_signal,
     failed_execution_result,
     mock_execution_engine,
-    mock_position_manager,
+    mock_position_crud,
 ):
     """After cooldown expires, close attempts should be allowed again."""
-    mock_position_manager.get_all_active_positions = AsyncMock(
+    mock_position_crud.get_all_active_positions = AsyncMock(
         return_value=[
             Position(
                 id="test-position-id",
@@ -539,11 +539,11 @@ async def test_execute_sets_leg_quantities(
 async def test_open_skipped_when_max_positions_reached(
     trade_manager,
     sample_open_signal,
-    mock_position_manager,
+    mock_position_crud,
     mock_execution_engine,
 ):
     """OPEN signal should be skipped when max_positions is reached."""
-    mock_position_manager.get_all_active_positions = AsyncMock(
+    mock_position_crud.get_all_active_positions = AsyncMock(
         return_value=[
             Position(
                 id="pos-1", strategy_type="pairs_strategy", status="OPEN", legs=[]
@@ -564,19 +564,12 @@ async def test_open_skipped_when_max_positions_reached(
 # ============================================================================
 
 
-def _decode_alert(publisher: AsyncMock, call_index: int = 0) -> TelegramNotification:
-    """Decode the ``data`` JSON on the i'th ``publisher.publish`` call to
-    the ``telegram:notify`` stream."""
-    payload = publisher.publish.await_args_list[call_index].args[1]
-    return TelegramNotification(**json.loads(payload["data"]))
-
-
-def _alert_calls(publisher: AsyncMock) -> list:
-    """All ``publisher.publish`` calls whose stream is ``telegram:notify``."""
+def _alert_calls(bus: CapturingEventBus) -> list:
+    """All event-bus ``publish`` calls for ``telegram_notification``."""
     return [
-        c
-        for c in publisher.publish.call_args_list
-        if c.args[0] == StreamKey.TELEGRAM_NOTIFY
+        (event_type, payload)
+        for event_type, payload in bus.published
+        if event_type == EventType.TELEGRAM_NOTIFICATION
     ]
 
 
@@ -586,16 +579,15 @@ async def test_failed_open_publishes_alert_on_telegram_notify(
     sample_open_signal,
     failed_execution_result,
     mock_execution_engine,
-    mock_publisher,
+    mock_bus,
 ):
-    """Failed OPEN execution must publish a Telegram alert (ADR-007)."""
     mock_execution_engine.execute = AsyncMock(return_value=failed_execution_result)
 
     await trade_manager.on_trade_signal(sample_open_signal)
 
-    calls = _alert_calls(mock_publisher)
+    calls = _alert_calls(mock_bus)
     assert len(calls) == 1
-    n = TelegramNotification(**json.loads(calls[0].args[1]["data"]))
+    n = TelegramNotification(**json.loads(calls[0][1]["data"]))
     assert n.level == "error"
     body = n.text
     assert "Position Open Failed" in body
@@ -612,11 +604,11 @@ async def test_failed_close_publishes_alert_on_telegram_notify(
     sample_close_signal,
     failed_execution_result,
     mock_execution_engine,
-    mock_position_manager,
-    mock_publisher,
+    mock_position_crud,
+    mock_bus,
 ):
     """Failed CLOSE execution must publish a Telegram alert (ADR-007)."""
-    mock_position_manager.get_all_active_positions = AsyncMock(
+    mock_position_crud.get_all_active_positions = AsyncMock(
         return_value=[
             Position(
                 id="test-position-id",
@@ -647,9 +639,9 @@ async def test_failed_close_publishes_alert_on_telegram_notify(
 
     await trade_manager.on_trade_signal(sample_close_signal)
 
-    calls = _alert_calls(mock_publisher)
+    calls = _alert_calls(mock_bus)
     assert len(calls) == 1
-    n = TelegramNotification(**json.loads(calls[0].args[1]["data"]))
+    n = TelegramNotification(**json.loads(calls[0][1]["data"]))
     assert n.level == "error"
     body = n.text
     assert "Position Close Failed" in body
@@ -664,12 +656,12 @@ async def test_successful_execution_does_not_publish_alert(
     sample_open_signal,
     filled_execution_result,
     mock_execution_engine,
-    mock_position_manager,
-    mock_publisher,
+    mock_position_crud,
+    mock_bus,
 ):
     """Successful execution must NOT publish a Telegram alert."""
     mock_execution_engine.execute = AsyncMock(return_value=filled_execution_result)
-    mock_position_manager.create_position = AsyncMock(
+    mock_position_crud.create = AsyncMock(
         return_value=Position(
             id=sample_open_signal.id,
             strategy_type="pairs_strategy",
@@ -681,7 +673,7 @@ async def test_successful_execution_does_not_publish_alert(
 
     await trade_manager.on_trade_signal(sample_open_signal)
 
-    _alert_calls(mock_publisher) == []  # no alert calls
+    assert _alert_calls(mock_bus) == []  # no alert calls
 
 
 @pytest.mark.asyncio
@@ -690,11 +682,11 @@ async def test_cooldown_skipped_signal_does_not_publish_alert(
     sample_close_signal,
     failed_execution_result,
     mock_execution_engine,
-    mock_position_manager,
-    mock_publisher,
+    mock_position_crud,
+    mock_bus,
 ):
     """Signals skipped by close cooldown must NOT publish (no execution)."""
-    mock_position_manager.get_all_active_positions = AsyncMock(
+    mock_position_crud.get_all_active_positions = AsyncMock(
         return_value=[
             Position(
                 id="test-position-id",
@@ -718,11 +710,11 @@ async def test_cooldown_skipped_signal_does_not_publish_alert(
     # Drive 3 failures to enter cooldown
     for _ in range(3):
         await trade_manager.on_trade_signal(sample_close_signal)
-    assert len(_alert_calls(mock_publisher)) == 3
+    assert len(_alert_calls(mock_bus)) == 3
 
     # 4th attempt should be skipped (cooldown), no notification
     await trade_manager.on_trade_signal(sample_close_signal)
-    assert len(_alert_calls(mock_publisher)) == 3
+    assert len(_alert_calls(mock_bus)) == 3
 
 
 @pytest.mark.asyncio
@@ -731,9 +723,9 @@ async def test_alert_publish_failure_does_not_crash_trade_manager(
     sample_open_signal,
     failed_execution_result,
     mock_execution_engine,
-    mock_publisher,
+    mock_bus,
 ):
-    """A failure in publisher.publish must not break the trade loop.
+    """A failure in event-bus publish must not break the trade loop.
 
     ``on_trade_signal`` already wraps its body in a top-level
     ``try/except Exception`` (so the consumer doesn't see crashes on
@@ -742,7 +734,7 @@ async def test_alert_publish_failure_does_not_crash_trade_manager(
     transport failure) is enforced in PositionReconcilerJob, not
     TradeManager.
     """
-    mock_publisher.publish = AsyncMock(side_effect=RuntimeError("bus down"))
+    mock_bus.publish = AsyncMock(side_effect=RuntimeError("bus down"))  # type: ignore[method-assign]
     mock_execution_engine.execute = AsyncMock(return_value=failed_execution_result)
 
     # Must not raise
@@ -839,7 +831,7 @@ class TestNotifyExecutionFailureErrorCode:
         )
 
     @pytest.mark.asyncio
-    async def test_alert_body_for_code_minus_2019(self, trade_manager, mock_publisher):
+    async def test_alert_body_for_code_minus_2019(self, trade_manager, mock_bus):
         """Insufficient-margin failure (-2019) appends `[code=-2019]`."""
         signal = self._build_signal()
         result = self._failed_result(
@@ -858,16 +850,16 @@ class TestNotifyExecutionFailureErrorCode:
             "APIError(code=-2019): Margin is insufficient."
             " [code=-2019]"
         )
-        calls = _alert_calls(mock_publisher)
+        calls = _alert_calls(mock_bus)
         assert len(calls) == 1
-        n = TelegramNotification(**json.loads(calls[0].args[1]["data"]))
+        n = TelegramNotification(**json.loads(calls[0][1]["data"]))
         assert n.level == "error"
         body = n.text
         assert body == expected
         assert len(body) <= TELEGRAM_MAX_MESSAGE_LENGTH
 
     @pytest.mark.asyncio
-    async def test_alert_body_for_code_minus_4164(self, trade_manager, mock_publisher):
+    async def test_alert_body_for_code_minus_4164(self, trade_manager, mock_bus):
         """Min-notional failure (-4164) appends `[code=-4164]` suffix."""
         signal = self._build_signal()
         result = self._failed_result(
@@ -886,16 +878,16 @@ class TestNotifyExecutionFailureErrorCode:
             "than 5 (unless you choose reduce only)."
             " [code=-4164]"
         )
-        calls = _alert_calls(mock_publisher)
+        calls = _alert_calls(mock_bus)
         assert len(calls) == 1
-        n = TelegramNotification(**json.loads(calls[0].args[1]["data"]))
+        n = TelegramNotification(**json.loads(calls[0][1]["data"]))
         assert n.level == "error"
         body = n.text
         assert body == expected
         assert len(body) <= TELEGRAM_MAX_MESSAGE_LENGTH
 
     @pytest.mark.asyncio
-    async def test_alert_body_for_code_minus_2027(self, trade_manager, mock_publisher):
+    async def test_alert_body_for_code_minus_2027(self, trade_manager, mock_bus):
         """Per-symbol cap failure (-2027) appends `[code=-2027]` suffix."""
         signal = self._build_signal()
         result = self._failed_result(
@@ -914,9 +906,9 @@ class TestNotifyExecutionFailureErrorCode:
             "position at current leverage."
             " [code=-2027]"
         )
-        calls = _alert_calls(mock_publisher)
+        calls = _alert_calls(mock_bus)
         assert len(calls) == 1
-        n = TelegramNotification(**json.loads(calls[0].args[1]["data"]))
+        n = TelegramNotification(**json.loads(calls[0][1]["data"]))
         assert n.level == "error"
         body = n.text
         assert body == expected
@@ -924,7 +916,7 @@ class TestNotifyExecutionFailureErrorCode:
 
     @pytest.mark.asyncio
     async def test_alert_body_without_code_is_unchanged(
-        self, trade_manager, mock_publisher
+        self, trade_manager, mock_bus
     ):
         """Regression guard: when no `code=` token is present, no suffix is
         appended and the message keeps its original shape."""
@@ -940,9 +932,9 @@ class TestNotifyExecutionFailureErrorCode:
             "Signal ID: snapshot-signal\n"
             "Error: connection refused"
         )
-        calls = _alert_calls(mock_publisher)
+        calls = _alert_calls(mock_bus)
         assert len(calls) == 1
-        n = TelegramNotification(**json.loads(calls[0].args[1]["data"]))
+        n = TelegramNotification(**json.loads(calls[0][1]["data"]))
         assert n.level == "error"
         body = n.text
         assert body == expected
@@ -951,7 +943,7 @@ class TestNotifyExecutionFailureErrorCode:
 
     @pytest.mark.asyncio
     async def test_alert_body_truncated_when_error_exceeds_telegram_limit(
-        self, trade_manager, mock_publisher
+        self, trade_manager, mock_bus
     ):
         """A pathological multi-kilobyte error must be truncated to the
         Telegram limit before publishing. Defensive: should never trigger
@@ -963,9 +955,9 @@ class TestNotifyExecutionFailureErrorCode:
 
         await trade_manager._notify_execution_failure(signal, result)
 
-        calls = _alert_calls(mock_publisher)
+        calls = _alert_calls(mock_bus)
         assert len(calls) == 1
-        n = TelegramNotification(**json.loads(calls[0].args[1]["data"]))
+        n = TelegramNotification(**json.loads(calls[0][1]["data"]))
         body = n.text
         assert len(body) <= TELEGRAM_MAX_MESSAGE_LENGTH
         assert body.endswith("…")  # truncation marker
@@ -977,13 +969,13 @@ class TestNotifyExecutionFailureErrorCode:
         sample_close_signal,
         failed_execution_result,
         mock_execution_engine,
-        mock_position_manager,
-        mock_publisher,
+        mock_position_crud,
+        mock_bus,
     ):
         """For a CLOSE failure with an APIError code and a tracked failure
         record, the alert must include both `[code=-NNNN]` (on the Error
         line) and `Failure #X/Y` (on its own line below)."""
-        mock_position_manager.get_all_active_positions = AsyncMock(
+        mock_position_crud.get_all_active_positions = AsyncMock(
             return_value=[
                 Position(
                     id="test-position-id",
@@ -1006,9 +998,9 @@ class TestNotifyExecutionFailureErrorCode:
 
         await trade_manager.on_trade_signal(sample_close_signal)
 
-        calls = _alert_calls(mock_publisher)
+        calls = _alert_calls(mock_bus)
         assert len(calls) == 1
-        n = TelegramNotification(**json.loads(calls[0].args[1]["data"]))
+        n = TelegramNotification(**json.loads(calls[0][1]["data"]))
         body = n.text
         assert "[code=-2027]" in body
         assert "Failure #1/3" in body
@@ -1024,7 +1016,7 @@ class TestOpenFailureUntradeableEvent:
         self, trade_manager, sample_open_signal, mock_execution_engine, mock_publisher
     ):
         """When OPEN fails, symbols:untradeable is published with failed_symbols."""
-        from src.trade_manager import SYMBOLS_UNTRADEABLE_STREAM
+        from src.services.trading_service import SYMBOLS_UNTRADEABLE_STREAM
 
         failed_result = ExecutionResult(
             id=str(uuid4()),
@@ -1041,12 +1033,11 @@ class TestOpenFailureUntradeableEvent:
 
         untradeable_calls = [
             c
-            for c in mock_publisher.publish.call_args_list
-            if c[0][0] == SYMBOLS_UNTRADEABLE_STREAM
+            for c in mock_publisher.publish.await_args_list
+            if c.args[0] == SYMBOLS_UNTRADEABLE_STREAM
         ]
         assert len(untradeable_calls) == 1
-        _stream, data_dict = untradeable_calls[0][0]
-        payload = json.loads(data_dict["data"])
+        payload = untradeable_calls[0].args[1]
         assert payload["symbols"] == ["GALAUSDT"]
 
     @pytest.mark.asyncio
@@ -1054,7 +1045,7 @@ class TestOpenFailureUntradeableEvent:
         self, trade_manager, sample_open_signal, mock_execution_engine, mock_publisher
     ):
         """Backward-compat: if failed_symbols is None, use all leg symbols."""
-        from src.trade_manager import SYMBOLS_UNTRADEABLE_STREAM
+        from src.services.trading_service import SYMBOLS_UNTRADEABLE_STREAM
 
         failed_result = ExecutionResult(
             id=str(uuid4()),
@@ -1071,12 +1062,11 @@ class TestOpenFailureUntradeableEvent:
 
         untradeable_calls = [
             c
-            for c in mock_publisher.publish.call_args_list
-            if c[0][0] == SYMBOLS_UNTRADEABLE_STREAM
+            for c in mock_publisher.publish.await_args_list
+            if c.args[0] == SYMBOLS_UNTRADEABLE_STREAM
         ]
         assert len(untradeable_calls) == 1
-        _stream, data_dict = untradeable_calls[0][0]
-        payload = json.loads(data_dict["data"])
+        payload = untradeable_calls[0].args[1]
         assert set(payload["symbols"]) == {"BTCUSDT", "ETHUSDT"}
 
     @pytest.mark.asyncio
@@ -1086,14 +1076,14 @@ class TestOpenFailureUntradeableEvent:
         sample_open_signal,
         filled_execution_result,
         mock_execution_engine,
-        mock_position_manager,
+        mock_position_crud,
         mock_publisher,
     ):
         """Successful OPEN must NOT publish symbols:untradeable."""
-        from src.trade_manager import SYMBOLS_UNTRADEABLE_STREAM
+        from src.services.trading_service import SYMBOLS_UNTRADEABLE_STREAM
 
         mock_execution_engine.execute = AsyncMock(return_value=filled_execution_result)
-        mock_position_manager.create_position = AsyncMock(
+        mock_position_crud.create = AsyncMock(
             return_value=Position(
                 id=sample_open_signal.id,
                 strategy_type="pairs_strategy",
@@ -1107,8 +1097,8 @@ class TestOpenFailureUntradeableEvent:
 
         untradeable_calls = [
             c
-            for c in mock_publisher.publish.call_args_list
-            if c[0][0] == SYMBOLS_UNTRADEABLE_STREAM
+            for c in mock_publisher.publish.await_args_list
+            if c.args[0] == SYMBOLS_UNTRADEABLE_STREAM
         ]
         assert len(untradeable_calls) == 0
 
@@ -1124,28 +1114,28 @@ async def test_create_position_refused_does_not_publish(
     sample_open_signal,
     filled_execution_result,
     mock_execution_engine,
-    mock_position_manager,
+    mock_position_crud,
     mock_publisher,
 ):
     """T-032: create_position None → no stream events."""
-    from src.trade_manager import POSITIONS_OPENED_STREAM
+    from src.services.trading_service import POSITIONS_OPENED_STREAM
 
     mock_execution_engine.execute = AsyncMock(return_value=filled_execution_result)
-    mock_position_manager.create_position = AsyncMock(return_value=None)
+    mock_position_crud.create = AsyncMock(return_value=None)
 
     await trade_manager.on_trade_signal(sample_open_signal)
 
     opened_calls = [
         c
-        for c in mock_publisher.publish.call_args_list
-        if POSITIONS_OPENED_STREAM in c[0][0]
+        for c in mock_publisher.publish.await_args_list
+        if c.args[0] == POSITIONS_OPENED_STREAM
     ]
     assert len(opened_calls) == 0
 
 
 @pytest.mark.asyncio
 async def test_close_position_publishes_force_close_signal(
-    trade_manager, mock_position_manager, mock_publisher
+    trade_manager, mock_position_crud, mock_publisher
 ):
     """close_position must publish a FORCE_CLOSE signal when the position exists.
 
@@ -1178,13 +1168,13 @@ async def test_close_position_publishes_force_close_signal(
             ),
         ],
     )
-    mock_position_manager.get_position_by_id = AsyncMock(return_value=position)
+    mock_position_crud.get_by_id = AsyncMock(return_value=position)
 
     await trade_manager.close_position("pos-close-1")
 
     mock_publisher.publish.assert_awaited_once()
-    stream_key, payload = mock_publisher.publish.await_args.args
-    assert stream_key == TRADE_MANAGER_STREAM
+    event_type, payload = mock_publisher.publish.await_args.args
+    assert event_type == TRADE_MANAGER_STREAM
     signal = Signal.model_validate_json(payload["data"])
     assert signal.signal_type == "FORCE_CLOSE"
     assert signal.id == position.id
@@ -1198,10 +1188,10 @@ async def test_close_position_publishes_force_close_signal(
 
 @pytest.mark.asyncio
 async def test_close_position_missing_does_not_publish(
-    trade_manager, mock_position_manager, mock_publisher
+    trade_manager, mock_position_crud, mock_publisher
 ):
     """close_position is a no-op (no publish) when the position is not found."""
-    mock_position_manager.get_position_by_id = AsyncMock(return_value=None)
+    mock_position_crud.get_by_id = AsyncMock(return_value=None)
 
     await trade_manager.close_position("does-not-exist")
 
@@ -1280,10 +1270,10 @@ async def _setup_partial_close(
     sample_close_signal,
     partial_close_execution_result,
     mock_execution_engine,
-    mock_position_manager,
+    mock_position_crud,
 ):
     """Helper: configure mocks for a partial close scenario."""
-    mock_position_manager.get_all_active_positions = AsyncMock(
+    mock_position_crud.get_all_active_positions = AsyncMock(
         return_value=[
             Position(
                 id="test-position-id",
@@ -1322,8 +1312,8 @@ async def test_partial_close_publishes_warning_alert(
     partial_close_execution_result,
     partial_close_closed_position,
     mock_execution_engine,
-    mock_position_manager,
-    mock_publisher,
+    mock_position_crud,
+    mock_bus,
 ):
     """Partial close should publish a warning-level Telegram alert."""
     await _setup_partial_close(
@@ -1331,17 +1321,17 @@ async def test_partial_close_publishes_warning_alert(
         sample_close_signal,
         partial_close_execution_result,
         mock_execution_engine,
-        mock_position_manager,
+        mock_position_crud,
     )
-    mock_position_manager.close_position = AsyncMock(
+    mock_position_crud.close_position = AsyncMock(
         return_value=partial_close_closed_position
     )
 
     await trade_manager.on_trade_signal(sample_close_signal)
 
-    calls = _alert_calls(mock_publisher)
+    calls = _alert_calls(mock_bus)
     assert len(calls) == 1
-    n = TelegramNotification(**json.loads(calls[0].args[1]["data"]))
+    n = TelegramNotification(**json.loads(calls[0][1]["data"]))
     assert n.level == "warning"
     assert "Partially Closed" in n.text
     assert "BTCUSDT" in n.text
@@ -1357,7 +1347,7 @@ async def test_partial_close_passes_metadata_to_close_position(
     partial_close_execution_result,
     partial_close_closed_position,
     mock_execution_engine,
-    mock_position_manager,
+    mock_position_crud,
 ):
     """Partial close should pass metadata={'partial_close': True} to close_position."""
     await _setup_partial_close(
@@ -1365,18 +1355,18 @@ async def test_partial_close_passes_metadata_to_close_position(
         sample_close_signal,
         partial_close_execution_result,
         mock_execution_engine,
-        mock_position_manager,
+        mock_position_crud,
     )
-    mock_position_manager.close_position = AsyncMock(
+    mock_position_crud.close_position = AsyncMock(
         return_value=partial_close_closed_position
     )
 
     await trade_manager.on_trade_signal(sample_close_signal)
 
     # close_position should have been called with metadata containing partial_close
-    mock_position_manager.close_position.assert_awaited_once()
-    call_kwargs = mock_position_manager.close_position.await_args.kwargs
-    assert call_kwargs.get("metadata") == {"partial_close": True}
+    mock_position_crud.close_position.assert_awaited_once()
+    call_kwargs = mock_position_crud.close_position.await_args.kwargs
+    assert call_kwargs.get("metadata") == {"reason": "N/A", "partial_close": True}
 
 
 @pytest.mark.asyncio
@@ -1386,7 +1376,7 @@ async def test_partial_close_clears_failure_record(
     partial_close_execution_result,
     partial_close_closed_position,
     mock_execution_engine,
-    mock_position_manager,
+    mock_position_crud,
 ):
     """Partial close (success=True) should clear the close failure record."""
     # Pre-populate a failure record
@@ -1397,9 +1387,9 @@ async def test_partial_close_clears_failure_record(
         sample_close_signal,
         partial_close_execution_result,
         mock_execution_engine,
-        mock_position_manager,
+        mock_position_crud,
     )
-    mock_position_manager.close_position = AsyncMock(
+    mock_position_crud.close_position = AsyncMock(
         return_value=partial_close_closed_position
     )
 
@@ -1415,37 +1405,32 @@ async def test_partial_close_publishes_lifecycle_events(
     partial_close_execution_result,
     partial_close_closed_position,
     mock_execution_engine,
-    mock_position_manager,
+    mock_position_crud,
     mock_publisher,
 ):
-    """Partial close should publish positions:closed lifecycle events."""
+    """Partial close should publish position_closed lifecycle event."""
     await _setup_partial_close(
         trade_manager,
         sample_close_signal,
         partial_close_execution_result,
         mock_execution_engine,
-        mock_position_manager,
+        mock_position_crud,
     )
-    mock_position_manager.close_position = AsyncMock(
+    mock_position_crud.close_position = AsyncMock(
         return_value=partial_close_closed_position
     )
 
     await trade_manager.on_trade_signal(sample_close_signal)
 
-    # Should publish positions:closed + positions:closed:pairs_strategy
+    from src.services.event_bus import EventType
+
     closed_calls = [
         c
-        for c in mock_publisher.publish.call_args_list
-        if c[0][0] == "positions:closed"
+        for c in mock_publisher.publish.await_args_list
+        if c.args[0] == EventType.POSITION_CLOSED
     ]
     assert len(closed_calls) == 1
-
-    strategy_closed_calls = [
-        c
-        for c in mock_publisher.publish.call_args_list
-        if c[0][0] == "positions:closed:pairs_strategy"
-    ]
-    assert len(strategy_closed_calls) == 1
+    assert closed_calls[0].args[1]["strategy_type"] == "pairs_strategy"
 
 
 @pytest.mark.asyncio
@@ -1455,8 +1440,8 @@ async def test_partial_close_does_not_publish_error_alert(
     partial_close_execution_result,
     partial_close_closed_position,
     mock_execution_engine,
-    mock_position_manager,
-    mock_publisher,
+    mock_position_crud,
+    mock_bus,
 ):
     """Partial close should NOT publish the error-level failure alert."""
     await _setup_partial_close(
@@ -1464,18 +1449,18 @@ async def test_partial_close_does_not_publish_error_alert(
         sample_close_signal,
         partial_close_execution_result,
         mock_execution_engine,
-        mock_position_manager,
+        mock_position_crud,
     )
-    mock_position_manager.close_position = AsyncMock(
+    mock_position_crud.close_position = AsyncMock(
         return_value=partial_close_closed_position
     )
 
     await trade_manager.on_trade_signal(sample_close_signal)
 
     # Only warning-level alert, no error-level alert
-    calls = _alert_calls(mock_publisher)
+    calls = _alert_calls(mock_bus)
     assert len(calls) == 1
-    n = TelegramNotification(**json.loads(calls[0].args[1]["data"]))
+    n = TelegramNotification(**json.loads(calls[0][1]["data"]))
     assert n.level == "warning"
 
 
@@ -1485,21 +1470,20 @@ async def test_partial_close_does_not_publish_error_alert(
 
 
 @pytest.mark.asyncio
-async def test_register_strategies_adds_lock_unlock_callbacks(
+async def test_on_start_registers_event_bus_listeners(
     trade_manager,
-    mock_consumer,
+    mock_event_bus_service,
 ):
-    """register_strategies must subscribe to trading:lock and trading:unlock."""
-    trade_manager.register_strategies(["pairs_strategy"])
+    """on_start must subscribe to trade and lock events on the event bus."""
+    await trade_manager.on_start()
 
-    lock_calls = [
-        c for c in mock_consumer.register_callback.call_args_list if c.args[0] == TRADING_LOCK_STREAM
-    ]
-    unlock_calls = [
-        c for c in mock_consumer.register_callback.call_args_list if c.args[0] == TRADING_UNLOCK_STREAM
-    ]
-    assert len(lock_calls) == 1
-    assert len(unlock_calls) == 1
+    event_types = {
+        c.args[1] for c in mock_event_bus_service.add_listener.call_args_list
+    }
+    assert EventType.TRADE_SIGNAL in event_types
+    assert EventType.TRADE_ON_DEMAND in event_types
+    assert EventType.TRADING_LOCK in event_types
+    assert EventType.TRADING_UNLOCK in event_types
 
 
 @pytest.mark.asyncio
@@ -1508,11 +1492,11 @@ async def test_trading_lock_blocks_open_signals(
     sample_open_signal,
     filled_execution_result,
     mock_execution_engine,
-    mock_position_manager,
+    mock_position_crud,
 ):
     """OPEN signals are skipped while the strategy is trading-locked."""
     mock_execution_engine.execute = AsyncMock(return_value=filled_execution_result)
-    mock_position_manager.create_position = AsyncMock(
+    mock_position_crud.create = AsyncMock(
         return_value=Position(
             id=sample_open_signal.id,
             strategy_type="pairs_strategy",
@@ -1535,11 +1519,11 @@ async def test_trading_unlock_allows_open_signals(
     sample_open_signal,
     filled_execution_result,
     mock_execution_engine,
-    mock_position_manager,
+    mock_position_crud,
 ):
     """OPEN signals are allowed again after the strategy is unlocked."""
     mock_execution_engine.execute = AsyncMock(return_value=filled_execution_result)
-    mock_position_manager.create_position = AsyncMock(
+    mock_position_crud.create = AsyncMock(
         return_value=Position(
             id=sample_open_signal.id,
             strategy_type="pairs_strategy",
@@ -1563,10 +1547,10 @@ async def test_trading_lock_does_not_block_close_signals(
     sample_close_signal,
     filled_execution_result,
     mock_execution_engine,
-    mock_position_manager,
+    mock_position_crud,
 ):
     """CLOSE/FORCE_CLOSE signals must still be processed while locked."""
-    mock_position_manager.get_all_active_positions = AsyncMock(
+    mock_position_crud.get_all_active_positions = AsyncMock(
         return_value=[
             Position(
                 id="test-position-id",
@@ -1586,7 +1570,7 @@ async def test_trading_lock_does_not_block_close_signals(
         ]
     )
     mock_execution_engine.execute = AsyncMock(return_value=filled_execution_result)
-    mock_position_manager.close_position = AsyncMock(
+    mock_position_crud.close_position = AsyncMock(
         return_value=Position(
             id="test-position-id",
             strategy_type="pairs_strategy",
@@ -1608,11 +1592,11 @@ async def test_trading_lock_stale_auto_released(
     sample_open_signal,
     filled_execution_result,
     mock_execution_engine,
-    mock_position_manager,
+    mock_position_crud,
 ):
     """Locks older than MAX_LOCK_DURATION_SEC are auto-released."""
     mock_execution_engine.execute = AsyncMock(return_value=filled_execution_result)
-    mock_position_manager.create_position = AsyncMock(
+    mock_position_crud.create = AsyncMock(
         return_value=Position(
             id=sample_open_signal.id,
             strategy_type="pairs_strategy",

@@ -11,7 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from src.basket_discovery.models import BasketDiscoveryConfig
-from src.strategies.basket_strategy import BasketStrategyConfig
+from src.services.basket_strategy_service import BasketStrategyConfig
 from src.utils.config import Settings
 
 REPO_ROOT = Path(__file__).resolve().parents[2]

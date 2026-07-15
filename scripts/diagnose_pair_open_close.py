@@ -1,7 +1,7 @@
 """Diagnosis script for opening and closing a pair position.
 
 Uses the full execution stack (BinanceClient → ExchangeExecutionEngine →
-TradeManager → InMemoryPositionManager) to verify that a pair position can be
+TradeManager → PositionCRUD) to verify that a pair position can be
 opened and closed cleanly for the symbols 1000000MOGUSDT and ILVUSDT.
 
 Run with the project venv:
@@ -28,9 +28,11 @@ from src.infra.exchange.binance_client import (  # noqa: E402
     BinanceClientError,
     BinanceRestClientConfig,
 )
-from src.position_manager.in_memory import InMemoryPositionManager  # noqa: E402
-from src.streams.publisher import AsyncQueuePublisher  # noqa: E402
-from src.trade_manager import TradeManager, TradeManagerConfig  # noqa: E402
+from unittest.mock import AsyncMock
+
+from src.data_operations.positions import PositionCRUD  # noqa: E402
+from src.services.trading_service import TradeManagerConfig, TradingService  # noqa: E402
+from tests.unit.trading_service_helpers import make_mock_event_bus_service  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -215,22 +217,17 @@ async def main() -> int:
         execution_engine = create_execution_engine(exec_config, client=client)
         print(f"   ExecutionEngine: {type(execution_engine).__name__}")
 
-        position_manager = InMemoryPositionManager(commission_rate=0.0002)
-        print("   PositionManager: InMemoryPositionManager")
-
-        # AsyncQueuePublisher works without Redis
-        publisher = AsyncQueuePublisher()
-        print("   Publisher: AsyncQueuePublisher")
+        position_crud = AsyncMock(spec=PositionCRUD)
+        print("   PositionCRUD: PositionCRUD")
 
         tm_config = TradeManagerConfig(
             position_budget_usd=POSITION_BUDGET_USD,
             max_positions=1,
         )
-        trade_manager = TradeManager(
+        trade_manager = TradingService(
             config=tm_config,
-            consumer=None,  # type: ignore[arg-type]
-            publisher=publisher,
-            position_manager=position_manager,
+            event_bus_service=make_mock_event_bus_service(),
+            position_crud=position_crud,
             execution_engine=execution_engine,
         )
         print(f"   TradeManager: initialized (budget=${POSITION_BUDGET_USD})")

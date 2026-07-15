@@ -4,7 +4,8 @@ global_config:
   commission_rate: 0.0005
   backoff_entry_sec: 300
 
-risk_manager:
+position_monitor:
+  commission_rate: 0.0005 # 0.05% — commission applied in PnL calculations
   stop_loss_pct: 0.03 # 3% — close if position drops 3% from entry
   take_profit_pct: 0.01 # 10% — close if position gains
   trailing_stop_pct: 0.003 # 0.3% — close if position drops 0.3% from peak
@@ -42,9 +43,6 @@ execution:
   client_type: futures
   leverage_ratio: 3
   margin_mode: CROSSED
-
-position_manager:
-  mode: hybrid
 
 strategies:
   trend_strategy:

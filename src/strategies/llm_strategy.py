@@ -6,14 +6,13 @@ from pydantic import BaseModel
 
 from src.llm.openai_client import OpenAIClient
 from src.llm.parsers import parse_json, parse_output_with_thinking
-from src.position_manager import BasePositionManager
+from src.data_operations.positions import PositionCRUD
+from src.services.event_bus.service import RedisEventBusService
 from src.strategies.trend_strategy import (
     TrendAnalysis,
     TrendStrategy,
     TrendStrategyConfig,
 )
-from src.streams.consumer import BaseConsumer
-from src.streams.publisher import BasePublisher
 
 
 class LLMStrategyConfig(TrendStrategyConfig):
@@ -42,15 +41,18 @@ class LLMStrategy(TrendStrategy):
     def __init__(
         self,
         config: LLMStrategyConfig,
-        position_manager: BasePositionManager,
+        position_crud: PositionCRUD,
         openai_client: Optional[OpenAIClient] = None,
-        publisher: Optional[BasePublisher] = None,
-        consumer: Optional[BaseConsumer] = None,
+        *,
+        event_bus_service: Optional[RedisEventBusService] = None,
         db_pool: Optional[Any] = None,
         strategy_name: Optional[str] = None,
     ) -> None:
         super().__init__(
-            config, position_manager, publisher, consumer, db_pool,
+            config,
+            position_crud,
+            event_bus_service=event_bus_service,
+            db_pool=db_pool,
             strategy_name=strategy_name,
         )
         self.openai_client = openai_client or OpenAIClient()
@@ -223,7 +225,7 @@ FINAL_OUTPUT: <prediction_json>
 if __name__ == "__main__":
     llm_strategy: Any = LLMStrategy(
         config=LLMStrategyConfig(),
-        position_manager=cast(BasePositionManager, None),
+        position_crud=cast(PositionCRUD, None),
         openai_client=OpenAIClient(),
     )
     response = llm_strategy._llm_should_open_position(

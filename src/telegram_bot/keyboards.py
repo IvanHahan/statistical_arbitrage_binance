@@ -10,13 +10,16 @@ from pyrogram.types import (
 )
 
 from src.domain import Position
+from src.jobs.base import JobState
 
-# Persistent keyboard button texts
+# Persistent keyboard button texts (main reply keyboard)
 BTN_POSITIONS = "📊 Positions"
-BTN_STRATEGIES = "📋 Strategies"
 BTN_STATISTICS = "📈 Statistics"
-BTN_START_ALL = "▶️ Start All"
-BTN_PAUSE_ALL = "⏸️ Pause All"
+BTN_SERVICES = "🧩 Services"
+BTN_JOBS = "⏱ Jobs"
+BTN_STRATEGIES = "📋 Strategies"
+
+# Kept for slash-command / cached-keyboard compatibility (not on main keyboard)
 BTN_CLOSE_ALL = "❌ Close All"
 BTN_HELP = "❓ Help"
 BTN_BACK = "🔙 Back"
@@ -24,12 +27,14 @@ BTN_MAIN_STATS = "🏠 Main Statistics"
 BTN_PER_STRATEGY_PNL = "📊 Per Strategy Stats"
 BTN_PER_SYMBOL_PNL = "📈 Per Symbol Stats"
 
-# Status submenu buttons
+# Legacy Status submenu buttons (still handled if an old reply keyboard is cached)
 BTN_STATUS = "📡 Status"
 BTN_STATUS_COLLECTOR = "📡 Collector"
 BTN_STATUS_STRATEGY = "📊 Strategy"
 BTN_STATUS_RISK = "🛡 Risk"
 BTN_STATUS_SCHEDULER = "⏱ Scheduler"
+BTN_STATUS_SERVICES = BTN_SERVICES
+BTN_STATUS_JOBS = BTN_JOBS
 BTN_STATUS_BASKETS = "📋 Baskets"
 
 # Dry-run badge — pinned as the top row of every reply keyboard when
@@ -41,52 +46,42 @@ BTN_STATUS_BASKETS = "📋 Baskets"
 BTN_DRY_RUN_BADGE = "🧪 DRY-RUN"
 
 
-# Pause-level display strings (kept in sync with src.strategies.base_strategy
-# PauseLevel values; this module does not import the strategy module to keep
-# the keyboard module decoupled from the strategy — see ADR-014 D4).
-PAUSE_LEVEL_NONE = "none"
-PAUSE_LEVEL_ENTRIES = "entries"
-PAUSE_LEVEL_ENTRIES_AND_EXITS = "entries_and_exits"
+# Running-mode display strings (kept in sync with
+# ``src.strategies.base_strategy``; this module stays decoupled from
+# strategy imports for the keyboard builder).
+RUNNING_MODE_FULL = "full"
+RUNNING_MODE_EXIT_ONLY = "exit_only"
 
-_PAUSE_LEVEL_LABELS: Dict[str, str] = {
-    PAUSE_LEVEL_NONE: "Full",
-    PAUSE_LEVEL_ENTRIES: "Entries paused",
-    PAUSE_LEVEL_ENTRIES_AND_EXITS: "Entries+exits paused",
+# Backward-compatible aliases for callback strings in flight.
+PAUSE_LEVEL_NONE = RUNNING_MODE_FULL
+PAUSE_LEVEL_ENTRIES = RUNNING_MODE_EXIT_ONLY
+
+_RUNNING_MODE_LABELS: Dict[str, str] = {
+    RUNNING_MODE_FULL: "Full",
+    RUNNING_MODE_EXIT_ONLY: "Exit only",
 }
 
 
-def pause_level_label(level: str) -> str:
-    """Human-readable label for a pause-level string.
+def running_mode_label(mode: str) -> str:
+    """Human-readable label for a running-mode string."""
+    return _RUNNING_MODE_LABELS.get(mode, str(mode))
 
-    Falls back to the raw value for unknown levels (defensive: future
-    levels added to the strategy enum flow through here without a
-    crash).
-    """
-    return _PAUSE_LEVEL_LABELS.get(level, str(level))
+
+def pause_level_label(level: str) -> str:
+    """Backward-compatible alias for :func:`running_mode_label`."""
+    legacy = {
+        "none": RUNNING_MODE_FULL,
+        "entries": RUNNING_MODE_EXIT_ONLY,
+        "entries_and_exits": RUNNING_MODE_EXIT_ONLY,
+    }
+    return running_mode_label(legacy.get(level, level))
 
 
 class StrategyState(NamedTuple):
-    """Snapshot of a single strategy's lifecycle state for the keyboard.
-
-    Built by :func:`_strategy_states` (handlers.py) once per call
-    and passed to :func:`get_strategies_keyboard`. Keeps the keyboard
-    builder a pure function with no runner / strategy imports
-    (T-022 + ADR-014 D4 invariant).
-
-    Fields:
-        is_listening: ``True`` if the strategy's consumer is running
-            (``start_listening()`` has been called and
-            ``stop_listening()`` has not). When ``False`` the strategy
-            is in the "⏹ Shut" state and the only useful action is
-            "Start".
-        pause_level: one of ``PAUSE_LEVEL_NONE`` / ``PAUSE_LEVEL_ENTRIES``
-            / ``PAUSE_LEVEL_ENTRIES_AND_EXITS``. Only meaningful when
-            ``is_listening`` is ``True``; the "Shut" state has the
-            consumer off and the pause level is not observable.
-    """
+    """Snapshot of a single strategy's lifecycle state for the keyboard."""
 
     is_listening: bool
-    pause_level: str = PAUSE_LEVEL_NONE
+    running_mode: str = RUNNING_MODE_FULL
 
 
 def _dry_run_header_row(dry_run: bool) -> list:
@@ -113,6 +108,12 @@ def _dry_run_header_row(dry_run: bool) -> list:
 def get_main_keyboard(dry_run: bool = False) -> ReplyKeyboardMarkup:
     """Build persistent reply keyboard for main actions.
 
+    Layout (operator IA overhaul)::
+
+        Positions | Statistics
+        Services  | Jobs
+        Strategies
+
     Per ADR-011: the image's mode (testnet/live) is selected at build
     time, not at runtime. The mode indicator + runtime switch are gone
     from the keyboard. To change modes, restart the other image.
@@ -120,15 +121,17 @@ def get_main_keyboard(dry_run: bool = False) -> ReplyKeyboardMarkup:
     Per ADR-015 D1: when ``dry_run=True`` the keyboard gets a
     "🧪 DRY-RUN" header row at the top so the operator can confirm
     the mode at a glance while the bot is the active reply keyboard.
+
+    Close All / Help / Status live off the slash commands (and residual
+    handlers for cached old keyboards). Baskets parks under Strategies
+    (inline); Collector / Risk park under Services (inline).
     """
     return ReplyKeyboardMarkup(
         [
             *_dry_run_header_row(dry_run),
-            [KeyboardButton(BTN_POSITIONS), KeyboardButton(BTN_STRATEGIES)],
-            [KeyboardButton(BTN_STATISTICS)],
-            [KeyboardButton(BTN_STATUS), KeyboardButton(BTN_START_ALL)],
-            [KeyboardButton(BTN_PAUSE_ALL), KeyboardButton(BTN_CLOSE_ALL)],
-            [KeyboardButton(BTN_HELP)],
+            [KeyboardButton(BTN_POSITIONS), KeyboardButton(BTN_STATISTICS)],
+            [KeyboardButton(BTN_SERVICES), KeyboardButton(BTN_JOBS)],
+            [KeyboardButton(BTN_STRATEGIES)],
         ],
         resize_keyboard=True,
         is_persistent=True,
@@ -164,10 +167,7 @@ def get_strategies_keyboard(
       ``pause_level=NONE``) and ``🔧 Change pause <name>`` (reopens
       the submenu).
 
-    The bulk row at the bottom keeps its existing semantic
-    ("Start all" / "Pause all" = full start / full stop) and is
-    unchanged by ADR-014. Future work could expand the bulk row
-    to a submenu; out of scope for T-038.
+    Per-strategy start/pause/stop is handled via each strategy's own row.
     """
     if not strategy_states:
         return InlineKeyboardMarkup(
@@ -177,13 +177,9 @@ def get_strategies_keyboard(
         )
 
     rows = []
-    any_active = False
-    any_paused = False
 
     for name, state in strategy_states.items():
         is_listening = bool(state.is_listening)
-        any_active = any_active or is_listening
-        any_paused = any_paused or (not is_listening)
 
         if not is_listening:
             # Fully shut: "Start" opens the start-mode submenu.
@@ -192,7 +188,7 @@ def get_strategies_keyboard(
                     f"▶️ Start {name}", callback_data=f"start_menu:{name}"
                 )]
             )
-        elif state.pause_level == PAUSE_LEVEL_NONE:
+        elif state.running_mode == RUNNING_MODE_FULL:
             # Consumer running, full operation: "Pause…" opens the submenu.
             rows.append(
                 [
@@ -216,19 +212,6 @@ def get_strategies_keyboard(
                 ]
             )
 
-    # Bulk row: unchanged from pre-T-038 (full start / full stop).
-    control_buttons = []
-    if any_paused:
-        control_buttons.append(
-            InlineKeyboardButton("Start all strategies", callback_data="start_all")
-        )
-    if any_active:
-        control_buttons.append(
-            InlineKeyboardButton("Pause all strategies", callback_data="pause_all")
-        )
-
-    if control_buttons:
-        rows.append(control_buttons)
     return InlineKeyboardMarkup(rows)
 
 
@@ -244,26 +227,26 @@ def get_strategy_start_submenu(strategy_name: str) -> InlineKeyboardMarkup:
 
     Callbacks:
 
-    - ``start_level:<name>:none`` — full operation (``PauseLevel.NONE``)
-    - ``start_level:<name>:entries`` — exit-only (``PauseLevel.ENTRIES``)
+    - ``start_level:<name>:full`` — full operation (entries + exits)
+    - ``start_level:<name>:exit_only`` — exit-only (no new entries)
     """
     rows = [
         [
             InlineKeyboardButton(
                 "▶️ Entries + exits (full)",
-                callback_data=f"start_level:{strategy_name}:{PAUSE_LEVEL_NONE}",
+                callback_data=f"start_level:{strategy_name}:{RUNNING_MODE_FULL}",
             )
         ],
         [
             InlineKeyboardButton(
                 "▶️ Exit only (no new entries)",
-                callback_data=f"start_level:{strategy_name}:{PAUSE_LEVEL_ENTRIES}",
+                callback_data=f"start_level:{strategy_name}:{RUNNING_MODE_EXIT_ONLY}",
             )
         ],
         [
             InlineKeyboardButton(
                 "🔙 Back to strategies",
-                callback_data="strategies_back",
+                callback_data="stat_status_back",
             )
         ],
     ]
@@ -272,51 +255,27 @@ def get_strategy_start_submenu(strategy_name: str) -> InlineKeyboardMarkup:
 
 def get_strategy_pause_submenu(
     strategy_name: str,
-    current_level: str = PAUSE_LEVEL_NONE,
+    current_mode: str = RUNNING_MODE_FULL,
 ) -> InlineKeyboardMarkup:
-    """Build the per-strategy pause submenu (ADR-014 D4).
-
-    Three explicit pause options + a back row. There is no "Full" /
-    "Resume" row in the submenu (operator's review: "there's no need
-    in full. full is basically shutting"); the per-strategy "Resume"
-    button in :func:`get_strategies_keyboard` is the natural "back to
-    Full" surface.
-
-    Layout::
-
-        Current: <label>
-        ─────────────────
-        [ ⏸️ Pause new entries            ]
-        [ ⏸️ Pause entries+exits           ]
-        [ ⏹  Shut (stop consumer)         ]   ← two-tap confirm
-        [ 🔙 Back                         ]
-
-    The header always shows the current state so the operator can see
-    where they are. The "Shut" row uses the two-tap confirm pattern
-    (matches ``_handle_invalidate_confirm_callback`` and
-    ``_handle_close_position_callback``; first tap swaps in a
-    Confirm/Cancel row, second tap fires the action via the existing
-    ``pause:<name>`` callback which is bound to
-    :meth:`Runner.pause_strategy`).
-    """
+    """Build the per-strategy running-mode submenu."""
     rows = [
         [
             InlineKeyboardButton(
-                f"Current: {pause_level_label(current_level)}",
+                f"Current: {running_mode_label(current_mode)}",
                 callback_data="noop",
             )
         ],
         [
             InlineKeyboardButton(
-                "⏸️ Pause new entries",
-                callback_data=f"pause_level:{strategy_name}:{PAUSE_LEVEL_ENTRIES}",
+                "▶️ Full (entries + exits)",
+                callback_data=f"running_mode:{strategy_name}:{RUNNING_MODE_FULL}",
             )
         ],
         [
             InlineKeyboardButton(
-                "⏸️ Pause entries+exits",
+                "⏸️ Exit only (no new entries)",
                 callback_data=(
-                    f"pause_level:{strategy_name}:{PAUSE_LEVEL_ENTRIES_AND_EXITS}"
+                    f"running_mode:{strategy_name}:{RUNNING_MODE_EXIT_ONLY}"
                 ),
             )
         ],
@@ -329,30 +288,39 @@ def get_strategy_pause_submenu(
         [
             InlineKeyboardButton(
                 "🔙 Back to strategies",
-                callback_data="strategies_back",
+                callback_data="stat_status_back",
             )
         ],
     ]
     return InlineKeyboardMarkup(rows)
 
 
-def get_statistics_keyboard(dry_run: bool = False) -> ReplyKeyboardMarkup:
-    """Build reply keyboard for statistics submenu.
+def get_statistics_keyboard(dry_run: bool = False) -> InlineKeyboardMarkup:
+    """Inline keyboard for Statistics — main reply keyboard stays put.
 
-    When ``dry_run=True`` the keyboard gets the "🧪 DRY-RUN" header
-    row (ADR-015 D1) so the badge stays visible in the statistics
-    submenu.
+    ``dry_run`` is accepted for call-site compatibility; the dry-run
+    badge lives on the persistent main reply keyboard (ADR-015 D1).
     """
-    return ReplyKeyboardMarkup(
+    del dry_run  # unused — badge is on the main reply keyboard
+    return InlineKeyboardMarkup(
         [
-            *_dry_run_header_row(dry_run),
-            # Add your statistics buttons here
-            [KeyboardButton(BTN_BACK)],
-            [KeyboardButton(BTN_MAIN_STATS)],
-            [KeyboardButton(BTN_PER_STRATEGY_PNL), KeyboardButton(BTN_PER_SYMBOL_PNL)],
-        ],
-        resize_keyboard=True,
-        is_persistent=True,
+            [
+                InlineKeyboardButton(
+                    "🏠 Main Statistics",
+                    callback_data="stats_main",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    "📊 Per Strategy",
+                    callback_data="stats_strategy",
+                ),
+                InlineKeyboardButton(
+                    "📈 Per Symbol",
+                    callback_data="stats_symbol",
+                ),
+            ],
+        ]
     )
 
 
@@ -394,9 +362,14 @@ def get_positions_keyboard(
             )
         rows.append(bulk_rows)
 
-    # Add a refresh button
+    # Refresh re-opens the same strategy view (not the selection menu).
     rows.append(
-        [InlineKeyboardButton("🔄 Refresh", callback_data="get_positions_menu")]
+        [
+            InlineKeyboardButton(
+                "🔄 Refresh",
+                callback_data=f"pos_strategy:{strategy_name}",
+            )
+        ]
     )
 
     if show_back:
@@ -520,9 +493,10 @@ def get_status_keyboard(dry_run: bool = False) -> ReplyKeyboardMarkup:
             [KeyboardButton(BTN_STATUS_COLLECTOR)],
             [KeyboardButton(BTN_STATUS_STRATEGY), KeyboardButton(BTN_STATUS_RISK)],
             [
-                KeyboardButton(BTN_STATUS_SCHEDULER),
-                KeyboardButton(BTN_STATUS_BASKETS),
+                KeyboardButton(BTN_STATUS_SERVICES),
+                KeyboardButton(BTN_STATUS_JOBS),
             ],
+            [KeyboardButton(BTN_STATUS_BASKETS)],
         ],
         resize_keyboard=True,
         is_persistent=True,
@@ -556,39 +530,87 @@ def get_shutdown_confirm_keyboard(strategy_name: str) -> InlineKeyboardMarkup:
 
 
 def get_strategy_status_keyboard(
-    strategies: dict,
+    strategy_states: Dict[str, StrategyState],
 ) -> InlineKeyboardMarkup:
-    """Build inline keyboard for Status > Strategy submenu.
+    """Inline keyboard for Strategies — same shape as Services.
 
-    One button per strategy with a green/red emoji prefix. Tapping a
-    strategy shows its detailed status via ``stat_status:<name>``
-    callback.
+    Each strategy gets a label row plus an action row::
+
+        🟢 basket_strategy_3
+        [⏹ Stop] [📊 Status]
+        🔴 pairs
+        [▶ Start] [📊 Status]
+        ...
+        [📋 Baskets] [🔄 Refresh]
+
+    Stopped → ``▶ Start`` opens :func:`get_strategy_start_submenu`
+    (full vs exit-only). Running → ``⏹ Stop``. Status drills into
+    per-strategy detail.
     """
-    if not strategies:
-        return InlineKeyboardMarkup(
-            [[InlineKeyboardButton("No strategies", callback_data="noop")]]
-        )
-    rows = []
-    for name, strat in sorted(strategies.items()):
-        is_listening = bool(getattr(strat, "is_listening", False))
-        emoji = "🟢" if is_listening else "🔴"
+    rows: list[list[InlineKeyboardButton]] = []
+    if not strategy_states:
         rows.append(
-            [
-                InlineKeyboardButton(
-                    f"{emoji} {name}", callback_data=f"stat_status:{name}"
-                )
-            ]
+            [InlineKeyboardButton("No strategies", callback_data="noop")]
         )
+    else:
+        for name, state in sorted(strategy_states.items()):
+            is_listening = bool(state.is_listening)
+            if is_listening and state.running_mode == RUNNING_MODE_EXIT_ONLY:
+                emoji = "🟡"
+            else:
+                emoji = "🟢" if is_listening else "🔴"
+
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        f"{emoji} {name}",
+                        callback_data=f"stat_status:{name}",
+                    )
+                ]
+            )
+            if is_listening:
+                action = InlineKeyboardButton(
+                    "⏹ Stop",
+                    callback_data=f"pause:{name}",
+                )
+            else:
+                action = InlineKeyboardButton(
+                    "▶ Start",
+                    callback_data=f"start_menu:{name}",
+                )
+            rows.append(
+                [
+                    action,
+                    InlineKeyboardButton(
+                        "📊 Status",
+                        callback_data=f"stat_status:{name}",
+                    ),
+                ]
+            )
+
+    rows.append(
+        [
+            InlineKeyboardButton(
+                "📋 Baskets",
+                callback_data="strategies_baskets",
+            ),
+            InlineKeyboardButton(
+                "🔄 Refresh",
+                callback_data="strategies_status_refresh",
+            ),
+        ]
+    )
     return InlineKeyboardMarkup(rows)
 
 
 def get_strategy_status_back_keyboard() -> InlineKeyboardMarkup:
-    """Inline keyboard with a single 'Back to strategies' button."""
+    """Inline keyboard with a single 'Back to strategy list' button."""
     return InlineKeyboardMarkup(
         [
             [
                 InlineKeyboardButton(
-                    "🔙 Back to strategies", callback_data="stat_status_back"
+                    "🔙 Back to strategy list",
+                    callback_data="stat_status_back",
                 )
             ]
         ]
@@ -596,7 +618,7 @@ def get_strategy_status_back_keyboard() -> InlineKeyboardMarkup:
 
 
 def get_baskets_status_keyboard(has_active_baskets: bool) -> InlineKeyboardMarkup:
-    """Inline keyboard for Status → Baskets submenu.
+    """Inline keyboard for Strategies → Baskets submenu.
 
     When ``has_active_baskets`` is False the invalidate button is omitted
     so the operator cannot fire a no-op invalidation.
@@ -612,7 +634,16 @@ def get_baskets_status_keyboard(has_active_baskets: bool) -> InlineKeyboardMarku
             ]
         )
     rows.append(
-        [InlineKeyboardButton("🔄 Refresh", callback_data="baskets_status_refresh")]
+        [
+            InlineKeyboardButton(
+                "🔙 Back to strategies",
+                callback_data="stat_status_back",
+            ),
+            InlineKeyboardButton(
+                "🔄 Refresh",
+                callback_data="baskets_status_refresh",
+            ),
+        ]
     )
     return InlineKeyboardMarkup(rows)
 
@@ -633,3 +664,133 @@ def get_invalidate_all_baskets_confirm_keyboard() -> InlineKeyboardMarkup:
             ]
         ]
     )
+
+
+def _service_is_running(state: str) -> bool:
+    """True for any live lifecycle state, including custom ``RUNNING_*`` modes."""
+    return state == "STARTING" or state.startswith("RUNNING")
+
+
+def get_services_status_keyboard(snapshots) -> InlineKeyboardMarkup:
+    """Inline keyboard for Services — main reply keyboard stays put.
+
+    Each registered service gets a label row plus an action row::
+
+        🟢 Redis
+        [⏹ Stop] [📊 Status]
+        🔴 Postgres
+        [▶ Start] [📊 Status]
+        ...
+        [🔄 Refresh]
+
+    Start / Stop is one button that flips with the current state; Status
+    drills into that service's detail view.
+    """
+    rows: list[list[InlineKeyboardButton]] = []
+    for snap in snapshots:
+        running = _service_is_running(snap.state)
+        emoji = "🟢" if running else "🔴"
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    f"{emoji} {snap.name}",
+                    callback_data=f"svc_status:{snap.service_id}",
+                )
+            ]
+        )
+        if running:
+            action = InlineKeyboardButton(
+                "⏹ Stop",
+                callback_data=f"svc_stop:{snap.service_id}",
+            )
+        else:
+            action = InlineKeyboardButton(
+                "▶ Start",
+                callback_data=f"svc_start:{snap.service_id}",
+            )
+        rows.append(
+            [
+                action,
+                InlineKeyboardButton(
+                    "📊 Status",
+                    callback_data=f"svc_status:{snap.service_id}",
+                ),
+            ]
+        )
+    if not snapshots:
+        rows.append(
+            [InlineKeyboardButton("No services registered", callback_data="noop")]
+        )
+    rows.append(
+        [InlineKeyboardButton("🔄 Refresh", callback_data="services_status_refresh")]
+    )
+    return InlineKeyboardMarkup(rows)
+
+
+def get_services_detail_back_keyboard() -> InlineKeyboardMarkup:
+    """Inline keyboard to return from a per-service detail to Services."""
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton(
+                    "🔙 Back to services",
+                    callback_data="services_status_refresh",
+                )
+            ]
+        ]
+    )
+
+
+def _job_short_label(job_id: str) -> str:
+    if ":" in job_id:
+        return job_id.split(":", 1)[1][:18]
+    return job_id[:18]
+
+
+_JOB_STATE_EMOJI: Dict[JobState, str] = {
+    JobState.IDLE: "⚪",
+    JobState.RUNNING: "🟢",
+    JobState.PAUSED: "🟡",
+    JobState.BLOCKED: "🟠",
+}
+
+
+def job_state_emoji(state: JobState | str) -> str:
+    """Emoji for a scheduler job lifecycle state."""
+    if isinstance(state, JobState):
+        return _JOB_STATE_EMOJI.get(state, "⚪")
+    try:
+        return _JOB_STATE_EMOJI.get(JobState(state), "⚪")
+    except ValueError:
+        return "⚪"
+
+
+def get_jobs_status_keyboard(jobs) -> InlineKeyboardMarkup:
+    """Inline keyboard for Jobs: pause/resume toggle + run-now per job."""
+    rows: list[list[InlineKeyboardButton]] = []
+    for job in jobs:
+        emoji = job_state_emoji(job.state)
+        label = _job_short_label(job.job_id)
+        if job.is_paused:
+            toggle = InlineKeyboardButton(
+                f"{emoji} ▶ {label}",
+                callback_data=f"job_resume:{job.job_id}",
+            )
+        else:
+            toggle = InlineKeyboardButton(
+                f"{emoji} ⏸ {label}",
+                callback_data=f"job_pause:{job.job_id}",
+            )
+        rows.append(
+            [
+                toggle,
+                InlineKeyboardButton(
+                    "⚡",
+                    callback_data=f"job_run:{job.job_id}",
+                ),
+            ]
+        )
+    rows.append(
+        [InlineKeyboardButton("🔄 Refresh", callback_data="jobs_status_refresh")]
+    )
+    return InlineKeyboardMarkup(rows)

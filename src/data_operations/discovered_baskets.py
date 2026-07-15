@@ -23,6 +23,138 @@ class DiscoveredBasketCRUD:
     def __init__(self, db_pool: DatabasePool):
         self.db_pool = db_pool
 
+    async def upsert_baskets(
+        self,
+        strategy_type: str,
+        baskets: List[DiscoveredBasket],
+    ) -> None:
+        """Insert or replace discovered baskets without wiping unrelated rows."""
+        if not baskets:
+            return
+
+        async with self.db_pool.acquire() as conn:
+            async with conn.transaction():
+                for db in baskets:
+                    assets_json = json.dumps(sorted(db.assets))
+                    await conn.execute(
+                        """
+                        DELETE FROM discovered_baskets
+                        WHERE strategy_type = $1 AND assets::text = $2
+                        """,
+                        strategy_type,
+                        assets_json,
+                    )
+                    await conn.execute(
+                        """
+                        INSERT INTO discovered_baskets (
+                            strategy_type, assets, cointegrating_vector,
+                            spread_mean, spread_std, half_life_hours,
+                            trace_pvalue, correlation, discovered_at,
+                            expires_at, lookback_days, auto_selected
+                        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                        """,
+                        strategy_type,
+                        json.dumps(list(db.assets)),
+                        json.dumps(list(db.cointegrating_vector)),
+                        db.spread_mean,
+                        db.spread_std,
+                        db.half_life_hours,
+                        db.trace_pvalue,
+                        db.correlation,
+                        db.discovered_at,
+                        db.expires_at,
+                        db.lookback_days,
+                        db.auto_selected,
+                    )
+
+        logger.info(
+            f"Upserted {len(baskets)} discovered basket(s) "
+            f"for strategy '{strategy_type}'"
+        )
+
+    async def get_basket(
+        self,
+        strategy_type: str,
+        assets: Tuple[str, ...],
+    ) -> Optional[DiscoveredBasket]:
+        """Return a single basket row, including soft-expired entries."""
+        assets_json = json.dumps(sorted(assets))
+        async with self.db_pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """
+                SELECT assets, cointegrating_vector, spread_mean, spread_std,
+                       half_life_hours, trace_pvalue, correlation,
+                       discovered_at, expires_at, lookback_days, auto_selected
+                FROM discovered_baskets
+                WHERE strategy_type = $1 AND assets::text = $2
+                """,
+                strategy_type,
+                assets_json,
+            )
+
+        if row is None:
+            return None
+
+        vec = tuple(json.loads(row["cointegrating_vector"]))
+        return DiscoveredBasket(
+            assets=tuple(json.loads(row["assets"])),
+            cointegrating_vector=vec,
+            spread_mean=float(row["spread_mean"]),
+            spread_std=float(row["spread_std"]),
+            half_life_hours=float(row["half_life_hours"]),
+            trace_pvalue=float(row["trace_pvalue"]),
+            correlation=float(row["correlation"]),
+            discovered_at=row["discovered_at"],
+            expires_at=row["expires_at"],
+            lookback_days=row["lookback_days"],
+            auto_selected=row["auto_selected"],
+        )
+
+    async def get_expired_baskets(
+        self,
+        strategy_type: Optional[str] = None,
+    ) -> List[DiscoveredBasket]:
+        """Return baskets whose ``expires_at`` is in the past."""
+        now = datetime.now(timezone.utc)
+
+        query = """
+            SELECT assets, cointegrating_vector, spread_mean, spread_std,
+                   half_life_hours, trace_pvalue, correlation,
+                   discovered_at, expires_at, lookback_days, auto_selected
+            FROM discovered_baskets
+            WHERE expires_at <= $1
+        """
+        params: list = [now]
+
+        if strategy_type:
+            query += " AND strategy_type = $2"
+            params.append(strategy_type)
+
+        async with self.db_pool.acquire() as conn:
+            rows = await conn.fetch(query, *params)
+
+        baskets = []
+        for row in rows:
+            assets = tuple(json.loads(row["assets"]))
+            vec = tuple(json.loads(row["cointegrating_vector"]))
+            baskets.append(
+                DiscoveredBasket(
+                    assets=assets,
+                    cointegrating_vector=vec,
+                    spread_mean=float(row["spread_mean"]),
+                    spread_std=float(row["spread_std"]),
+                    half_life_hours=float(row["half_life_hours"]),
+                    trace_pvalue=float(row["trace_pvalue"]),
+                    correlation=float(row["correlation"]),
+                    discovered_at=row["discovered_at"],
+                    expires_at=row["expires_at"],
+                    lookback_days=row["lookback_days"],
+                    auto_selected=row["auto_selected"],
+                )
+            )
+
+        return baskets
+
     async def save_baskets(
         self,
         strategy_type: str,

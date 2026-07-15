@@ -4,6 +4,9 @@ Tests that BasketStrategy stamps stop_loss_pct and max_holding_period
 on Signal metadata when opening a position.
 """
 
+
+from tests.unit.trading_service_helpers import make_mock_event_bus_service
+from tests.unit.conftest import published_trade_signals
 import asyncio
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -12,8 +15,27 @@ import numpy as np
 import pytest
 
 from src.basket_discovery.models import DiscoveredBasket
-from src.position_manager import BasePositionManager
-from src.strategies.basket_strategy import BasketStrategy, BasketStrategyConfig
+from src.data_operations.positions import PositionCRUD
+from src.services.basket_strategy_service import (
+    BasketStrategyConfig,
+    BasketStrategyService,
+)
+
+
+def _make_strategy(
+    config: BasketStrategyConfig,
+    *,
+    position_crud: PositionCRUD | None = None,
+    strategy_name: str = "basket_strategy",
+) -> BasketStrategyService:
+    pm = position_crud or MagicMock(spec=PositionCRUD)
+    return BasketStrategyService(
+        strategy_name,
+        config,
+        position_crud=pm,
+        event_bus_service=make_mock_event_bus_service(),
+        db_pool=None,
+    )
 
 
 @pytest.fixture
@@ -43,15 +65,12 @@ def basket() -> DiscoveredBasket:
 
 
 @pytest.fixture
-def strategy(config: BasketStrategyConfig) -> BasketStrategy:
-    mock_pm = MagicMock(spec=BasePositionManager)
-    mock_publisher = MagicMock()
-    mock_publisher.publish = AsyncMock(return_value="mock-id")
+def strategy(config: BasketStrategyConfig) -> BasketStrategyService:
+    mock_pm = MagicMock(spec=PositionCRUD)
 
-    strat = BasketStrategy(
-        config=config,
-        position_manager=mock_pm,
-        publisher=mock_publisher,
+    strat = _make_strategy(
+        config,
+        position_crud=mock_pm,
     )
 
     # Register price trackers (tick data not needed — tests call
@@ -69,7 +88,7 @@ def strategy(config: BasketStrategyConfig) -> BasketStrategy:
 
 @pytest.mark.asyncio
 async def test_stop_loss_pct_from_discovery_std(
-    strategy: BasketStrategy, basket: DiscoveredBasket
+    strategy: BasketStrategyService, basket: DiscoveredBasket
 ) -> None:
     """stop_loss_pct = multiplier * spread_std / Σ|w| (PnL-based formula)."""
     strategy.basket_manager.add_basket(
@@ -82,14 +101,12 @@ async def test_stop_loss_pct_from_discovery_std(
     total_abs_w = float(np.sum(np.abs(w)))  # 0.6 + 0.3 + 0.1 = 1.0
 
     with patch.object(strategy, "_manage_exits", AsyncMock()):
-        strategy.zscore_entry = 2.0
+        strategy.config.zscore_entry = 2.0
         await strategy._manage_entries(z, basket, prices, 0)
 
-    mock_publish = strategy.publisher.publish
-    mock_publish.assert_awaited_once()
-    import json
-
-    data = json.loads(mock_publish.await_args.args[1]["data"])
+    signals = published_trade_signals()
+    assert len(signals) == 1
+    data = signals[0]
     metadata = data.get("metadata", {})
 
     expected_sl = 3.0 * basket.spread_std / total_abs_w  # 3*0.5/1.0 = 1.5
@@ -102,7 +119,7 @@ async def test_stop_loss_pct_from_discovery_std(
 
 @pytest.mark.asyncio
 async def test_stop_loss_pct_realistic_basket(
-    strategy: BasketStrategy, basket: DiscoveredBasket
+    strategy: BasketStrategyService, basket: DiscoveredBasket
 ) -> None:
     """Realistic values produce sensible stop-loss percentages."""
     # w = (0.6, 0.3, 0.1), Σ|w| = 1.0
@@ -119,8 +136,7 @@ async def test_stop_loss_pct_realistic_basket(
     with patch.object(strategy, "_manage_exits", AsyncMock()):
         await strategy._manage_entries(-2.5, basket, prices, 0)
 
-    import json
-    data = json.loads(strategy.publisher.publish.await_args.args[1]["data"])
+    data = published_trade_signals()[-1]
     sl = data["metadata"]["stop_loss_pct"]
 
     expected = 3.0 * 0.02 / total_abs_w  # 0.06 / 1.0 = 0.06 (6%)
@@ -135,10 +151,9 @@ def test_stop_loss_pct_formula_matches_pnl_derivation():
         min_profit_margin_pct=0.001,
         stop_loss_spread_multiplier=3.0,
     )
-    pm = AsyncMock(spec=BasePositionManager)
+    pm = AsyncMock(spec=PositionCRUD)
     pm.get_active_positions.return_value = []
-    publisher = AsyncMock()
-    strat = BasketStrategy(config=config, position_manager=pm, publisher=publisher)
+    strat = _make_strategy(config, position_crud=pm)
 
     now = datetime.now(timezone.utc)
 
@@ -164,11 +179,10 @@ def test_stop_loss_pct_formula_matches_pnl_derivation():
     for a in basket2.assets:
         strat._register_symbol(a)
 
-    import json
     with patch.object(strat, "_manage_exits", AsyncMock()):
         asyncio.run(strat._manage_entries(2.5, basket2, np.array([100.0, 100.0]), 0))
 
-    data = json.loads(publisher.publish.await_args.args[1]["data"])
+    data = published_trade_signals()[-1]
     sl_pct = data["metadata"]["stop_loss_pct"]
 
     expected = 3.0 * basket2.spread_std / total_abs_w2  # 0.03 (3%)
@@ -180,7 +194,7 @@ def test_stop_loss_pct_formula_matches_pnl_derivation():
 
 @pytest.mark.asyncio
 async def test_stop_loss_pct_zero_avg_price(
-    strategy: BasketStrategy, basket: DiscoveredBasket
+    strategy: BasketStrategyService, basket: DiscoveredBasket
 ) -> None:
     """When avg_basket_price is 0, stop_loss_pct is None (safe fallback)."""
     strategy.basket_manager.add_basket(
@@ -193,7 +207,6 @@ async def test_stop_loss_pct_zero_avg_price(
     with patch.object(strategy, "_manage_exits", AsyncMock()):
         await strategy._manage_entries(z, basket, prices, 0)
 
-    _ = strategy.publisher.publish
     # With zero prices, spread will be None/zero, and profitable check will fail
     # so the position may not open. Let's just verify nothing crashes
     pass
@@ -206,7 +219,7 @@ async def test_stop_loss_pct_zero_avg_price(
 
 @pytest.mark.asyncio
 async def test_max_holding_period_from_half_life(
-    strategy: BasketStrategy, basket: DiscoveredBasket
+    strategy: BasketStrategyService, basket: DiscoveredBasket
 ) -> None:
     """max_holding_period is computed from discovery half_life_hours."""
     strategy.basket_manager.add_basket(
@@ -219,12 +232,7 @@ async def test_max_holding_period_from_half_life(
     with patch.object(strategy, "_manage_exits", AsyncMock()):
         await strategy._manage_entries(z, basket, prices, 0)
 
-    mock_publish = strategy.publisher.publish
-    mock_publish.assert_awaited_once()
-    import json
-
-    # publish(stream_name, dict) — args are positional
-    data = json.loads(mock_publish.await_args.args[1]["data"])
+    data = published_trade_signals()[-1]
     metadata = data.get("metadata", {})
 
     expected_hp = int(

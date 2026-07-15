@@ -16,14 +16,13 @@ from src.execution import ExecutionConfig
 from src.infra.db import DatabaseConfig
 from src.infra.exchange.binance_client import BinanceClientConfig
 from src.infra.redis_client import RedisConfig
-from src.market_collector import MarketCollectorConfig
-from src.position_manager import PositionManagerConfig
-from src.position_reconciler.config import PositionReconcilerConfig
-from src.risk_manager import RiskManagerConfig
-from src.strategies.basket_strategy import BasketStrategyConfig
+from src.services.market_collector_service import MarketCollectorConfig
+from src.jobs.position_reconciler import PositionReconcilerConfig
+from src.services.position_monitor_service import PositionMonitorConfig
+from src.services.basket_strategy_service import BasketStrategyConfig
 from src.strategies.llm_strategy import LLMStrategyConfig
 from src.strategies.trend_strategy import TrendStrategyConfig
-from src.trade_manager import TradeManagerConfig
+from src.services.trading_service import TradeManagerConfig
 
 
 class TelegramConfig(PydanticBaseSettings):
@@ -96,9 +95,8 @@ class Settings(PydanticBaseSettings):
         "llm_strategy": LLMStrategyConfig(),
     }
     execution: ExecutionConfig = ExecutionConfig()
-    position_manager: PositionManagerConfig = PositionManagerConfig()
     trade_manager: TradeManagerConfig = TradeManagerConfig()
-    risk_manager: RiskManagerConfig = RiskManagerConfig()
+    position_monitor: PositionMonitorConfig = PositionMonitorConfig()
     # ADR-017 D4: per-name basket discovery config (one entry per
     # ``BasketStrategy`` instance — one per basket size). Replaces the
     # single ``basket_discovery`` field; each entry carries its own

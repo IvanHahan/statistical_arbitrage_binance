@@ -1,0 +1,203 @@
+"""Telegram operator bot as a long-lived :class:`Service`."""
+
+from __future__ import annotations
+
+import asyncio
+
+from pyrogram import Client, filters
+from pyrogram.types import Message
+
+from src.domain import Position, TelegramNotification
+from src.services.registry import get_service_registry
+from src.services.service import Service
+from src.telegram_bot.handlers import (
+    _is_dry_run_active,
+    format_position_message,
+    get_chat_id,
+    handle_back_button,
+    handle_callback,
+    handle_close_all,
+    handle_close_all_button,
+    handle_get_positions,
+    handle_help,
+    handle_help_button,
+    handle_jobs_button,
+    handle_list_strategies,
+    handle_main_stats_button,
+    handle_menu,
+    handle_open,
+    handle_pause_all,
+    handle_pause_level,
+    handle_pause_strategy,
+    handle_ping,
+    handle_positions_button,
+    handle_services_button,
+    handle_start_strategy,
+    handle_statistics_button,
+    handle_status_button,
+    handle_status_baskets_button,
+    handle_status_collector_button,
+    handle_status_risk_button,
+    handle_status_scheduler_button,
+    handle_status_strategy_button,
+    handle_strategies_button,
+    handle_stop,
+    handler_per_strategy_stats_button,
+    handler_per_symbol_stats_button,
+)
+from src.telegram_bot.keyboards import (
+    BTN_BACK,
+    BTN_CLOSE_ALL,
+    BTN_HELP,
+    BTN_JOBS,
+    BTN_MAIN_STATS,
+    BTN_PER_STRATEGY_PNL,
+    BTN_PER_SYMBOL_PNL,
+    BTN_POSITIONS,
+    BTN_SERVICES,
+    BTN_STATISTICS,
+    BTN_STATUS,
+    BTN_STATUS_BASKETS,
+    BTN_STATUS_COLLECTOR,
+    BTN_STATUS_RISK,
+    BTN_STATUS_SCHEDULER,
+    BTN_STATUS_STRATEGY,
+    BTN_STRATEGIES,
+    get_main_keyboard,
+)
+from src.telegram_bot.utils import split_message
+from src.utils.config import TelegramConfig
+from src.utils.logging import logger
+
+SERVICE_ID = "telegram_bot"
+
+
+class TelegramBotService(Service):
+    """Telegram trading bot with strategy management capabilities.
+
+    Outbound operator messages are sent via :meth:`send_position_update` and
+    :meth:`send_notification`, typically called by
+    :class:`~src.services.telegram_notifier_service.TelegramNotifierService`
+    after it receives events on the event bus. Transport failures are swallowed
+    here so a Telegram outage cannot break the trade loop.
+    """
+
+    def __init__(self, config: TelegramConfig) -> None:
+        super().__init__(service_id=SERVICE_ID, name="Telegram Bot")
+        self.config = config
+        self.bot = Client(
+            "trading_bot",
+            api_id=config.api_id,
+            api_hash=config.api_hash,
+            bot_token=config.bot_token,
+        )
+        self._register_handlers()
+
+    def _register_handlers(self) -> None:
+        """Register all bot command and callback handlers."""
+        self.bot.on_message(filters.command("ping"))(handle_ping)
+        self.bot.on_message(filters.command("open"))(handle_open)
+        self.bot.on_message(filters.command("close_all"))(handle_close_all)
+        self.bot.on_message(filters.command("pause_all_strategies"))(handle_pause_all)
+        self.bot.on_message(filters.command("start_strategy"))(handle_start_strategy)
+        self.bot.on_message(filters.command("pause_strategy"))(handle_pause_strategy)
+        self.bot.on_message(filters.command("pause_level"))(handle_pause_level)
+        self.bot.on_message(filters.command("start"))(self._handle_start)
+        self.bot.on_message(filters.command("stop"))(handle_stop)
+        self.bot.on_message(filters.command("help"))(handle_help)
+        self.bot.on_message(filters.command("menu"))(handle_menu)
+        self.bot.on_message(filters.command("strategies"))(handle_list_strategies)
+        self.bot.on_message(filters.command("get_chat_id"))(get_chat_id)
+        self.bot.on_message(filters.command("get_positions"))(handle_get_positions)
+        self.bot.on_callback_query()(handle_callback)
+
+        self.bot.on_message(filters.regex(f"^{BTN_POSITIONS}$"))(
+            handle_positions_button
+        )
+        self.bot.on_message(filters.regex(f"^{BTN_STATISTICS}$"))(
+            handle_statistics_button
+        )
+        self.bot.on_message(filters.regex(f"^{BTN_SERVICES}$"))(handle_services_button)
+        self.bot.on_message(filters.regex(f"^{BTN_JOBS}$"))(handle_jobs_button)
+        self.bot.on_message(filters.regex(f"^{BTN_STRATEGIES}$"))(
+            handle_strategies_button
+        )
+        self.bot.on_message(filters.regex(f"^{BTN_BACK}$"))(handle_back_button)
+        self.bot.on_message(filters.regex(f"^{BTN_MAIN_STATS}$"))(
+            handle_main_stats_button
+        )
+        self.bot.on_message(filters.regex(f"^{BTN_PER_STRATEGY_PNL}$"))(
+            handler_per_strategy_stats_button
+        )
+        self.bot.on_message(filters.regex(f"^{BTN_PER_SYMBOL_PNL}$"))(
+            handler_per_symbol_stats_button
+        )
+        # Residual handlers for slash commands / cached old reply keyboards
+        self.bot.on_message(filters.regex(f"^{BTN_CLOSE_ALL}$"))(
+            handle_close_all_button
+        )
+        self.bot.on_message(filters.regex(f"^{BTN_HELP}$"))(handle_help_button)
+        self.bot.on_message(filters.regex(f"^{BTN_STATUS}$"))(handle_status_button)
+        self.bot.on_message(filters.regex(f"^{BTN_STATUS_COLLECTOR}$"))(
+            handle_status_collector_button
+        )
+        self.bot.on_message(filters.regex(f"^{BTN_STATUS_STRATEGY}$"))(
+            handle_status_strategy_button
+        )
+        self.bot.on_message(filters.regex(f"^{BTN_STATUS_RISK}$"))(
+            handle_status_risk_button
+        )
+        self.bot.on_message(filters.regex(f"^{BTN_STATUS_SCHEDULER}$"))(
+            handle_status_scheduler_button
+        )
+        self.bot.on_message(filters.regex(f"^{BTN_STATUS_BASKETS}$"))(
+            handle_status_baskets_button
+        )
+
+    async def send_position_update(self, position: Position) -> None:
+        """Send a position update message to the configured operator chat."""
+        for chunk in split_message(format_position_message(position)):
+            await self.bot.send_message(chat_id=self.config.chat_id, text=chunk)
+
+    async def send_notification(self, notification: TelegramNotification) -> None:
+        """Send an operator alert to the configured chat."""
+        try:
+            for chunk in split_message(notification.text):
+                await self.bot.send_message(chat_id=self.config.chat_id, text=chunk)
+        except Exception:  # noqa: BLE001
+            logger.debug("Failed to send Telegram notification")
+
+    async def _handle_start(self, client: Client, message: Message) -> None:
+        """Start all non-manual registry services (strategies stay idle)."""
+        await message.reply_text("Starting bot...")
+        registry = get_service_registry()
+        if registry is not None:
+            await registry.start_all()
+        from src.telegram_bot.handlers import _dry_run_badge
+
+        await message.reply_text(
+            f"{_dry_run_badge()}Bot started.",
+            reply_markup=get_main_keyboard(dry_run=_is_dry_run_active()),
+        )
+
+    async def on_start(self) -> None:
+        await self._start_background_task(self._serve())
+
+    async def _serve(self) -> None:
+        """Connect Pyrogram and stay alive."""
+        if not self.bot.is_connected:
+            await self.bot.start()
+        self._mark_running()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            raise
+
+    async def on_stop(self) -> None:
+        """Stop the Pyrogram client."""
+        await self._stop_background_task()
+        if self.bot.is_connected:
+            await self.bot.stop()
+
+
+__all__ = ["SERVICE_ID", "TelegramBotService"]

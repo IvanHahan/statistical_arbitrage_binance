@@ -1,0 +1,175 @@
+"""Assemble the process :class:`ServiceRegistry` from settings.
+
+One function — no Runner. ``main`` builds the registry, then
+``start_all`` / ``stop_all`` owns lifecycle.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from src.basket_discovery.models import BasketDiscoveryConfig
+from src.data_operations.positions import PositionCRUD
+from src.execution import create_execution_engine
+from src.infra.db import init_db
+from src.infra.exchange import BinanceClient, BinanceWebSocketClient
+from src.infra.redis_client import init_redis
+from src.jobs import BasketDiscoveryJob, PositionReconcilerJob
+from src.services.basket_strategy_service import BasketStrategyService
+from src.services.event_bus.service import RedisEventBusService
+from src.services.market_collector_service import MarketCollectorService
+from src.services.portfolio import configure_portfolio
+from src.services.position_monitor_service import PositionMonitorService
+from src.services.postgres_service import PostgresService
+from src.services.redis_service import RedisService
+from src.services.registry import ServiceRegistry
+from src.services.scheduler_service import SchedulerService
+from src.services.trading_service import TradingService
+from src.strategies import (
+    get_strategy_class,
+    is_basket_strategy,
+    iter_basket_strategy_entries,
+)
+from src.utils.config import Settings, TelegramConfig
+from src.utils.logging import logger
+
+_BASKET_DISCOVERY_FALLBACK_SYMBOLS = [
+    "BTCUSDT",
+    "ETHUSDT",
+    "BNBUSDT",
+    "SOLUSDT",
+    "XRPUSDT",
+    "ADAUSDT",
+    "DOGEUSDT",
+    "DOTUSDT",
+]
+
+
+def _basket_discovery_config(settings: Settings, name: str) -> Any:
+    configs = getattr(settings, "basket_discoveries", None) or {}
+    cfg = configs.get(name)
+    if cfg is not None:
+        return cfg
+    logger.warning(
+        f"No basket_discoveries entry for '{name}'; "
+        f"falling back to default BasketDiscoveryConfig (basket_size=3). "
+        f"See ADR-017 D4."
+    )
+    return BasketDiscoveryConfig()
+
+
+def build_service_registry(settings: Settings) -> ServiceRegistry:
+    """Construct infra clients, services, strategies, and jobs; return the registry.
+
+    Strategies are ``manually_started`` so ``registry.start_all()`` leaves
+    them idle. Scheduler jobs are registered and marked ready before return.
+    The scheduler owns the shared process pool used by discovery jobs.
+    """
+    from src.services.telegram_bot_service import TelegramBotService
+    from src.services.telegram_notifier_service import TelegramNotifierService
+
+    db = init_db(settings.database)
+    redis = init_redis(settings.redis)
+    exchange_client = BinanceClient(settings.binance)
+    exchange_ws_client = BinanceWebSocketClient(settings.binance)
+
+    registry = ServiceRegistry()
+
+    postgres = PostgresService(db)
+    redis_service = RedisService(redis)
+    event_bus = RedisEventBusService(redis_service)
+    scheduler = SchedulerService()
+    telegram_bot = TelegramBotService(TelegramConfig())
+    market_collector = MarketCollectorService(
+        settings.market_collector,
+        event_bus_service=event_bus,
+        exchange_ws_client=exchange_ws_client,
+        exchange_client=exchange_client,
+    )
+
+    registry.register(postgres)
+    registry.register(redis_service)
+    registry.register(event_bus)
+    registry.register(scheduler)
+    registry.register(telegram_bot)
+    registry.register(TelegramNotifierService(telegram_bot, event_bus))
+    registry.register(market_collector)
+
+    position_crud = PositionCRUD(postgres, redis_service)
+
+    for name, str_cfg in iter_basket_strategy_entries(settings.strategies):
+        discovery_config = _basket_discovery_config(settings, name)
+        strategy = BasketStrategyService(
+            name,
+            str_cfg,
+            position_crud=position_crud,
+            event_bus_service=event_bus,
+            db_pool=db,
+        )
+        registry.register(strategy)
+        job = BasketDiscoveryJob(
+            strategy=strategy,
+            exchange_client=exchange_client,
+            db_pool=db,
+            process_pool=scheduler.process_pool,
+            fallback_symbols=_BASKET_DISCOVERY_FALLBACK_SYMBOLS,
+            discovery_config=discovery_config,
+            position_crud=position_crud,
+        )
+        scheduler.register(job)
+        logger.info(
+            "Basket registered: {} (basket_size={}, job_id={})",
+            name,
+            discovery_config.basket_size,
+            job.job_id,
+        )
+
+    for name, str_cfg in settings.strategies.items():
+        if is_basket_strategy(name):
+            continue
+        cls = get_strategy_class(name)
+        if cls is None:
+            raise ValueError(f"Unknown strategy class for {name}")
+        registry.register(
+            cls(
+                config=str_cfg,
+                position_crud=position_crud,
+                event_bus_service=event_bus,
+                db_pool=db,
+                strategy_name=name,
+            )
+        )
+
+    position_monitor = PositionMonitorService(
+        config=settings.position_monitor,
+        position_crud=position_crud,
+        event_bus_service=event_bus,
+    )
+    trading = TradingService(
+        config=settings.trade_manager,
+        event_bus_service=event_bus,
+        position_crud=position_crud,
+        execution_engine=create_execution_engine(
+            config=settings.execution,
+            client=exchange_client,
+        ),
+    )
+    registry.register(position_monitor)
+    registry.register(trading)
+
+    configure_portfolio(client=exchange_client, position_crud=position_crud)
+
+    scheduler.add_job(
+        PositionReconcilerJob(
+            position_crud=position_crud,
+            exchange_client=exchange_client,
+            config=settings.position_reconciler,
+            dry_run=settings.execution.dry_run,
+        )
+    )
+    scheduler.mark_jobs_ready()
+
+    return registry
+
+
+__all__ = ["build_service_registry"]

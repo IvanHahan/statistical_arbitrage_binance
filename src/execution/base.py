@@ -65,9 +65,6 @@ class BaseExecutionEngine(ABC):
 
     Attributes:
         config: ExecutionConfig with timeout, retry, and client-type settings
-        position_manager: Optional PositionManager for syncing positions
-        consumer: Optional BaseConsumer for listening to signal streams
-        publisher: Optional BasePublisher for publishing execution results
     """
 
     def __init__(
@@ -78,9 +75,6 @@ class BaseExecutionEngine(ABC):
 
         Args:
             config: ExecutionConfig with validation parameters
-            position_manager: Optional BasePositionManager for syncing positions
-            consumer: Optional BaseConsumer for listening to signal streams
-            publisher: Optional BasePublisher for publishing execution results
         """
         self.config = config
         self.total_trades = 0

@@ -26,8 +26,7 @@ import asyncio
 
 import pytest
 
-from src.domain import TickData
-from src.market_collector import MarketDataCollector
+from src.services.market_collector_service import MarketCollectorService
 from src.utils.logging import logger
 
 # Mark all tests in this file as integration tests
@@ -39,25 +38,22 @@ class TestMarketDataCollectorWatchTicker:
 
     @pytest.mark.asyncio
     async def test_watch_ticker_single_symbol_receives_data(
-        self, market_collector: MarketDataCollector
+        self, market_collector: MarketCollectorService
     ):
         market_collector.symbols = ["BTCUSDT"]
-        event = asyncio.Event()
-
-        async def callback(tick: TickData) -> None:
-            """Callback to process received tick data."""
-            logger.info(f"Received tick: {tick}")
-            event.set()
-
-        market_collector.register_callback(callback)
-        # Start watching with a timeout
-        watch_task = asyncio.create_task(market_collector.start())
+        watch_task = asyncio.create_task(market_collector.start_collection())
         try:
-            # Wait for real ticker data to arrive
-            await asyncio.wait_for(event.wait(), timeout=10)
+            deadline = asyncio.get_event_loop().time() + 10
+            while asyncio.get_event_loop().time() < deadline:
+                tick = market_collector.get_last_known_tick("BTCUSDT")
+                if tick is not None:
+                    logger.info(f"Received tick: {tick}")
+                    break
+                await asyncio.sleep(0.1)
+            else:
+                pytest.fail("Timed out waiting for BTCUSDT tick")
 
-            # Verify connection was established
-            assert market_collector.is_running is True
+            assert market_collector.is_collecting is True
             assert market_collector.metrics.connection_state == "connected"
 
         finally:
@@ -66,7 +62,7 @@ class TestMarketDataCollectorWatchTicker:
                 await watch_task
             except asyncio.CancelledError:
                 pass
-            await market_collector.stop()
+            await market_collector.stop_collection()
 
-            assert market_collector.is_running is False
+            assert market_collector.is_collecting is False
             assert market_collector.metrics.connection_state == "disconnected"

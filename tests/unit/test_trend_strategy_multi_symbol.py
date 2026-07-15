@@ -13,14 +13,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from tests.unit.conftest import published_trade_signals
 from src.domain import Candlestick, Position, PositionLeg, TickData
-from src.position_manager import BasePositionManager
+from src.data_operations.positions import PositionCRUD
 from src.strategies.price_tracker import PriceTrackerConfig, TrendAnalysis
 from src.strategies.trend_strategy import (
     TrendStrategy,
     TrendStrategyConfig,
 )
-from src.streams.publisher import BasePublisher
 
 
 @pytest.fixture
@@ -47,16 +47,12 @@ def multi_symbol_config() -> TrendStrategyConfig:
 @pytest.fixture
 def multi_symbol_strategy(multi_symbol_config):
     """Create strategy instance with multiple symbols."""
-    position_manager = AsyncMock(spec=BasePositionManager)
-    position_manager.get_active_positions.return_value = []
-
-    publisher = AsyncMock(spec=BasePublisher)
-    publisher.publish.return_value = "test_entry_id"
+    position_crud = AsyncMock(spec=PositionCRUD)
+    position_crud.get_active_positions.return_value = []
 
     strategy = TrendStrategy(
         config=multi_symbol_config,
-        position_manager=position_manager,
-        publisher=publisher,
+        position_crud=position_crud,
     )
 
     return strategy
@@ -242,7 +238,7 @@ class TestMultiSymbolPositionManagement:
             status="OPEN",
         )
 
-        multi_symbol_strategy.position_manager.get_active_positions.return_value = [
+        multi_symbol_strategy.position_crud.get_active_positions.return_value = [
             btc_position,
             eth_position,
         ]
@@ -288,7 +284,7 @@ class TestMultiSymbolPositionManagement:
             status="OPEN",
         )
 
-        multi_symbol_strategy.position_manager.get_active_positions.return_value = [
+        multi_symbol_strategy.position_crud.get_active_positions.return_value = [
             btc_position
         ]
 
@@ -320,14 +316,9 @@ class TestMultiSymbolPositionManagement:
             metadata={"reason": "TEST"},
         )
 
-        multi_symbol_strategy.publisher.publish.assert_called_once()
-
-        call_args = multi_symbol_strategy.publisher.publish.call_args
-        import json
-
-        signal_json = call_args[0][1]["data"]
-        signal_data = json.loads(signal_json)
-        assert signal_data["legs"][0]["symbol"] == "ETHUSDT"
+        signals = published_trade_signals()
+        assert len(signals) == 1
+        assert signals[0]["legs"][0]["symbol"] == "ETHUSDT"
 
 
 class TestMultiSymbolMetrics:

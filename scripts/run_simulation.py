@@ -30,13 +30,15 @@ from src.execution import BaseExecutionEngine, create_execution_engine
 from src.infra.db import DatabasePool
 from src.infra.exchange import BinanceClient, BinanceWebSocketClient
 from src.infra.redis_client import RedisClient
-from src.market_collector import MarketDataCollector
-from src.position_manager import BasePositionManager, create_position_manager
-from src.risk_manager import RiskManager
+from src.services.event_bus import RedisEventBusService
+from src.services.market_collector_service import MarketCollectorService
+from src.services.redis_service import RedisService
+from src.services.trading_service import TradingService
+from src.services.postgres_service import PostgresService
+from src.data_operations.positions import PositionCRUD
+from src.services.position_monitor_service import PositionMonitorService
 from src.strategies import get_strategy_class
 from src.strategies.base_strategy import BaseStrategy
-from src.streams.consumer import RedisStreamConsumer
-from src.streams.publisher import RedisPublisher
 from src.utils.config import Settings
 from src.utils.logging import configure_logging, logger
 
@@ -54,10 +56,12 @@ class SimulationRunner:
         self.redis: Optional[RedisClient] = None
         self.db_pool: Optional[DatabasePool] = None
         self.binance_client: Optional[BinanceClient] = None
-        self.market_collector: Optional[MarketDataCollector] = None
-        self.position_manager: Optional[BasePositionManager] = None
+        self.market_collector: Optional[MarketCollectorService] = None
+        self.position_crud: Optional[PositionCRUD] = None
         self.execution_engine: Optional[BaseExecutionEngine] = None
-        self.risk_manager: Optional[RiskManager] = None
+        self.trading_service: Optional[TradingService] = None
+        self.position_monitor: Optional[PositionMonitorService] = None
+        self.event_bus_service: Optional[RedisEventBusService] = None
         self.strategies: List[BaseStrategy] = []
         self.start_time: datetime = datetime.now(timezone.utc)
 
@@ -75,29 +79,29 @@ class SimulationRunner:
         await self.redis.connect()
         logger.info("Redis connected")
 
-        # Initialize database pool if position manager uses persistent storage
-        if self.config.position_manager.mode == "persistent":
-            self.db_pool = DatabasePool(
-                config=self.config.database,
-                min_size=self.config.database.min_pool_size,
-                max_size=self.config.database.max_pool_size,
-                timeout=self.config.database.pool_timeout,
-            )
-            await self.db_pool.initialize()
-            logger.info("Database pool initialized for persistent position manager")
+        # Initialize database pool for the position manager service
+        self.db_pool = DatabasePool(
+            config=self.config.database,
+            min_size=self.config.database.min_pool_size,
+            max_size=self.config.database.max_pool_size,
+            timeout=self.config.database.pool_timeout,
+        )
+        await self.db_pool.initialize()
+        logger.info("Database pool initialized")
 
         # Initialize Binance client if execution engine requires real exchange interaction
         if self.config.execution.execution_mode == "exchange":
             self.binance_client = BinanceClient(self.config.binance)
             logger.info("Binance REST client initialized for exchange execution")
 
-        # Initialize position manager using factory function
-        self.position_manager = create_position_manager(
-            self.config.position_manager, self.db_pool
+        postgres_service = PostgresService(self.db_pool)
+        redis_service = RedisService(self.redis)
+        await redis_service.start()
+        self.position_crud = PositionCRUD(
+            postgres_service,
+            redis_service,
         )
-        logger.info(
-            f"Position manager initialized: {self.config.position_manager.mode}"
-        )
+        logger.info("Position CRUD initialized")
 
         ticks_histories = dict()
         for symbol in self.config.market_collector.symbols:
@@ -107,24 +111,26 @@ class SimulationRunner:
             ticks_histories[symbol] = tick_history
             await asyncio.sleep(0.1)  # Avoid rate limits
 
-        # Initialize risk manager
-        self.config.risk_manager.symbols = self.config.market_collector.symbols
-        self.risk_manager = RiskManager(
-            config=self.config.risk_manager,
-            position_manager=self.position_manager,
-            consumer=RedisStreamConsumer(self.redis, process_latest_only=True),
-            publisher=RedisPublisher(self.redis),
-        )
-
         # Initialize market data collector
         self.exchange_ws_client = BinanceWebSocketClient(self.config.binance)
-        self.market_collector = MarketDataCollector(
+
+        self.event_bus_service = RedisEventBusService(redis_service)
+        await self.event_bus_service.start()
+        self.market_collector = MarketCollectorService(
             self.config.market_collector,
-            self.exchange_ws_client,
-            RedisPublisher(self.redis),
+            event_bus_service=self.event_bus_service,
+            exchange_ws_client=self.exchange_ws_client,
+            exchange_client=self.binance_client or BinanceClient(self.config.binance),
         )
 
-        # Initialize strategies
+        self.config.position_monitor.symbols = self.config.market_collector.symbols
+        self.position_monitor = PositionMonitorService(
+            config=self.config.position_monitor,
+            position_crud=self.position_crud,
+            event_bus_service=self.event_bus_service,
+        )
+        await self.position_monitor.start()
+        logger.info("Position monitor started")
         for strategy_name, strategy_config in self.config.strategies.items():
             strategy_class = get_strategy_class(strategy_name)
 
@@ -136,39 +142,36 @@ class SimulationRunner:
 
             strategy = strategy_class(
                 config=strategy_config,
-                consumer=RedisStreamConsumer(self.redis, process_latest_only=True),
-                publisher=RedisPublisher(self.redis),
-                position_manager=self.position_manager,
+                position_crud=self.position_crud,
+                event_bus_service=self.event_bus_service,
             )
             strategy.load_historical_data(ticks_histories)
             self.strategies.append(strategy)
             logger.info(f"Strategy initialized: {strategy_name}")
 
-            # Basket strategy loads baskets from DB in start_listening;
-            # no separate statistics loading step (ADR-016).
+        symbols = getattr(self.config.market_collector, "symbols", None)
+        if symbols:
+            self.market_collector.symbols = list(symbols)
 
-        # Initialize execution engine using factory function
         self.execution_engine = create_execution_engine(
             config=self.config.execution,
             client=self.binance_client or BinanceClient(self.config.binance),
-            position_manager=self.position_manager,
-            consumer=RedisStreamConsumer(self.redis, process_latest_only=False),
-            publisher=RedisPublisher(self.redis),
         )
-        self.execution_engine.register_strategies(active_strategies)
+        self.trading_service = TradingService(
+            config=self.config.trade_manager,
+            event_bus_service=self.event_bus_service,
+            position_crud=self.position_crud,
+            execution_engine=self.execution_engine,
+        )
+        await self.trading_service.start()
 
         # Start components
-        self.market_collector.start()
+        await self.market_collector.start_collection()
         logger.info("Market data collector started")
 
         for strategy in self.strategies:
             strategy.start_listening()
         logger.info(f"Started {len(self.strategies)} strategies")
-        self.risk_manager.start_listening()
-        logger.info("Risk manager started")
-
-        self.execution_engine.start_listening()
-        logger.info("Execution engine started")
 
         logger.info("=" * 60)
         logger.info("SIMULATION RUNNING - Press Ctrl+C to stop")
@@ -178,17 +181,17 @@ class SimulationRunner:
         """Stop all components and generate final report."""
         logger.info("Stopping simulation runner...")
 
-        # Stop components
         if self.market_collector:
-            self.market_collector.stop()
+            await self.market_collector.stop_collection()
 
         for strategy in self.strategies:
             strategy.stop_listening()
 
-        self.risk_manager.stop_listening()
+        if self.position_monitor is not None and self.position_monitor.is_running:
+            await self.position_monitor.stop()
 
-        if self.execution_engine:
-            self.execution_engine.stop_listening()
+        if self.trading_service is not None:
+            await self.trading_service.stop()
 
         # Print final report
         await self._print_final_report()
@@ -208,7 +211,7 @@ class SimulationRunner:
         runtime = datetime.now(timezone.utc) - self.start_time
         runtime_str = str(runtime).split(".")[0]
 
-        active_positions = await self.position_manager.get_all_active_positions()
+        active_positions = await self.position_crud.get_all_active_positions()
         total_trades = (
             self.execution_engine.total_trades if self.execution_engine else 0
         )

@@ -6,27 +6,40 @@ returns a Telegram inline keyboard. The runner service locator is
 gone; the function is unit-testable without any runner setup.
 
 T-038 expands ``get_strategies_keyboard`` to take a richer
-``StrategyState(is_listening, pause_level)`` shape (ADR-014 D4) and
-adds ``get_strategy_pause_submenu`` + ``get_shutdown_confirm_keyboard``
-for the per-strategy pause submenu and the "⏹ Shut" two-tap confirm.
+``StrategyState(is_listening, running_mode)`` shape and adds
+``get_strategy_pause_submenu`` + ``get_shutdown_confirm_keyboard``
+for the per-strategy running-mode submenu and the "⏹ Shut" two-tap
+confirm.
 """
 
+from src.jobs import JobState
+from src.services.scheduler_service import SchedulerJobStatus
+from src.services.service import ServiceSnapshot
 from src.telegram_bot.keyboards import (
     BTN_DRY_RUN_BADGE,
+    BTN_JOBS,
+    BTN_POSITIONS,
+    BTN_SERVICES,
+    BTN_STATISTICS,
     BTN_STATUS_BASKETS,
-    BTN_STATUS_SCHEDULER,
-    PAUSE_LEVEL_ENTRIES,
-    PAUSE_LEVEL_ENTRIES_AND_EXITS,
-    PAUSE_LEVEL_NONE,
+    BTN_STATUS_JOBS,
+    BTN_STATUS_SERVICES,
+    BTN_STRATEGIES,
+    RUNNING_MODE_EXIT_ONLY,
+    RUNNING_MODE_FULL,
     StrategyState,
+    get_jobs_status_keyboard,
     get_main_keyboard,
+    get_services_status_keyboard,
     get_shutdown_confirm_keyboard,
     get_statistics_keyboard,
     get_status_keyboard,
+    get_strategy_status_keyboard,
     get_strategies_keyboard,
     get_strategy_pause_submenu,
     get_strategy_start_submenu,
     pause_level_label,
+    running_mode_label,
 )
 
 
@@ -53,12 +66,12 @@ def _reply_rows(markup):
 # Convenience constructors for the new StrategyState shape.
 
 
-def _active(level: str = PAUSE_LEVEL_NONE) -> StrategyState:
-    return StrategyState(is_listening=True, pause_level=level)
+def _active(mode: str = RUNNING_MODE_FULL) -> StrategyState:
+    return StrategyState(is_listening=True, running_mode=mode)
 
 
 def _shut() -> StrategyState:
-    return StrategyState(is_listening=False, pause_level=PAUSE_LEVEL_NONE)
+    return StrategyState(is_listening=False, running_mode=RUNNING_MODE_FULL)
 
 
 def test_empty_mapping_returns_no_strategies_noop_button():
@@ -98,11 +111,9 @@ def test_single_paused_strategy_renders_start_button():
     assert "▶️ Start trend" in texts
 
 
-def test_entries_paused_strategy_renders_resume_and_change_pause():
-    """T-038 / ADR-014 D4: a strategy in ``PauseLevel.ENTRIES`` gets
-    TWO buttons: ``▶️ Resume <name>`` (callback ``resume:<name>``) and
-    ``🔧 Change pause <name>`` (callback ``pause_menu:<name>``)."""
-    markup = get_strategies_keyboard({"pairs": _active(PAUSE_LEVEL_ENTRIES)})
+def test_exit_only_strategy_renders_resume_and_change_pause():
+    """A strategy in exit-only mode gets Resume + Change pause buttons."""
+    markup = get_strategies_keyboard({"pairs": _active(RUNNING_MODE_EXIT_ONLY)})
     data = _callback_data(markup)
     texts = _button_texts(markup)
 
@@ -112,54 +123,17 @@ def test_entries_paused_strategy_renders_resume_and_change_pause():
     assert "🔧 Change pause pairs" in texts
 
 
-def test_entries_and_exits_paused_strategy_renders_resume_and_change_pause():
-    """T-038 / ADR-014 D4: a strategy in
-    ``PauseLevel.ENTRIES_AND_EXITS`` also gets the Resume + Change
-    pause row (the operator can switch from passive to close-only
-    without first resuming to full)."""
-    markup = get_strategies_keyboard({"pairs": _active(PAUSE_LEVEL_ENTRIES_AND_EXITS)})
-    data = _callback_data(markup)
-    texts = _button_texts(markup)
-
-    assert "resume:pairs" in data
-    assert "pause_menu:pairs" in data
-    assert "▶️ Resume pairs" in texts
-    assert "🔧 Change pause pairs" in texts
-
-
-def test_mixed_active_and_paused_renders_bulk_pause_and_start():
-    """When at least one strategy is active and at least one is shut,
-    the bulk row contains both 'Start all' and 'Pause all' buttons
-    (unchanged from pre-T-038)."""
-    markup = get_strategies_keyboard(
-        {"pairs": _active(), "trend": _shut(), "llm": _active()}
-    )
-    data = _callback_data(markup)
-
-    assert "start_all" in data
-    assert "pause_all" in data
-
-
-def test_all_paused_renders_only_start_all():
-    """If every strategy is fully shut, the bulk row offers only
-    'Start all' (no 'Pause all' button — would be a no-op)."""
-    markup = get_strategies_keyboard({"a": _shut(), "b": _shut()})
-    data = _callback_data(markup)
-
-    assert "start_all" in data
-    assert "pause_all" not in data
-
-
-def test_all_active_renders_only_pause_all():
-    """If every strategy is active (any pause level), the bulk row
-    offers only 'Pause all' (full stop — unchanged from pre-T-038)."""
-    markup = get_strategies_keyboard(
-        {"a": _active(), "b": _active(PAUSE_LEVEL_ENTRIES)}
-    )
-    data = _callback_data(markup)
-
-    assert "pause_all" in data
-    assert "start_all" not in data
+def test_never_renders_bulk_start_all():
+    """There is no bulk 'Start all strategies' row."""
+    mappings = [
+        {"pairs": _active(), "trend": _shut()},
+        {"a": _shut(), "b": _shut()},
+        {"a": _active(), "b": _active(RUNNING_MODE_EXIT_ONLY)},
+    ]
+    for mapping in mappings:
+        data = _callback_data(get_strategies_keyboard(mapping))
+        assert "start_all" not in data
+        assert "pause_all" not in data
 
 
 def test_per_strategy_buttons_in_input_order():
@@ -170,18 +144,15 @@ def test_per_strategy_buttons_in_input_order():
         {
             "first": _active(),
             "second": _shut(),
-            "third": _active(PAUSE_LEVEL_ENTRIES),
+            "third": _active(RUNNING_MODE_EXIT_ONLY),
         }
     )
     rows = markup.inline_keyboard
 
-    # Last row is the bulk row (Start all / Pause all). The first
-    # three rows are per-strategy.
-    per_strategy_rows = rows[:-1]
-    assert len(per_strategy_rows) == 3
-    assert len(per_strategy_rows[0]) == 1
-    assert len(per_strategy_rows[1]) == 1
-    assert len(per_strategy_rows[2]) == 2  # Resume + Change pause
+    assert len(rows) == 3
+    assert len(rows[0]) == 1
+    assert len(rows[1]) == 1
+    assert len(rows[2]) == 2  # Resume + Change pause
 
 
 def test_button_text_matches_state():
@@ -194,11 +165,12 @@ def test_button_text_matches_state():
     assert "▶️ Start paused_one" in texts
 
 
-def test_status_keyboard_includes_scheduler_button():
-    """The status submenu includes the new Scheduler button."""
+def test_status_keyboard_includes_services_and_jobs_buttons():
+    """The status submenu includes Services and Jobs buttons."""
     markup = get_status_keyboard()
     texts = [btn.text for row in markup.keyboard for btn in row]
-    assert BTN_STATUS_SCHEDULER in texts
+    assert BTN_STATUS_SERVICES in texts
+    assert BTN_STATUS_JOBS in texts
 
 
 def test_status_keyboard_includes_baskets_button():
@@ -207,6 +179,63 @@ def test_status_keyboard_includes_baskets_button():
     texts = [btn.text for row in markup.keyboard for btn in row]
     assert BTN_STATUS_BASKETS in texts
 
+
+# ---------------------------------------------------------------------------
+# Strategies controls (ex Status → Strategy)
+# ---------------------------------------------------------------------------
+
+
+def test_strategy_status_keyboard_stopped_strategy_opens_start_submenu():
+    markup = get_strategy_status_keyboard({"trend": _shut()})
+    data = _callback_data(markup)
+    texts = _button_texts(markup)
+
+    assert "start_menu:trend" in data
+    assert "▶ Start" in texts
+    assert "📊 Status" in texts
+    assert "stat_status:trend" in data
+    # Mode choice lives in the start submenu, not on the list row.
+    assert "start_level:trend:full" not in data
+    assert "start_level:trend:exit_only" not in data
+    assert "strategies_status_refresh" in data
+    assert "strategies_baskets" in data
+    assert "📋 Baskets" in texts
+
+
+def test_strategy_status_keyboard_empty_still_offers_baskets():
+    markup = get_strategy_status_keyboard({})
+    data = _callback_data(markup)
+    texts = _button_texts(markup)
+
+    assert "No strategies" in texts
+    assert "strategies_baskets" in data
+    assert "strategies_status_refresh" in data
+
+
+def test_strategy_status_keyboard_running_full_offers_stop_and_status():
+    markup = get_strategy_status_keyboard({"pairs": _active()})
+    data = _callback_data(markup)
+    texts = _button_texts(markup)
+
+    assert "pause:pairs" in data
+    assert "stat_status:pairs" in data
+    assert "⏹ Stop" in texts
+    assert "📊 Status" in texts
+    # Mode switch is not on the list row (same layout as Services).
+    assert "running_mode:pairs:exit_only" not in data
+
+
+def test_strategy_status_keyboard_running_exit_only_offers_stop_and_status():
+    markup = get_strategy_status_keyboard(
+        {"pairs": _active(RUNNING_MODE_EXIT_ONLY)}
+    )
+    data = _callback_data(markup)
+    texts = _button_texts(markup)
+
+    assert "pause:pairs" in data
+    assert "stat_status:pairs" in data
+    assert "🟡 pairs" in texts
+    assert "running_mode:pairs:full" not in data
 
 # ---------------------------------------------------------------------------
 # Start submenu
@@ -220,9 +249,9 @@ def test_start_submenu_renders_full_and_exit_only_buttons():
     data = _callback_data(markup)
     texts = _button_texts(markup)
 
-    assert f"start_level:basket_3:{PAUSE_LEVEL_NONE}" in data
-    assert f"start_level:basket_3:{PAUSE_LEVEL_ENTRIES}" in data
-    assert "strategies_back" in data
+    assert f"start_level:basket_3:{RUNNING_MODE_FULL}" in data
+    assert f"start_level:basket_3:{RUNNING_MODE_EXIT_ONLY}" in data
+    assert "stat_status_back" in data
     assert "▶️ Entries + exits (full)" in texts
     assert "▶️ Exit only (no new entries)" in texts
     assert "🔙 Back to strategies" in texts
@@ -234,35 +263,26 @@ def test_start_submenu_renders_full_and_exit_only_buttons():
 
 
 def test_pause_submenu_renders_current_state_header():
-    """The submenu header always shows the current pause level so
-    the operator can see where they are (ADR-014 D4)."""
-    markup = get_strategy_pause_submenu("pairs", PAUSE_LEVEL_ENTRIES)
+    """The submenu header shows the current running mode."""
+    markup = get_strategy_pause_submenu("pairs", RUNNING_MODE_EXIT_ONLY)
     texts = _button_texts(markup)
 
-    assert "Current: Entries paused" in texts
+    assert "Current: Exit only" in texts
 
 
-def test_pause_submenu_renders_three_explicit_pause_buttons():
-    """The submenu renders the three explicit pause options:
-    pause entries / pause entries+exits / shut. No "Full" / "Resume"
-    row in the submenu (operator's review; the per-strategy Resume
-    button in the strategies keyboard is the "back to Full" surface)."""
+def test_pause_submenu_renders_running_mode_buttons():
+    """The submenu renders full / exit-only / shut options."""
     markup = get_strategy_pause_submenu("pairs")
     data = _callback_data(markup)
     texts = _button_texts(markup)
 
-    # The two partial-pause buttons + the shut button.
-    assert f"pause_level:pairs:{PAUSE_LEVEL_ENTRIES}" in data
-    assert f"pause_level:pairs:{PAUSE_LEVEL_ENTRIES_AND_EXITS}" in data
+    assert f"running_mode:pairs:{RUNNING_MODE_FULL}" in data
+    assert f"running_mode:pairs:{RUNNING_MODE_EXIT_ONLY}" in data
     assert "pause_shutdown:pairs" in data
-    # No "Resume" / "Full" row in the submenu.
     assert "resume:pairs" not in data
-    assert (
-        "pause:pairs" not in data
-    )  # The old "shut" callback is gated by the confirm keyboard.
-    # Button labels.
-    assert "⏸️ Pause new entries" in texts
-    assert "⏸️ Pause entries+exits" in texts
+    assert "pause:pairs" not in data
+    assert "▶️ Full (entries + exits)" in texts
+    assert "⏸️ Exit only (no new entries)" in texts
     assert "⏹  Shut (stop consumer)" in texts
     assert "🔙 Back to strategies" in texts
 
@@ -290,11 +310,17 @@ def test_shutdown_confirm_keyboard_renders_confirm_and_cancel():
     assert "❌ Cancel" in texts
 
 
-def test_pause_level_label_known_levels():
-    """Known pause-level strings map to human-readable labels."""
-    assert pause_level_label(PAUSE_LEVEL_NONE) == "Full"
-    assert pause_level_label(PAUSE_LEVEL_ENTRIES) == "Entries paused"
-    assert pause_level_label(PAUSE_LEVEL_ENTRIES_AND_EXITS) == "Entries+exits paused"
+def test_running_mode_label_known_modes():
+    """Known running-mode strings map to human-readable labels."""
+    assert running_mode_label(RUNNING_MODE_FULL) == "Full"
+    assert running_mode_label(RUNNING_MODE_EXIT_ONLY) == "Exit only"
+
+
+def test_pause_level_label_maps_legacy_strings():
+    """Legacy pause-level strings still map to running-mode labels."""
+    assert pause_level_label("none") == "Full"
+    assert pause_level_label("entries") == "Exit only"
+    assert pause_level_label("entries_and_exits") == "Exit only"
 
 
 def test_pause_level_label_unknown_level_returns_raw_value():
@@ -357,58 +383,54 @@ def test_dry_run_badge_constant_is_known_label():
 
 
 def test_main_keyboard_default_omits_dry_run_badge():
-    """The default ``get_main_keyboard()`` (no arg) renders the
-    pre-T-039 layout: no badge row, original 5 rows of action
-    buttons (Positions/Strategies, Discover Pairs/Statistics,
-    Status/Start All, Pause All/Close All, Help).
-    """
+    """Main keyboard is Positions|Statistics / Services|Jobs / Strategies."""
     rows = _reply_rows(get_main_keyboard())
     assert rows[0] != [BTN_DRY_RUN_BADGE]
     assert BTN_DRY_RUN_BADGE not in [t for row in rows for t in row]
-    # Sanity: the original 5 rows are still there.
-    assert len(rows) == 5
+    assert rows == [
+        [BTN_POSITIONS, BTN_STATISTICS],
+        [BTN_SERVICES, BTN_JOBS],
+        [BTN_STRATEGIES],
+    ]
 
 
 def test_main_keyboard_dry_run_true_prepends_badge_row():
-    """When ``dry_run=True`` the main keyboard gets a single-cell
-    top row with the badge label. The original 5 rows are preserved
-    below it.
-    """
+    """When ``dry_run=True`` the main keyboard gets a badge row on top."""
     rows = _reply_rows(get_main_keyboard(dry_run=True))
     assert rows[0] == [BTN_DRY_RUN_BADGE]
-    # Original 5 rows + 1 badge row.
-    assert len(rows) == 6
-    # The "📊 Positions" / "📋 Strategies" pair (was the first row
-    # pre-T-039) is now the second row.
-    assert rows[1] == ["📊 Positions", "📋 Strategies"]
-
-
-def test_statistics_keyboard_default_omits_dry_run_badge():
-    """The default ``get_statistics_keyboard()`` (no arg) renders the
-    pre-T-039 layout: no badge row, original 3 rows (Back, Main
-    Stats, Per Strategy/Per Symbol PnL).
-    """
-    rows = _reply_rows(get_statistics_keyboard())
-    assert BTN_DRY_RUN_BADGE not in [t for row in rows for t in row]
-    assert len(rows) == 3
-
-
-def test_statistics_keyboard_dry_run_true_prepends_badge_row():
-    """When ``dry_run=True`` the statistics keyboard gets the badge
-    row at the top; original 3 rows preserved below.
-    """
-    rows = _reply_rows(get_statistics_keyboard(dry_run=True))
-    assert rows[0] == [BTN_DRY_RUN_BADGE]
     assert len(rows) == 4
+    assert rows[1] == [BTN_POSITIONS, BTN_STATISTICS]
+    assert rows[2] == [BTN_SERVICES, BTN_JOBS]
+    assert rows[3] == [BTN_STRATEGIES]
+
+
+def test_statistics_keyboard_is_inline_menu():
+    """Statistics submenu is inline so the main reply keyboard stays put."""
+    markup = get_statistics_keyboard()
+    data = _callback_data(markup)
+    texts = _button_texts(markup)
+    assert "stats_main" in data
+    assert "stats_strategy" in data
+    assert "stats_symbol" in data
+    assert "🏠 Main Statistics" in texts
+    assert "📊 Per Strategy" in texts
+    assert "📈 Per Symbol" in texts
+    assert not hasattr(markup, "keyboard") or markup.__class__.__name__ == (
+        "InlineKeyboardMarkup"
+    )
+
+
+def test_statistics_keyboard_dry_run_arg_accepted():
+    """dry_run is accepted for compatibility; badge stays on main keyboard."""
+    markup = get_statistics_keyboard(dry_run=True)
+    assert "stats_main" in _callback_data(markup)
 
 
 def test_status_keyboard_default_omits_dry_run_badge():
-    """The default ``get_status_keyboard()`` (no arg) renders the
-    pre-T-039 layout: no badge row, original 4 rows.
-    """
+    """The default ``get_status_keyboard()`` (no arg) renders without badge."""
     rows = _reply_rows(get_status_keyboard())
     assert BTN_DRY_RUN_BADGE not in [t for row in rows for t in row]
-    assert len(rows) == 4
+    assert len(rows) == 5
 
 
 def test_status_keyboard_dry_run_true_prepends_badge_row():
@@ -417,4 +439,120 @@ def test_status_keyboard_dry_run_true_prepends_badge_row():
     """
     rows = _reply_rows(get_status_keyboard(dry_run=True))
     assert rows[0] == [BTN_DRY_RUN_BADGE]
-    assert len(rows) == 5
+    assert len(rows) == 6
+
+
+def test_services_status_keyboard_toggle_actions():
+    snapshots = [
+        ServiceSnapshot(
+            service_id="redis",
+            name="Redis",
+            state="RUNNING",
+            last_error=None,
+            started_at=None,
+            manually_started=False,
+        ),
+        ServiceSnapshot(
+            service_id="postgres",
+            name="Postgres",
+            state="STOPPED",
+            last_error=None,
+            started_at=None,
+            manually_started=False,
+        ),
+    ]
+    markup = get_services_status_keyboard(snapshots)
+    data = _callback_data(markup)
+    texts = _button_texts(markup)
+    assert "svc_stop:redis" in data
+    assert "svc_start:postgres" in data
+    assert "svc_status:redis" in data
+    assert "svc_status:postgres" in data
+    assert "services_status_refresh" in data
+    assert "⏹ Stop" in texts
+    assert "▶ Start" in texts
+    assert "📊 Status" in texts
+    assert "🟢 Redis" in texts
+    assert "🔴 Postgres" in texts
+    # Collector / Risk are ordinary services now, not a header row.
+    assert "services_collector" not in data
+    assert "services_risk" not in data
+
+
+def test_services_keyboard_treats_custom_running_states_as_active():
+    """Collector/monitor custom RUNNING_* states must show green + Stop."""
+    snapshots = [
+        ServiceSnapshot(
+            service_id="market_collector",
+            name="Market Collector",
+            state="RUNNING_COLLECTING",
+            last_error=None,
+            started_at=None,
+            manually_started=False,
+        ),
+        ServiceSnapshot(
+            service_id="position_monitor",
+            name="Position Monitor",
+            state="RUNNING_MONITORING",
+            last_error=None,
+            started_at=None,
+            manually_started=False,
+        ),
+    ]
+    markup = get_services_status_keyboard(snapshots)
+    data = _callback_data(markup)
+    texts = _button_texts(markup)
+    assert "svc_stop:market_collector" in data
+    assert "svc_stop:position_monitor" in data
+    assert "svc_start:market_collector" not in data
+    assert "svc_start:position_monitor" not in data
+    assert "🟢 Market Collector" in texts
+    assert "🟢 Position Monitor" in texts
+
+
+def test_jobs_status_keyboard_pause_resume_toggle_and_run():
+    running = SchedulerJobStatus(
+        job_id="basket_discovery:basket_strategy_3",
+        name="discovery_3",
+        interval_sec=900.0,
+        enabled=True,
+        state=JobState.IDLE,
+        is_paused=False,
+        registered=True,
+        next_run_time=None,
+        last_run_at=None,
+    )
+    paused = SchedulerJobStatus(
+        job_id="position_reconciler",
+        name="reconciler",
+        interval_sec=60.0,
+        enabled=True,
+        state=JobState.PAUSED,
+        is_paused=True,
+        registered=False,
+        next_run_time=None,
+        last_run_at=None,
+    )
+    markup = get_jobs_status_keyboard([running, paused])
+    data = _callback_data(markup)
+    texts = _button_texts(markup)
+
+    assert "job_pause:basket_discovery:basket_strategy_3" in data
+    assert "job_resume:basket_discovery:basket_strategy_3" not in data
+    assert "job_resume:position_reconciler" in data
+    assert "job_pause:position_reconciler" not in data
+    assert "job_run:basket_discovery:basket_strategy_3" in data
+    assert "job_run:position_reconciler" in data
+    assert "jobs_status_refresh" in data
+    assert any("⏸" in t and "basket_strategy_3" in t for t in texts)
+    assert any("▶" in t and "position_reconcile" in t for t in texts)
+
+
+def test_job_state_emoji_mapping():
+    from src.telegram_bot.keyboards import job_state_emoji
+
+    assert job_state_emoji(JobState.IDLE) == "⚪"
+    assert job_state_emoji(JobState.RUNNING) == "🟢"
+    assert job_state_emoji(JobState.PAUSED) == "🟡"
+    assert job_state_emoji(JobState.BLOCKED) == "🟠"
+    assert job_state_emoji("paused") == "🟡"

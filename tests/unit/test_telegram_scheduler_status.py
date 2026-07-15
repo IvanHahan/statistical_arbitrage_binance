@@ -7,8 +7,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from src.scheduler import SchedulerJobStatus
+from src.jobs import JobState
+from src.services.scheduler_service import SchedulerJobStatus
 from src.telegram_bot.handlers import handle_status_scheduler_button
+from tests.unit.conftest import register_test_service
 
 
 @pytest.fixture
@@ -21,8 +23,8 @@ def message():
 
 @pytest.mark.asyncio
 async def test_handle_status_scheduler_button_warns_when_missing(message):
-    """If the runner has no scheduler, the handler warns the operator."""
-    with patch("src.telegram_bot.handlers.get_runner", return_value=None):
+    """If the scheduler service is not registered, the handler warns the operator."""
+    with patch("src.telegram_bot.handlers.get_service_registry", return_value=None):
         await handle_status_scheduler_button(MagicMock(), message)
 
     message.reply_text.assert_awaited_once()
@@ -42,27 +44,31 @@ async def test_handle_status_scheduler_button_renders_jobs(message):
     scheduler.get_job_status.return_value = [
         SchedulerJobStatus(
             job_id="market_collector_restart",
+            name="market_collector_restart",
             interval_sec=300.0,
             enabled=True,
+            state=JobState.IDLE,
+            is_paused=False,
             registered=True,
             next_run_time=next_run,
             last_run_at=last_run,
         ),
         SchedulerJobStatus(
             job_id="disabled_job",
+            name="disabled_job",
             interval_sec=900.0,
             enabled=False,
+            state=JobState.IDLE,
+            is_paused=False,
             registered=False,
             next_run_time=None,
             last_run_at=None,
         ),
     ]
 
-    runner = MagicMock()
-    runner.scheduler = scheduler
+    register_test_service("scheduler", scheduler)
 
-    with patch("src.telegram_bot.handlers.get_runner", return_value=runner):
-        await handle_status_scheduler_button(MagicMock(), message)
+    await handle_status_scheduler_button(MagicMock(), message)
 
     text = message.reply_text.await_args[0][0]
     assert "Scheduler Status" in text
@@ -85,11 +91,9 @@ async def test_handle_status_scheduler_button_shows_empty_state(message):
     scheduler.started = False
     scheduler.get_job_status.return_value = []
 
-    runner = MagicMock()
-    runner.scheduler = scheduler
+    register_test_service("scheduler", scheduler)
 
-    with patch("src.telegram_bot.handlers.get_runner", return_value=runner):
-        await handle_status_scheduler_button(MagicMock(), message)
+    await handle_status_scheduler_button(MagicMock(), message)
 
     text = message.reply_text.await_args[0][0]
     assert "Stopped" in text
@@ -109,19 +113,20 @@ async def test_handle_status_scheduler_button_formats_edge_cases(message):
     scheduler.get_job_status.return_value = [
         SchedulerJobStatus(
             job_id="edge_job",
+            name="edge_job",
             interval_sec=60.0,
             enabled=True,
+            state=JobState.IDLE,
+            is_paused=False,
             registered=True,
             next_run_time=naive_overdue,
             last_run_at=None,
         ),
     ]
 
-    runner = MagicMock()
-    runner.scheduler = scheduler
+    register_test_service("scheduler", scheduler)
 
-    with patch("src.telegram_bot.handlers.get_runner", return_value=runner):
-        await handle_status_scheduler_button(MagicMock(), message)
+    await handle_status_scheduler_button(MagicMock(), message)
 
     text = message.reply_text.await_args[0][0]
     assert "edge_job" in text

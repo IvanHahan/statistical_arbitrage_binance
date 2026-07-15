@@ -8,14 +8,14 @@ the position by ``signal.id`` and never finds it — the close signal is
 silently dropped.
 
 Affects: every strategy-driven close path (MEAN_REVERSION, future
-partial-exit triggers). RiskManager force-close (SL/TP/timeout) is
+partial-exit triggers). PositionMonitor force-close (SL/TP/timeout) is
 unaffected because it correctly uses ``id=position.id``.
 
 This file tests the bug + the mean-reversion PnL math so you can see
 what PnL a correct exit *would* produce.
 """
 
-import json
+from tests.unit.conftest import published_trade_signals
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
 
@@ -24,9 +24,29 @@ import pytest
 
 from src.basket_discovery.models import DiscoveredBasket
 from src.domain import Position, PositionLeg, Signal, TradeLeg
-from src.position_manager import BasePositionManager
-from src.strategies.basket_strategy import BasketStrategy, BasketStrategyConfig
-from src.trade_manager import TradeManager, TradeManagerConfig
+from src.data_operations.positions import PositionCRUD
+from src.services.basket_strategy_service import (
+    BasketStrategyConfig,
+    BasketStrategyService,
+)
+from tests.unit.trading_service_helpers import make_mock_event_bus_service
+from src.services.trading_service import TradeManagerConfig, TradingService
+
+
+def _make_strategy(
+    config: BasketStrategyConfig,
+    *,
+    position_crud: PositionCRUD | None = None,
+    strategy_name: str = "basket_strategy",
+) -> BasketStrategyService:
+    pm = position_crud or MagicMock(spec=PositionCRUD)
+    return BasketStrategyService(
+        strategy_name,
+        config,
+        position_crud=pm,
+        event_bus_service=make_mock_event_bus_service(),
+        db_pool=None,
+    )
 
 # ============================================================================
 # Helpers
@@ -60,7 +80,7 @@ def make_active_position(
     legs: list,
     metadata: dict | None = None,
 ) -> Position:
-    """Create a realistic open Position as returned by position_manager."""
+    """Create a realistic open Position as returned by position_crud."""
     pos_legs = []
     for leg in legs:
         pos_legs.append(
@@ -112,21 +132,19 @@ def basket() -> DiscoveredBasket:
 
 
 @pytest.fixture
-def strategy(config, basket) -> BasketStrategy:
-    mock_pm = MagicMock(spec=BasePositionManager)
-    mock_publisher = MagicMock()
-    mock_publisher.publish = AsyncMock(return_value="mock-id")
+def strategy(config, basket) -> BasketStrategyService:
+    mock_pm = MagicMock(spec=PositionCRUD)
 
-    strat = BasketStrategy(
-        config=config,
-        position_manager=mock_pm,
-        publisher=mock_publisher,
+    strat = _make_strategy(
+        config,
+        position_crud=mock_pm,
     )
     for asset in basket.assets:
         strat._register_symbol(asset)
     strat.basket_manager.add_basket(
         basket.assets, discovered=basket, expires_at=basket.expires_at
     )
+    strat.start_listening()
     return strat
 
 
@@ -172,10 +190,9 @@ async def test_close_signal_id_matches_position(strategy, basket):
 
     await strategy._close_position(position, "MEAN_REVERSION")
 
-    assert strategy.publisher.publish.called
-    call_args = strategy.publisher.publish.call_args[0]
-    signal_json = call_args[1]["data"]
-    signal_dict = json.loads(signal_json)
+    signals = published_trade_signals()
+    assert signals
+    signal_dict = signals[-1]
 
     # THE FIX: signal.id == position.id
     assert signal_dict["id"] == position.id, (
@@ -223,9 +240,9 @@ async def test_trademanager_executes_close_signal(strategy, basket):
 
     await strategy._close_position(position, "MEAN_REVERSION")
 
-    call_args = strategy.publisher.publish.call_args[0]
-    signal_json = call_args[1]["data"]
-    signal = Signal(**json.loads(signal_json))
+    signals = published_trade_signals()
+    assert signals
+    signal = Signal(**signals[-1])
 
     # TradeManager finds the position by signal.id (now == position.id)
     mock_execution = AsyncMock()
@@ -237,18 +254,17 @@ async def test_trademanager_executes_close_signal(strategy, basket):
             error=None,
         )
     )
-    mock_pm = MagicMock(spec=BasePositionManager)
+    mock_pm = AsyncMock(spec=PositionCRUD)
     mock_pm.get_all_active_positions = AsyncMock(return_value=[position])
     mock_pm.close_position = AsyncMock(return_value=position)
     mock_consumer = MagicMock()
     mock_pub = MagicMock()
     mock_pub.publish = AsyncMock()
 
-    tm = TradeManager(
+    tm = TradingService(
         config=TradeManagerConfig(),
-        consumer=mock_consumer,
-        publisher=mock_pub,
-        position_manager=mock_pm,
+        event_bus_service=make_mock_event_bus_service(),
+        position_crud=mock_pm,
         execution_engine=mock_execution,
     )
 
@@ -257,10 +273,11 @@ async def test_trademanager_executes_close_signal(strategy, basket):
     # TradeManager finds the position and executes
     mock_execution.execute.assert_awaited_once()
     mock_pm.close_position.assert_awaited_once_with(
-        position.id,
+        position_id=position.id,
         exit_prices={},
         expected_exit_prices={},
-        metadata=None,
+        status="CLOSED",
+        metadata={"reason": "N/A"},
     )
 
 
@@ -333,18 +350,17 @@ async def test_close_signal_with_correct_id(strategy, basket):
             error=None,
         )
     )
-    mock_pm = MagicMock(spec=BasePositionManager)
+    mock_pm = AsyncMock(spec=PositionCRUD)
     mock_pm.get_all_active_positions = AsyncMock(return_value=[position])
     mock_pm.close_position = AsyncMock(return_value=position)
     mock_consumer = MagicMock()
     mock_pub = MagicMock()
     mock_pub.publish = AsyncMock()
 
-    tm = TradeManager(
+    tm = TradingService(
         config=TradeManagerConfig(),
-        consumer=mock_consumer,
-        publisher=mock_pub,
-        position_manager=mock_pm,
+        event_bus_service=make_mock_event_bus_service(),
+        position_crud=mock_pm,
         execution_engine=mock_execution,
     )
 
@@ -353,10 +369,11 @@ async def test_close_signal_with_correct_id(strategy, basket):
     # TradeManager finds the position and executes
     mock_execution.execute.assert_awaited_once()
     mock_pm.close_position.assert_awaited_once_with(
-        position.id,
+        position_id=position.id,
         exit_prices={},
         expected_exit_prices={},
-        metadata=None,
+        status="CLOSED",
+        metadata={"reason": "N/A"},
     )
 
 
@@ -516,22 +533,22 @@ async def test_process_basket_mean_reversion_publishes_signal(strategy, basket):
     ]
     position.metadata = {"basket_assets": list(basket.assets)}
 
-    strategy.position_manager.get_active_positions.return_value = [position]
+    strategy.position_crud.get_active_positions.return_value = [position]
 
     w = np.array(basket.cointegrating_vector)
     log_prices = np.log([40000.0, 2500.0, 150.0])
     state = strategy._baskets[basket.assets]
-    state.metadata.spread_mean = float(w @ log_prices)
-    state.metadata.spread_std = 0.01
+    state.spread_mean = float(w @ log_prices)
+    state.spread_std = 0.01
 
     for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("SOLUSDT", 150.0)]:
         strategy.prices[asset] = price
 
     await strategy.process_basket(basket)
 
-    assert strategy.publisher.publish.called
-    call_args = strategy.publisher.publish.call_args[0]
-    signal_dict = json.loads(call_args[1]["data"])
+    signals = published_trade_signals()
+    assert signals
+    signal_dict = signals[-1]
     assert signal_dict["signal_type"] == "CLOSE"
     # With the fix, signal.id == position.id
     assert signal_dict["id"] == position.id

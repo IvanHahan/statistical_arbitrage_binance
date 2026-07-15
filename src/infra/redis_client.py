@@ -54,6 +54,21 @@ class RedisConfig(PydanticBaseSettings):
     decode_responses: bool = Field(
         default=True, description="Decode responses to strings"
     )
+    max_pool_size: int = Field(
+        default=50,
+        description=(
+            "Maximum Redis connection pool size. Must exceed the number of "
+            "concurrent blocked XREADGROUP consumers plus headroom for "
+            "publishes and cache reads."
+        ),
+    )
+    pool_timeout: float = Field(
+        default=20.0,
+        description=(
+            "Seconds to wait for a free pooled connection before failing "
+            "(BlockingConnectionPool timeout)"
+        ),
+    )
 
     @property
     def url(self) -> str:
@@ -67,67 +82,84 @@ class RedisConfig(PydanticBaseSettings):
 
 
 class RedisClient:
-    """Async Redis client wrapper for pub/sub and event streaming."""
+    """Async Redis client wrapper backed by a shared connection pool."""
 
     def __init__(
         self,
         config: RedisConfig,
     ):
-        """Initialize Redis client.
-
-        Args:
-            host: Redis host
-            port: Redis port
-            db: Redis database number
-            password: Redis password (optional)
-            decode_responses: Return strings instead of bytes
-        """
+        """Initialize Redis client wrapper (pool is opened in :meth:`connect`)."""
         self.config = config
+        self._pool: Optional[redis.BlockingConnectionPool] = None
         self.client: Optional[redis.Redis] = None
         self.is_connected = False
 
+    @property
+    def pool(self) -> redis.BlockingConnectionPool:
+        """The underlying connection pool.
+
+        Raises:
+            RuntimeError: If accessed before :meth:`connect` or after
+                :meth:`disconnect`.
+        """
+        if self._pool is None:
+            raise RuntimeError("Redis connection pool not initialized")
+        return self._pool
+
     async def connect(self) -> bool:
-        """Connect to Redis server.
+        """Open the connection pool and verify connectivity.
+
+        Uses :class:`~redis.asyncio.BlockingConnectionPool` so callers wait
+        for a free connection when every slot is held by a blocked
+        ``XREADGROUP`` consumer, instead of failing immediately with
+        ``Too many connections``.
 
         Returns:
             True if successful, False otherwise
         """
         try:
-            if not self.client:
-                if self.config.password:
-                    url = (
-                        f"redis://:{self.config.password}@"
-                        f"{self.config.host}:{self.config.port}/{self.config.db}"
-                    )
-                else:
-                    url = (
-                        f"redis://{self.config.host}:"
-                        f"{self.config.port}/{self.config.db}"
-                    )
-                self.client = await redis.from_url(
-                    url,
+            if not self._pool:
+                self._pool = redis.BlockingConnectionPool.from_url(
+                    self.config.url,
                     decode_responses=self.config.decode_responses,
-                    socket_connect_timeout=5,
+                    max_connections=self.config.max_pool_size,
+                    timeout=self.config.pool_timeout,
+                    socket_connect_timeout=self.config.socket_connect_timeout,
                     socket_keepalive=True,
+                    retry_on_timeout=self.config.retry_on_timeout,
                 )
+                self.client = redis.Redis(connection_pool=self._pool)
 
-            # Test connection
+            assert self.client is not None
             await self.client.ping()
             self.is_connected = True
-            logger.info(f"Connected to Redis at {self.config.host}:{self.config.port}")
+            logger.info(
+                "Connected to Redis at {}:{} (pool size={}, timeout={})",
+                self.config.host,
+                self.config.port,
+                self.config.max_pool_size,
+                self.config.pool_timeout,
+            )
             return True
 
         except Exception as e:
             logger.error(f"Failed to connect to Redis: {e}")
-            self.is_connected = False
+            await self._teardown()
             return False
 
     async def disconnect(self) -> None:
-        """Disconnect from Redis server."""
-        if self.client:
-            await self.client.close()
-            self.is_connected = False
-            logger.info("Disconnected from Redis")
+        """Close the Redis client and drain the connection pool."""
+        await self._teardown()
+        logger.info("Disconnected from Redis")
+
+    async def _teardown(self) -> None:
+        if self.client is not None:
+            await self.client.aclose()
+            self.client = None
+        if self._pool is not None:
+            await self._pool.disconnect()
+            self._pool = None
+        self.is_connected = False
 
     async def health_check(self) -> Dict[str, Any]:
         """Check Redis server health.
@@ -216,6 +248,43 @@ class RedisClient:
         except Exception as e:
             logger.error(f"Error reading from Redis streams: {e}")
             return None
+
+    async def xgroup_create(
+        self,
+        stream: str,
+        group: str,
+        *,
+        id: str = "0",
+        mkstream: bool = True,
+    ) -> None:
+        """Create a consumer group on a stream."""
+        if not self.is_connected or not self.client:
+            raise RuntimeError("Redis not connected")
+        await self.client.xgroup_create(stream, group, id=id, mkstream=mkstream)
+
+    async def xreadgroup(
+        self,
+        group: str,
+        consumer: str,
+        streams: Dict[str, str],
+        *,
+        count: int = 10,
+        block: int = 1000,
+    ) -> list:
+        """Read from streams via a consumer group."""
+        if not self.is_connected or not self.client:
+            raise RuntimeError("Redis not connected")
+        result: list = await self.client.xreadgroup(
+            group, consumer, streams, count=count, block=block
+        )
+        return result
+
+    async def xack(self, stream: str, group: str, *message_ids: str) -> int:
+        """Acknowledge one or more stream messages."""
+        if not self.is_connected or not self.client:
+            raise RuntimeError("Redis not connected")
+        acked: int = await self.client.xack(stream, group, *message_ids)
+        return acked
 
     async def set(self, key: str, value: str, ex: Optional[int] = None) -> bool:
         """Set a key-value pair.

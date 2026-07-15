@@ -27,17 +27,42 @@ Skip integration tests with:
 
 import asyncio
 
+from unittest.mock import AsyncMock, MagicMock
+
 import pytest
 
-from src.market_collector import MarketCollectorConfig, MarketDataCollector
+from src.services.event_bus import RedisEventBusService
+from src.services.market_collector_service import (
+    MarketCollectorConfig,
+    MarketCollectorService,
+)
+from src.services.redis_service import RedisService
 
 pytestmark = pytest.mark.integration
 
 
+def _make_service(
+    *,
+    config: MarketCollectorConfig,
+    exchange_ws_client,
+    exchange_client,
+) -> MarketCollectorService:
+    redis_wrapper = MagicMock()
+    redis_wrapper.connect = AsyncMock(return_value=True)
+    redis_wrapper.is_connected = True
+    redis_wrapper.disconnect = AsyncMock()
+    event_bus_service = RedisEventBusService(RedisService(redis_wrapper))
+    return MarketCollectorService(
+        config=config,
+        event_bus_service=event_bus_service,
+        exchange_ws_client=exchange_ws_client,
+        exchange_client=exchange_client,
+    )
+
+
 # Active symbols for the pre-fetch. BTCUSDT and ETHUSDT are the highest-
 # liquidity futures pairs on Binance, so their bookTicker is always
-# non-zero. ACTUSDT and KMNOUSDT are added to cover the sparse-symbol
-# path the heartbeat is designed for.
+# non-zero. ACTUSDT and KMNOUSDT cover lower-liquidity symbols.
 ACTIVE_SYMBOLS = ["BTCUSDT", "ETHUSDT", "ACTUSDT", "KMNOUSDT"]
 
 
@@ -89,10 +114,10 @@ class TestPrefetchLastTickers:
         self, testnet_binance_futures_client, binance_ws_client
     ):
         config = MarketCollectorConfig(prefetch_tickers_on_start=True)
-        collector = MarketDataCollector(
+        collector = _make_service(
             config=config,
-            exchange_client=binance_ws_client,
-            rest_client=testnet_binance_futures_client,
+            exchange_ws_client=binance_ws_client,
+            exchange_client=testnet_binance_futures_client,
         )
         collector.symbols = list(ACTIVE_SYMBOLS)
 
@@ -128,10 +153,10 @@ class TestPrefetchLastTickers:
     async def test_returns_zero_when_symbols_empty(
         self, testnet_binance_futures_client, binance_ws_client
     ):
-        collector = MarketDataCollector(
+        collector = _make_service(
             config=MarketCollectorConfig(),
-            exchange_client=binance_ws_client,
-            rest_client=testnet_binance_futures_client,
+            exchange_ws_client=binance_ws_client,
+            exchange_client=testnet_binance_futures_client,
         )
         collector.symbols = []
 
@@ -147,17 +172,17 @@ class TestStartPrefetchEndToEnd:
         self, testnet_binance_futures_client, binance_ws_client
     ):
         config = MarketCollectorConfig(prefetch_tickers_on_start=True)
-        collector = MarketDataCollector(
+        collector = _make_service(
             config=config,
-            exchange_client=binance_ws_client,
-            rest_client=testnet_binance_futures_client,
+            exchange_ws_client=binance_ws_client,
+            exchange_client=testnet_binance_futures_client,
         )
         collector.symbols = ["BTCUSDT", "ETHUSDT"]
 
         # Drive start() but cancel the WS task immediately: we only care
         # that prefetch ran (cache is non-empty) and that start() did
         # not raise even though we tear down the WS after one tick.
-        ws_task = asyncio.create_task(collector.start())
+        ws_task = asyncio.create_task(collector.start_collection())
         try:
             # Allow start() to await the prefetch + create the WS task.
             await asyncio.sleep(2.0)
@@ -165,29 +190,29 @@ class TestStartPrefetchEndToEnd:
             cache = collector.get_all_last_known_ticks()
             assert "BTCUSDT" in cache, "BTCUSDT not in cache after start()"
             assert "ETHUSDT" in cache, "ETHUSDT not in cache after start()"
-            assert collector.is_running is True
+            assert collector.is_collecting is True
         finally:
             ws_task.cancel()
             try:
                 await ws_task
             except asyncio.CancelledError:
                 pass
-            if collector.is_running:
-                await collector.stop()
+            if collector.is_collecting:
+                await collector.stop_collection()
 
     @pytest.mark.asyncio
     async def test_start_skips_prefetch_when_disabled(
         self, testnet_binance_futures_client, binance_ws_client
     ):
         config = MarketCollectorConfig(prefetch_tickers_on_start=False)
-        collector = MarketDataCollector(
+        collector = _make_service(
             config=config,
-            exchange_client=binance_ws_client,
-            rest_client=testnet_binance_futures_client,
+            exchange_ws_client=binance_ws_client,
+            exchange_client=testnet_binance_futures_client,
         )
         collector.symbols = ["BTCUSDT", "ETHUSDT"]
 
-        ws_task = asyncio.create_task(collector.start())
+        ws_task = asyncio.create_task(collector.start_collection())
         try:
             await asyncio.sleep(2.0)
             # With prefetch disabled, the cache must remain empty
@@ -195,7 +220,7 @@ class TestStartPrefetchEndToEnd:
             # reactive tick — which is not guaranteed in 2s for any
             # symbol; we assert "no prefetch artefact" by checking
             # the WS task was still created).
-            assert collector.is_running is True
+            assert collector.is_collecting is True
             assert collector._ws_task is not None
         finally:
             ws_task.cancel()
@@ -203,5 +228,5 @@ class TestStartPrefetchEndToEnd:
                 await ws_task
             except asyncio.CancelledError:
                 pass
-            if collector.is_running:
-                await collector.stop()
+            if collector.is_collecting:
+                await collector.stop_collection()

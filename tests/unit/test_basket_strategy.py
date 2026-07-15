@@ -15,6 +15,9 @@ Tests cover:
 - Basket lifecycle (discovery, invalidation, position-closed cleanup)
 """
 
+
+from tests.unit.trading_service_helpers import make_mock_event_bus_service
+from tests.unit.conftest import published_trade_signals, published_trading_unlocks
 import json
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
@@ -25,10 +28,12 @@ import pytest_asyncio
 
 from src.basket_discovery.models import DiscoveredBasket
 from src.domain import Position, PositionCloseReason, TickData
-from src.position_manager import BasePositionManager
-from src.strategies.base_strategy import PauseLevel
-from src.strategies.basket_strategy import BasketStrategy, BasketStrategyConfig
-from src.streams.publisher import BasePublisher
+from src.data_operations.positions import PositionCRUD
+from src.services.basket_strategy_service import (
+    BasketStrategyConfig,
+    BasketStrategyService,
+)
+from src.strategies.base_strategy import RUNNING_MODE_EXIT_ONLY, RUNNING_MODE_FULL
 
 # ============================================================================
 # Helpers
@@ -95,18 +100,32 @@ def basket() -> DiscoveredBasket:
     return create_discovered_basket()
 
 
+def _make_strategy(
+    config: BasketStrategyConfig,
+    *,
+    position_crud: PositionCRUD | None = None,
+    strategy_name: str = "basket_strategy",
+) -> BasketStrategyService:
+    """Build a basket strategy service with minimal mocked service deps."""
+    pm = position_crud or AsyncMock(spec=PositionCRUD)
+    return BasketStrategyService(
+        strategy_name,
+        config,
+        position_crud=pm,
+        event_bus_service=make_mock_event_bus_service(),
+        db_pool=None,
+    )
+
+
 @pytest_asyncio.fixture
-async def strategy(config, basket) -> BasketStrategy:
+async def strategy(config, basket) -> BasketStrategyService:
     """Create a strategy with one basket loaded and price slots registered."""
-    pm = AsyncMock(spec=BasePositionManager)
+    pm = AsyncMock(spec=PositionCRUD)
     pm.get_active_positions.return_value = []
 
-    publisher = AsyncMock(spec=BasePublisher)
-
-    strat = BasketStrategy(
-        config=config,
-        position_manager=pm,
-        publisher=publisher,
+    strat = _make_strategy(
+        config,
+        position_crud=pm,
     )
 
     # Manually inject the basket + price slots
@@ -115,6 +134,8 @@ async def strategy(config, basket) -> BasketStrategy:
     )
     for asset in basket.assets:
         strat._register_symbol(asset)
+
+    strat.start_listening()
 
     return strat
 
@@ -135,8 +156,8 @@ def test_config_defaults():
 
 def test_strategy_name():
     """Test strategy_name is basket_strategy."""
-    pm = AsyncMock(spec=BasePositionManager)
-    strat = BasketStrategy(config=BasketStrategyConfig(), position_manager=pm)
+    pm = AsyncMock(spec=PositionCRUD)
+    strat = _make_strategy(BasketStrategyConfig(), position_crud=pm)
     assert strat.strategy_name == "basket_strategy"
 
 
@@ -165,7 +186,7 @@ async def test_on_tick_to_process_end_to_end(strategy, basket):
     await strategy.on_tick(tick)
 
     # Verify process_basket ran (get_active_positions was called)
-    strategy.position_manager.get_active_positions.assert_called()
+    strategy.position_crud.get_active_positions.assert_called()
 
 
 @pytest.mark.asyncio
@@ -187,8 +208,8 @@ async def test_on_tick_raises_on_error_not_swallowed(strategy, basket):
     for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("BNBUSDT", 300.0)]:
         strategy.prices[asset] = price
 
-    # Make position_manager raise to simulate a hot-path error
-    strategy.position_manager.get_active_positions = AsyncMock(
+    # Make position_crud raise to simulate a hot-path error
+    strategy.position_crud.get_active_positions = AsyncMock(
         side_effect=RuntimeError("DB connection lost")
     )
 
@@ -214,7 +235,7 @@ async def test_process_basket_computes_spread(strategy, basket):
     await strategy.process_basket(basket)
 
     # get_active_positions called (the exit path ran)
-    strategy.position_manager.get_active_positions.assert_called()
+    strategy.position_crud.get_active_positions.assert_called()
 
 
 # ============================================================================
@@ -228,8 +249,8 @@ async def test_entry_opens_position_on_high_zscore(strategy, basket):
 
     # Set spread_std small so a small price deviation → large z
     state = strategy._baskets[basket.assets]
-    state.metadata.spread_std = 0.001  # type: ignore[union-attr]
-    state.metadata.spread_mean = 0.0  # type: ignore[union-attr]
+    state.spread_std = 0.001
+    state.spread_mean = 0.0
 
     for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("BNBUSDT", 300.0)]:
         strategy.prices[asset] = price
@@ -240,11 +261,9 @@ async def test_entry_opens_position_on_high_zscore(strategy, basket):
     await strategy.process_basket(basket)
 
     # A signal should have been published (OPEN)
-    assert strategy.publisher.publish.called
-    call_args = strategy.publisher.publish.call_args[0]
-    assert "signals:basket_strategy" in call_args[0]
-    signal_json = call_args[1]["data"]
-    signal_dict = json.loads(signal_json)
+    signals = published_trade_signals()
+    assert signals
+    signal_dict = signals[-1]
     assert signal_dict["signal_type"] == "OPEN"
     assert len(signal_dict["legs"]) == 3
 
@@ -252,7 +271,7 @@ async def test_entry_opens_position_on_high_zscore(strategy, basket):
 @pytest.mark.asyncio
 async def test_entry_skipped_when_capacity_full(strategy, basket):
     """Entry skipped when n_active >= max_positions."""
-    strategy.max_positions = 0  # No capacity
+    strategy.config.max_positions = 0  # No capacity
 
     for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("BNBUSDT", 300.0)]:
         strategy.prices[asset] = price
@@ -260,7 +279,7 @@ async def test_entry_skipped_when_capacity_full(strategy, basket):
     await strategy.process_basket(basket)
 
     # No signal published (capacity full)
-    strategy.publisher.publish.assert_not_called()
+    assert not published_trade_signals()
 
 
 @pytest.mark.asyncio
@@ -270,8 +289,8 @@ async def test_entry_skipped_when_zscore_below_threshold(strategy, basket):
     w = np.array(basket.cointegrating_vector)
     log_prices = np.log([40000.0, 2500.0, 300.0])
     state = strategy._baskets[basket.assets]
-    state.metadata.spread_mean = float(w @ log_prices)  # type: ignore[union-attr]
-    state.metadata.spread_std = 0.01  # type: ignore[union-attr]
+    state.spread_mean = float(w @ log_prices)
+    state.spread_std = 0.01
 
     for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("BNBUSDT", 300.0)]:
         strategy.prices[asset] = price
@@ -279,7 +298,7 @@ async def test_entry_skipped_when_zscore_below_threshold(strategy, basket):
     await strategy.process_basket(basket)
 
     # No signal published (z-score below threshold)
-    strategy.publisher.publish.assert_not_called()
+    assert not published_trade_signals()
 
 
 # ============================================================================
@@ -308,14 +327,14 @@ async def test_exit_closes_position_on_mean_reversion(strategy, basket):
     ]
     position.metadata = {"basket_assets": list(basket.assets)}
 
-    strategy.position_manager.get_active_positions.return_value = [position]
+    strategy.position_crud.get_active_positions.return_value = [position]
 
     # Set spread_mean to match current prices → z ≈ 0 < zscore_exit
     w = np.array(basket.cointegrating_vector)
     log_prices = np.log([40000.0, 2500.0, 300.0])
     state = strategy._baskets[basket.assets]
-    state.metadata.spread_mean = float(w @ log_prices)  # type: ignore[union-attr]
-    state.metadata.spread_std = 0.01  # type: ignore[union-attr]
+    state.spread_mean = float(w @ log_prices)
+    state.spread_std = 0.01
 
     for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("BNBUSDT", 300.0)]:
         strategy.prices[asset] = price
@@ -323,10 +342,9 @@ async def test_exit_closes_position_on_mean_reversion(strategy, basket):
     await strategy.process_basket(basket)
 
     # A CLOSE signal should have been published
-    assert strategy.publisher.publish.called
-    call_args = strategy.publisher.publish.call_args[0]
-    signal_json = call_args[1]["data"]
-    signal_dict = json.loads(signal_json)
+    signals = published_trade_signals()
+    assert signals
+    signal_dict = signals[-1]
     assert signal_dict["signal_type"] == "CLOSE"
 
 
@@ -362,14 +380,14 @@ async def test_exit_uses_entry_basket_z_not_global(strategy, basket):
     position.legs = [_mock_leg("BTCUSDT", "LONG")]
     position.metadata = {"basket_assets": list(basket_a.assets)}
 
-    strategy.position_manager.get_active_positions.return_value = [position]
+    strategy.position_crud.get_active_positions.return_value = [position]
 
     # Basket A: z reverted (mean matches prices) → should exit
     w_a = np.array(basket_a.cointegrating_vector)
     log_prices_a = np.log([40000.0, 2500.0, 300.0])
     state = strategy._baskets[basket_a.assets]
-    state.metadata.spread_mean = float(w_a @ log_prices_a)  # type: ignore[union-attr]
-    state.metadata.spread_std = 0.01  # type: ignore[union-attr]
+    state.spread_mean = float(w_a @ log_prices_a)
+    state.spread_std = 0.01
 
     for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("BNBUSDT", 300.0)]:
         strategy.prices[asset] = price
@@ -377,9 +395,8 @@ async def test_exit_uses_entry_basket_z_not_global(strategy, basket):
     await strategy.process_basket(basket_a)
 
     # CLOSE signal for basket_a's position
-    assert strategy.publisher.publish.called
-    signal_json = strategy.publisher.publish.call_args[0][1]["data"]
-    signal_dict = json.loads(signal_json)
+    assert published_trade_signals()
+    signal_dict = published_trade_signals()[-1]
     assert signal_dict["signal_type"] == "CLOSE"
 
 
@@ -393,8 +410,8 @@ async def test_open_position_legs_use_cointegrating_vector(strategy, basket):
     """Legs are sized by |w_i| (cointegrating vector weights)."""
 
     state = strategy._baskets[basket.assets]
-    state.metadata.spread_std = 0.001  # type: ignore[union-attr]
-    state.metadata.spread_mean = 0.0  # type: ignore[union-attr]
+    state.spread_std = 0.001
+    state.spread_mean = 0.0
 
     for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("BNBUSDT", 300.0)]:
         strategy.prices[asset] = price
@@ -403,8 +420,7 @@ async def test_open_position_legs_use_cointegrating_vector(strategy, basket):
 
     await strategy.process_basket(basket)
 
-    signal_json = strategy.publisher.publish.call_args[0][1]["data"]
-    signal_dict = json.loads(signal_json)
+    signal_dict = published_trade_signals()[-1]
 
     # All 3 legs present (w = [1.0, -0.5, -0.5], all non-negligible)
     assert len(signal_dict["legs"]) == 3
@@ -427,11 +443,11 @@ def test_commission_formula(strategy, basket):
     """Expected profit % vs commission + margin."""
     w = np.array(basket.cointegrating_vector)
     total_abs_w = float(np.sum(np.abs(w)))
-    total_commission_pct = 2 * strategy.commission_rate
-    min_required = total_commission_pct + strategy.min_profit_margin_pct
+    total_commission_pct = 2 * strategy.config.commission_rate
+    min_required = total_commission_pct + strategy.config.min_profit_margin_pct
 
     z = 3.0
-    z_change = abs(z) - strategy.zscore_exit
+    z_change = abs(z) - strategy.config.zscore_exit
     expected_spread_change = z_change * basket.spread_std
     expected_profit_pct = expected_spread_change / total_abs_w
 
@@ -451,10 +467,10 @@ def test_is_profitable_clearly_profitable(strategy, basket):
     """High z + high spread_std → comfortably above commission + margin."""
     w = np.array(basket.cointegrating_vector)
     total_abs_w = float(np.sum(np.abs(w)))
-    min_required = 2 * strategy.commission_rate + strategy.min_profit_margin_pct
+    min_required = 2 * strategy.config.commission_rate + strategy.config.min_profit_margin_pct
 
     z = 4.0   # large deviation
-    z_change = abs(z) - strategy.zscore_exit  # 3.5
+    z_change = abs(z) - strategy.config.zscore_exit  # 3.5
     basket.spread_std = 0.05  # high volatility spread
 
     expected_profit_pct = z_change * basket.spread_std / total_abs_w
@@ -467,10 +483,10 @@ def test_is_profitable_clearly_unprofitable(strategy, basket):
     """Low z + low spread_std → below commission + margin."""
     w = np.array(basket.cointegrating_vector)
     total_abs_w = float(np.sum(np.abs(w)))
-    min_required = 2 * strategy.commission_rate + strategy.min_profit_margin_pct
+    min_required = 2 * strategy.config.commission_rate + strategy.config.min_profit_margin_pct
 
     z = 2.0
-    z_change = abs(z) - strategy.zscore_exit  # 1.5
+    z_change = abs(z) - strategy.config.zscore_exit  # 1.5
     basket.spread_std = 0.0005
 
     expected_profit_pct = z_change * basket.spread_std / total_abs_w
@@ -483,13 +499,13 @@ def test_is_profitable_negative_z(strategy, basket):
     """Negative z behaves identically to positive z (uses abs(z))."""
     w = np.array(basket.cointegrating_vector)
     total_abs_w = float(np.sum(np.abs(w)))
-    min_required = 2 * strategy.commission_rate + strategy.min_profit_margin_pct
+    min_required = 2 * strategy.config.commission_rate + strategy.config.min_profit_margin_pct
 
     z_neg = -3.0
     z_pos = 3.0
     basket.spread_std = 0.02
 
-    z_change = abs(z_neg) - strategy.zscore_exit
+    z_change = abs(z_neg) - strategy.config.zscore_exit
     expected_profit_pct = z_change * basket.spread_std / total_abs_w
     assert expected_profit_pct > min_required
 
@@ -501,20 +517,20 @@ def test_is_profitable_at_entry_threshold(strategy, basket):
     """At exactly zscore_entry, profitability depends on spread_std."""
     w = np.array(basket.cointegrating_vector)
     total_abs_w = float(np.sum(np.abs(w)))
-    min_required = 2 * strategy.commission_rate + strategy.min_profit_margin_pct
-    z_change = strategy.zscore_entry - strategy.zscore_exit  # 1.5
+    min_required = 2 * strategy.config.commission_rate + strategy.config.min_profit_margin_pct
+    z_change = strategy.config.zscore_entry - strategy.config.zscore_exit  # 1.5
 
     # With spread_std large enough to be profitable
     basket.spread_std = 0.01
     pct_high = z_change * basket.spread_std / total_abs_w
     assert pct_high > min_required
-    assert strategy._is_profitable(strategy.zscore_entry, basket) is True
+    assert strategy._is_profitable(strategy.config.zscore_entry, basket) is True
 
     # With spread_std too small
     basket.spread_std = 0.001
     pct_low = z_change * basket.spread_std / total_abs_w
     assert pct_low < min_required
-    assert strategy._is_profitable(strategy.zscore_entry, basket) is False
+    assert strategy._is_profitable(strategy.config.zscore_entry, basket) is False
 
 
 def test_is_profitable_different_basket_sizes():
@@ -523,9 +539,9 @@ def test_is_profitable_different_basket_sizes():
         commission_rate=0.0005,
         min_profit_margin_pct=0.001,
     )
-    pm = AsyncMock(spec=BasePositionManager)
+    pm = AsyncMock(spec=PositionCRUD)
     pm.get_active_positions.return_value = []
-    strat = BasketStrategy(config=config, position_manager=pm)
+    strat = _make_strategy(config, position_crud=pm)
 
     z = 3.0
 
@@ -562,11 +578,11 @@ def test_is_profitable_commission_edge(strategy, basket):
     """Commission alone (without margin) can eat all expected profit."""
     w = np.array(basket.cointegrating_vector)
     total_abs_w = float(np.sum(np.abs(w)))
-    min_required = 2 * strategy.commission_rate + strategy.min_profit_margin_pct
+    min_required = 2 * strategy.config.commission_rate + strategy.config.min_profit_margin_pct
 
     # Set spread_std so expected_profit_pct is between
     # 2 * commission_rate and (2 * commission_rate + margin)
-    z_change = 3.0 - strategy.zscore_exit  # 2.5
+    z_change = 3.0 - strategy.config.zscore_exit  # 2.5
 
     # expected_profit_pct = 2.5 * spread_std / 2.0
     # We want: 2 * cr < expected < 2 * cr + margin
@@ -576,7 +592,7 @@ def test_is_profitable_commission_edge(strategy, basket):
     basket.spread_std = 0.002  # 1.25 * 0.002 = 0.0025 → between 0.001 and 0.004
     expected_pct = z_change * basket.spread_std / total_abs_w
 
-    assert 2 * strategy.commission_rate < expected_pct < min_required
+    assert 2 * strategy.config.commission_rate < expected_pct < min_required
     # Covers commission but not margin
     assert strategy._is_profitable(3.0, basket) is False
 
@@ -603,24 +619,20 @@ async def test_get_metrics(strategy, basket):
     # Per-basket expiry keyed by the display label (A/B/C), ISO-formatted.
     label = "/".join(basket.assets)
     assert metrics["basket_expiry"][label] == basket.expires_at.isoformat()
-    # Pause-level state (read by _format_strategy_status for both strategies)
-    assert metrics["pause_level"] == PauseLevel.NONE.value
-    assert metrics["pause_label"] == "Full"
-    assert metrics["entries_paused"] is False
-    assert metrics["exits_paused"] is False
+    assert metrics["running_mode"] == RUNNING_MODE_FULL
+    assert metrics["running_mode_label"] == "Full"
     # last_tick_per_symbol present for every tracked asset (None until a tick)
     assert set(metrics["last_tick_per_symbol"]) == set(basket.assets)
     for val in metrics["last_tick_per_symbol"].values():
         assert val is None
 
 
-def test_get_metrics_reflects_pause_level(strategy):
-    """get_metrics must reflect a non-NONE pause level (regression)."""
-    strategy.set_pause_level(PauseLevel.ENTRIES_AND_EXITS)
+def test_get_metrics_reflects_running_mode(strategy):
+    """get_metrics must reflect exit-only running mode."""
+    strategy.run_exit_only()
     metrics = strategy.get_metrics()
-    assert metrics["pause_level"] == PauseLevel.ENTRIES_AND_EXITS.value
-    assert metrics["entries_paused"] is True
-    assert metrics["exits_paused"] is True
+    assert metrics["running_mode"] == RUNNING_MODE_EXIT_ONLY
+    assert metrics["running_mode_label"] == "Exit only"
 
 
 # ============================================================================
@@ -628,23 +640,12 @@ def test_get_metrics_reflects_pause_level(strategy):
 # ============================================================================
 
 
-def test_unregister_symbol_passes_callback(strategy):
-    """_unregister_symbol must pass on_tick to unregister_callback.
-
-    Regression: basket called unregister_callback(stream_key) without
-    the callback, but BaseConsumer.unregister_callback requires it as a
-    positional arg -- so every symbol drop raised TypeError at runtime.
-    """
-    consumer = MagicMock()
-    strategy.consumer = consumer
+def test_unregister_symbol_drops_price_slot(strategy):
+    """_unregister_symbol removes the symbol from the tracked price map."""
     symbol = next(iter(strategy.prices))
 
     strategy._unregister_symbol(symbol)
 
-    consumer.unregister_callback.assert_called_once()
-    args, _ = consumer.unregister_callback.call_args
-    assert args[0] == f"market_data:{symbol}"
-    assert args[1] == strategy.on_tick
     assert symbol not in strategy.prices
 
 
@@ -654,45 +655,46 @@ def test_unregister_symbol_passes_callback(strategy):
 
 
 @pytest.mark.asyncio
-async def test_on_discovered_baskets_updates_state(strategy):
-    """on_discovered_baskets persists + updates in-memory state."""
-    new_basket = create_discovered_basket(
-        assets=("SOLUSDT", "ADAUSDT", "DOGEUSDT"),
+async def test_on_baskets_updated_reloads_matching_strategy(strategy):
+    """A baskets-updated event for this strategy triggers a DB reload."""
+    strategy.reload_baskets = AsyncMock()
+
+    await strategy._on_baskets_updated_event(
+        {"data": json.dumps({"strategy_name": "basket_strategy"})}
     )
-    event = {
-        "strategy_name": "basket_strategy",
-        "baskets": [new_basket.to_dict()],
-    }
 
-    # No DB pool → skip persistence, just update memory
-    await strategy.on_discovered_baskets(event)
-
-    assert new_basket.assets in strategy._baskets
-    # Non-expired baskets are preserved; new one is added alongside
-    assert len(strategy.baskets) == 2
+    strategy.reload_baskets.assert_awaited_once()
 
 
 @pytest.mark.asyncio
-async def test_on_discovered_baskets_ignores_other_strategy(strategy):
+async def test_on_baskets_updated_ignores_other_strategy(strategy):
     """Events for other strategies are ignored."""
-    event = {
-        "strategy_name": "other_strategy",
-        "baskets": [],
-    }
-    await strategy.on_discovered_baskets(event)
-    # State unchanged
-    assert len(strategy.baskets) == 1
+    strategy.reload_baskets = AsyncMock()
+
+    await strategy._on_baskets_updated_event(
+        {"data": json.dumps({"strategy_name": "other_strategy"})}
+    )
+
+    strategy.reload_baskets.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_on_baskets_invalidated_removes_basket(strategy, basket):
-    """on_baskets_invalidated removes the basket from in-memory state."""
-    event = {
-        "strategy_name": "basket_strategy",
-        "invalidated_baskets": [list(basket.assets)],
-    }
-    await strategy.on_baskets_invalidated(event)
-    assert basket.assets not in strategy._baskets
+async def test_on_baskets_invalidated_expires_basket(strategy, basket):
+    """A baskets-invalidate event soft-expires the named basket."""
+    strategy.expire_basket = AsyncMock()
+
+    await strategy._on_baskets_invalidate_event(
+        {
+            "data": json.dumps(
+                {
+                    "strategy_name": "basket_strategy",
+                    "invalidated_baskets": [list(basket.assets)],
+                }
+            )
+        }
+    )
+
+    strategy.expire_basket.assert_awaited_once_with(basket.assets)
 
 
 @pytest.mark.asyncio
@@ -703,7 +705,7 @@ async def test_on_position_closed_expires_basket_on_stop_loss(strategy, basket):
     position.legs = []
     position.metadata = {
         "basket_assets": list(basket.assets),
-        "triggered_by": "risk_manager",
+        "triggered_by": "position_monitor",
         "reason": PositionCloseReason.STOP_LOSS_HIT,
     }
 
@@ -724,7 +726,7 @@ async def test_on_position_closed_expires_basket_on_holding_period(strategy, bas
     position.legs = []
     position.metadata = {
         "basket_assets": list(basket.assets),
-        "triggered_by": "risk_manager",
+        "triggered_by": "position_monitor",
         "reason": PositionCloseReason.HOLDING_PERIOD_EXCEEDED,
     }
 
@@ -745,7 +747,7 @@ async def test_on_position_closed_keeps_basket_on_trailing_stop(strategy, basket
     position.legs = []
     position.metadata = {
         "basket_assets": list(basket.assets),
-        "triggered_by": "risk_manager",
+        "triggered_by": "position_monitor",
         "reason": PositionCloseReason.TRAILING_STOP_HIT,
     }
 
@@ -766,7 +768,7 @@ async def test_on_position_closed_keeps_basket_on_take_profit(strategy, basket):
     position.legs = []
     position.metadata = {
         "basket_assets": list(basket.assets),
-        "triggered_by": "risk_manager",
+        "triggered_by": "position_monitor",
         "reason": PositionCloseReason.TAKE_PROFIT_HIT,
     }
 
@@ -808,7 +810,7 @@ async def test_on_position_closed_keeps_basket_when_metadata_missing(
     position.id = "pos_1"
     position.legs = []
     position.metadata = {
-        "triggered_by": "risk_manager",
+        "triggered_by": "position_monitor",
         "reason": PositionCloseReason.STOP_LOSS_HIT,
     }
 
@@ -831,18 +833,15 @@ async def test_on_position_closed_publishes_trading_unlock_on_risk_close(
     position.legs = []
     position.metadata = {
         "basket_assets": list(basket.assets),
-        "triggered_by": "risk_manager",
+        "triggered_by": "position_monitor",
         "reason": PositionCloseReason.STOP_LOSS_HIT,
     }
 
     await strategy.on_position_closed(position)
 
-    publisher_calls = [
-        c for c in strategy.publisher.publish.await_args_list if c.args[0] == "trading:unlock"
-    ]
-    assert len(publisher_calls) == 1
-    payload = json.loads(publisher_calls[0].args[1]["data"])
-    assert payload["strategy"] == strategy.strategy_name
+    unlocks = published_trading_unlocks()
+    assert len(unlocks) == 1
+    assert unlocks[0]["strategy"] == strategy.strategy_name
 
 
 @pytest.mark.asyncio
@@ -861,7 +860,7 @@ async def test_on_position_closed_does_not_publish_trading_unlock_on_normal_clos
     await strategy.on_position_closed(position)
 
     publisher_calls = [
-        c for c in strategy.publisher.publish.await_args_list if c.args[0] == "trading:unlock"
+        c for c in published_trading_unlocks()
     ]
     assert len(publisher_calls) == 0
 
@@ -878,148 +877,68 @@ async def test_insufficient_data_skips_processing(strategy, basket):
     tick = _make_tick("BTCUSDT", 40000.0)
     await strategy.on_tick(tick)
     # get_active_positions NOT called (processing skipped)
-    strategy.position_manager.get_active_positions.assert_not_called()
+    strategy.position_crud.get_active_positions.assert_not_called()
 
 
 # ============================================================================
-# Tests: Pause Levels (ADR-014 D1/D2)
+# Tests: Running modes
 # ============================================================================
 
 
-class TestPauseLevel:
-    """Pause-level behaviour for BasketStrategy (inherited from
-    BaseStrategy, ADR-014 D1).
+class TestRunningMode:
+    def test_default_running_mode_is_full(self, config):
+        pm = AsyncMock(spec=PositionCRUD)
+        s = _make_strategy(config, position_crud=pm)
+        s.start_listening()
+        assert s.running_mode == RUNNING_MODE_FULL
+        assert s.can_open_positions is True
+        assert s.can_close_positions is True
 
-    - set_pause_level transitions the state + derived flags
-    - convenience helpers (pause_entries / pause_entries_and_exits / resume)
-    - process_basket short-circuits in ENTRIES_AND_EXITS
-    - process_basket skips entries in ENTRIES (exits still run)
-    - start_listening resets to NONE
-    """
-
-    def test_default_pause_level_is_none(self, config):
-        """A freshly-constructed BasketStrategy has pause_level=NONE
-        and both derived flags False."""
-        pm = AsyncMock(spec=BasePositionManager)
-        s = BasketStrategy(config=config, position_manager=pm)
-        assert s.pause_level == PauseLevel.NONE
-        assert s._entries_paused is False
-        assert s._exits_paused is False
-
-    def test_set_pause_level_entries_flips_entries_only(self, strategy):
-        """``set_pause_level(ENTRIES)`` flips ``_entries_paused`` only."""
+    def test_run_exit_only_blocks_entries(self, strategy):
         s = strategy
-        s.set_pause_level(PauseLevel.ENTRIES)
-        assert s.pause_level == PauseLevel.ENTRIES
-        assert s._entries_paused is True
-        assert s._exits_paused is False
+        s.run_exit_only()
+        assert s.running_mode == RUNNING_MODE_EXIT_ONLY
+        assert s.can_open_positions is False
+        assert s.can_close_positions is True
 
-    def test_set_pause_level_entries_and_exits_flips_both(self, strategy):
-        """``set_pause_level(ENTRIES_AND_EXITS)`` flips both flags."""
+    def test_run_full_restores_entries(self, strategy):
         s = strategy
-        s.set_pause_level(PauseLevel.ENTRIES_AND_EXITS)
-        assert s.pause_level == PauseLevel.ENTRIES_AND_EXITS
-        assert s._entries_paused is True
-        assert s._exits_paused is True
-
-    def test_resume_resets_to_none(self, strategy):
-        """After pausing, ``resume()`` resets to NONE."""
-        s = strategy
-        s.set_pause_level(PauseLevel.ENTRIES_AND_EXITS)
-        s.resume()
-        assert s.pause_level == PauseLevel.NONE
-        assert s._entries_paused is False
-        assert s._exits_paused is False
-
-    def test_pause_entries_helper_sets_entries_level(self, strategy):
-        """``pause_entries()`` is a convenience wrapper for
-        ``set_pause_level(ENTRIES)``."""
-        s = strategy
-        s.pause_entries()
-        assert s.pause_level == PauseLevel.ENTRIES
-
-    def test_pause_entries_and_exits_helper_sets_both_level(self, strategy):
-        """``pause_entries_and_exits()`` is a convenience wrapper for
-        ``set_pause_level(ENTRIES_AND_EXITS)``."""
-        s = strategy
-        s.pause_entries_and_exits()
-        assert s.pause_level == PauseLevel.ENTRIES_AND_EXITS
-
-    def test_set_pause_level_rejects_non_enum(self, strategy):
-        """A non-``PauseLevel`` value raises ``TypeError``."""
-        s = strategy
-        with pytest.raises(TypeError):
-            s.set_pause_level("entries")  # type: ignore[arg-type]
+        s.run_exit_only()
+        s.run_full()
+        assert s.running_mode == RUNNING_MODE_FULL
+        assert s.can_open_positions is True
 
     @pytest.mark.asyncio
-    async def test_process_basket_short_circuits_in_entries_and_exits(
+    async def test_process_basket_in_exit_only_skips_open_position(
         self, strategy, basket
     ):
-        """In ``ENTRIES_AND_EXITS`` the spread analysis + DB call +
-        both decision paths are skipped (``process_basket`` returns
-        at the top). The position manager's ``get_active_positions``
-        must NOT be called.
-        """
         s = strategy
-        # Seed prices so _has_sufficient_data would return True
-        prices_map = {"BTCUSDT": 40000.0, "ETHUSDT": 2500.0, "BNBUSDT": 300.0}
-        for asset, price in prices_map.items():
-            s.prices[asset] = price
-
-        s.position_manager.get_active_positions = AsyncMock(return_value=[])
-
-        s.set_pause_level(PauseLevel.ENTRIES_AND_EXITS)
-        await s.process_basket(basket)
-
-        # Short-circuit: no DB call, no signal.
-        s.position_manager.get_active_positions.assert_not_called()
-        s.publisher.publish.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_process_basket_in_entries_skips_open_position(
-        self, strategy, basket
-    ):
-        """In ``ENTRIES`` the strategy still queries positions (exits
-        are not paused) but does NOT open a new position even when z
-        exceeds the entry threshold. The mock publisher must NOT
-        receive an ``OPEN`` signal."""
-        s = strategy
-        # Seed prices that produce an extreme z-score
-        # (spread_mean=0, spread_std=0.01, so z = spread / 0.01)
         prices_map = {"BTCUSDT": 42000.0, "ETHUSDT": 2500.0, "BNBUSDT": 300.0}
         for asset, price in prices_map.items():
             s.prices[asset] = price
 
-        s.position_manager.get_active_positions = AsyncMock(return_value=[])
-
-        s.set_pause_level(PauseLevel.ENTRIES)
+        s.position_crud.get_active_positions = AsyncMock(return_value=[])
+        s.run_exit_only()
         await s.process_basket(basket)
 
-        # DB call happened (exits path runs), but no OPEN signal.
-        s.position_manager.get_active_positions.assert_called_once()
-        s.publisher.publish.assert_not_called()
+        s.position_crud.get_active_positions.assert_called_once()
+        assert not published_trade_signals()
 
     @pytest.mark.asyncio
-    async def test_process_basket_in_entries_still_closes_positions(
+    async def test_process_basket_in_exit_only_still_closes_positions(
         self, strategy, basket
     ):
-        """In ``ENTRIES`` the exit path still runs: if z has reverted,
-        an existing position is closed. Verify a CLOSE signal is
-        published."""
         s = strategy
-        # Seed prices at the mean → z ≈ 0 < zscore_exit
         prices_map = {"BTCUSDT": 40000.0, "ETHUSDT": 2500.0, "BNBUSDT": 300.0}
         for asset, price in prices_map.items():
             s.prices[asset] = price
 
-        # Set spread_mean to match current prices → z ≈ 0
         w = np.array(basket.cointegrating_vector)
         log_prices = np.log([40000.0, 2500.0, 300.0])
         state = s._baskets[basket.assets]
-        state.metadata.spread_mean = float(w @ log_prices)  # type: ignore[union-attr]
-        state.metadata.spread_std = 0.01  # type: ignore[union-attr]
+        state.spread_mean = float(w @ log_prices)
+        state.spread_std = 0.01
 
-        # Mock an existing open position for this basket
         def _mock_leg(symbol, side):
             leg = MagicMock(symbol=symbol, side=side)
             leg.id = f"leg_{symbol}"
@@ -1036,25 +955,18 @@ class TestPauseLevel:
             _mock_leg("BNBUSDT", "SHORT"),
         ]
         mock_pos.metadata = {"basket_assets": list(basket.assets)}
-        s.position_manager.get_active_positions = AsyncMock(return_value=[mock_pos])
+        s.position_crud.get_active_positions = AsyncMock(return_value=[mock_pos])
 
-        s.set_pause_level(PauseLevel.ENTRIES)
+        s.run_exit_only()
         await s.process_basket(basket)
 
-        # A CLOSE signal should be published (z reverted → exit)
-        s.publisher.publish.assert_called_once()
-        published_data = s.publisher.publish.call_args[0][1]["data"]
+        assert len(published_trade_signals()) == 1
+        published_data = json.dumps(published_trade_signals()[-1])
         signal_dict = json.loads(published_data)
         assert signal_dict["signal_type"] == "CLOSE"
 
-    def test_start_listening_resets_pause_level(self, strategy):
-        """``start_listening`` resets pause_level to NONE."""
+    def test_start_listening_resets_to_full_mode(self, strategy):
         s = strategy
-        s.set_pause_level(PauseLevel.ENTRIES_AND_EXITS)
-        # start_listening needs a consumer mock; set one
-        s.consumer = MagicMock()
-        s.consumer.start = MagicMock()
+        s.run_exit_only()
         s.start_listening()
-        assert s.pause_level == PauseLevel.NONE
-        assert s._entries_paused is False
-        assert s._exits_paused is False
+        assert s.running_mode == RUNNING_MODE_FULL

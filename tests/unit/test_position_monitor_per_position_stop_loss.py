@@ -1,0 +1,325 @@
+"""Unit tests for per-position stop-loss and max-holding-period (ADR-018 D1).
+
+Tests that the PositionMonitor reads per-position thresholds from
+Position.metadata, falling back to its global config when absent.
+"""
+
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from src.domain import Position, PositionLeg
+from src.data_operations.positions import PositionCRUD
+from src.services.position_monitor_service import PositionMonitorConfig, PositionMonitorService
+from tests.unit.trading_service_helpers import make_mock_event_bus_service
+
+
+def make_position(
+    position_id: str,
+    legs: List[Dict[str, Any]],
+    metadata: Optional[Dict[str, Any]] = None,
+    entry_time: Optional[datetime] = None,
+) -> Position:
+    """Helper to build a Position with given legs and metadata."""
+    pos_legs = []
+    for i, leg_in in enumerate(legs):
+        pos_legs.append(
+            PositionLeg(
+                id=f"{position_id}_leg_{i}",
+                symbol=leg_in["symbol"],
+                side=leg_in["side"],
+                entry_price=leg_in["entry_price"],
+                expected_entry_price=leg_in["entry_price"],
+                quantity=leg_in.get("quantity", 1.0),
+                current_price=leg_in.get("current_price", leg_in["entry_price"]),
+                unrealized_pnl=leg_in.get("unrealized_pnl", -0.5),
+                realized_pnl=0.0,
+            )
+        )
+    if entry_time is None:
+        entry_time = datetime.now(timezone.utc) - timedelta(hours=1)
+    return Position(
+        id=position_id,
+        strategy_type="pairs_strategy",
+        legs=pos_legs,
+        status="OPEN",
+        entry_time=entry_time,
+        total_unrealized_pnl=sum(leg.get("unrealized_pnl", -0.5) for leg in legs),
+        metadata=metadata or {},
+    )
+
+
+@pytest.fixture
+def config() -> PositionMonitorConfig:
+    return PositionMonitorConfig(
+        stop_loss_pct=0.02,
+        max_holding_period=86400,
+        enabled=True,
+    )
+
+
+@pytest.fixture
+def position_monitor(config: PositionMonitorConfig) -> PositionMonitorService:
+    mock_crud = MagicMock(spec=PositionCRUD)
+    mock_crud.get_active_positions = AsyncMock(return_value=[])
+
+    rm = PositionMonitorService(
+        config=config,
+        position_crud=mock_crud,
+        event_bus_service=make_mock_event_bus_service(),
+    )
+    rm._current_prices["BTCUSDT"] = 50000.0
+    rm._current_prices["ETHUSDT"] = 3000.0
+    return rm
+
+
+# -----------------------------------------------------------------------
+# stop_loss_pct from metadata
+# -----------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_stop_loss_pct_from_metadata_used(position_monitor: PositionMonitorService) -> None:
+    """When metadata has stop_loss_pct, it is used instead of global config."""
+    pos = make_position(
+        "sl_pos_1",
+        legs=[
+            {"symbol": "BTCUSDT", "side": "LONG", "entry_price": 50000.0},
+            {"symbol": "ETHUSDT", "side": "SHORT", "entry_price": 3000.0},
+        ],
+        metadata={"stop_loss_pct": 0.05},
+    )
+    # Set PnL% via total_unrealized_pnl / position_budget_usd in metadata
+    # -4% = -400/10000
+    pos.total_unrealized_pnl = -400.0
+    pos.metadata["position_budget_usd"] = 10000.0
+    position_monitor._position_risk_state[pos.id] = {
+        "is_closing": False,
+        "best_combined_pnl_pct": 0.0,
+    }
+
+    position_monitor.position_crud.get_active_positions = AsyncMock(return_value=[pos])
+
+    with patch.object(position_monitor, "_trigger_close", AsyncMock()) as mock_close:
+        await position_monitor._check_positions_for_symbol("BTCUSDT", 50000.0)
+        mock_close.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_stop_loss_pct_from_metadata_triggers(position_monitor: PositionMonitorService) -> None:
+    """When metadata has stop_loss_pct, it triggers close at that threshold."""
+    pos = make_position(
+        "sl_pos_2",
+        legs=[
+            {"symbol": "BTCUSDT", "side": "LONG", "entry_price": 50000.0},
+            {"symbol": "ETHUSDT", "side": "SHORT", "entry_price": 3000.0},
+        ],
+        metadata={"stop_loss_pct": 0.05},
+    )
+    # -6% = -600/10000 -> HIT at -5%
+    pos.total_unrealized_pnl = -600.0
+    pos.metadata["position_budget_usd"] = 10000.0
+    position_monitor._position_risk_state[pos.id] = {
+        "is_closing": False,
+        "best_combined_pnl_pct": 0.0,
+    }
+
+    position_monitor.position_crud.get_active_positions = AsyncMock(return_value=[pos])
+
+    with patch.object(position_monitor, "_trigger_close", AsyncMock()) as mock_close:
+        await position_monitor._check_positions_for_symbol("BTCUSDT", 50000.0)
+        mock_close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_stop_loss_pct_fallback_to_global(position_monitor: PositionMonitorService) -> None:
+    """When metadata has no stop_loss_pct, global config.stop_loss_pct is used."""
+    pos = make_position(
+        "sl_pos_3",
+        legs=[
+            {"symbol": "BTCUSDT", "side": "LONG", "entry_price": 50000.0},
+            {"symbol": "ETHUSDT", "side": "SHORT", "entry_price": 3000.0},
+        ],
+        metadata={},  # no stop_loss_pct
+    )
+    # -2.5% = -250/10000 -> exceeds global -2% -> HIT
+    pos.total_unrealized_pnl = -250.0
+    pos.metadata["position_budget_usd"] = 10000.0
+    position_monitor._position_risk_state[pos.id] = {
+        "is_closing": False,
+        "best_combined_pnl_pct": 0.0,
+    }
+
+    position_monitor.position_crud.get_active_positions = AsyncMock(return_value=[pos])
+
+    with patch.object(position_monitor, "_trigger_close", AsyncMock()) as mock_close:
+        await position_monitor._check_positions_for_symbol("BTCUSDT", 50000.0)
+        mock_close.assert_awaited_once()
+
+
+# -----------------------------------------------------------------------
+# max_holding_period from metadata
+# -----------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_max_holding_period_from_metadata_used(
+    position_monitor: PositionMonitorService,
+) -> None:
+    """When metadata has max_holding_period, it overrides global."""
+    pos = make_position(
+        "hp_pos_1",
+        legs=[
+            {"symbol": "BTCUSDT", "side": "LONG", "entry_price": 50000.0},
+            {"symbol": "ETHUSDT", "side": "SHORT", "entry_price": 3000.0},
+        ],
+        metadata={"max_holding_period": 7200},  # 2 hours
+        entry_time=datetime.now(timezone.utc) - timedelta(hours=3),  # 3 hours old
+    )
+    # Positive PnL + exceeded holding period -> HOLDING trigger
+    pos.total_unrealized_pnl = 100.0
+    pos.metadata["position_budget_usd"] = 10000.0
+    position_monitor._position_risk_state[pos.id] = {
+        "is_closing": False,
+        "best_combined_pnl_pct": 0.0,
+    }
+
+    position_monitor.position_crud.get_active_positions = AsyncMock(return_value=[pos])
+
+    with patch.object(position_monitor, "_trigger_close", AsyncMock()) as mock_close:
+        await position_monitor._check_positions_for_symbol("BTCUSDT", 50000.0)
+        mock_close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_max_holding_period_fallback(position_monitor: PositionMonitorService) -> None:
+    """When metadata has no max_holding_period, global config is used."""
+    pos = make_position(
+        "hp_pos_2",
+        legs=[
+            {"symbol": "BTCUSDT", "side": "LONG", "entry_price": 50000.0},
+            {"symbol": "ETHUSDT", "side": "SHORT", "entry_price": 3000.0},
+        ],
+        metadata={},  # no max_holding_period
+        entry_time=datetime.now(timezone.utc)
+        - timedelta(seconds=86401),  # > global 86400
+    )
+    # Positive PnL + exceeded global holding period -> HOLDING trigger
+    pos.total_unrealized_pnl = 100.0
+    pos.metadata["position_budget_usd"] = 10000.0
+    position_monitor._position_risk_state[pos.id] = {
+        "is_closing": False,
+        "best_combined_pnl_pct": 0.0,
+    }
+
+    position_monitor.position_crud.get_active_positions = AsyncMock(return_value=[pos])
+
+    with patch.object(position_monitor, "_trigger_close", AsyncMock()) as mock_close:
+        await position_monitor._check_positions_for_symbol("BTCUSDT", 50000.0)
+        mock_close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_max_holding_period_not_exceeded(position_monitor: PositionMonitorService) -> None:
+    """Position under per-position max_holding_period is NOT closed."""
+    pos = make_position(
+        "hp_pos_3",
+        legs=[
+            {"symbol": "BTCUSDT", "side": "LONG", "entry_price": 50000.0},
+            {"symbol": "ETHUSDT", "side": "SHORT", "entry_price": 3000.0},
+        ],
+        metadata={"max_holding_period": 7200},  # 2 hours
+        entry_time=datetime.now(timezone.utc) - timedelta(hours=1),  # 1 hour old
+    )
+    # Positive PnL + under per-position holding period -> NOT triggered
+    pos.total_unrealized_pnl = 100.0
+    pos.metadata["position_budget_usd"] = 10000.0
+    position_monitor._position_risk_state[pos.id] = {
+        "is_closing": False,
+        "best_combined_pnl_pct": 0.0,
+    }
+
+    position_monitor.position_crud.get_active_positions = AsyncMock(return_value=[pos])
+
+    with patch.object(position_monitor, "_trigger_close", AsyncMock()) as mock_close:
+        await position_monitor._check_positions_for_symbol("BTCUSDT", 50000.0)
+        mock_close.assert_not_awaited()
+
+
+# -----------------------------------------------------------------------
+# Both fields independent
+# -----------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_both_fields_independent(position_monitor: PositionMonitorService) -> None:
+    """stop_loss_pct and max_holding_period from metadata operate independently."""
+    pos = make_position(
+        "both_pos",
+        legs=[
+            {"symbol": "BTCUSDT", "side": "LONG", "entry_price": 50000.0},
+            {"symbol": "ETHUSDT", "side": "SHORT", "entry_price": 3000.0},
+        ],
+        metadata={
+            "stop_loss_pct": 0.10,  # 10% — won't trigger at -3%
+            "max_holding_period": 3600,  # 1 hour
+        },
+        entry_time=datetime.now(timezone.utc) - timedelta(hours=2),  # > 1h
+    )
+    # -3% PnL + exceeded 1h holding period -> HOLDING trigger (not SL)
+    pos.total_unrealized_pnl = -300.0
+    pos.metadata["position_budget_usd"] = 10000.0
+    position_monitor._position_risk_state[pos.id] = {
+        "is_closing": False,
+        "best_combined_pnl_pct": 0.0,
+    }
+
+    position_monitor.position_crud.get_active_positions = AsyncMock(return_value=[pos])
+
+    with patch.object(position_monitor, "_trigger_close", AsyncMock()) as mock_close:
+        await position_monitor._check_positions_for_symbol("BTCUSDT", 50000.0)
+        # Should close due to holding period exceeded, despite SL not hit
+        mock_close.assert_awaited_once()
+        call_reason = mock_close.await_args.kwargs.get("reason", "")
+        assert "HOLDING" in call_reason
+
+
+# -----------------------------------------------------------------------
+# Trailing stop still uses global config only
+# -----------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_trailing_stop_uses_global_not_metadata(
+    position_monitor: PositionMonitorService,
+) -> None:
+    """Trailing-stop mode still uses global config, not per-position SL."""
+    position_monitor.config.stop_loss_mode = "trailing"
+    position_monitor.config.trailing_stop_activation_pct = 0.005
+    position_monitor.config.trailing_stop_pct = 0.02
+
+    pos = make_position(
+        "trail_pos",
+        legs=[
+            {"symbol": "BTCUSDT", "side": "LONG", "entry_price": 50000.0},
+            {"symbol": "ETHUSDT", "side": "SHORT", "entry_price": 3000.0},
+        ],
+        metadata={
+            "stop_loss_pct": 0.10,  # high metadata value
+        },
+    )
+    # +3% PnL current, +6% best -> drawdown 3% > trailing_stop_pct 2% -> trigger
+    pos.total_unrealized_pnl = 300.0
+    pos.metadata["position_budget_usd"] = 10000.0
+    position_monitor._position_risk_state[pos.id] = {
+        "is_closing": False,
+        "best_combined_pnl_pct": 0.06,  # +6% best -> drawdown = 3% > 2% trail
+    }
+
+    position_monitor.position_crud.get_active_positions = AsyncMock(return_value=[pos])
+
+    with patch.object(position_monitor, "_trigger_close", AsyncMock()) as mock_close:
+        await position_monitor._check_positions_for_symbol("BTCUSDT", 50000.0)
+        mock_close.assert_awaited_once()

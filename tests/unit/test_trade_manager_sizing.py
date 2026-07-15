@@ -15,27 +15,23 @@ import pytest
 
 from src.domain import Signal, TradeLeg
 from src.execution.base import BaseExecutionEngine
-from src.position_manager import BasePositionManager
-from src.streams.consumer import BaseConsumer
-from src.streams.publisher import BasePublisher
-from src.trade_manager import TradeManager, TradeManagerConfig
+from src.data_operations.positions import PositionCRUD
+from tests.unit.trading_service_helpers import make_mock_event_bus_service
+from src.services.trading_service import TradeManagerConfig, TradingService
 
 
 def _make_trade_manager(
     position_budget_usd: float = 1000.0,
-) -> TradeManager:
-    """Create a TradeManager with mocked deps for sizing tests."""
+) -> TradingService:
+    """Create a TradingService with mocked deps for sizing tests."""
     config = TradeManagerConfig(position_budget_usd=position_budget_usd)
-    consumer = MagicMock(spec=BaseConsumer)
-    publisher = AsyncMock(spec=BasePublisher)
-    pm = AsyncMock(spec=BasePositionManager)
+    pm = AsyncMock(spec=PositionCRUD)
     engine = AsyncMock(spec=BaseExecutionEngine)
     engine.execute = AsyncMock(return_value=MagicMock(success=True))
-    return TradeManager(
+    return TradingService(
         config=config,
-        consumer=consumer,
-        publisher=publisher,
-        position_manager=pm,
+        event_bus_service=make_mock_event_bus_service(),
+        position_crud=pm,
         execution_engine=engine,
     )
 

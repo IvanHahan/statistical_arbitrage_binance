@@ -3,26 +3,150 @@
 Provides async database operations for managing trading positions and their legs.
 """
 
+from __future__ import annotations
+
 import json
 from datetime import datetime, timezone
-from typing import Any, List, Optional
+from typing import TYPE_CHECKING, Any, List, Optional
 
 from loguru import logger
 
 from src.domain import Position, PositionLeg
-from src.infra.db import DatabasePool
+
+if TYPE_CHECKING:
+    from src.infra.redis_client import RedisClient
+    from src.services.postgres_service import PostgresService
+    from src.services.redis_service import RedisService
 
 
 class PositionCRUD:
-    """CRUD operations for Position objects."""
+    """CRUD operations for Position objects.
 
-    def __init__(self, db_pool: DatabasePool):
-        """Initialize with database pool.
+    The primary position data-access object: PostgreSQL is the source of
+    truth for position lifecycle; an optional Redis service provides the
+    live-PnL cache. Pool lifecycle stays on
+    :class:`~src.services.postgres_service.PostgresService` /
+    :class:`~src.services.redis_service.RedisService`; this DAO borrows
+    connections (or the Redis client) per operation.
+    """
+
+    POSITION_PNL_PREFIX = "position:pnl:"
+    LEG_PNL_PREFIX = "position:leg:pnl:"
+
+    def __init__(
+        self,
+        postgres_service: "PostgresService",
+        redis_service: Optional["RedisService"] = None,
+        pnl_ttl: int = 86400,
+    ):
+        """Initialize with infrastructure services.
 
         Args:
-            db_pool: DatabasePool instance for database operations
+            postgres_service: Owns the asyncpg pool used for all DB work.
+            redis_service: Optional Redis service for the live-PnL cache.
+                When provided, reads merge live PnL from Redis and the
+                PnL primitives write/clear it. When ``None`` the PnL
+                primitives are no-ops and reads return PG-only state.
+            pnl_ttl: TTL (seconds) for Redis PnL keys.
         """
-        self.db_pool = db_pool
+        self._postgres = postgres_service
+        self._redis_service = redis_service
+        self._pnl_ttl = pnl_ttl
+
+    @property
+    def _redis(self) -> Optional["RedisClient"]:
+        """Underlying Redis client when the service is wired, else ``None``."""
+        if self._redis_service is None:
+            return None
+        return self._redis_service.client
+
+    # ------------------------------------------------------------------
+    # Redis live-PnL layer
+    # ------------------------------------------------------------------
+
+    def _position_pnl_key(self, position_id: str) -> str:
+        return f"{self.POSITION_PNL_PREFIX}{position_id}"
+
+    def _leg_pnl_key(self, leg_id: str) -> str:
+        return f"{self.LEG_PNL_PREFIX}{leg_id}"
+
+    async def store_pnl(self, position: Position) -> None:
+        """Write live PnL for a position and its legs to Redis."""
+        redis = self._redis
+        if not redis or not redis.is_connected:
+            logger.warning("Redis not connected, PnL not stored in live layer")
+            return
+
+        try:
+            position_pnl_data = {
+                "total_unrealized_pnl": position.total_unrealized_pnl,
+                "total_expected_pnl": position.total_expected_pnl,
+            }
+            await redis.set(
+                self._position_pnl_key(position.id),
+                json.dumps(position_pnl_data),
+                ex=self._pnl_ttl,
+            )
+
+            for leg in position.legs:
+                leg_pnl_data = {
+                    "unrealized_pnl": leg.unrealized_pnl,
+                    "expected_pnl": leg.expected_pnl,
+                    "current_price": leg.current_price,
+                }
+                await redis.set(
+                    self._leg_pnl_key(leg.id),
+                    json.dumps(leg_pnl_data),
+                    ex=self._pnl_ttl,
+                )
+        except Exception as e:
+            logger.error(f"Failed to store PnL in Redis: {e}")
+
+    async def load_pnl(self, position: Position) -> Position:
+        """Merge live PnL from Redis onto a persisted position (in place)."""
+        redis = self._redis
+        if not redis or not redis.is_connected:
+            return position
+
+        try:
+            position_pnl_json = await redis.get(
+                self._position_pnl_key(position.id)
+            )
+            if position_pnl_json:
+                position_pnl = json.loads(position_pnl_json)
+                position.total_unrealized_pnl = position_pnl.get(
+                    "total_unrealized_pnl", position.total_unrealized_pnl
+                )
+                position.total_expected_pnl = position_pnl.get(
+                    "total_expected_pnl", position.total_expected_pnl
+                )
+
+            for leg in position.legs:
+                leg_pnl_json = await redis.get(self._leg_pnl_key(leg.id))
+                if leg_pnl_json:
+                    leg_pnl = json.loads(leg_pnl_json)
+                    leg.unrealized_pnl = leg_pnl.get(
+                        "unrealized_pnl", leg.unrealized_pnl
+                    )
+                    leg.expected_pnl = leg_pnl.get("expected_pnl", leg.expected_pnl)
+                    leg.current_price = leg_pnl.get("current_price", leg.current_price)
+        except Exception as e:
+            logger.error(f"Failed to load PnL from Redis: {e}")
+
+        return position
+
+    async def cleanup_pnl(self, position: Position) -> None:
+        """Delete live PnL keys for a position and its legs from Redis."""
+        redis = self._redis
+        if not redis or not redis.is_connected or not redis.client:
+            return
+
+        try:
+            await redis.client.delete(self._position_pnl_key(position.id))
+            for leg in position.legs:
+                await redis.client.delete(self._leg_pnl_key(leg.id))
+        except Exception as e:
+            logger.error(f"Failed to cleanup Redis PnL: {e}")
 
     async def create(
         self,
@@ -51,7 +175,7 @@ class PositionCRUD:
         total_unrealized_pnl = sum(leg.unrealized_pnl for leg in legs)
         total_expected_pnl = sum(leg.expected_pnl for leg in legs)
 
-        async with self.db_pool.acquire() as conn:
+        async with self._postgres.acquire() as conn:
             async with conn.transaction():
                 # Insert position
                 await conn.execute(
@@ -130,7 +254,7 @@ class PositionCRUD:
         Returns:
             Position object if found, None otherwise
         """
-        async with self.db_pool.acquire() as conn:
+        async with self._postgres.acquire() as conn:
             # Fetch position
             row = await conn.fetchrow(
                 """
@@ -180,7 +304,7 @@ class PositionCRUD:
                 for leg_row in leg_rows
             ]
 
-            return Position(
+            position = Position(
                 id=row["position_id"],
                 strategy_type=row["strategy_type"],
                 legs=legs,
@@ -196,6 +320,7 @@ class PositionCRUD:
                     else row["metadata"]
                 ),
             )
+            return await self.load_pnl(position)
 
     async def get_strategies(self) -> List[str]:
         """Retrieve all unique strategy types from positions.
@@ -203,7 +328,7 @@ class PositionCRUD:
         Returns:
             List of unique strategy type strings
         """
-        async with self.db_pool.acquire() as conn:
+        async with self._postgres.acquire() as conn:
             rows = await conn.fetch(
                 """
                 SELECT DISTINCT strategy_type
@@ -219,11 +344,25 @@ class PositionCRUD:
         Returns:
             List of unique trading symbol strings
         """
-        async with self.db_pool.acquire() as conn:
+        async with self._postgres.acquire() as conn:
             rows = await conn.fetch(
                 """
                 SELECT DISTINCT symbol
                 FROM position_legs
+                """
+            )
+
+            return [row["symbol"] for row in rows]
+
+    async def get_symbols_for_active_positions(self) -> List[str]:
+        """Return unique symbols from legs of all OPEN positions."""
+        async with self._postgres.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                SELECT DISTINCT pl.symbol
+                FROM position_legs pl
+                INNER JOIN positions p ON pl.position_id = p.position_id
+                WHERE p.status = 'OPEN'
                 """
             )
 
@@ -235,17 +374,43 @@ class PositionCRUD:
         Returns:
             List of unique symbol strings with active positions.
         """
-        async with self.db_pool.acquire() as conn:
-            rows = await conn.fetch(
+        return await self.get_symbols_for_active_positions()
+
+    async def has_active_positions(self) -> bool:
+        """Return whether at least one position is OPEN."""
+        async with self._postgres.acquire() as conn:
+            row = await conn.fetchrow(
                 """
-                SELECT DISTINCT pl.symbol
-                FROM position_legs pl
-                INNER JOIN positions p ON pl.position_id = p.position_id
-                WHERE p.status = 'OPEN'
+                SELECT EXISTS(
+                    SELECT 1 FROM positions WHERE status = 'OPEN'
+                ) AS has_open
                 """
             )
+            return bool(row["has_open"]) if row is not None else False
 
-            return [row["symbol"] for row in rows]
+    async def get_all_active_positions(self) -> List[Position]:
+        """Return all OPEN positions, with live PnL merged from Redis."""
+        return await self.get_positions(status="OPEN")
+
+    async def get_all_closed_positions(
+        self, lookback_days: Optional[int] = None
+    ) -> List[Position]:
+        """Return all CLOSED positions, with live PnL merged from Redis."""
+        return await self.get_positions(status="CLOSED", lookback_days=lookback_days)
+
+    async def get_active_positions(
+        self,
+        strategy_type: Optional[str] = None,
+        symbol: Optional[str] = None,
+        lookback_days: Optional[int] = None,
+    ) -> List[Position]:
+        """Return OPEN positions matching filters, with live PnL merged from Redis."""
+        return await self.get_positions(
+            status="OPEN",
+            strategy_type=strategy_type,
+            symbol=symbol,
+            lookback_days=lookback_days,
+        )
 
     async def get_positions(
         self,
@@ -310,7 +475,7 @@ class PositionCRUD:
 
         query += " ORDER BY p.entry_time DESC"
 
-        async with self.db_pool.acquire() as conn:
+        async with self._postgres.acquire() as conn:
             try:
                 rows = await conn.fetch(query, *params)
             except Exception as e:
@@ -371,6 +536,8 @@ class PositionCRUD:
                     )
                 )
 
+            if self._redis_service is not None:
+                positions = [await self.load_pnl(p) for p in positions]
             return positions
 
     async def update_pnl(
@@ -389,7 +556,7 @@ class PositionCRUD:
         Returns:
             Updated Position object if found, None otherwise
         """
-        async with self.db_pool.acquire() as conn:
+        async with self._postgres.acquire() as conn:
             async with conn.transaction():
                 # Update legs if provided
                 if leg_updates:
@@ -466,7 +633,7 @@ class PositionCRUD:
         """
         close_time = datetime.now(timezone.utc)
 
-        async with self.db_pool.acquire() as conn:
+        async with self._postgres.acquire() as conn:
             async with conn.transaction():
                 # Fetch current metadata if we need to merge
                 if metadata:
@@ -537,7 +704,7 @@ class PositionCRUD:
         Returns:
             True if deleted, False if not found
         """
-        async with self.db_pool.acquire() as conn:
+        async with self._postgres.acquire() as conn:
             async with conn.transaction():
                 # Delete legs first (foreign key constraint)
                 await conn.execute(
@@ -594,7 +761,7 @@ class PositionCRUD:
             query += " WHERE position_id = $1"
             params.append(position_id)
 
-        async with self.db_pool.acquire() as conn:
+        async with self._postgres.acquire() as conn:
             row = await conn.fetchrow(query, *params)
 
             return {
