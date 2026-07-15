@@ -212,17 +212,17 @@ async def test_engine_receives_real_db_and_exchange_payloads(
 
 
 @pytest.mark.asyncio
-async def test_scheduler_disabled_does_not_fire(event_bus: CapturingBus):
-    _aps, job, scheduler, pm, _exchange = _build(
-        db_positions=[_pos("BTCUSDT", "LONG", 1.0)],
-        exchange_positions=[_pi("BTCUSDT", 0.5)],
-        config=PositionReconcilerConfig(
-            enabled=False, alert_cooldown_sec=0, interval_sec=1
-        ),
+async def test_dry_run_should_run_is_false(event_bus: CapturingBus):
+    pm = MagicMock()
+    pm.get_all_active_positions = AsyncMock(return_value=[])
+    exchange = MagicMock()
+    exchange.account_info = AsyncMock(return_value=_make_account([]))
+    job = PositionReconcilerJob(
+        position_crud=pm,
+        exchange_client=exchange,
+        config=PositionReconcilerConfig(interval_sec=1),
+        dry_run=True,
     )
 
-    scheduler.start_engine()
-    await asyncio.sleep(0.2)
-    scheduler.stop_engine()
-    assert _alert_count(event_bus) == 0
-    pm.get_all_active_positions.assert_not_awaited()
+    assert await job.should_run() is False
+    assert job.enabled is True

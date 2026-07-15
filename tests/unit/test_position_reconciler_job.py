@@ -201,6 +201,20 @@ def test_init_accepts_position_crud():
     )
     assert job.position_crud is pm
     assert job.config is not None
+    assert job.enabled is True
+
+
+@pytest.mark.asyncio
+async def test_should_run_true_when_not_dry_run() -> None:
+    job, _, _ = _build_job()
+    assert await job.should_run() is True
+
+
+@pytest.mark.asyncio
+async def test_should_run_false_when_dry_run() -> None:
+    job, _, _ = _build_job()
+    job._dry_run = True  # noqa: SLF001
+    assert await job.should_run() is False
 
 
 # ---------------------------------------------------------------------------

@@ -81,10 +81,6 @@ class PositionReconcilerJob(BaseJob):
         return self._config.interval_sec
 
     @property
-    def enabled(self) -> bool:
-        return self._config.enabled
-
-    @property
     def config(self) -> PositionReconcilerConfig:
         return self._config
 
@@ -93,8 +89,8 @@ class PositionReconcilerJob(BaseJob):
         return self._position_crud
 
     async def should_run(self) -> bool:
-        """Run only in live mode when the reconciler config is enabled."""
-        return self._config.enabled and not self._dry_run
+        """Skip ticks in dry-run; otherwise always run."""
+        return not self._dry_run
 
     # ------------------------------------------------------------------
     # Public entry point

@@ -8,8 +8,7 @@ ADR-008 § Decision 1. The interface is intentionally minimal:
     :meth:`__init_subclass__`.
   - ``enabled: bool = True`` — short-circuits :meth:`SchedulerService.start_engine`
     from registering the job. Subclasses can override as an instance
-    attribute or a ``@property`` (e.g. ``PositionReconcilerJob`` reads
-    from its config).
+    attribute or a ``@property``.
   - ``state`` — one of :class:`JobState` (``idle``, ``running``,
     ``paused``, ``blocked``).
   - ``is_paused`` — in-memory pause flag; :meth:`SchedulerService.pause_job`

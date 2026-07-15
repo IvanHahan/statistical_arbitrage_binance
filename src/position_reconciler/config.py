@@ -5,7 +5,8 @@ The reconciler is detect + alert only (see
 and reads positions via ``BasePositionManager`` (see
 [ADR-004 § Decision 2](../adrs/adr-004-position-reconciler-policy.md)).
 This module only holds the tunable parameters; the policy itself lives
-in the ADR.
+in the ADR. The job is always scheduled; dry-run skips ticks via
+``PositionReconcilerJob.should_run``.
 """
 
 from pydantic import BaseModel, Field
@@ -15,9 +16,6 @@ class PositionReconcilerConfig(BaseModel):
     """Configuration for ``PositionReconcilerJob`` and its scheduler.
 
     Attributes:
-        enabled: Master switch. ``False`` short-circuits scheduling and
-            manual triggers (useful for local dev with no exchange
-            credentials).
         interval_sec: How often the scheduler fires the job. Default
             300 s (5 min) per DESIGN § 13.5.3.
         quantity_tolerance_pct: Relative tolerance on quantity
@@ -30,7 +28,6 @@ class PositionReconcilerConfig(BaseModel):
             persistent discrepancy alerts at most once per tick.
     """
 
-    enabled: bool = Field(default=True)
     interval_sec: int = Field(default=300, ge=1)
     quantity_tolerance_pct: float = Field(default=0.001, ge=0.0, lt=1.0)
     alert_cooldown_sec: int = Field(default=300, ge=0)
