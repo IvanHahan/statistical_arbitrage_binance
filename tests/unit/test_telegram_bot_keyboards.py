@@ -404,23 +404,26 @@ def test_main_keyboard_dry_run_true_prepends_badge_row():
     assert rows[3] == [BTN_STRATEGIES]
 
 
-def test_statistics_keyboard_default_omits_dry_run_badge():
-    """The default ``get_statistics_keyboard()`` (no arg) renders the
-    pre-T-039 layout: no badge row, original 3 rows (Back, Main
-    Stats, Per Strategy/Per Symbol PnL).
-    """
-    rows = _reply_rows(get_statistics_keyboard())
-    assert BTN_DRY_RUN_BADGE not in [t for row in rows for t in row]
-    assert len(rows) == 3
+def test_statistics_keyboard_is_inline_menu():
+    """Statistics submenu is inline so the main reply keyboard stays put."""
+    markup = get_statistics_keyboard()
+    data = _callback_data(markup)
+    texts = _button_texts(markup)
+    assert "stats_main" in data
+    assert "stats_strategy" in data
+    assert "stats_symbol" in data
+    assert "🏠 Main Statistics" in texts
+    assert "📊 Per Strategy" in texts
+    assert "📈 Per Symbol" in texts
+    assert not hasattr(markup, "keyboard") or markup.__class__.__name__ == (
+        "InlineKeyboardMarkup"
+    )
 
 
-def test_statistics_keyboard_dry_run_true_prepends_badge_row():
-    """When ``dry_run=True`` the statistics keyboard gets the badge
-    row at the top; original 3 rows preserved below.
-    """
-    rows = _reply_rows(get_statistics_keyboard(dry_run=True))
-    assert rows[0] == [BTN_DRY_RUN_BADGE]
-    assert len(rows) == 4
+def test_statistics_keyboard_dry_run_arg_accepted():
+    """dry_run is accepted for compatibility; badge stays on main keyboard."""
+    markup = get_statistics_keyboard(dry_run=True)
+    assert "stats_main" in _callback_data(markup)
 
 
 def test_status_keyboard_default_omits_dry_run_badge():

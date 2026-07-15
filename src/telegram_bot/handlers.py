@@ -38,6 +38,7 @@ from .keyboards import (
     get_positions_strategy_keyboard,
     get_services_detail_back_keyboard,
     get_services_status_keyboard,
+    get_statistics_keyboard,
     job_state_emoji,
     get_shutdown_confirm_keyboard,
     get_status_keyboard,
@@ -1102,12 +1103,11 @@ async def handle_help_button(client: Client, message: Message) -> None:
 
 
 async def handle_statistics_button(client: Client, message: Message) -> None:
-    """Handle Statistics button from persistent keyboard."""
-    from .keyboards import get_statistics_keyboard
-
-    await message.reply_text(
-        "📈 Statistics Menu\n\nSelect an option:",
-        reply_markup=get_statistics_keyboard(dry_run=_is_dry_run_active()),
+    """Handle Statistics button — inline menu; main reply keyboard stays."""
+    await _safe_reply(
+        message,
+        "📈 Statistics\n\nSelect an option:",
+        reply_markup=get_statistics_keyboard(),
     )
 
 
@@ -1384,18 +1384,8 @@ async def handle_back_button(client: Client, message: Message) -> None:
     )
 
 
-async def handle_main_stats_button(client: Client, message: Message) -> None:
-    """Handle Main Statistics button."""
-    from .keyboards import get_statistics_keyboard
-
-    try:
-        stats = await get_portfolio_statistics()
-    except RuntimeError:
-        await message.reply_text("⚠️ Portfolio manager not available.")
-        return
-
-    # Format and display main statistics
-    stats_text = (
+def _format_main_stats_text(stats: dict[str, Any]) -> str:
+    return (
         "🏠 Main Statistics\n\n"
         f"• Exchange Unrealized PnL: {stats['exchange_unrealized_profit']:.2f}\n"
         f"• Computed Unrealized PnL: {stats['total_unrealized_pnl']:.2f}\n"
@@ -1404,36 +1394,8 @@ async def handle_main_stats_button(client: Client, message: Message) -> None:
         f"• Total Realized Loss: {stats['total_realized_loss']:.2f}"
     )
 
-    chart_image = draw_pie_chart(
-        {
-            "Profit": stats["total_realized_profit"],
-            "Loss": abs(stats["total_realized_loss"]),
-        },
-        title="Realized Profit/Loss Distribution",
-    )
 
-    if chart_image is not None:
-        await message.reply_photo(photo=chart_image, caption="📉 Realized Profit/Loss")
-    else:
-        await message.reply_text("📉 No realized PnL data yet — chart unavailable.")
-
-    await message.reply_text(
-        stats_text,
-        reply_markup=get_statistics_keyboard(dry_run=_is_dry_run_active()),
-    )
-
-
-async def handler_per_strategy_stats_button(client: Client, message: Message) -> None:
-    """Handle Per Strategy Statistics button."""
-    from .keyboards import get_statistics_keyboard
-
-    try:
-        stats = await get_portfolio_statistics()
-    except RuntimeError:
-        await message.reply_text("⚠️ Portfolio manager not available.")
-        return
-
-    # Format and display per-strategy statistics
+def _format_per_strategy_stats_text(stats: dict[str, Any]) -> str:
     lines = ["📊 Per Strategy Statistics\n"]
     for strategy, strat_stats in stats["per_strategy"].items():
         lines.append(
@@ -1443,47 +1405,10 @@ async def handler_per_strategy_stats_button(client: Client, message: Message) ->
             f"    - Realized Profit: {strat_stats['realized_profit']:.2f}\n"
             f"    - Realized Loss: {strat_stats['realized_loss']:.2f}"
         )
-
-    # Prepare data for per-strategy PnL bar chart
-    strategy_names = []
-    total_pnls = []
-    for strategy, strat_stats in stats["per_strategy"].items():
-        strategy_names.append(strategy)
-        # Total PnL = Realized + Unrealized
-        total_pnl = strat_stats["realized_pnl"] + strat_stats["unrealized_pnl"]
-        total_pnls.append(total_pnl)
-
-    # Draw horizontal bar chart for total PnL per strategy
-    chart_image = draw_bar_chart(
-        {strategy: pnl for strategy, pnl in zip(strategy_names, total_pnls)},
-        title="Total PnL per Strategy",
-        xlabel="PnL",
-        ylabel="Strategy",
-    )
-
-    if chart_image is not None:
-        await message.reply_photo(photo=chart_image, caption="📊 Per Strategy PnL")
-    else:
-        await message.reply_text("📊 No strategy PnL data yet — chart unavailable.")
-
-    await _safe_reply(
-        message,
-        "\n".join(lines),
-        reply_markup=get_statistics_keyboard(dry_run=_is_dry_run_active()),
-    )
+    return "\n".join(lines)
 
 
-async def handler_per_symbol_stats_button(client: Client, message: Message) -> None:
-    """Handle Per Symbol Statistics button."""
-    from .keyboards import get_statistics_keyboard
-
-    try:
-        stats = await get_portfolio_statistics()
-    except RuntimeError:
-        await message.reply_text("⚠️ Portfolio manager not available.")
-        return
-
-    # Format and display per-symbol statistics
+def _format_per_symbol_stats_text(stats: dict[str, Any]) -> str:
     lines = ["📈 Per Symbol Statistics\n"]
     for symbol, sym_stats in stats["per_symbol"].items():
         lines.append(
@@ -1493,34 +1418,144 @@ async def handler_per_symbol_stats_button(client: Client, message: Message) -> N
             f"    - Realized Profit: {sym_stats['realized_profit']:.2f}\n"
             f"    - Realized Loss: {sym_stats['realized_loss']:.2f}"
         )
+    return "\n".join(lines)
 
-    # Prepare data for per-symbol PnL bar chart
-    symbol_names = []
-    total_pnls = []
-    for symbol, sym_stats in stats["per_symbol"].items():
-        symbol_names.append(symbol)
-        # Total PnL = Realized + Unrealized
-        total_pnl = sym_stats["realized_pnl"] + sym_stats["unrealized_pnl"]
-        total_pnls.append(total_pnl)
 
-    # Draw horizontal bar chart for total PnL per symbol
+async def _deliver_main_stats(
+    *,
+    reply_photo,
+    reply_text,
+) -> None:
+    try:
+        stats = await get_portfolio_statistics()
+    except RuntimeError:
+        await reply_text("⚠️ Portfolio manager not available.")
+        return
+
+    chart_image = draw_pie_chart(
+        {
+            "Profit": stats["total_realized_profit"],
+            "Loss": abs(stats["total_realized_loss"]),
+        },
+        title="Realized Profit/Loss Distribution",
+    )
+    if chart_image is not None:
+        await reply_photo(chart_image, "📉 Realized Profit/Loss")
+    else:
+        await reply_text("📉 No realized PnL data yet — chart unavailable.")
+    await reply_text(
+        _format_main_stats_text(stats),
+        reply_markup=get_statistics_keyboard(),
+    )
+
+
+async def _deliver_per_strategy_stats(
+    *,
+    reply_photo,
+    reply_text,
+) -> None:
+    try:
+        stats = await get_portfolio_statistics()
+    except RuntimeError:
+        await reply_text("⚠️ Portfolio manager not available.")
+        return
+
+    strategy_pnls = {
+        strategy: strat_stats["realized_pnl"] + strat_stats["unrealized_pnl"]
+        for strategy, strat_stats in stats["per_strategy"].items()
+    }
     chart_image = draw_bar_chart(
-        {symbol: pnl for symbol, pnl in zip(symbol_names, total_pnls)},
+        strategy_pnls,
+        title="Total PnL per Strategy",
+        xlabel="PnL",
+        ylabel="Strategy",
+    )
+    if chart_image is not None:
+        await reply_photo(chart_image, "📊 Per Strategy PnL")
+    else:
+        await reply_text("📊 No strategy PnL data yet — chart unavailable.")
+    await reply_text(
+        _format_per_strategy_stats_text(stats),
+        reply_markup=get_statistics_keyboard(),
+    )
+
+
+async def _deliver_per_symbol_stats(
+    *,
+    reply_photo,
+    reply_text,
+) -> None:
+    try:
+        stats = await get_portfolio_statistics()
+    except RuntimeError:
+        await reply_text("⚠️ Portfolio manager not available.")
+        return
+
+    symbol_pnls = {
+        symbol: sym_stats["realized_pnl"] + sym_stats["unrealized_pnl"]
+        for symbol, sym_stats in stats["per_symbol"].items()
+    }
+    chart_image = draw_bar_chart(
+        symbol_pnls,
         title="Total PnL per Symbol",
         xlabel="PnL",
         ylabel="Symbol",
     )
-
     if chart_image is not None:
-        await message.reply_photo(photo=chart_image, caption="📈 Per Symbol PnL")
+        await reply_photo(chart_image, "📈 Per Symbol PnL")
     else:
-        await message.reply_text("📈 No symbol PnL data yet — chart unavailable.")
-
-    await _safe_reply(
-        message,
-        "\n".join(lines),
-        reply_markup=get_statistics_keyboard(dry_run=_is_dry_run_active()),
+        await reply_text("📈 No symbol PnL data yet — chart unavailable.")
+    await reply_text(
+        _format_per_symbol_stats_text(stats),
+        reply_markup=get_statistics_keyboard(),
     )
+
+
+def _stats_reply_adapters_from_message(message: Message):
+    async def reply_photo(photo: Any, caption: str) -> None:
+        await message.reply_photo(photo=photo, caption=caption)
+
+    async def reply_text(text: str, reply_markup: Any = None) -> None:
+        if reply_markup is None:
+            await message.reply_text(text)
+        else:
+            await _safe_reply(message, text, reply_markup=reply_markup)
+
+    return reply_photo, reply_text
+
+
+def _stats_reply_adapters_from_callback(
+    client: Client, callback_query: CallbackQuery
+):
+    chat_id = callback_query.message.chat.id
+
+    async def reply_photo(photo: Any, caption: str) -> None:
+        await client.send_photo(chat_id=chat_id, photo=photo, caption=caption)
+
+    async def reply_text(text: str, reply_markup: Any = None) -> None:
+        await _safe_edit_or_send(
+            client, callback_query, text, reply_markup=reply_markup
+        )
+
+    return reply_photo, reply_text
+
+
+async def handle_main_stats_button(client: Client, message: Message) -> None:
+    """Legacy Main Statistics reply button (cached old keyboards)."""
+    reply_photo, reply_text = _stats_reply_adapters_from_message(message)
+    await _deliver_main_stats(reply_photo=reply_photo, reply_text=reply_text)
+
+
+async def handler_per_strategy_stats_button(client: Client, message: Message) -> None:
+    """Legacy Per Strategy Statistics reply button (cached old keyboards)."""
+    reply_photo, reply_text = _stats_reply_adapters_from_message(message)
+    await _deliver_per_strategy_stats(reply_photo=reply_photo, reply_text=reply_text)
+
+
+async def handler_per_symbol_stats_button(client: Client, message: Message) -> None:
+    """Legacy Per Symbol Statistics reply button (cached old keyboards)."""
+    reply_photo, reply_text = _stats_reply_adapters_from_message(message)
+    await _deliver_per_symbol_stats(reply_photo=reply_photo, reply_text=reply_text)
 
 
 # =============================================================================
@@ -1629,6 +1664,12 @@ async def handle_callback(client: Client, callback_query: CallbackQuery) -> None
         await _handle_service_stop_callback(client, callback_query, data)
     elif data == "jobs_status_refresh":
         await _handle_jobs_status_refresh_callback(client, callback_query)
+    elif data == "stats_main":
+        await _handle_stats_main_callback(client, callback_query)
+    elif data == "stats_strategy":
+        await _handle_stats_strategy_callback(client, callback_query)
+    elif data == "stats_symbol":
+        await _handle_stats_symbol_callback(client, callback_query)
     elif data.startswith("job_pause:"):
         await _handle_job_pause_callback(client, callback_query, data)
     elif data.startswith("job_resume:"):
@@ -2614,6 +2655,38 @@ async def _handle_jobs_status_refresh_callback(
         await _render_jobs_status(client, callback_query)
     except Exception as e:
         logger.debug(f"edit_message_text noop on jobs refresh: {e}")
+
+
+async def _handle_stats_main_callback(
+    client: Client, callback_query: CallbackQuery
+) -> None:
+    await callback_query.answer()
+    reply_photo, reply_text = _stats_reply_adapters_from_callback(
+        client, callback_query
+    )
+    await _deliver_main_stats(reply_photo=reply_photo, reply_text=reply_text)
+
+
+async def _handle_stats_strategy_callback(
+    client: Client, callback_query: CallbackQuery
+) -> None:
+    await callback_query.answer()
+    reply_photo, reply_text = _stats_reply_adapters_from_callback(
+        client, callback_query
+    )
+    await _deliver_per_strategy_stats(
+        reply_photo=reply_photo, reply_text=reply_text
+    )
+
+
+async def _handle_stats_symbol_callback(
+    client: Client, callback_query: CallbackQuery
+) -> None:
+    await callback_query.answer()
+    reply_photo, reply_text = _stats_reply_adapters_from_callback(
+        client, callback_query
+    )
+    await _deliver_per_symbol_stats(reply_photo=reply_photo, reply_text=reply_text)
 
 
 async def _handle_job_pause_callback(

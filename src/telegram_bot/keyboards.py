@@ -295,23 +295,32 @@ def get_strategy_pause_submenu(
     return InlineKeyboardMarkup(rows)
 
 
-def get_statistics_keyboard(dry_run: bool = False) -> ReplyKeyboardMarkup:
-    """Build reply keyboard for statistics submenu.
+def get_statistics_keyboard(dry_run: bool = False) -> InlineKeyboardMarkup:
+    """Inline keyboard for Statistics — main reply keyboard stays put.
 
-    When ``dry_run=True`` the keyboard gets the "🧪 DRY-RUN" header
-    row (ADR-015 D1) so the badge stays visible in the statistics
-    submenu.
+    ``dry_run`` is accepted for call-site compatibility; the dry-run
+    badge lives on the persistent main reply keyboard (ADR-015 D1).
     """
-    return ReplyKeyboardMarkup(
+    del dry_run  # unused — badge is on the main reply keyboard
+    return InlineKeyboardMarkup(
         [
-            *_dry_run_header_row(dry_run),
-            # Add your statistics buttons here
-            [KeyboardButton(BTN_BACK)],
-            [KeyboardButton(BTN_MAIN_STATS)],
-            [KeyboardButton(BTN_PER_STRATEGY_PNL), KeyboardButton(BTN_PER_SYMBOL_PNL)],
-        ],
-        resize_keyboard=True,
-        is_persistent=True,
+            [
+                InlineKeyboardButton(
+                    "🏠 Main Statistics",
+                    callback_data="stats_main",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    "📊 Per Strategy",
+                    callback_data="stats_strategy",
+                ),
+                InlineKeyboardButton(
+                    "📈 Per Symbol",
+                    callback_data="stats_symbol",
+                ),
+            ],
+        ]
     )
 
 
