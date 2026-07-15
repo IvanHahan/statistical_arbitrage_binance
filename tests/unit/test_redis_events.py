@@ -1,10 +1,16 @@
-"""Unit tests for :class:`RedisEventBus` publish wiring."""
+"""Unit tests for :class:`RedisEventBus` publish / consume wiring."""
 
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from src.services.event_bus import EventEnvelope, RedisEventBus
+from src.models.event_envelope import EventEnvelope
+from src.services.event_bus import RedisEventBus
+from src.services.event_bus.in_memory import EventType
 from src.services.redis_service import RedisService
 from src.services.service import ServiceState
 
@@ -20,6 +26,16 @@ def _mock_redis_service() -> RedisService:
     redis_service = RedisService(wrapper)
     redis_service._state = ServiceState.RUNNING  # noqa: SLF001
     return redis_service
+
+
+def _stream_entry(event_type: str, payload: dict, message_id: str) -> tuple[str, dict]:
+    envelope = EventEnvelope(
+        event_id=message_id,
+        event_type=event_type,
+        emitted_at=datetime.now(UTC),
+        payload=payload,
+    )
+    return message_id, {"data": envelope.model_dump_json()}
 
 
 @pytest.mark.asyncio
@@ -65,3 +81,60 @@ async def test_add_listener_registers_handler() -> None:
     assert bus.subscribers("position_opened") == [handler]
 
     await bus.aclose()
+
+
+@pytest.mark.asyncio
+async def test_trade_on_demand_dispatches_every_queued_message() -> None:
+    redis_service = _mock_redis_service()
+    batch = [
+        _stream_entry(EventType.TRADE_ON_DEMAND, {"id": "p1"}, "1-0"),
+        _stream_entry(EventType.TRADE_ON_DEMAND, {"id": "p2"}, "2-0"),
+        _stream_entry(EventType.TRADE_ON_DEMAND, {"id": "p3"}, "3-0"),
+    ]
+    redis_service.client.xreadgroup = AsyncMock(
+        side_effect=[
+            [("events:trade_on_demand", batch)],
+            asyncio.CancelledError(),
+        ]
+    )
+    bus = RedisEventBus(redis_service)
+    seen: list[str] = []
+
+    async def handler(payload: dict) -> None:
+        seen.append(payload["id"])
+
+    bus.add_listener("Trading Service", EventType.TRADE_ON_DEMAND, handler)
+    await asyncio.sleep(0.05)
+    await bus.aclose()
+
+    assert seen == ["p1", "p2", "p3"]
+    assert bus.discarded_while_busy == 0
+
+
+@pytest.mark.asyncio
+async def test_other_streams_keep_only_newest_queued_message() -> None:
+    redis_service = _mock_redis_service()
+    batch = [
+        _stream_entry(EventType.MARKET_TICK, {"symbol": "A"}, "1-0"),
+        _stream_entry(EventType.MARKET_TICK, {"symbol": "B"}, "2-0"),
+        _stream_entry(EventType.MARKET_TICK, {"symbol": "C"}, "3-0"),
+    ]
+    redis_service.client.xreadgroup = AsyncMock(
+        side_effect=[
+            [("events:market_tick", batch)],
+            asyncio.CancelledError(),
+        ]
+    )
+    bus = RedisEventBus(redis_service)
+    seen: list[str] = []
+
+    async def handler(payload: dict) -> None:
+        seen.append(payload["symbol"])
+
+    bus.add_listener("Basket", EventType.MARKET_TICK, handler)
+    await asyncio.sleep(0.05)
+    await bus.aclose()
+
+    assert seen == ["C"]
+    assert bus.discarded_while_busy == 2
+    assert redis_service.client.xack.await_count >= 3

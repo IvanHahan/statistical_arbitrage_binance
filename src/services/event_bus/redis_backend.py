@@ -20,7 +20,7 @@ from loguru import logger
 
 from src.infra.redis_client import RedisConfig
 from src.models.event_envelope import EventEnvelope
-from src.services.event_bus.in_memory import EventHandler, Listener
+from src.services.event_bus.in_memory import EventHandler, EventType, Listener
 from src.services.redis_service import RedisService
 
 # Approximate cap on entries retained per stream (``XADD ... MAXLEN ~``).
@@ -28,6 +28,10 @@ _STREAM_MAXLEN = 10_000
 
 # Max entries fetched per XREADGROUP call.
 _READ_COUNT = 1_000
+
+# Command streams: process every queued message. Drop-oldest is unsafe —
+# each payload is an independent action (e.g. FORCE_CLOSE for one position).
+_RELIABLE_DELIVERY_EVENT_TYPES = frozenset({EventType.TRADE_ON_DEMAND})
 
 _BLOCK_MARGIN_SECONDS = 1.0
 _BLOCK_MS = int(
@@ -310,21 +314,24 @@ class RedisEventBus:
             for _stream_name, messages in response:
                 if not messages:
                     continue
-                # Only the newest message is dispatched; anything else
-                # that piled up while the previous dispatch was still
-                # running is dropped, not queued for a later turn — a
-                # busy consumer always acts on the freshest state, not
-                # stale queued-up ones. See the "no backlog queue"
-                # section of the module docstring.
-                message_id, fields = messages[-1]
-                stale = messages[:-1]
-                if stale:
-                    self._discarded_while_busy += len(stale)
-                    for stale_id, _stale_fields in stale:
-                        await self._redis_service.require_client().xack(
-                            stream, group, stale_id
-                        )
-                await self._dispatch(stream, group, event_type, message_id, fields)
+                if event_type in _RELIABLE_DELIVERY_EVENT_TYPES:
+                    # trade_on_demand: every message is a distinct command.
+                    to_dispatch = messages
+                else:
+                    # High-frequency / state streams: keep only the newest;
+                    # older entries that piled up while busy are dropped.
+                    to_dispatch = messages[-1:]
+                    stale = messages[:-1]
+                    if stale:
+                        self._discarded_while_busy += len(stale)
+                        for stale_id, _stale_fields in stale:
+                            await self._redis_service.require_client().xack(
+                                stream, group, stale_id
+                            )
+                for message_id, fields in to_dispatch:
+                    await self._dispatch(
+                        stream, group, event_type, message_id, fields
+                    )
 
     async def _dispatch(
         self,
