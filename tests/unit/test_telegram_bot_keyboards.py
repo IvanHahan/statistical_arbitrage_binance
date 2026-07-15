@@ -492,7 +492,23 @@ def test_jobs_status_keyboard_pause_resume_run_actions():
     ]
     markup = get_jobs_status_keyboard(jobs)
     data = _callback_data(markup)
+    texts = {
+        btn.text
+        for row in markup.inline_keyboard
+        for btn in row
+    }
+    assert any(t.startswith("⚪ ") for t in texts)
     assert "job_pause:basket_discovery:basket_strategy_3" in data
     assert "job_resume:basket_discovery:basket_strategy_3" in data
     assert "job_run:basket_discovery:basket_strategy_3" in data
     assert "jobs_status_refresh" in data
+
+
+def test_job_state_emoji_mapping():
+    from src.telegram_bot.keyboards import job_state_emoji
+
+    assert job_state_emoji(JobState.IDLE) == "⚪"
+    assert job_state_emoji(JobState.RUNNING) == "🟢"
+    assert job_state_emoji(JobState.PAUSED) == "🟡"
+    assert job_state_emoji(JobState.BLOCKED) == "🟠"
+    assert job_state_emoji("paused") == "🟡"

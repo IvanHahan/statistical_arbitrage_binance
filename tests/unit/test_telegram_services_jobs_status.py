@@ -109,6 +109,8 @@ def test_format_jobs_status_text_includes_next_and_last_run():
     text = _format_jobs_status_text(scheduler)
     assert "Scheduled Jobs" in text
     assert "basket_discovery:basket_strategy_3" in text
+    assert "⚪" in text
+    assert "state: ⚪ idle" in text
     assert "next run: in 4m" in text or "next run: in 5m" in text
     assert "last run: 2m ago" in text
 
@@ -243,6 +245,7 @@ async def test_service_status_callback_shows_detail(callback_query):
 def test_format_service_detail_text_missing_registry():
     with patch("src.telegram_bot.handlers.get_service_registry", return_value=None):
         assert _format_service_detail_text("redis") is None
+
 
 @pytest.mark.asyncio
 async def test_job_pause_callback_pauses_and_refreshes(callback_query):

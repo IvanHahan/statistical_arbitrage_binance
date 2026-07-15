@@ -38,6 +38,7 @@ from .keyboards import (
     get_positions_strategy_keyboard,
     get_services_detail_back_keyboard,
     get_services_status_keyboard,
+    job_state_emoji,
     get_shutdown_confirm_keyboard,
     get_status_keyboard,
     get_strategy_pause_submenu,
@@ -532,10 +533,11 @@ def _format_jobs_status_text(scheduler: Any) -> str:
         return "\n".join(lines)
 
     for status in statuses:
-        lines.append(f"• {status.name} ({status.job_id})")
+        emoji = job_state_emoji(status.state)
+        lines.append(f"{emoji} {status.name} ({status.job_id})")
         lines.append(
             f"  interval: {status.interval_sec:.0f}s | "
-            f"state: {status.state.value} | "
+            f"state: {emoji} {status.state.value} | "
             f"enabled: {'yes' if status.enabled else 'no'} | "
             f"registered: {'yes' if status.registered else 'no'}"
         )
@@ -1267,10 +1269,11 @@ async def handle_status_scheduler_button(client: Client, message: Message) -> No
 
     now = datetime.now(timezone.utc)
     for status in statuses:
-        lines.append(f"• {status.job_id}")
+        emoji = job_state_emoji(status.state)
+        lines.append(f"{emoji} {status.job_id}")
         lines.append(
             f"  interval: {status.interval_sec:.0f}s | "
-            f"state: {status.state.value} | "
+            f"state: {emoji} {status.state.value} | "
             f"enabled: {'yes' if status.enabled else 'no'} | "
             f"registered: {'yes' if status.registered else 'no'}"
         )

@@ -10,6 +10,7 @@ from pyrogram.types import (
 )
 
 from src.domain import Position
+from src.jobs.base import JobState
 
 # Persistent keyboard button texts (main reply keyboard)
 BTN_POSITIONS = "📊 Positions"
@@ -736,23 +737,46 @@ def _job_short_label(job_id: str) -> str:
     return job_id[:18]
 
 
+_JOB_STATE_EMOJI: Dict[JobState, str] = {
+    JobState.IDLE: "⚪",
+    JobState.RUNNING: "🟢",
+    JobState.PAUSED: "🟡",
+    JobState.BLOCKED: "🟠",
+}
+
+
+def job_state_emoji(state: JobState | str) -> str:
+    """Emoji for a scheduler job lifecycle state."""
+    if isinstance(state, JobState):
+        return _JOB_STATE_EMOJI.get(state, "⚪")
+    try:
+        return _JOB_STATE_EMOJI.get(JobState(state), "⚪")
+    except ValueError:
+        return "⚪"
+
+
 def get_jobs_status_keyboard(jobs) -> InlineKeyboardMarkup:
     """Inline keyboard for Status → Jobs with pause/resume/run-now controls."""
     rows: list[list[InlineKeyboardButton]] = []
     for job in jobs:
+        emoji = job_state_emoji(job.state)
         label = _job_short_label(job.job_id)
         rows.append(
             [
                 InlineKeyboardButton(
-                    f"⏸ {label}",
+                    f"{emoji} {label}",
+                    callback_data="jobs_status_refresh",
+                ),
+                InlineKeyboardButton(
+                    "⏸",
                     callback_data=f"job_pause:{job.job_id}",
                 ),
                 InlineKeyboardButton(
-                    f"▶ {label}",
+                    "▶",
                     callback_data=f"job_resume:{job.job_id}",
                 ),
                 InlineKeyboardButton(
-                    f"⚡ {label}",
+                    "⚡",
                     callback_data=f"job_run:{job.job_id}",
                 ),
             ]
