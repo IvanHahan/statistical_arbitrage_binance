@@ -192,10 +192,11 @@ def test_strategy_status_keyboard_stopped_strategy_opens_start_submenu():
 
     assert "start_menu:trend" in data
     assert "▶ Start" in texts
+    assert "📊 Status" in texts
+    assert "stat_status:trend" in data
     # Mode choice lives in the start submenu, not on the list row.
     assert "start_level:trend:full" not in data
     assert "start_level:trend:exit_only" not in data
-    assert "▶ Exit only" not in texts
     assert "strategies_status_refresh" in data
     assert "strategies_baskets" in data
     assert "📋 Baskets" in texts
@@ -211,24 +212,30 @@ def test_strategy_status_keyboard_empty_still_offers_baskets():
     assert "strategies_status_refresh" in data
 
 
-def test_strategy_status_keyboard_running_full_offers_stop_and_exit_only():
+def test_strategy_status_keyboard_running_full_offers_stop_and_status():
     markup = get_strategy_status_keyboard({"pairs": _active()})
     data = _callback_data(markup)
+    texts = _button_texts(markup)
 
     assert "pause:pairs" in data
-    assert "running_mode:pairs:exit_only" in data
-    assert "start_level:pairs:full" not in data
+    assert "stat_status:pairs" in data
+    assert "⏹ Stop" in texts
+    assert "📊 Status" in texts
+    # Mode switch is not on the list row (same layout as Services).
+    assert "running_mode:pairs:exit_only" not in data
 
 
-def test_strategy_status_keyboard_running_exit_only_offers_stop_and_full():
+def test_strategy_status_keyboard_running_exit_only_offers_stop_and_status():
     markup = get_strategy_status_keyboard(
         {"pairs": _active(RUNNING_MODE_EXIT_ONLY)}
     )
     data = _callback_data(markup)
+    texts = _button_texts(markup)
 
     assert "pause:pairs" in data
-    assert "running_mode:pairs:full" in data
-
+    assert "stat_status:pairs" in data
+    assert "🟡 pairs" in texts
+    assert "running_mode:pairs:full" not in data
 
 # ---------------------------------------------------------------------------
 # Start submenu

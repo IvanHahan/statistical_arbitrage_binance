@@ -17,6 +17,7 @@ from src.telegram_bot.handlers import (
     _handle_job_pause_callback,
     _handle_service_status_callback,
     _handle_service_stop_callback,
+    _infra_service_snapshots,
     handle_status_jobs_button,
     handle_status_services_button,
 )
@@ -63,6 +64,29 @@ def test_format_services_status_text_lists_registry_entries():
     assert "RUNNING" in text
     assert "Telegram Bot" in text
     assert "STOPPED" in text
+
+
+def test_infra_service_snapshots_excludes_manually_started_strategies():
+    snapshots = [
+        ServiceSnapshot(
+            service_id="redis",
+            name="Redis",
+            state="RUNNING",
+            last_error=None,
+            started_at=None,
+            manually_started=False,
+        ),
+        ServiceSnapshot(
+            service_id="basket_strategy_3",
+            name="basket_strategy_3",
+            state="RUNNING_FULL",
+            last_error=None,
+            started_at=None,
+            manually_started=True,
+        ),
+    ]
+    filtered = _infra_service_snapshots(snapshots)
+    assert [s.service_id for s in filtered] == ["redis"]
 
 
 def test_format_jobs_status_text_includes_next_and_last_run():

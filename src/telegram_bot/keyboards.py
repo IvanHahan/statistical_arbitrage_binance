@@ -517,16 +517,20 @@ def get_shutdown_confirm_keyboard(strategy_name: str) -> InlineKeyboardMarkup:
 def get_strategy_status_keyboard(
     strategy_states: Dict[str, StrategyState],
 ) -> InlineKeyboardMarkup:
-    """Build inline keyboard for Strategies with per-strategy controls.
+    """Inline keyboard for Strategies — same shape as Services.
 
-    Each strategy gets a status row (tap for detail) plus action buttons:
+    Each strategy gets a label row plus an action row::
 
-    - Stopped → ``▶ Start`` (opens :func:`get_strategy_start_submenu`
-      so the operator picks full vs exit-only)
-    - Running full → ``⏹ Stop`` and ``⏸ Exit only``
-    - Running exit-only → ``⏹ Stop`` and ``▶ Full``
+        🟢 basket_strategy_3
+        [⏹ Stop] [📊 Status]
+        🔴 pairs
+        [▶ Start] [📊 Status]
+        ...
+        [📋 Baskets] [🔄 Refresh]
 
-    Footer always includes Baskets (ex-Status hub) and Refresh.
+    Stopped → ``▶ Start`` opens :func:`get_strategy_start_submenu`
+    (full vs exit-only). Running → ``⏹ Stop``. Status drills into
+    per-strategy detail.
     """
     rows: list[list[InlineKeyboardButton]] = []
     if not strategy_states:
@@ -549,42 +553,25 @@ def get_strategy_status_keyboard(
                     )
                 ]
             )
-
-            if not is_listening:
-                rows.append(
-                    [
-                        InlineKeyboardButton(
-                            "▶ Start",
-                            callback_data=f"start_menu:{name}",
-                        )
-                    ]
+            if is_listening:
+                action = InlineKeyboardButton(
+                    "⏹ Stop",
+                    callback_data=f"pause:{name}",
                 )
             else:
-                action_row = [
+                action = InlineKeyboardButton(
+                    "▶ Start",
+                    callback_data=f"start_menu:{name}",
+                )
+            rows.append(
+                [
+                    action,
                     InlineKeyboardButton(
-                        "⏹ Stop",
-                        callback_data=f"pause:{name}",
-                    )
+                        "📊 Status",
+                        callback_data=f"stat_status:{name}",
+                    ),
                 ]
-                if state.running_mode == RUNNING_MODE_FULL:
-                    action_row.append(
-                        InlineKeyboardButton(
-                            "⏸ Exit only",
-                            callback_data=(
-                                f"running_mode:{name}:{RUNNING_MODE_EXIT_ONLY}"
-                            ),
-                        )
-                    )
-                else:
-                    action_row.append(
-                        InlineKeyboardButton(
-                            "▶ Full",
-                            callback_data=(
-                                f"running_mode:{name}:{RUNNING_MODE_FULL}"
-                            ),
-                        )
-                    )
-                rows.append(action_row)
+            )
 
     rows.append(
         [

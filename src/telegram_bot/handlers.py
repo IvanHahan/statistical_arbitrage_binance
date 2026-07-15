@@ -408,7 +408,7 @@ def _get_registered_service(service_id: str) -> Any | None:
 
 
 def _format_services_status_text(snapshots: list[Any]) -> str:
-    """Compact Services list header — per-service detail lives on Status."""
+    """Compact Services list header — strategies are excluded (see Strategies)."""
     lines = ["🧩 Services", ""]
     if not snapshots:
         lines.append("No services registered.")
@@ -422,6 +422,11 @@ def _format_services_status_text(snapshots: list[Any]) -> str:
         lines.append(f"{emoji} {snap.name} — {snap.state}")
 
     return "\n".join(lines)
+
+
+def _infra_service_snapshots(snapshots: list[Any]) -> list[Any]:
+    """Exclude manually-started strategies from the Services menu."""
+    return [snap for snap in snapshots if not snap.manually_started]
 
 
 def _format_service_snapshot_detail(snap: Any) -> list[str]:
@@ -524,7 +529,7 @@ async def _render_services_status(
     if registry is None:
         await callback_query.answer("Service registry not available.", show_alert=True)
         return
-    snapshots = registry.get_status()
+    snapshots = _infra_service_snapshots(registry.get_status())
     await _safe_edit_or_send(
         client,
         callback_query,
@@ -562,12 +567,17 @@ def format_position_concise(position: Position) -> str:
 
 
 def _format_strategy_status_list_text() -> str:
-    """Build the Status → Strategy list header and per-strategy summary."""
+    """Compact Strategies list header — same shape as Services."""
     states = _strategy_states()
     if not states:
-        return "⚠️ No strategies available."
+        return "📋 Strategies\n\nNo strategies available."
 
-    lines = ["📊 Strategy Status", ""]
+    lines = [
+        "📋 Strategies",
+        "",
+        "Tap Status for details; Start / Stop to control:",
+        "",
+    ]
     for name, state in sorted(states.items()):
         if state.is_listening and state.running_mode == RUNNING_MODE_EXIT_ONLY:
             emoji = "🟡"
@@ -1266,7 +1276,7 @@ async def handle_status_scheduler_button(client: Client, message: Message) -> No
 
 
 async def handle_services_button(client: Client, message: Message) -> None:
-    """Handle Services — inline keyboard; main reply keyboard stays put."""
+    """Handle Services — inline keyboard; strategies excluded (see Strategies)."""
     registry = get_service_registry()
     if registry is None:
         await _safe_reply(
@@ -1276,7 +1286,7 @@ async def handle_services_button(client: Client, message: Message) -> None:
         )
         return
 
-    snapshots = registry.get_status()
+    snapshots = _infra_service_snapshots(registry.get_status())
     # InlineKeyboardMarkup only — do not pass a ReplyKeyboardMarkup so
     # the persistent main keyboard is not replaced.
     await _safe_reply(
