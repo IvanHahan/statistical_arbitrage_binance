@@ -353,9 +353,14 @@ def get_positions_keyboard(
             )
         rows.append(bulk_rows)
 
-    # Add a refresh button
+    # Refresh re-opens the same strategy view (not the selection menu).
     rows.append(
-        [InlineKeyboardButton("🔄 Refresh", callback_data="get_positions_menu")]
+        [
+            InlineKeyboardButton(
+                "🔄 Refresh",
+                callback_data=f"pos_strategy:{strategy_name}",
+            )
+        ]
     )
 
     if show_back:

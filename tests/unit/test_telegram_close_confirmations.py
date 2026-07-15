@@ -85,6 +85,7 @@ def test_positions_keyboard_default_view_encodes_all():
     assert "close_pos:pos-1" in data
     assert "close_all_positions:all" in data
     assert "close_profitable_positions:all" in data
+    assert "pos_strategy:all" in data
 
 
 def test_positions_keyboard_strategy_view_encodes_strategy():
@@ -97,6 +98,7 @@ def test_positions_keyboard_strategy_view_encodes_strategy():
     assert "close_pos:pos-2" in data
     assert "close_all_positions:basket" in data
     assert "close_profitable_positions:basket" in data
+    assert "pos_strategy:basket" in data
     assert "pos_strategy_back" in data
 
 
