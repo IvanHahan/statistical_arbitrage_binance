@@ -457,13 +457,10 @@ async def test_handle_callback_routes_close_position_confirm():
     trading_service = MagicMock()
     trading_service.close_position = AsyncMock()
     register_test_service("trading", trading_service)
-    runner = MagicMock()
-    runner.strategies = {}
     position_crud = MagicMock()
     position_crud.get_all_active_positions = AsyncMock(return_value=[])
 
-    with patch("src.telegram_bot.handlers.get_runner", return_value=runner), \
-         patch("src.telegram_bot.handlers._get_position_crud", return_value=position_crud), \
+    with patch("src.telegram_bot.handlers._get_position_crud", return_value=position_crud), \
          patch("src.telegram_bot.handlers._render_positions_strategy_list", new=AsyncMock()):
         await handle_callback(MagicMock(), callback_query)
 
@@ -478,11 +475,8 @@ async def test_handle_callback_routes_close_position_cancel():
 
     position_crud = MagicMock()
     position_crud.get_all_active_positions = AsyncMock(return_value=[])
-    runner = MagicMock()
-    runner.strategies = {}
 
     with patch("src.telegram_bot.handlers._get_position_crud", return_value=position_crud), \
-         patch("src.telegram_bot.handlers.get_runner", return_value=runner), \
          patch("src.telegram_bot.handlers._render_positions_strategy_list", new=AsyncMock()) as render:
         await handle_callback(MagicMock(), callback_query)
 
@@ -498,11 +492,8 @@ async def test_handle_callback_routes_close_all_positions():
 
     position_crud = MagicMock()
     position_crud.get_all_active_positions = AsyncMock(return_value=[_position("p1", "pairs", 1.0)])
-    runner = MagicMock()
-    runner.strategies = {}
 
-    with patch("src.telegram_bot.handlers._get_position_crud", return_value=position_crud), \
-         patch("src.telegram_bot.handlers.get_runner", return_value=runner):
+    with patch("src.telegram_bot.handlers._get_position_crud", return_value=position_crud):
         await handle_callback(MagicMock(), callback_query)
 
     callback_query.edit_message_text.assert_awaited_once()

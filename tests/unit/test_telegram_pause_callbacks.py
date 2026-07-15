@@ -244,36 +244,44 @@ class TestHandleStartLevelCallback:
         callback_query = MagicMock()
         callback_query.answer = AsyncMock()
         callback_query.edit_message_text = AsyncMock()
-        runner = MagicMock()
-        runner.start_strategy = AsyncMock()
-        runner.set_running_mode = AsyncMock()
-        runner.strategies = {}
 
-        await _handle_start_level_callback(
-            callback_query, "start_level:pairs:full", runner
-        )
+        with (
+            patch(
+                "src.telegram_bot.handlers._start_strategy",
+                new_callable=AsyncMock,
+                return_value=True,
+            ) as start,
+            patch("src.telegram_bot.handlers._set_running_mode") as set_mode,
+            patch("src.telegram_bot.handlers._strategy_states", return_value={}),
+        ):
+            await _handle_start_level_callback(
+                callback_query, "start_level:pairs:full"
+            )
 
-        runner.start_strategy.assert_awaited_once_with("pairs")
-        runner.set_running_mode.assert_not_called()
+        start.assert_awaited_once_with("pairs")
+        set_mode.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_exit_only_start_applies_exit_only_mode(self):
         callback_query = MagicMock()
         callback_query.answer = AsyncMock()
         callback_query.edit_message_text = AsyncMock()
-        runner = MagicMock()
-        runner.start_strategy = AsyncMock()
-        runner.set_running_mode = AsyncMock()
-        runner.strategies = {}
 
-        await _handle_start_level_callback(
-            callback_query, "start_level:pairs:exit_only", runner
-        )
+        with (
+            patch(
+                "src.telegram_bot.handlers._start_strategy",
+                new_callable=AsyncMock,
+                return_value=True,
+            ) as start,
+            patch("src.telegram_bot.handlers._set_running_mode") as set_mode,
+            patch("src.telegram_bot.handlers._strategy_states", return_value={}),
+        ):
+            await _handle_start_level_callback(
+                callback_query, "start_level:pairs:exit_only"
+            )
 
-        runner.start_strategy.assert_awaited_once_with("pairs")
-        runner.set_running_mode.assert_awaited_once_with(
-            "pairs", RUNNING_MODE_EXIT_ONLY
-        )
+        start.assert_awaited_once_with("pairs")
+        set_mode.assert_called_once_with("pairs", RUNNING_MODE_EXIT_ONLY)
 
 
 # ---------------------------------------------------------------------------

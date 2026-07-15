@@ -204,9 +204,9 @@ async def test_handle_status_baskets_button_renders_active_baskets():
 async def test_invalidate_all_baskets_first_tap_shows_confirm():
     callback_query = AsyncMock()
     callback_query.data = "invalidate_all_baskets"
-    runner = _runner_with_baskets()
+    _runner_with_baskets()
 
-    await _handle_invalidate_all_baskets_callback(callback_query, runner)
+    await _handle_invalidate_all_baskets_callback(callback_query)
 
     callback_query.answer.assert_awaited_once()
     callback_query.edit_message_text.assert_awaited_once()
@@ -218,9 +218,9 @@ async def test_invalidate_all_baskets_first_tap_shows_confirm():
 @pytest.mark.asyncio
 async def test_invalidate_all_baskets_confirm_publishes_per_strategy():
     callback_query = AsyncMock()
-    runner = _runner_with_baskets()
+    _runner_with_baskets()
 
-    await _handle_invalidate_all_baskets_confirm_callback(callback_query, runner)
+    await _handle_invalidate_all_baskets_confirm_callback(callback_query)
 
     event_bus = get_service_registry().get("event_bus")
     assert event_bus.publish.await_count == 2
@@ -243,9 +243,9 @@ async def test_invalidate_all_baskets_confirm_publishes_per_strategy():
 @pytest.mark.asyncio
 async def test_invalidate_all_baskets_cancel_restores_status_view():
     callback_query = AsyncMock()
-    runner = _runner_with_baskets()
+    _runner_with_baskets()
 
-    await _handle_invalidate_all_baskets_cancel_callback(callback_query, runner)
+    await _handle_invalidate_all_baskets_cancel_callback(callback_query)
 
     callback_query.answer.assert_awaited_once_with("Cancelled.")
     callback_query.edit_message_text.assert_awaited_once()
@@ -256,9 +256,9 @@ async def test_invalidate_all_baskets_cancel_restores_status_view():
 @pytest.mark.asyncio
 async def test_baskets_status_refresh_updates_view():
     callback_query = AsyncMock()
-    runner = _runner_with_baskets()
+    _runner_with_baskets()
 
-    await _handle_baskets_status_refresh_callback(callback_query, runner)
+    await _handle_baskets_status_refresh_callback(callback_query)
 
     callback_query.answer.assert_awaited_once_with("Refreshed.")
     callback_query.edit_message_text.assert_awaited_once()
@@ -268,9 +268,8 @@ async def test_baskets_status_refresh_updates_view():
 async def test_handle_callback_routes_invalidate_all_baskets():
     callback_query = AsyncMock()
     callback_query.data = "invalidate_all_baskets"
-    runner = _runner_with_baskets()
+    _runner_with_baskets()
 
-    with patch("src.telegram_bot.handlers.get_runner", return_value=runner):
-        await handle_callback(MagicMock(), callback_query)
+    await handle_callback(MagicMock(), callback_query)
 
     callback_query.edit_message_text.assert_awaited_once()

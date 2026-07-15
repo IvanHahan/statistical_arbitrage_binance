@@ -248,10 +248,9 @@ def _dry_run_badge() -> str:
     return "🧪 DRY-RUN\n" if _is_dry_run_active() else ""
 
 
-def _read_running_mode(runner: Any, strategy_name: str) -> str:
-    """Read the current running mode for a strategy."""
-    strategies = getattr(runner, "strategies", None) or {}
-    strat = strategies.get(strategy_name)
+def _read_running_mode(strategy_name: str) -> str:
+    """Read the current running mode for a strategy from the registry."""
+    strat = _strategy(strategy_name)
     if strat is None:
         return RUNNING_MODE_FULL
     return str(getattr(strat, "running_mode", RUNNING_MODE_FULL))
@@ -981,7 +980,9 @@ async def handle_list_strategies(client: Client, message: Message) -> None:
     """List all available strategies with their current status."""
     strategies = _iter_registry_strategies()
     if not strategies:
-        await message.reply_text("No strategies configured or registry not initialized.")
+        await message.reply_text(
+            "No strategies configured or registry not initialized."
+        )
         return
 
     lines = ["Available strategies:"]
@@ -1505,46 +1506,41 @@ async def handle_callback(client: Client, callback_query: CallbackQuery) -> None
         await callback_query.answer("No action specified.")
         return
 
-    runner = get_runner()
-    if not runner:
-        await callback_query.answer("Runner is not initialized.")
-        return
-
     # Route to appropriate handler
     if data.startswith("start_menu:"):
-        await _handle_start_menu_callback(callback_query, data, runner)
+        await _handle_start_menu_callback(callback_query, data)
     elif data.startswith("start_level:"):
-        await _handle_start_level_callback(callback_query, data, runner)
+        await _handle_start_level_callback(callback_query, data)
     elif data.startswith("start:"):
-        await _handle_start_strategy_callback(callback_query, data, runner)
+        await _handle_start_strategy_callback(callback_query, data)
     elif data.startswith("pause_menu:"):
         # T-038 / ADR-014 D4: open the per-strategy pause submenu.
-        await _handle_pause_menu_callback(callback_query, data, runner)
+        await _handle_pause_menu_callback(callback_query, data)
     elif data.startswith("running_mode:"):
-        await _handle_running_mode_callback(callback_query, data, runner)
+        await _handle_running_mode_callback(callback_query, data)
     elif data.startswith("pause_level:"):
-        await _handle_running_mode_callback(callback_query, data, runner)
+        await _handle_running_mode_callback(callback_query, data)
     elif data.startswith("resume:"):
         # T-038 / ADR-014 D4: back to PauseLevel.NONE (full operation).
-        await _handle_resume_callback(callback_query, data, runner)
+        await _handle_resume_callback(callback_query, data)
     elif data.startswith("pause_shutdown_confirm:"):
         # T-038 / ADR-014 D4: second tap on the "⏹ Shut" action.
-        await _handle_pause_shutdown_confirm_callback(callback_query, data, runner)
+        await _handle_pause_shutdown_confirm_callback(callback_query, data)
     elif data.startswith("pause_shutdown_cancel:"):
         # T-038 / ADR-014 D4: cancel the "⏹ Shut" confirm; restore
         # the submenu.
-        await _handle_pause_shutdown_cancel_callback(callback_query, data, runner)
+        await _handle_pause_shutdown_cancel_callback(callback_query, data)
     elif data.startswith("pause_shutdown:"):
         # T-038 / ADR-014 D4: first tap on "⏹ Shut"; swap in the
         # confirm/cancel keyboard.
-        await _handle_pause_shutdown_callback(callback_query, data, runner)
+        await _handle_pause_shutdown_callback(callback_query, data)
     elif data == "strategies_back" or data == "stat_status_back":
-        await _handle_stat_status_back_callback(callback_query, runner)
+        await _handle_stat_status_back_callback(callback_query)
     elif data.startswith("pause:"):
         # Legacy ``pause:<name>`` callback (preserves muscle-memory
         # for the "/pause_strategy" slash command and any external
         # script that still issues the old callback).
-        await _handle_pause_strategy_callback(callback_query, data, runner)
+        await _handle_pause_strategy_callback(callback_query, data)
     elif data == "noop":
         await callback_query.answer("No strategies available.")
     elif data == "get_positions_menu":
@@ -1574,20 +1570,20 @@ async def handle_callback(client: Client, callback_query: CallbackQuery) -> None
     elif data.startswith("close_profitable_positions"):
         await _handle_close_profitable_positions_callback(callback_query, data)
     elif data == "invalidate_all_baskets":
-        await _handle_invalidate_all_baskets_callback(callback_query, runner)
+        await _handle_invalidate_all_baskets_callback(callback_query)
     elif data == "invalidate_all_baskets_confirm":
-        await _handle_invalidate_all_baskets_confirm_callback(callback_query, runner)
+        await _handle_invalidate_all_baskets_confirm_callback(callback_query)
     elif data == "invalidate_all_baskets_cancel":
-        await _handle_invalidate_all_baskets_cancel_callback(callback_query, runner)
+        await _handle_invalidate_all_baskets_cancel_callback(callback_query)
     elif data == "baskets_status_refresh":
-        await _handle_baskets_status_refresh_callback(callback_query, runner)
+        await _handle_baskets_status_refresh_callback(callback_query)
     elif data.startswith("stat_status:"):
         # Status → Strategy drill-down — show per-strategy detail.
-        await _handle_stat_status_detail_callback(client, callback_query, data, runner)
+        await _handle_stat_status_detail_callback(client, callback_query, data)
     elif data == "strategies_status_refresh":
-        await _handle_strategies_status_refresh_callback(callback_query, runner)
+        await _handle_strategies_status_refresh_callback(callback_query)
     elif data == "strategies_baskets":
-        await _handle_strategies_baskets_callback(callback_query, runner)
+        await _handle_strategies_baskets_callback(callback_query)
     elif data == "services_status_refresh":
         await _handle_services_status_refresh_callback(client, callback_query)
     elif data.startswith("svc_status:"):
@@ -1978,7 +1974,7 @@ async def _handle_positions_back_callback(callback_query: CallbackQuery) -> None
 
 
 async def _handle_start_menu_callback(
-    callback_query: CallbackQuery, data: str, runner: Any
+    callback_query: CallbackQuery, data: str
 ) -> None:
     """Open the per-strategy start-mode submenu.
 
@@ -2006,7 +2002,7 @@ async def _handle_start_menu_callback(
 
 
 async def _handle_start_level_callback(
-    callback_query: CallbackQuery, data: str, runner: Any
+    callback_query: CallbackQuery, data: str
 ) -> None:
     """Start a strategy in the chosen mode (full or exit-only)."""
     parsed = _parse_start_level_callback(data)
@@ -2031,9 +2027,15 @@ async def _handle_start_level_callback(
     await callback_query.answer(f"Starting {strategy_name} ({mode_label})...")
 
     try:
-        await runner.start_strategy(strategy_name)
+        started = await _start_strategy(strategy_name)
+        if not started:
+            await callback_query.edit_message_text(
+                f"⚠️ Strategy '{strategy_name}' not found.",
+                reply_markup=get_strategy_status_keyboard(_strategy_states()),
+            )
+            return
         if normalized_mode == RUNNING_MODE_EXIT_ONLY:
-            await runner.set_running_mode(strategy_name, RUNNING_MODE_EXIT_ONLY)
+            _set_running_mode(strategy_name, RUNNING_MODE_EXIT_ONLY)
         status_label = (
             "started (full operation)"
             if normalized_mode == RUNNING_MODE_FULL
@@ -2052,14 +2054,20 @@ async def _handle_start_level_callback(
 
 
 async def _handle_start_strategy_callback(
-    callback_query: CallbackQuery, data: str, runner: Any
+    callback_query: CallbackQuery, data: str
 ) -> None:
     """Handle callback to start a single strategy."""
     name = data.split(":", 1)[1]
     await callback_query.answer(f"Starting {name}...")
 
     try:
-        await runner.start_strategy(name)
+        started = await _start_strategy(name)
+        if not started:
+            await callback_query.edit_message_text(
+                f"⚠️ Strategy '{name}' not found.",
+                reply_markup=get_strategy_status_keyboard(_strategy_states()),
+            )
+            return
         await callback_query.edit_message_text(
             f"✅ Strategy '{name}' started.",
             reply_markup=get_strategy_status_keyboard(_strategy_states()),
@@ -2073,14 +2081,20 @@ async def _handle_start_strategy_callback(
 
 
 async def _handle_pause_strategy_callback(
-    callback_query: CallbackQuery, data: str, runner: Any
+    callback_query: CallbackQuery, data: str
 ) -> None:
     """Handle callback to pause a single strategy."""
     name = data.split(":", 1)[1]
     await callback_query.answer(f"Pausing {name}...")
 
     try:
-        await runner.pause_strategy(name)
+        paused = await _pause_strategy(name)
+        if not paused:
+            await callback_query.edit_message_text(
+                f"⚠️ Strategy '{name}' not found.",
+                reply_markup=get_strategy_status_keyboard(_strategy_states()),
+            )
+            return
         await callback_query.edit_message_text(
             f"🛑 Strategy '{name}' paused.",
             reply_markup=get_strategy_status_keyboard(_strategy_states()),
@@ -2164,7 +2178,7 @@ def _parse_close_callback_strategy(data: str, prefix: str) -> str:
 
 
 async def _edit_message_with_strategies_keyboard(
-    callback_query: CallbackQuery, runner: Any, text: str
+    callback_query: CallbackQuery, text: str
 ) -> None:
     """Edit the callback message to ``text`` + the live strategies
     keyboard. Centralizes the "edit + show strategies" pattern for
@@ -2182,7 +2196,7 @@ async def _edit_message_with_strategies_keyboard(
 
 
 async def _handle_pause_menu_callback(
-    callback_query: CallbackQuery, data: str, runner: Any
+    callback_query: CallbackQuery, data: str
 ) -> None:
     """Open the per-strategy pause submenu (ADR-014 D4).
 
@@ -2196,7 +2210,7 @@ async def _handle_pause_menu_callback(
         return
 
     await callback_query.answer()
-    current_mode = _read_running_mode(runner, strategy_name)
+    current_mode = _read_running_mode(strategy_name)
     text = (
         f"⏸ Running mode for `{strategy_name}`\n\n"
         f"Choose whether the strategy may open new positions."
@@ -2211,9 +2225,9 @@ async def _handle_pause_menu_callback(
 
 
 async def _handle_running_mode_callback(
-    callback_query: CallbackQuery, data: str, runner
+    callback_query: CallbackQuery, data: str
 ) -> None:
-    """Apply a running mode via :meth:`Runner.set_running_mode`."""
+    """Apply a running mode via the registry strategy helpers."""
     parsed = _parse_running_mode_callback(data)
     if parsed is None:
         await callback_query.answer("Invalid running-mode data.")
@@ -2228,23 +2242,26 @@ async def _handle_running_mode_callback(
         f"Setting {strategy_name} → {running_mode_label(mode)}"
     )
     try:
-        await runner.set_running_mode(strategy_name, mode)
+        if not _set_running_mode(strategy_name, mode):
+            await _edit_message_with_strategies_keyboard(
+                callback_query,
+                f"⚠️ Strategy `{strategy_name}` not found.",
+            )
+            return
         await _edit_message_with_strategies_keyboard(
             callback_query,
-            runner,
             f"✅ `{strategy_name}` → {running_mode_label(mode)}",
         )
     except Exception as e:
         logger.error(f"Failed to set running mode on '{strategy_name}': {e}")
         await _edit_message_with_strategies_keyboard(
             callback_query,
-            runner,
             f"⚠️ Failed to set mode on `{strategy_name}`: {e}",
         )
 
 
 async def _handle_resume_callback(
-    callback_query: CallbackQuery, data: str, runner
+    callback_query: CallbackQuery, data: str
 ) -> None:
     """Back to full operation."""
     strategy_name = _parse_strategy_from_callback(data, "resume")
@@ -2254,23 +2271,26 @@ async def _handle_resume_callback(
 
     await callback_query.answer(f"Resuming {strategy_name}...")
     try:
-        await runner.set_running_mode(strategy_name, RUNNING_MODE_FULL)
+        if not _set_running_mode(strategy_name, RUNNING_MODE_FULL):
+            await _edit_message_with_strategies_keyboard(
+                callback_query,
+                f"⚠️ Strategy `{strategy_name}` not found.",
+            )
+            return
         await _edit_message_with_strategies_keyboard(
             callback_query,
-            runner,
             f"▶️ `{strategy_name}` resumed to full operation.",
         )
     except Exception as e:
         logger.error(f"Failed to resume '{strategy_name}': {e}")
         await _edit_message_with_strategies_keyboard(
             callback_query,
-            runner,
             f"⚠️ Failed to resume `{strategy_name}`: {e}",
         )
 
 
 async def _handle_pause_shutdown_callback(
-    callback_query: CallbackQuery, data: str, runner
+    callback_query: CallbackQuery, data: str
 ) -> None:
     """First tap on "⏹ Shut"; swap the submenu row in for the
     Confirm/Cancel keyboard (two-tap pattern, ADR-014 D4).
@@ -2292,14 +2312,13 @@ async def _handle_pause_shutdown_callback(
 
 
 async def _handle_pause_shutdown_confirm_callback(
-    callback_query: CallbackQuery, data: str, runner
+    callback_query: CallbackQuery, data: str
 ) -> None:
     """Second tap on "⏹ Shut" — fully stop the strategy.
 
-    Goes through :meth:`Runner.pause_strategy` (the existing
-    full-stop path). Mirrors ``_handle_invalidate_confirm_callback``
-    in shape (two-tap, then edit the message with the live
-    strategies keyboard).
+    Goes through :func:`_pause_strategy` (the existing full-stop
+    path). Mirrors ``_handle_invalidate_confirm_callback`` in shape
+    (two-tap, then edit the message with the live strategies keyboard).
     """
     strategy_name = _parse_strategy_from_callback(data, "pause_shutdown_confirm")
     if strategy_name is None:
@@ -2308,10 +2327,15 @@ async def _handle_pause_shutdown_confirm_callback(
 
     await callback_query.answer(f"Shutting {strategy_name}...")
     try:
-        await runner.pause_strategy(strategy_name)
+        paused = await _pause_strategy(strategy_name)
+        if not paused:
+            await _edit_message_with_strategies_keyboard(
+                callback_query,
+                f"⚠️ Strategy `{strategy_name}` not found.",
+            )
+            return
         await _edit_message_with_strategies_keyboard(
             callback_query,
-            runner,
             f"⏹ `{strategy_name}` is now fully shut. "
             f"Use Start to bring it back to full operation.",
         )
@@ -2319,13 +2343,12 @@ async def _handle_pause_shutdown_confirm_callback(
         logger.error(f"Failed to shut '{strategy_name}': {e}")
         await _edit_message_with_strategies_keyboard(
             callback_query,
-            runner,
             f"⚠️ Failed to shut `{strategy_name}`: {e}",
         )
 
 
 async def _handle_pause_shutdown_cancel_callback(
-    callback_query: CallbackQuery, data: str, runner
+    callback_query: CallbackQuery, data: str
 ) -> None:
     """Cancel tap on the "⏹ Shut" confirm; restore the submenu.
 
@@ -2337,7 +2360,7 @@ async def _handle_pause_shutdown_cancel_callback(
         return
 
     await callback_query.answer(f"Cancelled shut of {strategy_name}")
-    current_mode = _read_running_mode(runner, strategy_name)
+    current_mode = _read_running_mode(strategy_name)
     try:
         await callback_query.edit_message_reply_markup(
             get_strategy_pause_submenu(strategy_name, current_mode)
@@ -2347,11 +2370,11 @@ async def _handle_pause_shutdown_cancel_callback(
 
 
 async def _handle_stat_status_detail_callback(
-    client: Client, callback_query: CallbackQuery, data: str, runner: Any
+    client: Client, callback_query: CallbackQuery, data: str
 ) -> None:
-    """Show per-strategy status detail (Status → Strategy drill-down)."""
+    """Show per-strategy status detail (Strategies drill-down)."""
     name = data.split(":", 1)[1]
-    strategy = runner.strategies.get(name) if runner else None
+    strategy = _strategy(name)
     if not strategy:
         await callback_query.answer(f"Strategy '{name}' not found.")
         return
@@ -2367,30 +2390,29 @@ async def _handle_stat_status_detail_callback(
 
 
 async def _handle_stat_status_back_callback(
-    callback_query: CallbackQuery, runner: Any
+    callback_query: CallbackQuery,
 ) -> None:
     """Go back to the strategy status list with controls."""
     await callback_query.answer()
-    if not runner or not getattr(runner, "strategies", None):
+    if not _iter_registry_strategies():
         await callback_query.edit_message_text("No strategies available.")
         return
-
     await _render_strategy_status(None, callback_query)
 
 
 async def _handle_strategies_status_refresh_callback(
-    callback_query: CallbackQuery, runner: Any
+    callback_query: CallbackQuery,
 ) -> None:
-    """Refresh the Status → Strategy view from live strategy state."""
+    """Refresh the Strategies view from live registry state."""
     await callback_query.answer("Refreshed.")
-    if not runner or not getattr(runner, "strategies", None):
+    if not _iter_registry_strategies():
         await callback_query.edit_message_text("No strategies available.")
         return
     await _render_strategy_status(None, callback_query)
 
 
 async def _handle_invalidate_all_baskets_callback(
-    callback_query: CallbackQuery, runner: Any
+    callback_query: CallbackQuery,
 ) -> None:
     """First tap on invalidate-all; show the two-tap confirm keyboard."""
     grouped = _collect_active_baskets_by_strategy()
@@ -2415,7 +2437,7 @@ async def _handle_invalidate_all_baskets_callback(
 
 
 async def _handle_invalidate_all_baskets_confirm_callback(
-    callback_query: CallbackQuery, runner: Any
+    callback_query: CallbackQuery,
 ) -> None:
     """Second tap on invalidate-all; publish ``baskets:invalidate`` per strategy."""
     grouped = _collect_active_baskets_by_strategy()
@@ -2445,7 +2467,7 @@ async def _handle_invalidate_all_baskets_confirm_callback(
 
 
 async def _handle_invalidate_all_baskets_cancel_callback(
-    callback_query: CallbackQuery, runner: Any
+    callback_query: CallbackQuery,
 ) -> None:
     """Cancel tap on invalidate-all; restore the basket status view."""
     await callback_query.answer("Cancelled.")
@@ -2456,7 +2478,7 @@ async def _handle_invalidate_all_baskets_cancel_callback(
 
 
 async def _handle_baskets_status_refresh_callback(
-    callback_query: CallbackQuery, runner: Any
+    callback_query: CallbackQuery,
 ) -> None:
     """Refresh the Strategies → Baskets view from live strategy state."""
     await callback_query.answer("Refreshed.")
@@ -2467,7 +2489,7 @@ async def _handle_baskets_status_refresh_callback(
 
 
 async def _handle_strategies_baskets_callback(
-    callback_query: CallbackQuery, runner: Any
+    callback_query: CallbackQuery,
 ) -> None:
     """Strategies footer → Baskets drill-down."""
     await callback_query.answer()
