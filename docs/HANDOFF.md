@@ -1,44 +1,42 @@
 # handoff.md (canonical schema v1.1)
 
 ## Context Snapshot
-- T-033 … T-038 are merged to `main`. T-027/T-031/T-032 await PR push (blocked on `gh` API access).
-- **T-039 (dry-run, ADR-015) is on `feature/t-039-dry-run`** — code slices in progress; T-039a/b/d ✅, T-039c/e/f ⚪.
-- **T-040 (Basket Strategy rewrite, ADR-016) is code-complete on `fix/multivariant-strategy`**; pre-merge review pending.
-- **T-043 (Multi-instance BasketStrategy, ADR-017) is code-complete on `feature/multi-instance-basket-strategy`**; pre-merge review pending.
-- **T-044 (spread-based stop-loss, ADR-018) is code-complete on `feature/spread-based-stop-loss`** (commit `99ce8e5`, pushed to origin).
-- **T-045 (risk-manager closes invalidate basket/pair, ADR-018 D7) is code-complete on `feature/t-045-risk-close-invalidates-basket`** — this session. See below for evidence.
-- Branch `feature/t-045-risk-close-invalidates-basket` has ADR-018 D7 amendment + code (basket/pair `on_position_closed`) + tests. Not yet pushed.
+- `main` includes the **ServiceRegistry refactor** (merge `refactor/services`, `5727190` + follow-ups): `Runner` deleted; FastAPI boots via `build_service_registry` → `ServiceRegistry.start_all()` / `stop_all()`.
+- **Pair trading stack is gone** from `src/` (`PairsStrategy`, `PairDiscoveryJob`, pair_manager). Primary live strategy is **basket** (`BasketStrategyService`, ADR-016/017) with multi-instance discovery jobs.
+- Position path: `PositionCRUD` (`src/data_operations/positions.py`); risk closes: `PositionMonitorService`; signal pipeline: `TradingService`.
+- Dry-run (ADR-015), spread-based SL/max-holding (ADR-018), and ADR-018 D7 basket invalidation on monitor SL/timeout closes are **in-tree on `main`** (monitor stamps `triggered_by=position_monitor`; basket expires on invalidating reasons).
+- **T-045 (IBKR / ADR-019)** is the active feature track — ADR written (`Proposed`); `EXCHANGE` config axis + code not on `main`. Consumer path names in ADR-019 / old todo still mention `runner.py` / `trade_manager.py` — remap to builder + services before coding Phase 1.
+- App / docs package version bumped to **1.9.0** with this docs refresh.
 
 ## Active Task(s)
-- **T-045 — Risk-manager closes invalidate basket/pair (✅ code-complete on `feature/t-045-risk-close-invalidates-basket`; pre-merge review)** — `BasketStrategy` and `PairsStrategy` soft-expire the basket/pair when the Risk Manager closes a position due to `STOP_LOSS_HIT` or `HOLDING_PERIOD_EXCEEDED`. Trailing stop, take profit, and strategy-initiated exits do not invalidate. Ready for PR after T-044 merges.
+- **T-045 — Multi-exchange support — IBKR backend (ADR-019)** — Acceptance: Phase 0 `Settings.exchange` + `IBKRClientConfig` + AGENTS anti-pattern; Phase 1 `BaseExchangeClient` / `MarketDataFeed` with Binance behaviour-identical green gate (paths remapped to post-T-046 tree); then Phases 2–4 per tracker. Status: 🔵 Phase 0 (ADR ✅; config/code pending).
+
+## Decisions Made
+- **ServiceRegistry replaces Runner** (T-046): composition root = `application_builder.build_service_registry`; strategies are `manually_started` Services; Telegram uses `get_service_registry()` only (link: `docs/design.md` §1–§2).
+- **Basket-primary, pair stack removed** from runtime: historical pair ADRs (001–014) remain immutable records; do not resurrect without a superseding ADR (link: `docs/scope.md` Vision / In Scope).
+- **Pause semantics post-Runner:** `BaseStrategy.run_full` / `run_exit_only` + full shut via `disarm_and_stop` / `stop_listening` (ADR-014 intent retained; dispatcher is registry helpers, not `Runner.set_pause_level`).
+- **ADR-019** remains Proposed until Phase 0–4 land; Phase 1 must retarget consumers listed in the ADR to current modules (link: `docs/adrs/adr-19-multi-exchange-engine.md`).
 
 ## Changes Since Last Session
-- **T-045 ✅ 100% — code-complete on `feature/t-045-risk-close-invalidates-basket`** (this session; not yet pushed).
-- **ADR-018 amended with D7** and status updated to `Accepted`: risk-manager `STOP_LOSS_HIT` / `HOLDING_PERIOD_EXCEEDED` soft-expire the basket/pair; `TRAILING_STOP_HIT`, `TAKE_PROFIT_HIT`, and strategy-initiated closes do not.
-- **Code changes**:
-  - `src/strategies/basket_strategy.py::on_position_closed` — inspects `position.metadata["triggered_by"]` / `["reason"]`; calls `basket_manager.expire_basket(assets)` for SL/timeout; then `cleanup()` + `_sync_symbol_callbacks()`.
-  - `src/strategies/pair_strategy.py::on_position_closed` — same risk-manager reason check; uses `pair_manager.find_pair_for_position(position)` to map the position to its tracked pair; calls `pair_manager.expire_pair(pair)`; then `cleanup()` + `_sync_symbol_callbacks()`.
-  - `src/strategies/pair_manager.py` — new `find_pair_for_position(position)` helper.
-- **Tests**: +14 new unit-test cases across `test_basket_strategy.py`, `test_pair_strategy.py`, and `test_pair_manager.py` covering SL/timeout invalidation, trailing-stop/take-profit/mean-reversion non-invalidation, missing metadata, and untracked pair handling.
-- **Docs**: `docs/TRACKER.md` T-045 entry + changelog 1.51; `docs/HANDOFF.md` refreshed.
+- Docs destructive refresh after large refactor (this session): `AGENTS.md`, `docs/design.md` → 3.0, `docs/scope.md` → 1.5, `docs/TRACKER.md` → 1.52, `docs/HANDOFF.md`, `docs/todo.md`.
+- Tracker: T-046 ✅ (ServiceRegistry refactor) recorded; duplicate T-045 risk-close entry renumbered to **T-048** ✅; T-045 kept for IBKR.
+- Version bump: `pyproject.toml` / FastAPI app metadata **1.8.12 → 1.9.0**.
 
 ## Validation & Evidence
-- **Unit: 1020/1020 passed** (+14 new tests; 0 pre-existing failures in this run).
-- **`make lint`: 0 new errors** in touched files (only pre-existing E501 line-length warnings, unchanged).
-- **`make type-check`: 0 new error types** in touched files (62 total = pre-existing baseline; none in the touched files).
-- **Pre-flight greps clean**:
-  - `rg "expire_basket\(" src/strategies/basket_strategy.py` → used only in `on_position_closed` for the risk-manager reason check.
-  - `rg "expire_pair\(" src/strategies/pair_strategy.py` → used only in `on_position_closed` for the risk-manager reason check.
-  - `rg "find_pair_for_position" src/` → only in `pair_manager.py` and `pair_strategy.py`.
-- **No regressions**: full unit suite green; no new mypy error types in touched files.
+- Architecture verified against tree: no `src/runner.py`; `src/main.py` uses builder + registry; services inventory matches AGENTS layout.
+- ADRs not rewritten (accepted ADRs immutable per methodology §14); ADR-019 left Proposed.
+- Unit/lint not re-run for this docs-only pass — evidence is filesystem + commit `5727190` merge history.
 
 ## Risks & Unknowns
-- **6 pre-existing integration fixture errors** (testnet creds) — environment-only; no code impact.
-- **T-044f (persist `spread_std` on `DiscoveredPair`) deferred** — optional; the live std from the strategy is the primary input. The discovery std would help zero-lookahead backtesting but is not required.
-- **PR push for `feature/t-045-risk-close-invalidates-basket` blocked** on `gh` API access — same as T-027/T-031/T-032/T-044.
-- **Security incident follow-up** (2026-06-14) — iptables mitigation in place; operator must still rotate DB password + Binance testnet keys + remove `ports:` from dev compose.
+- **ADR-019 path drift** — Phase 1 todo/ADR still name `runner.py`, `portfolio_manager.py`, `market_collector/`, `PairDiscoveryJob`. Remap before implementing or the green gate will miss the real consumers. Owner: Dev — review: next T-045 session.
+- **Feature branches** `feature/t-046-telegram-close-confirmations`, `feature/t-047-trading-lock-on-risk-close`, older pre-merge branches may be stale vs `main` after T-046 — rebase or drop before reuse.
+- **Security incident follow-up** (2026-06-14) — rotate DB password + Binance testnet keys + remove exposed `ports:` from compose if still present. Owner: operator.
+- **T-010 observability** still backlog; no `/metrics` on `main.py` today.
 
 ## Next Steps
-1. **Merge sequence**: `feature/spread-based-stop-loss` → `main` (T-044 ✅, commit `99ce8e5`, already pushed); then `feature/t-045-risk-close-invalidates-basket` → `main` (T-045 ✅); then `feature/multi-instance-basket-strategy` → `main` (T-043); then `fix/multivariant-strategy` → `main` (T-040). **Confirm with operator before any merge.**
-2. **T-039 dry-run slices** — resume T-039c/e/f on `feature/t-039-dry-run` once the operator is ready.
-3. **Operator: before live deploy** — real Telegram creds in `.env.live` + BotFather second bot + security incident follow-up.
+1. Resume **T-045a**: add `Settings.exchange` + `IBKRClientConfig` + env template `EXCHANGE=binance` + confirm AGENTS anti-pattern (already drafted this refresh).
+2. Before **T-045b**: rewrite Phase 1 consumer list against `application_builder` / `TradingService` / `MarketCollectorService` / `PositionReconcilerJob` / `BasketDiscoveryJob` (no Runner, no pair job).
+3. Operator cleanup: prune or rebase stale feature branches against post-refactor `main`.
+
+## Status Summary
+- 🔵 — T-045 ~15% (ADR only); T-046 ✅; docs refresh complete for 1.9.0

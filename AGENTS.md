@@ -5,21 +5,22 @@
 > `methodology` skill (`SKILL.md` at `~/.claude/skills/methodology/SKILL.md`).
 > This file holds **project-specific facts only** — no duplication of process.
 >
-> **Filenames:** the project uses uppercase doc filenames (`SCOPE.md`, `DESIGN.md`, …)
-> even though the methodology templates use lowercase. Honor the project's casing.
+> **Filenames:** on-disk docs use mixed casing (`docs/scope.md`, `docs/design.md`,
+> `docs/TRACKER.md`, `docs/HANDOFF.md`, `docs/todo.md`). Honor what exists.
 
 ---
 
 ## Stack
 - **Language / runtime:** Python 3.11+
 - **Concurrency:** asyncio (single event loop; no sync I/O on the hot path)
+- **Lifecycle:** `Service` ABC + `ServiceRegistry` (`src/services/`); composition root is `build_service_registry()` in `src/services/application_builder.py` (no `Runner`)
 - **Event bus:** Redis Streams transport via `src/services/event_bus/` (in-process API + Redis backend)
-- **Storage:** PostgreSQL 15 via asyncpg (source of truth) + Redis (live PnL, ephemeral state)
-- **Exchange:** Binance Futures via `python-binance` `AsyncClient` + custom WS client
+- **Storage:** PostgreSQL 15 / TimescaleDB via asyncpg (source of truth) + Redis (live PnL, ephemeral state)
+- **Exchange:** Binance Futures via `python-binance` `AsyncClient` + custom WS client (`src/infra/exchange/`). Multi-exchange (IBKR) is planned under ADR-019 — not landed.
 - **Scheduling:** APScheduler `AsyncIOScheduler` + shared `ProcessPoolExecutor` owned by `src/services/scheduler_service.py` (`SchedulerService`; builder registers jobs; new scheduled work subclasses `BaseJob` in `src/jobs/`)
-- **Web:** FastAPI on `main.py` (port 8000; `/health`, `/ready`)
+- **Web:** FastAPI on `src/main.py` (port 8000; `/health`, `/health/live`)
 - **Migrations:** Alembic (`alembic/`)
-- **Telegram UI:** Pyrogram-based bot in `src/telegram_bot/`
+- **Telegram UI:** Pyrogram bot in `src/telegram_bot/` (wired as `TelegramBotService`; looks up peers via `get_service_registry()`)
 - **Mypy / lint / format:** `flake8`, `black` (line length 88), `isort`, `mypy src`
 
 ## Commands
@@ -41,94 +42,108 @@
 
 After any code change run `make lint && make type-check && make test-unit` at minimum.
 Run `make test-integration` if you touched `src/services/event_bus/`, `src/execution/`,
-`src/services/market_collector_service.py`, `src/position_manager/`, `src/basket_discovery/`, or `src/trade_manager.py`.
+`src/services/market_collector_service.py`, `src/data_operations/positions.py`,
+`src/basket_discovery/`, or `src/services/trading_service.py`.
 
 ## Repo layout
 ```
-docker-compose.yml          One-image, two-service dev compose: app-testnet (port 8000) + app-live (port 8001), both using the same `trading-engine` image, each with its own `env_file:` (`.env.testnet` / `.env.live`); plus the four shared infrastructure services (timescaledb-testnet/live, redis-testnet/live) and the two per-mode one-shot migration services. See ADR-012.
-docker-compose.prod.yml     Production compose: same one-image two-service split, with separate env files per service (`.env.testnet.template` / `.env.live.template`). No nginx LB (blue/green canary pattern is less useful when the two services target different exchanges; per-mode canary in CI instead). See ADR-012.
-Dockerfile                  Single shared build target. Produces the one `trading-engine:<sha>` image used by both `app-testnet` and `app-live` services. No per-mode Dockerfile (the `MODE` env var lives in the env file, not the image; see ADR-012 § D1 + D2).
+docker-compose.yml          One-image, two-service dev compose: app-testnet (port 8000) + app-live (port 8001), same `trading-engine` image, each with its own `env_file:` (`.env.testnet` / `.env.live`); plus TimescaleDB + Redis per mode and per-mode one-shot migrations. See ADR-012.
+docker-compose.prod.yml     Production compose: same one-image two-service split. See ADR-012.
+Dockerfile                  Single shared build target → `trading-engine:<sha>`. Mode is in the env file, not the image (ADR-012).
 
 src/
-├── main.py              FastAPI entry point
-├── runner.py            Orchestrator: ProcessPoolExecutor + lifecycle; registers jobs with the Scheduler
-├── jobs/                BaseJob + scheduled jobs (basket discovery, position reconciler; see ADR-008)
-├── domain.py            Pydantic models (Signal, Position, Order, TickData, …)
-├── trade_manager.py     Signal → execution → position sync
-├── services/            Long-lived services (event bus, market collector, trading, portfolio, position manager, …)
-├── strategies/          Stateless: basket (Johansen cointegration), trend, llm, price_tracker
-├── execution/           Stateless: atomic multi-leg orders (exchange + paper)
-├── basket_discovery/    engine + models (jobs live in `src/jobs/`)
-├── telegram_bot/        Stateless: operator UI (commands, keyboards, discovery flow)
-├── infra/               exchange (binance), db (asyncpg pool), redis_client
-├── data_operations/     DB CRUD: discovered_baskets, positions
-├── llm/                 OpenAI client + parsers (LLM-assisted signal)
-├── news/                RSS + tweet ingestion
-└── utils/               config, logging, exceptions
+├── main.py                  FastAPI entry: build registry → start_all / stop_all
+├── domain.py                Pydantic models (Signal, Position, Order, TickData, …)
+├── models/                  Wire models (EventEnvelope)
+├── services/                Long-lived Service subclasses + composition root
+│   ├── application_builder.py   build_service_registry(settings)
+│   ├── registry.py / service.py ServiceRegistry + Service ABC
+│   ├── scheduler_service.py     SchedulerService (APScheduler + process pool)
+│   ├── market_collector_service.py
+│   ├── trading_service.py       Signal → execution → PositionCRUD sync
+│   ├── position_monitor_service.py  SL/TP/holding-period risk closes
+│   ├── basket_strategy_service.py   Johansen basket strategy (ADR-016/017)
+│   ├── portfolio.py             Portfolio helpers (functions, not a Service)
+│   ├── postgres_service.py / redis_service.py
+│   ├── telegram_bot_service.py / telegram_notifier_service.py
+│   └── event_bus/               Redis Streams bus
+├── jobs/                    BaseJob + BasketDiscoveryJob + PositionReconcilerJob
+├── strategies/              BaseStrategy + trend / llm / price_tracker (basket lives under services/)
+├── execution/               Atomic multi-leg orders (exchange + paper)
+├── basket_discovery/        Engine + models (job lives in src/jobs/)
+├── telegram_bot/            Operator UI (commands, keyboards)
+├── infra/                   exchange (binance), db (asyncpg), redis_client
+├── data_operations/         PositionCRUD, discovered_baskets, pnl
+├── llm/ / news/ / utils/    Supporting packages
 tests/
-├── unit/                per-module unit tests
-└── integration/         full-flow integration tests (gated by `integration` marker)
-config/                  YAML configs (simulation.yaml, simulation_multivariant.yaml)
-scripts/                 offline tools (compute_pca_statistics, reset_database, run_simulation, …)
-alembic/                 schema migrations
-docs/                    SCOPE / DESIGN / TRACKER / HANDOFF / adrs/
+├── unit/                    per-module unit tests
+└── integration/             full-flow integration tests (gated by `integration` marker)
+config/                      YAML configs (simulation.yaml, simulation_basket.yaml, …)
+scripts/                     offline tools
+alembic/                     schema migrations
+docs/                        scope / design / TRACKER / HANDOFF / todo / adrs/
 ```
 
 ## Session protocol
-- Session start: read `docs/HANDOFF.md` → this file → `docs/TRACKER.md`
-- Session end:   update `docs/HANDOFF.md` per methodology §4, `docs/TRACKER.md` incrementally
+- Session start: read `docs/HANDOFF.md` → `docs/todo.md` → this file → `docs/TRACKER.md`
+- Session end:   update `docs/HANDOFF.md` per methodology §4, `docs/TRACKER.md` incrementally, refresh `docs/todo.md`
 - Done gate:     methodology §6 (lint clean, tests pass, coverage ≥80% on changed lines, evidence linked)
 - Full process:  `~/.claude/skills/methodology/SKILL.md`
 
 ## Project context
-Event-driven Python service running statistical-arbitrage and trend-following strategies on
-Binance futures/spot. Redis Streams for the event bus, async I/O end to end, a single stateful
-Position Manager, and a Telegram bot as the operator interface. Primary failure mode to design
-against: silent failures in execution (lose money) — see project anti-patterns below.
+Event-driven Python service for statistical-arbitrage (Johansen baskets) and optional
+trend/LLM strategies on Binance futures. Redis Streams for the event bus, async I/O
+end to end, `PositionCRUD` as the position store, `PositionMonitorService` for risk
+closes, and a Telegram bot as the operator interface. Primary failure mode to design
+against: silent failures in execution (lose money).
 
-For architectural depth see `docs/DESIGN.md`; for project goals/SLOs see `docs/SCOPE.md`; for
-active work see `docs/TRACKER.md`; for session-to-session continuity see `docs/HANDOFF.md`.
+For architectural depth see `docs/design.md`; for goals/SLOs see `docs/scope.md`; for
+active work see `docs/TRACKER.md`; for session continuity see `docs/HANDOFF.md`.
 
 ## Docs
 - Tasks:         `docs/TRACKER.md`
+- Session plan:  `docs/todo.md`
 - Handoff:       `docs/HANDOFF.md`
-- Scope:         `docs/SCOPE.md`
-- Architecture:  `docs/DESIGN.md`
+- Scope:         `docs/scope.md`
+- Architecture:  `docs/design.md`
 - ADRs:          `docs/adrs/`
-- Session plan:  not used — this project keeps the per-session plan inline in `HANDOFF.md` `## Active Task(s)`
 
 ## Conventions
 - **Type hints required** for new public functions; `mypy src` must stay green (pre-existing errors in unrelated files are accepted; do not introduce new ones).
 - **Async-first.** No sync I/O on the hot path (collectors, strategy ticks, execution).
 - **Pytest markers:** `unit`, `integration`, `slow`, `redis`, `asyncio` — tag new tests.
-- **Coverage:** source is `src/`; new strategy code targets ≥85% per `docs/SCOPE.md` SLO.
+- **Coverage:** source is `src/`; new strategy code targets ≥85% per `docs/scope.md` SLO.
 - **Migrations:** schema changes require a new Alembic migration under `alembic/versions/`.
-- **Secrets:** `.env` gitignored; `.env.example` stays redacted.
+- **Secrets:** `.env` gitignored; `.env.example` / env templates stay redacted.
 - **Pre-commit hooks** installed by `make install-dev`.
 - **Don't write `CLAUDE.md` content** — if the old CLAUDE.md shim has drifted, fix this file and let the shim redirect.
+- **Composition root only in the builder.** New long-lived wiring goes in `build_service_registry`; do not reintroduce a `Runner` orchestrator.
 
 ## Project-specific anti-patterns
 - Adding sync I/O to a strategy or collector hot path.
 - Bypassing the event bus to call another component directly — breaks audit/replay.
 - Editing an accepted ADR in `docs/adrs/` instead of superseding with a new one.
-- Modifying position state outside the Position Manager.
-- Catching exceptions broadly in execution without logging and re-raising or routing to the risk manager.
+- Mutating position state outside `PositionCRUD` / `TradingService` / `PositionMonitorService` close paths.
+- Catching exceptions broadly in execution without logging and re-raising or routing to the position monitor.
 - Marking a TRACKER task ✅ without the full evidence chain (PR + CI run + coverage % per methodology §6).
 - Re-introducing a `src/event_bus/` package (removed in T-023; bring it back only with a new ADR that supersedes that decision).
 - Re-introducing a `src/symbol_registry/` package or the orphan `symbols:added` / `symbols:removed` streams (removed in T-024 Path B; bring them back only with a new ADR that supersedes the T-024 decision).
+- Re-introducing `src/runner.py` / a `Runner` orchestrator, or wiring lifecycle outside `ServiceRegistry` + `build_service_registry` (T-046). Re-introduce only with a new ADR.
+- Re-introducing the deleted pair trading stack (`PairsStrategy`, `PairDiscoveryJob`, `pair_manager`, `discovered_pairs` writer path) without a new ADR that supersedes the post-refactor basket-primary posture.
 - Bypassing `src/services/scheduler_service.py` (`SchedulerService`) to write directly to `AsyncIOScheduler` (ADR-008 D2: `SchedulerService` is the single writer; new scheduled work goes through `BaseJob` + `SchedulerService`).
-- **Note:** the **basket** discovery job is **multi-instance by design** under [ADR-017](docs/adrs/adr-017-multi-instance-basket-strategy.md) D3 — `Runner` holds `Dict[str, BasketDiscoveryJob]` keyed by strategy name, with `job_id = f"basket_discovery:{strategy_name}"` (one job per `BasketStrategy` instance, one per basket size). Re-introducing a *single* basket strategy as the only model requires a new ADR that supersedes ADR-017.
-- Reaching into `BasketStrategy` from `BasketDiscoveryJob` for keep/obsolete / discovery policy decisions — those live in `on_discovered_baskets` and `cleanup_baskets` on the `baskets:updated` / `baskets:invalidate` events (ADR-009 D1/D2). The job may hold a strategy reference **only** to gate on `strategy.is_running` before its DB demand checks; re-introducing strategy reach-in for discovery policy itself requires a new ADR that supersedes ADR-009 D1/D2.
-- Bypassing the one-image two-env-files model by re-introducing `Runner.switch_mode` or any runtime mode flag (testnet/live, `Mode.TESTNET` / `Mode.LIVE`, `RunnerBusy`, `Runner._mode_lock`, `/mode` command, `handle_switch_mode` / `handle_mode_status` handlers, `_get_mode_label` keyboard helper, `[🧪 Testnet | 🔄 Switch to …]` keyboard row, per-mode `testnet_*` / `live_*` config pairs on `BinanceClientConfig` / `DatabaseConfig` / `RedisConfig`, per-mode `Dockerfile.testnet` / `Dockerfile.live`, per-mode `build-testnet` / `build-live` Makefile targets, or the per-mode `DATABASE__TESTNET_*` / `DATABASE__LIVE_*` / `REDIS__TESTNET_*` / `REDIS__LIVE_*` / `BINANCE_TESTNET_*` / `BINANCE_LIVE_*` env vars). The one-image two-env-files model is binding under [ADR-012](docs/adrs/adr-012-one-image-two-env-files.md) (which supersedes [ADR-011](docs/adrs/adr-011-one-image-per-mode.md) § D1 — the two-image model — but preserves ADR-011 § D2-D8: no runtime switch, single-set creds, Telegram UI cleanup, anti-pattern rule). The static-guard test `tests/unit/test_runner_no_switch_mode.py` enforces the no-runtime-switch invariant. Re-introducing the runtime mode switch, the per-mode double env vars, or the per-mode Dockerfiles requires a new ADR that supersedes ADR-011 + ADR-012.
-- Reaching into `strategy.pause_level` (or calling `strategy.set_pause_level(...)` / `strategy.pause_entries()` / `strategy.resume()` directly) from the Telegram bot, the runner's old pause path, or any non-strategy caller — the single dispatcher is `Runner.set_pause_level(name, level)` per [ADR-014](docs/adrs/adr-014-pause-levels.md) D1 + D3. Strategies that do not implement `set_pause_level` (e.g. `trend_strategy`, `multivariant_strategy`) are silently skipped by the dispatcher; reach-in via the `pause_level` attribute would bypass that guard. Re-introducing direct strategy-state reach-in for the pause-level state requires a new ADR that supersedes ADR-014 D1/D3.
-- Treating the new "⏹ Shut" Telegram path as anything other than a wrapper around the existing `Runner.pause_strategy(name)` full-stop (consumer off + basket-discovery job paused) — per [ADR-014](docs/adrs/adr-014-pause-levels.md) D4 the submenu's "Shut" row is a two-tap confirm that delegates to the existing `pause_strategy` path, not a new full-stop path. The new `Runner.set_pause_level(name, level)` is for the *partial*-pause levels only (`PauseLevel.ENTRIES` / `PauseLevel.ENTRIES_AND_EXITS`); the "completely shut" semantic is owned by `Runner.pause_strategy` and changing it requires a new ADR.
-- Mutating `dry_run` at runtime from any caller (e.g. the Telegram bot, the strategies, the position manager, the position reconciler, the runner, the engine). The field is env-var-bound and **structurally immutable at runtime** per [ADR-015](docs/adrs/adr-015-dry-run.md) D1 + D5 — there is no `set_dry_run` setter on any component, no `Runner.set_dry_run` dispatcher, no Telegram UI, no flip-ON guard. The only way to change dry-run is to edit the env file (`EXECUTION__DRY_RUN=true|false` in `.env.testnet` / `.env.live`) and restart the container. Re-introducing a runtime-mutation path requires a new ADR that supersedes ADR-015 D1 + D5.
-- Per-strategy dry-run (a `dry_run` field on individual strategies, or a per-strategy flag in the strategies keyboard) — the `dry_run` flag is global by design per [ADR-015](docs/adrs/adr-015-dry-run.md) D1. It binds from `EXECUTION__DRY_RUN` (a single global) and is startup-only, mirroring the `MODE` env-var pattern from ADR-011 § D2 / ADR-012. Per-strategy dry-run would need a new ADR that supersedes ADR-015 D1.
-- Writing `stop_loss_pct` or `max_holding_period` into `Position.metadata` from outside the strategy (e.g. the risk manager, the Telegram bot, the runner) — per [ADR-018](docs/adrs/adr-018-spread-based-stop-loss.md) D1 + D2 the strategy is the sole writer of per-position risk thresholds; the risk manager is the sole reader (reads from metadata; falls back to global config for positions that lack the field). Re-introducing a non-strategy writer requires a new ADR that supersedes ADR-018 D1/D2.
+- **Note:** the **basket** discovery job is **multi-instance by design** under [ADR-017](docs/adrs/adr-017-multi-instance-basket-strategy.md) D3 — `build_service_registry` registers one `BasketDiscoveryJob` per basket strategy name, with `job_id = f"basket_discovery:{strategy_name}"`. Re-introducing a *single* basket strategy as the only model requires a new ADR that supersedes ADR-017.
+- Reaching into `BasketStrategyService` from `BasketDiscoveryJob` for keep/obsolete / discovery policy decisions — those live on the `baskets:updated` / `baskets:invalidate` event path (ADR-009 D1/D2, basket analogue). The job may hold a strategy reference **only** to gate on strategy running state before its DB demand checks.
+- Bypassing the one-image two-env-files model by re-introducing any runtime mode switch (`switch_mode`, `Mode.TESTNET` / `Mode.LIVE`, `RunnerBusy`, `_mode_lock`, `/mode` command, per-mode double env vars, or per-mode Dockerfiles). Binding under [ADR-012](docs/adrs/adr-012-one-image-two-env-files.md) (supersedes ADR-011 § D1; preserves ADR-011 § D2–D8). Static-guard: `tests/unit/test_runner_no_switch_mode.py`.
+- Reaching into strategy pause/running-mode state from non-strategy callers except via the Telegram → registry helpers (`run_full` / `run_exit_only` / `disarm_and_stop` / `stop_listening`). ADR-014's old `Runner.set_pause_level` dispatcher is gone with `Runner`; the semantic levels map to `BaseStrategy` `RUNNING_FULL` / `RUNNING_EXIT_ONLY` / full shut. Re-introducing direct attribute reach-in for pause state requires a new ADR that supersedes ADR-014 for the post-Runner world.
+- Treating the Telegram "⏹ Shut" path as anything other than a full-stop (`disarm_and_stop` / `stop_listening`) — partial pause is `run_exit_only` / related UI, not Shut (ADR-014 D4 intent retained).
+- Mutating `dry_run` at runtime from any caller. The field is env-var-bound and **structurally immutable at runtime** per [ADR-015](docs/adrs/adr-015-dry-run.md) D1 + D5. Change only via `EXECUTION__DRY_RUN=true|false` in the env file + container restart.
+- Per-strategy dry-run — `dry_run` is global by design (ADR-015 D1).
+- Writing `stop_loss_pct` or `max_holding_period` into `Position.metadata` from outside the strategy — per [ADR-018](docs/adrs/adr-018-spread-based-stop-loss.md) D1 + D2 the strategy is the sole writer; `PositionMonitorService` is the sole reader (fallback to global config).
+- Re-introducing a per-exchange image / `Dockerfile.ibkr`, a runtime `EXCHANGE` switch (`switch_exchange`, `set_exchange`, Telegram `/exchange` toggle), or any `self.exchange =` assignment outside `Settings` — binding under [ADR-019](docs/adrs/adr-19-multi-exchange-engine.md) once Phase 0 lands. `EXCHANGE=binance|ibkr` is a sibling of `MODE`, startup-only, env-var-bound. (Phase 0 config axis not yet on `main`.)
 
 ## Skills that auto-load
 - `methodology` — process SSOT (DoD, handoff, PR checklist, branching, coverage) + templates
-- `spec-first-development` — keep implementation anchored to SCOPE/DESIGN/TRACKER
+- `spec-first-development` — keep implementation anchored to scope/design/TRACKER
 - `dev-guidelines` — pre-implementation: classify work, branch correctly, green test baseline
 - `git-workflow` — git mechanics: branches, worktrees, subagent fan-out, commits, rebase/merge, force-push safety, branch cleanup, tags. **Always confirm with the user before committing, pushing, or merging.**
 

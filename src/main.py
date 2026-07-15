@@ -20,7 +20,7 @@ configure_logging(**settings.logging.model_dump())
 app = FastAPI(
     title="Statistical Arbitrage Trading System",
     description="Automated trading system for Binance statistical arbitrage",
-    version="0.1.0",
+    version="1.9.0",
 )
 
 registry = build_service_registry(settings)
@@ -56,6 +56,6 @@ async def health_live():
         {
             "status": "alive",
             "timestamp": datetime.utcnow().isoformat(),
-            "version": "0.1.0",
+            "version": "1.9.0",
         }
     )
