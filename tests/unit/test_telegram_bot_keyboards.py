@@ -476,6 +476,37 @@ def test_services_status_keyboard_toggle_actions():
     assert "services_risk" not in data
 
 
+def test_services_keyboard_treats_custom_running_states_as_active():
+    """Collector/monitor custom RUNNING_* states must show green + Stop."""
+    snapshots = [
+        ServiceSnapshot(
+            service_id="market_collector",
+            name="Market Collector",
+            state="RUNNING_COLLECTING",
+            last_error=None,
+            started_at=None,
+            manually_started=False,
+        ),
+        ServiceSnapshot(
+            service_id="position_monitor",
+            name="Position Monitor",
+            state="RUNNING_MONITORING",
+            last_error=None,
+            started_at=None,
+            manually_started=False,
+        ),
+    ]
+    markup = get_services_status_keyboard(snapshots)
+    data = _callback_data(markup)
+    texts = _button_texts(markup)
+    assert "svc_stop:market_collector" in data
+    assert "svc_stop:position_monitor" in data
+    assert "svc_start:market_collector" not in data
+    assert "svc_start:position_monitor" not in data
+    assert "🟢 Market Collector" in texts
+    assert "🟢 Position Monitor" in texts
+
+
 def test_jobs_status_keyboard_pause_resume_run_actions():
     jobs = [
         SchedulerJobStatus(

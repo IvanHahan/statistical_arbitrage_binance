@@ -658,12 +658,8 @@ def get_invalidate_all_baskets_confirm_keyboard() -> InlineKeyboardMarkup:
 
 
 def _service_is_running(state: str) -> bool:
-    return state in {
-        "RUNNING",
-        "STARTING",
-        "RUNNING_FULL",
-        "RUNNING_EXIT_ONLY",
-    }
+    """True for any live lifecycle state, including custom ``RUNNING_*`` modes."""
+    return state == "STARTING" or state.startswith("RUNNING")
 
 
 def get_services_status_keyboard(snapshots) -> InlineKeyboardMarkup:
