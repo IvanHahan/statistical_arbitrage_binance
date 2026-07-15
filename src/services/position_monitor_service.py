@@ -56,6 +56,7 @@ class PositionMonitorConfig(BaseModel):
     max_position_loss_usd: Optional[float] = None
     sync_interval_ms: int = 1000
     max_holding_period: Optional[int] = 86400
+    max_holding_period_enabled: bool = True
     enabled: bool = True
     stop_loss_mode: Literal["fixed", "trailing"] = "trailing"
     stream_prefix: str = "market_data"
@@ -428,7 +429,10 @@ class PositionMonitorService(Service, TickListener):
                 "max_holding_period", self.config.max_holding_period
             )
 
-            if per_position_max_holding is not None:
+            if (
+                self.config.max_holding_period_enabled
+                and per_position_max_holding is not None
+            ):
                 holding_period = (
                     datetime.now(timezone.utc) - position.entry_time
                 ).total_seconds()

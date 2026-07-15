@@ -14,6 +14,7 @@ position_monitor:
   price_tracker:
     tick_accumulation_sec: 60 # Align with pair strategy candle period
   max_holding_period: 8640000 # Maximum hold time in seconds (100 days)
+  max_holding_period_enabled: false # disable timeout closes in simulation
 
 logging:
   verbosity: INFO

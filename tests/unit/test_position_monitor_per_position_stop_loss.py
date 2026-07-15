@@ -194,6 +194,35 @@ async def test_max_holding_period_from_metadata_used(
 
 
 @pytest.mark.asyncio
+async def test_max_holding_period_disabled_skips_close(
+    position_monitor: PositionMonitorService,
+) -> None:
+    """When max_holding_period_enabled is false, timeout closes are skipped."""
+    position_monitor.config.max_holding_period_enabled = False
+    pos = make_position(
+        "hp_pos_disabled",
+        legs=[
+            {"symbol": "BTCUSDT", "side": "LONG", "entry_price": 50000.0},
+            {"symbol": "ETHUSDT", "side": "SHORT", "entry_price": 3000.0},
+        ],
+        metadata={"max_holding_period": 7200},
+        entry_time=datetime.now(timezone.utc) - timedelta(hours=3),
+    )
+    pos.total_unrealized_pnl = 100.0
+    pos.metadata["position_budget_usd"] = 10000.0
+    position_monitor._position_risk_state[pos.id] = {
+        "is_closing": False,
+        "best_combined_pnl_pct": 0.0,
+    }
+
+    position_monitor.position_crud.get_active_positions = AsyncMock(return_value=[pos])
+
+    with patch.object(position_monitor, "_trigger_close", AsyncMock()) as mock_close:
+        await position_monitor._check_positions_for_symbol("BTCUSDT", 50000.0)
+        mock_close.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_max_holding_period_fallback(position_monitor: PositionMonitorService) -> None:
     """When metadata has no max_holding_period, global config is used."""
     pos = make_position(
