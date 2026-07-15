@@ -11,13 +11,12 @@ from pyrogram.types import CallbackQuery, Message
 from src.domain import Position
 from src.data_operations.positions import PositionCRUD
 from src.services.portfolio import get_portfolio_statistics
-from src.runner import get_runner
 from src.services.basket_strategy_service import BasketStrategyService
 from src.services.market_collector_service import collector_state_label
 from src.services.position_monitor_service import PositionMonitorService
 from src.services.postgres_service import PostgresService
 from src.services.redis_service import RedisService
-from src.services.registry import get_service_registry
+from src.services.registry import get_service_registry, reset_service_registry
 from src.services.scheduler_service import SchedulerService
 from src.services.trading_service import TradingService
 from src.strategies.base_strategy import BaseStrategy
@@ -176,6 +175,39 @@ async def _pause_all_strategies() -> None:
     """Fully shut every strategy registered in the service registry."""
     for name in list(_iter_registry_strategies()):
         await _pause_strategy(name)
+
+
+async def _stop_trading_system() -> bool:
+    """Stop strategies, scheduler, and trading services via the registry.
+
+    Mirrors the operator-visible parts of :meth:`Runner.stop` without
+    reaching into the runner singleton (process pool shutdown stays
+    on the runner lifecycle). Leaves the Telegram bot and infra
+    services running so the handler can finish replying.
+
+    Returns ``False`` when the registry is not initialized.
+    """
+    registry = get_service_registry()
+    if registry is None:
+        return False
+
+    await _pause_all_strategies()
+
+    scheduler = _scheduler()
+    if scheduler is not None:
+        await scheduler.stop()
+
+    for service_id in (
+        "market_collector",
+        "position_monitor",
+        "trading",
+        "portfolio",
+    ):
+        if service_id in registry:
+            await registry.stop(service_id)
+
+    reset_service_registry()
+    return True
 
 
 def _set_running_mode(name: str, mode: str) -> bool:
@@ -935,9 +967,9 @@ async def handle_pause_level(client: Client, message: Message) -> None:
 async def handle_stop(client: Client, message: Message) -> None:
     """Stop the trading bot and all its components."""
     await message.reply_text("Stopping bot...")
-    runner = get_runner()
-    if runner is not None:
-        await runner.stop()
+    if not await _stop_trading_system():
+        await message.reply_text("Service registry not initialized.")
+        return
     await message.reply_text("Bot stopped.")
 
 

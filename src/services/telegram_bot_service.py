@@ -41,6 +41,7 @@ from src.telegram_bot.handlers import (
     handle_status_scheduler_button,
     handle_status_strategy_button,
     handle_strategies_button,
+    handle_stop,
     handler_per_strategy_stats_button,
     handler_per_symbol_stats_button,
 )
@@ -102,7 +103,7 @@ class TelegramBotService(Service):
         self.bot.on_message(filters.command("pause_strategy"))(handle_pause_strategy)
         self.bot.on_message(filters.command("pause_level"))(handle_pause_level)
         self.bot.on_message(filters.command("start"))(self._handle_start)
-        self.bot.on_message(filters.command("stop"))(self._handle_stop)
+        self.bot.on_message(filters.command("stop"))(handle_stop)
         self.bot.on_message(filters.command("help"))(handle_help)
         self.bot.on_message(filters.command("menu"))(handle_menu)
         self.bot.on_message(filters.command("strategies"))(handle_list_strategies)
@@ -178,14 +179,6 @@ class TelegramBotService(Service):
             f"{_dry_run_badge()}Bot started.",
             reply_markup=get_main_keyboard(dry_run=_is_dry_run_active()),
         )
-
-    async def _handle_stop(self, client: Client, message: Message) -> None:
-        """Stop the trading bot and all its components."""
-        await message.reply_text("Stopping bot...")
-        runner = get_runner()
-        if runner is not None:
-            await runner.stop()
-        await message.reply_text("Bot stopped.")
 
     async def on_start(self) -> None:
         await self._start_background_task(self._serve())
