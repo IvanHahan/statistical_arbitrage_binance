@@ -29,7 +29,7 @@ async def test_should_run_false_when_strategy_not_running():
 
 
 @pytest.mark.asyncio
-async def test_should_run_checks_db_only_after_strategy_running():
+async def test_should_run_true_when_no_baskets():
     crud = MagicMock()
     crud.get_active_baskets = AsyncMock(return_value=[])
     crud.get_basket_count = AsyncMock(return_value=0)
@@ -39,8 +39,32 @@ async def test_should_run_checks_db_only_after_strategy_running():
         crud=crud,
     )
     assert await job.should_run() is True
-    crud.get_active_baskets.assert_awaited_once()
-    crud.get_basket_count.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_should_run_true_when_all_baskets_expired():
+    crud = MagicMock()
+    crud.get_active_baskets = AsyncMock(return_value=[])
+    crud.get_basket_count = AsyncMock(return_value=2)
+
+    job = BasketDiscoveryJob(
+        strategy=_strategy(running=True),
+        crud=crud,
+    )
+    assert await job.should_run() is True
+
+
+@pytest.mark.asyncio
+async def test_should_run_false_when_any_active_basket():
+    crud = MagicMock()
+    crud.get_active_baskets = AsyncMock(return_value=[MagicMock()])
+    crud.get_basket_count = AsyncMock(return_value=1)
+
+    job = BasketDiscoveryJob(
+        strategy=_strategy(running=True),
+        crud=crud,
+    )
+    assert await job.should_run() is False
 
 
 @pytest.mark.asyncio

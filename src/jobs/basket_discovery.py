@@ -14,7 +14,6 @@ from __future__ import annotations
 import asyncio
 import json
 from concurrent.futures import ProcessPoolExecutor
-from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, List, Optional, Tuple
 
 from src.basket_discovery.engine import (
@@ -199,40 +198,8 @@ class BasketDiscoveryJob(BaseJob):
         self.crud = DiscoveredBasketCRUD(self.db_pool)
         return True
 
-    async def _get_active_and_total_counts(
-        self,
-    ) -> tuple[list, int]:
-        """Return (active baskets list, total basket count)."""
-        assert self.crud is not None  # guarded by _ensure_crud
-        active = await self.crud.get_active_baskets(strategy_type=self.strategy_name)
-        total = await self.crud.get_basket_count(
-            strategy_type=self.strategy_name,
-        )
-        return active, total
-
-    async def _recent_positions_exist(self) -> bool:
-        """Return True if a position was opened in the last 5 hours."""
-        if self.position_crud is None:
-            return False
-        try:
-            positions = await self.position_crud.get_positions(
-                strategy_type=self.strategy_name,
-                lookback_days=1,
-            )
-        except Exception as exc:
-            logger.warning(
-                f"BasketDiscoveryJob for '{self.strategy_name}': "
-                f"position query failed: {exc}"
-            )
-            return False
-
-        last_entry = max((p.entry_time for p in positions), default=None)
-        if last_entry is None:
-            return False
-        return (datetime.now(timezone.utc) - last_entry) < timedelta(hours=5)
-
     async def should_run(self) -> bool:
-        """Run only when the paired strategy is running and DB gates pass."""
+        """Run when strategy is running and no non-expired baskets exist."""
         if self.strategy is None or not self.strategy.is_running:
             return False
 
@@ -240,21 +207,18 @@ class BasketDiscoveryJob(BaseJob):
             return False
 
         try:
-            active, total = await self._get_active_and_total_counts()
+            assert self.crud is not None
+            active = await self.crud.get_active_baskets(
+                strategy_type=self.strategy_name
+            )
         except Exception as exc:
             logger.warning(
                 f"BasketDiscoveryJob for '{self.strategy_name}': DB gate failed: {exc}"
             )
             return False
 
-        if total == 0:
-            return True
-        if len(active) >= 4:
-            return False
-        if await self._recent_positions_exist():
-            return False
-
-        return True
+        # No baskets, or only expired rows left → discover.
+        return len(active) == 0
 
     # ------------------------------------------------------------------
     # Universe resolution

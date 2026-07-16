@@ -74,8 +74,8 @@ strategies:
   basket_strategy_2: &basket_base
     zscore_entry: 2.0
     zscore_exit: 0.5
-    max_positions: 50
-    max_positions_per_basket: 10
+    max_positions: 20
+    max_positions_per_basket: 5
     commission_rate: 0.0005
     min_profit_margin_pct: 0.003
     stop_loss_spread_multiplier: 4.0
@@ -132,5 +132,5 @@ basket_discoveries:
     universe_top_k: 20
 
 trade_manager:
-  max_positions: 150
-  position_budget_usd: 100.0
+  max_positions: 50
+  position_budget_usd: 300.0
