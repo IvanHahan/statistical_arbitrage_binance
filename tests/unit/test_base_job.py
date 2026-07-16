@@ -287,6 +287,36 @@ async def test_tick_sets_blocked_when_should_run_returns_false():
     assert job.last_run_at is None
 
 
+@pytest.mark.asyncio
+async def test_tick_uses_skip_state_when_overridden():
+    """``tick()`` applies a custom :meth:`skip_state` value."""
+
+    class _WaitingJob(BaseJob):
+        @property
+        def job_id(self) -> str:
+            return "waiting"
+
+        @property
+        def interval_sec(self) -> float:
+            return 1.0
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.ticks = 0
+
+        async def skip_state(self) -> JobState | None:
+            return JobState.BLOCKED_ACTIVE
+
+        async def run(self) -> None:
+            self.ticks += 1
+
+    job = _WaitingJob()
+    await job.tick()
+    assert job.ticks == 0
+    assert job.state == JobState.BLOCKED_ACTIVE
+    assert job.last_run_at is None
+
+
 def test_pause_and_resume_update_state():
     """``pause()`` / ``resume()`` move the job between paused and idle."""
 

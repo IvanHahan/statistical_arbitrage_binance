@@ -752,6 +752,8 @@ _JOB_STATE_EMOJI: Dict[JobState, str] = {
     JobState.RUNNING: "🟢",
     JobState.PAUSED: "🟡",
     JobState.BLOCKED: "🟠",
+    JobState.BLOCKED_STRATEGY: "🟠",
+    JobState.BLOCKED_ACTIVE: "🔵",
 }
 
 

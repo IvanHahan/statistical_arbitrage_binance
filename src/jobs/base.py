@@ -10,14 +10,16 @@ ADR-008 § Decision 1. The interface is intentionally minimal:
     from registering the job. Subclasses can override as an instance
     attribute or a ``@property``.
   - ``state`` — one of :class:`JobState` (``idle``, ``running``,
-    ``paused``, ``blocked``).
+    ``paused``, ``blocked``, ``blocked_strategy``, ``blocked_active``).
   - ``is_paused`` — in-memory pause flag; :meth:`SchedulerService.pause_job`
     / :meth:`SchedulerService.resume_job` toggle it and add/remove APScheduler
     triggers.
   - ``async def should_run(self) -> bool`` — runtime gate checked by
     :meth:`tick` before each execution.
+  - ``async def skip_state(self) -> JobState | None`` — optional richer
+    gate; return a state to skip ``run``, or ``None`` to execute.
   - ``async def tick(self) -> None`` — scheduler entry point; calls
-    :meth:`should_run`, then :meth:`run`.
+    :meth:`skip_state` / :meth:`should_run`, then :meth:`run`.
   - ``async def run(self) -> None`` — abstract; the tick body.
 
 Adding a new scheduled concern is a 1-class change: subclass
@@ -42,6 +44,9 @@ class JobState(Enum):
     RUNNING = "running"
     PAUSED = "paused"
     BLOCKED = "blocked"
+    # Demand-gate variants (BasketDiscoveryJob); keep BLOCKED for generic skips.
+    BLOCKED_STRATEGY = "blocked_strategy"
+    BLOCKED_ACTIVE = "blocked_active"
 
 
 class BaseJob(ABC):
@@ -110,7 +115,7 @@ class BaseJob(ABC):
 
     @property
     def state(self) -> JobState:
-        """Current lifecycle state (idle, running, paused, or blocked)."""
+        """Current lifecycle state (idle, running, paused, or blocked*)."""
         return self._state
 
     @property
@@ -181,16 +186,29 @@ class BaseJob(ABC):
         """Return whether this tick should execute :meth:`run`.
 
         Override for demand-driven jobs (e.g. basket discovery only
-        when basket count is low). Defaults to ``True``.
+        when basket count is low). Defaults to ``True``. Prefer
+        overriding :meth:`skip_state` when multiple skip reasons need
+        distinct :class:`JobState` values.
         """
         return True
 
+    async def skip_state(self) -> JobState | None:
+        """Return a state to skip this tick, or ``None`` to run.
+
+        Default maps ``should_run() is False`` → :attr:`JobState.BLOCKED`.
+        Subclasses with multiple gate reasons should override this.
+        """
+        if await self.should_run():
+            return None
+        return JobState.BLOCKED
+
     async def tick(self) -> None:
-        """Scheduler entry point: gate on :meth:`should_run`, then run."""
+        """Scheduler entry point: gate on :meth:`skip_state`, then run."""
         self._state = JobState.RUNNING
         try:
-            if not await self.should_run():
-                self._state = JobState.BLOCKED
+            blocked = await self.skip_state()
+            if blocked is not None:
+                self._state = blocked
                 return
             await self.run()
             self.record_last_run()

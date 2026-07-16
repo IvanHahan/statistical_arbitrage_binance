@@ -555,4 +555,6 @@ def test_job_state_emoji_mapping():
     assert job_state_emoji(JobState.RUNNING) == "🟢"
     assert job_state_emoji(JobState.PAUSED) == "🟡"
     assert job_state_emoji(JobState.BLOCKED) == "🟠"
+    assert job_state_emoji(JobState.BLOCKED_STRATEGY) == "🟠"
+    assert job_state_emoji(JobState.BLOCKED_ACTIVE) == "🔵"
     assert job_state_emoji("paused") == "🟡"

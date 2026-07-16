@@ -1,4 +1,4 @@
-"""Unit tests for ``BasketDiscoveryJob.should_run`` strategy gate."""
+"""Unit tests for ``BasketDiscoveryJob.should_run`` / ``skip_state`` gates."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from src.jobs.base import JobState
 from src.jobs.basket_discovery import BasketDiscoveryJob
 
 
@@ -17,66 +18,66 @@ def _strategy(*, running: bool) -> MagicMock:
 
 
 @pytest.mark.asyncio
-async def test_should_run_false_when_strategy_missing():
+async def test_skip_state_blocked_strategy_when_missing():
     job = BasketDiscoveryJob(strategy_name="basket_strategy_3")
+    assert await job.skip_state() == JobState.BLOCKED_STRATEGY
     assert await job.should_run() is False
 
 
 @pytest.mark.asyncio
-async def test_should_run_false_when_strategy_not_running():
+async def test_skip_state_blocked_strategy_when_not_running():
     job = BasketDiscoveryJob(strategy=_strategy(running=False))
+    assert await job.skip_state() == JobState.BLOCKED_STRATEGY
     assert await job.should_run() is False
 
 
 @pytest.mark.asyncio
-async def test_should_run_true_when_no_baskets():
+async def test_skip_state_none_when_no_baskets():
     crud = MagicMock()
     crud.get_active_baskets = AsyncMock(return_value=[])
-    crud.get_basket_count = AsyncMock(return_value=0)
 
     job = BasketDiscoveryJob(
         strategy=_strategy(running=True),
         crud=crud,
     )
+    assert await job.skip_state() is None
     assert await job.should_run() is True
 
 
 @pytest.mark.asyncio
-async def test_should_run_true_when_all_baskets_expired():
+async def test_skip_state_none_when_all_baskets_expired():
     crud = MagicMock()
     crud.get_active_baskets = AsyncMock(return_value=[])
-    crud.get_basket_count = AsyncMock(return_value=2)
 
     job = BasketDiscoveryJob(
         strategy=_strategy(running=True),
         crud=crud,
     )
+    assert await job.skip_state() is None
     assert await job.should_run() is True
 
 
 @pytest.mark.asyncio
-async def test_should_run_false_when_any_active_basket():
+async def test_skip_state_blocked_active_when_any_active_basket():
     crud = MagicMock()
     crud.get_active_baskets = AsyncMock(return_value=[MagicMock()])
-    crud.get_basket_count = AsyncMock(return_value=1)
 
     job = BasketDiscoveryJob(
         strategy=_strategy(running=True),
         crud=crud,
     )
+    assert await job.skip_state() == JobState.BLOCKED_ACTIVE
     assert await job.should_run() is False
 
 
 @pytest.mark.asyncio
-async def test_should_run_skips_db_when_strategy_stopped():
+async def test_skip_state_skips_db_when_strategy_stopped():
     crud = MagicMock()
     crud.get_active_baskets = AsyncMock(return_value=[])
-    crud.get_basket_count = AsyncMock(return_value=0)
 
     job = BasketDiscoveryJob(
         strategy=_strategy(running=False),
         crud=crud,
     )
-    assert await job.should_run() is False
+    assert await job.skip_state() == JobState.BLOCKED_STRATEGY
     crud.get_active_baskets.assert_not_awaited()
-    crud.get_basket_count.assert_not_awaited()

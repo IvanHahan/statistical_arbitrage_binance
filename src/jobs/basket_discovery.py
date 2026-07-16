@@ -28,7 +28,7 @@ from src.data_operations.positions import PositionCRUD
 from src.domain import Position
 from src.infra.db import DatabasePool
 from src.infra.exchange import BinanceClient
-from src.jobs.base import BaseJob
+from src.jobs.base import BaseJob, JobState
 from src.services.event_bus import EventType, get_bus
 from src.utils.alerts import publish_alert
 from src.utils.logging import logger
@@ -200,11 +200,15 @@ class BasketDiscoveryJob(BaseJob):
 
     async def should_run(self) -> bool:
         """Run when strategy is running and no non-expired baskets exist."""
+        return await self.skip_state() is None
+
+    async def skip_state(self) -> JobState | None:
+        """Skip with a reason-specific state, or ``None`` to discover."""
         if self.strategy is None or not self.strategy.is_running:
-            return False
+            return JobState.BLOCKED_STRATEGY
 
         if not await self._ensure_crud():
-            return False
+            return JobState.BLOCKED
 
         try:
             assert self.crud is not None
@@ -215,10 +219,12 @@ class BasketDiscoveryJob(BaseJob):
             logger.warning(
                 f"BasketDiscoveryJob for '{self.strategy_name}': DB gate failed: {exc}"
             )
-            return False
+            return JobState.BLOCKED
 
-        # No baskets, or only expired rows left → discover.
-        return len(active) == 0
+        if active:
+            return JobState.BLOCKED_ACTIVE
+
+        return None
 
     # ------------------------------------------------------------------
     # Universe resolution
