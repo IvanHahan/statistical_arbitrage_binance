@@ -102,7 +102,7 @@ basket_discoveries:
     min_half_life_hours: 2.0
     max_half_life_hours: 30.0
     expiry_multiplier: 4.0
-    max_expiry_hours: 8.0
+    max_expiry_hours: 2.0
     max_baskets: 30
     timeframe: "1h"
     batch_size: 1000
