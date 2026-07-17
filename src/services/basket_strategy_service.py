@@ -228,44 +228,73 @@ class BasketStrategyService(BaseStrategy):
             return
 
         self._baskets.clear()
-        discovered: list[DiscoveredBasket] = []
+        for basket in await self._fetch_active_discovered(crud):
+            self._install_basket(basket)
+        await self._merge_open_position_baskets(crud)
+        self._log_loaded_baskets()
+        self._sync_symbol_callbacks()
+        if self.is_running:
+            await self._publish_market_symbols()
+
+    async def _fetch_active_discovered(
+        self, crud: DiscoveredBasketCRUD
+    ) -> List[DiscoveredBasket]:
         try:
-            discovered = await crud.get_active_baskets(
-                strategy_type=self.strategy_name
-            )
+            return await crud.get_active_baskets(strategy_type=self.strategy_name)
         except Exception as exc:
             logger.warning(
                 f"Failed to load discovered baskets for "
                 f"{self.strategy_name}: {exc}"
             )
-        position_by_assets = await self._get_active_position_baskets()
-        for basket in discovered:
-            self._baskets[basket.assets] = basket
-            self._init_entry_timing(basket.assets)
+            return []
 
+    def _install_basket(self, basket: DiscoveredBasket) -> None:
+        self._baskets[basket.assets] = basket
+        self._init_entry_timing(basket.assets)
+
+    async def _merge_open_position_baskets(
+        self, crud: DiscoveredBasketCRUD
+    ) -> None:
+        """Attach exit-only baskets for open positions not already tracked."""
         tracked_keys = {basket_assets_key(a) for a in self._baskets}
-        for assets, position in position_by_assets.items():
+        for assets, position in (await self._get_active_position_baskets()).items():
             key = basket_assets_key(assets)
             if key in tracked_keys:
                 continue
-            basket = await crud.get_basket(self.strategy_name, assets)
+            basket = await self._resolve_position_basket(crud, position, assets)
             if basket is None:
-                basket = self._basket_from_open_position(position, assets)
-                if basket is None:
-                    logger.warning(
-                        f"{self.strategy_name}: open position {position.id} "
-                        f"basket {assets} missing from DB and cannot be "
-                        f"synthesized from metadata; exit tracking skipped"
-                    )
-                    continue
-                logger.warning(
-                    f"{self.strategy_name}: synthesized exit-only basket "
-                    f"{assets} from open position {position.id} "
-                    f"(discovered_baskets row missing)"
-                )
-            self._baskets[basket.assets] = basket
-            self._init_entry_timing(basket.assets)
+                continue
+            self._install_basket(basket)
             tracked_keys.add(key)
+
+    async def _resolve_position_basket(
+        self,
+        crud: DiscoveredBasketCRUD,
+        position: Position,
+        assets: Tuple[str, ...],
+    ) -> Optional[DiscoveredBasket]:
+        """Load a basket for an open position from DB, else synthesize exit-only."""
+        basket = await crud.get_basket(self.strategy_name, assets)
+        if basket is not None:
+            return basket
+
+        basket = self._basket_from_open_position(position, assets)
+        if basket is None:
+            logger.warning(
+                f"{self.strategy_name}: open position {position.id} "
+                f"basket {assets} missing from DB and cannot be "
+                f"synthesized from metadata; exit tracking skipped"
+            )
+            return None
+
+        logger.warning(
+            f"{self.strategy_name}: synthesized exit-only basket "
+            f"{assets} from open position {position.id} "
+            f"(discovered_baskets row missing)"
+        )
+        return basket
+
+    def _log_loaded_baskets(self) -> None:
         baskets_str = (
             ", ".join("/".join(a) for a in self._baskets) if self._baskets else "none"
         )
@@ -273,9 +302,22 @@ class BasketStrategyService(BaseStrategy):
             f"{self.strategy_name} loaded {len(self._baskets)} basket(s): "
             f"{baskets_str}"
         )
-        self._sync_symbol_callbacks()
-        if self.is_running:
-            await self._publish_market_symbols()
+
+    @staticmethod
+    def _basket_assets_from_position(
+        position: Position,
+    ) -> Optional[Tuple[str, ...]]:
+        """Return basket assets from metadata, else open-leg symbols."""
+        basket_assets = position.metadata.get("basket_assets")
+        if basket_assets is None:
+            basket_assets = [
+                leg.symbol
+                for leg in position.legs
+                if getattr(leg, "status", "OPEN") == "OPEN"
+            ]
+            if len(basket_assets) < 2:
+                return None
+        return tuple(basket_assets)
 
     @staticmethod
     def _basket_from_open_position(
@@ -411,28 +453,23 @@ class BasketStrategyService(BaseStrategy):
             active_positions = await self.position_crud.get_active_positions(
                 strategy_type=self.strategy_name
             )
-            for position in active_positions:
-                basket_assets = position.metadata.get("basket_assets")
-                if basket_assets is None:
-                    basket_assets = [
-                        leg.symbol
-                        for leg in position.legs
-                        if getattr(leg, "status", "OPEN") == "OPEN"
-                    ]
-                    if len(basket_assets) < 2:
-                        continue
-                assets = tuple(basket_assets)
-                key = basket_assets_key(assets)
-                if key in seen_keys:
-                    continue
-                seen_keys.add(key)
-                # Keep metadata/leg order so it stays aligned with the vector.
-                baskets[assets] = position
         except Exception as exc:
             logger.warning(
                 f"Failed to load active position baskets for "
                 f"{self.strategy_name}: {exc}"
             )
+            return baskets
+
+        for position in active_positions:
+            assets = self._basket_assets_from_position(position)
+            if assets is None:
+                continue
+            key = basket_assets_key(assets)
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            # Keep metadata/leg order so it stays aligned with the vector.
+            baskets[assets] = position
         return baskets
 
     def _sync_symbol_callbacks(self) -> None:
