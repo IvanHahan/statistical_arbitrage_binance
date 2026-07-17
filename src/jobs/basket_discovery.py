@@ -23,7 +23,7 @@ from src.basket_discovery.engine import (
     get_top_symbols_by_volume,
 )
 from src.basket_discovery.models import DiscoveredBasket
-from src.data_operations.discovered_baskets import DiscoveredBasketCRUD
+from src.data_operations.discovered_baskets import DiscoveredBasketCRUD, assets_match
 from src.data_operations.positions import PositionCRUD
 from src.domain import Position
 from src.infra.db import DatabasePool
@@ -297,7 +297,7 @@ class BasketDiscoveryJob(BaseJob):
         pos_assets = position.metadata.get("basket_assets")
         if pos_assets is None:
             return False
-        return list(pos_assets) == list(assets)
+        return assets_match(pos_assets, assets)
 
     # ------------------------------------------------------------------
     # Result publishing
