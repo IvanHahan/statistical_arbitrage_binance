@@ -6,11 +6,11 @@ global_config:
 
 position_monitor:
   commission_rate: 0.0005 # 0.05% — commission applied in PnL calculations
-  stop_loss_pct: 0.03 # 3% — close if position drops 3% from entry
+  stop_loss_pct: 0.01 # 1% — close if position drops 1% from entry
   take_profit_pct: 0.001 # 0.1% of position_budget_usd — either TP fires (OR)
   take_profit_usd: 10.0 # absolute USD unrealized — e.g. close at +$1
-  trailing_stop_pct: 0.003 # 0.3% — close if position drops 0.3% from peak
-  trailing_stop_activation_pct: 0.005 # 0.5% — only activate after +0.5% profit
+  trailing_stop_pct: 0.001 # 0.1% — close if position drops 0.1% from peak
+  trailing_stop_activation_pct: 0.003 # 0.3% — only activate after +0.3% profit
   price_tracker:
     tick_accumulation_sec: 60 # Align with pair strategy candle period
   max_holding_period: 10800 # Maximum hold time in seconds (3 hours)
