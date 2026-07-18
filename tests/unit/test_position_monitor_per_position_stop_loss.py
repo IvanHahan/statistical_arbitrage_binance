@@ -168,17 +168,47 @@ async def test_stop_loss_pct_fallback_to_global(position_monitor: PositionMonito
 async def test_max_holding_period_from_metadata_used(
     position_monitor: PositionMonitorService,
 ) -> None:
-    """When metadata has max_holding_period, it overrides global."""
+    """When metadata is tighter than global, metadata wins via min()."""
     pos = make_position(
         "hp_pos_1",
         legs=[
             {"symbol": "BTCUSDT", "side": "LONG", "entry_price": 50000.0},
             {"symbol": "ETHUSDT", "side": "SHORT", "entry_price": 3000.0},
         ],
-        metadata={"max_holding_period": 7200},  # 2 hours
+        metadata={"max_holding_period": 7200},  # 2 hours < global 86400
         entry_time=datetime.now(timezone.utc) - timedelta(hours=3),  # 3 hours old
     )
     # Positive PnL + exceeded holding period -> HOLDING trigger
+    pos.total_unrealized_pnl = 100.0
+    pos.metadata["position_budget_usd"] = 10000.0
+    position_monitor._position_risk_state[pos.id] = {
+        "is_closing": False,
+        "best_combined_pnl_pct": 0.0,
+    }
+
+    position_monitor.position_crud.get_active_positions = AsyncMock(return_value=[pos])
+
+    with patch.object(position_monitor, "_trigger_close", AsyncMock()) as mock_close:
+        await position_monitor._check_positions_for_symbol("BTCUSDT", 50000.0)
+        mock_close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_max_holding_period_uses_min_of_metadata_and_global(
+    position_monitor: PositionMonitorService,
+) -> None:
+    """Global cap wins when it is tighter than the stamped metadata value."""
+    # Stamped 10h, global 86400s (24h) by fixture — set global to 1h so min=1h.
+    position_monitor.config.max_holding_period = 3600
+    pos = make_position(
+        "hp_pos_min",
+        legs=[
+            {"symbol": "BTCUSDT", "side": "LONG", "entry_price": 50000.0},
+            {"symbol": "ETHUSDT", "side": "SHORT", "entry_price": 3000.0},
+        ],
+        metadata={"max_holding_period": 36000},  # 10 hours
+        entry_time=datetime.now(timezone.utc) - timedelta(hours=2),  # 2h > 1h global
+    )
     pos.total_unrealized_pnl = 100.0
     pos.metadata["position_budget_usd"] = 10000.0
     position_monitor._position_risk_state[pos.id] = {
@@ -252,14 +282,14 @@ async def test_max_holding_period_fallback(position_monitor: PositionMonitorServ
 
 @pytest.mark.asyncio
 async def test_max_holding_period_not_exceeded(position_monitor: PositionMonitorService) -> None:
-    """Position under per-position max_holding_period is NOT closed."""
+    """Position under the effective (min) max_holding_period is NOT closed."""
     pos = make_position(
         "hp_pos_3",
         legs=[
             {"symbol": "BTCUSDT", "side": "LONG", "entry_price": 50000.0},
             {"symbol": "ETHUSDT", "side": "SHORT", "entry_price": 3000.0},
         ],
-        metadata={"max_holding_period": 7200},  # 2 hours
+        metadata={"max_holding_period": 7200},  # 2 hours < global 86400
         entry_time=datetime.now(timezone.utc) - timedelta(hours=1),  # 1 hour old
     )
     # Positive PnL + under per-position holding period -> NOT triggered

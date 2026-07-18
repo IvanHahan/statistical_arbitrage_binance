@@ -425,18 +425,16 @@ class PositionMonitorService(Service, TickListener):
             per_position_sl = position.metadata.get(
                 "stop_loss_pct", self.config.stop_loss_pct
             )
-            per_position_max_holding = position.metadata.get(
-                "max_holding_period", self.config.max_holding_period
-            )
+            max_holding_period = self._resolve_max_holding_period(position)
 
             if (
                 self.config.max_holding_period_enabled
-                and per_position_max_holding is not None
+                and max_holding_period is not None
             ):
                 holding_period = (
                     datetime.now(timezone.utc) - position.entry_time
                 ).total_seconds()
-                if holding_period > per_position_max_holding:
+                if holding_period > max_holding_period:
                     await self._trigger_close(
                         position, reason=PositionCloseReason.HOLDING_PERIOD_EXCEEDED
                     )
@@ -468,6 +466,23 @@ class PositionMonitorService(Service, TickListener):
                     await self._trigger_close(
                         position, reason=PositionCloseReason.TAKE_PROFIT_HIT
                     )
+
+    def _resolve_max_holding_period(self, position: Position) -> Optional[float]:
+        """Return the effective holding-period cap in seconds.
+
+        Uses the tighter (minimum) of the strategy-stamped metadata value and
+        the global monitor config when both are set. Falls back to whichever
+        is present; ``None`` disables the check for this position.
+        """
+        stamped = position.metadata.get("max_holding_period")
+        global_cap = self.config.max_holding_period
+        if stamped is not None and global_cap is not None:
+            return min(float(stamped), float(global_cap))
+        if stamped is not None:
+            return float(stamped)
+        if global_cap is not None:
+            return float(global_cap)
+        return None
 
     def _is_trailing_stop_hit(
         self,
