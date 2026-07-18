@@ -309,6 +309,7 @@ def format_position_message(position: Position) -> str:
 
     budget = position.metadata.get("position_budget_usd")
     budget_str = f"${budget:g}" if isinstance(budget, (int, float)) else "n/a"
+    age = _format_position_age(position)
     legs_str = "\n".join(
         f"{leg.symbol} "
         f"{'+' if leg.side == 'LONG' else '-'}"
@@ -325,6 +326,7 @@ def format_position_message(position: Position) -> str:
             f"uPnL {position.total_unrealized_pnl:.2f}  "
             f"ePnL {position.total_expected_pnl:.2f}\n"
             f"Entry: {position.entry_time}\n"
+            f"Open for: {age}\n"
             f"Reason: {position.metadata.get('reason', 'N/A')}\n"
             f"{legs_str}"
         )
@@ -341,6 +343,7 @@ def format_position_message(position: Position) -> str:
         f"rPnL {position.total_realized_pnl:.2f}  "
         f"ePnL {position.total_expected_pnl:.2f}\n"
         f"Closed: {position.close_time}\n"
+        f"Held: {age}\n"
         f"Reason: {position.metadata.get('reason', 'N/A')}\n"
         f"{legs_str}"
     )
@@ -412,6 +415,27 @@ def _humanize_seconds(seconds: float) -> str:
     days = int(seconds // 86400)
     hours = int((seconds % 86400) // 3600)
     return f"{days}d {hours}h"
+
+
+def _format_position_age(position: Position) -> str:
+    """Human-readable how long a position has been / was open."""
+    entry = position.entry_time
+    if entry is None:
+        return "n/a"
+    if entry.tzinfo is None:
+        entry = entry.replace(tzinfo=timezone.utc)
+
+    is_open = position.status.lower() == "open"
+    if is_open:
+        end = datetime.now(timezone.utc)
+    else:
+        end = position.close_time
+        if end is None:
+            return "n/a"
+        if end.tzinfo is None:
+            end = end.replace(tzinfo=timezone.utc)
+
+    return _humanize_seconds((end - entry).total_seconds())
 
 
 def _format_scheduled_dt(dt: Optional[datetime]) -> str:
@@ -605,9 +629,10 @@ def format_position_concise(position: Position) -> str:
     budget = position.metadata.get("position_budget_usd")
     budget_str = f"${budget:g}" if isinstance(budget, (int, float)) else ""
     budget_part = f" {budget_str}" if budget_str else ""
+    age = _format_position_age(position)
     return (
         f"{emoji} [{position.strategy_type}] {position.id[:8]} "
-        f"PnL {pnl_str}{budget_part} | {legs}"
+        f"PnL {pnl_str}{budget_part} | {age} | {legs}"
     )
 
 
