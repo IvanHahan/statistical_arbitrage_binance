@@ -102,6 +102,7 @@ class BinanceWebSocketClient:
         max_backoff = 30.0
 
         while not self._stop.is_set():
+            ws = None
             try:
                 async with websockets.connect(
                     url,
@@ -141,12 +142,15 @@ class BinanceWebSocketClient:
                         except Exception:
                             logger.exception("Error processing WebSocket message")
 
+            except asyncio.CancelledError:
+                raise
             except ConnectionClosed:
                 logger.info("WebSocket connection closed")
             except Exception as e:
                 logger.error(f"WebSocket error: {e}")
             finally:
-                self._active_ws.discard(ws)
+                if ws is not None:
+                    self._active_ws.discard(ws)
 
             if self._stop.is_set():
                 break
