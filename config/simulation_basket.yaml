@@ -76,9 +76,9 @@ basket_discoveries:
   # infeasible; C(20,10) ~ 184K is fine). The shared knobs are anchored.
   basket_strategy_2: &discovery_base
     basket_size: 2
-    min_correlation: 0.6
-    max_trace_pvalue: 0.05
-    min_half_life_hours: 2.0
+    min_correlation: 0.4
+    max_trace_pvalue: 0.1
+    min_half_life_hours: 1.0
     max_half_life_hours: 30.0
     expiry_multiplier: 4.0
     max_expiry_hours: 8.0
@@ -87,26 +87,26 @@ basket_discoveries:
     batch_size: 1000
     semaphore_limit: 5
     check_interval_sec: 900
-    universe: top100        # C(100,2) = 4,950 — trivial
+    universe: top100 # C(100,2) = 4,950 — trivial
     universe_top_k: 100
+    greedy_seed_pairs: 3000
     lookback_days: 30
   basket_strategy_3:
     <<: *discovery_base
     basket_size: 3
-    universe: top100        # C(100,3) = 161,700 — feasible
+    universe: top100 # C(100,3) = 161,700 — feasible
   basket_strategy_5:
     <<: *discovery_base
     basket_size: 5
-    universe: top40         # C(40,5) = 658,008 — feasible
+    universe: top40 # C(40,5) = 658,008 — feasible
     universe_top_k: 40
   basket_strategy_7:
     <<: *discovery_base
     basket_size: 7
-    universe: top25         # C(25,7) = 480,700 — feasible
+    universe: top25 # C(25,7) = 480,700 — feasible
     universe_top_k: 25
   basket_strategy_10:
     <<: *discovery_base
     basket_size: 10
-    universe: top20         # C(20,10) = 184,756 — feasible
+    universe: top20 # C(20,10) = 184,756 — feasible
     universe_top_k: 20
-

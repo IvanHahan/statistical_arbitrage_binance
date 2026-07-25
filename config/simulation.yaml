@@ -7,13 +7,13 @@ global_config:
 position_monitor:
   commission_rate: 0.0005 # 0.05% — commission applied in PnL calculations
   stop_loss_pct: 0.01 # 1% — close if position drops 1% from entry
-  take_profit_pct: 0.001 # 0.1% of position_budget_usd — either TP fires (OR)
-  take_profit_usd: 10.0 # absolute USD unrealized — e.g. close at +$1
-  trailing_stop_pct: 0.001 # 0.1% — close if position drops 0.1% from peak
-  trailing_stop_activation_pct: 0.003 # 0.3% — only activate after +0.3% profit
+  take_profit_pct: 0.1 # 0.1% of position_budget_usd — either TP fires (OR)
+  take_profit_usd: 100.0 # absolute USD unrealized — e.g. close at +$1
+  trailing_stop_pct: 0.01 # 1% — close if position drops 1% from peak
+  trailing_stop_activation_pct: 0.0 # arm immediately (no profit threshold)
   price_tracker:
     tick_accumulation_sec: 60 # Align with pair strategy candle period
-  max_holding_period: 10800 # Maximum hold time in seconds (3 hours)
+  max_holding_period: 10000000 # Maximum hold time in seconds (forever)
   max_holding_period_enabled: true # disable timeout closes in simulation
 
 logging:
@@ -93,24 +93,26 @@ strategies:
 basket_discoveries:
   # ADR-017 D4: per-name discovery config. Each size carries its own
   # `basket_size` + `universe` — larger k needs a smaller universe because
-  # `combinations(universe, basket_size)` explodes (C(100,10) ~ 1.7e13 is
-  # infeasible; C(20,10) ~ 184K is fine). The shared knobs are anchored.
+  # `combinations(universe, basket_size)` grows quickly. The shared knobs are
+  # anchored here; the thresholds below are intentionally looser so simulation
+  # runs surface more candidate baskets.
   basket_strategy_2: &discovery_base
     basket_size: 2
-    min_correlation: 0.6
-    max_trace_pvalue: 0.05
-    min_half_life_hours: 2.0
+    min_correlation: 0.4
+    max_trace_pvalue: 0.1
+    min_half_life_hours: 1.0
     max_half_life_hours: 30.0
     expiry_multiplier: 4.0
-    max_expiry_hours: 2.0
+    max_expiry_hours: 8.0
     max_baskets: 30
     timeframe: "1h"
     batch_size: 1000
     semaphore_limit: 5
     check_interval_sec: 900
-    universe: top100 # C(100,2) = 4,950 — trivial
+    universe: top100 # C(50,2) = 1,225 — trivial
     universe_top_k: 100
-    lookback_days: 30
+    greedy_seed_pairs: 3000
+    lookback_days: 90
   basket_strategy_3:
     <<: *discovery_base
     basket_size: 3
@@ -118,7 +120,7 @@ basket_discoveries:
   basket_strategy_5:
     <<: *discovery_base
     basket_size: 5
-    universe: top40 # C(40,5) = 658,008 — feasible
+    universe: top50 # C(40,5) = 658,008 — feasible
     universe_top_k: 40
   basket_strategy_7:
     <<: *discovery_base
