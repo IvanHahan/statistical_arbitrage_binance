@@ -7,7 +7,7 @@ global_config:
 position_monitor:
   commission_rate: 0.0005 # 0.05% — commission applied in PnL calculations
   stop_loss_pct: 0.01 # 1% — close if position drops 1% from entry
-  take_profit_pct: 0.03 # 3% of position_budget_usd — either TP fires (OR)
+  take_profit_pct: 0.013 # 1.3% of position_budget_usd — either TP fires (OR)
   take_profit_usd: 100.0 # absolute USD unrealized — e.g. close at +$1
   trailing_stop_pct: 0.01 # 1% — close if position drops 1% from peak
   trailing_stop_activation_pct: 0.0 # arm immediately (no profit threshold)
