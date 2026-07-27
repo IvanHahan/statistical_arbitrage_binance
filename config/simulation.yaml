@@ -2,7 +2,7 @@ environment: simulation
 
 global_config:
   commission_rate: 0.0005
-  backoff_entry_sec: 300
+  backoff_entry_sec: 1800
 
 position_monitor:
   commission_rate: 0.0005 # 0.05% — commission applied in PnL calculations
