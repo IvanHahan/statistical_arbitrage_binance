@@ -98,8 +98,8 @@ basket_discoveries:
   # runs surface more candidate baskets.
   basket_strategy_2: &discovery_base
     basket_size: 2
-    min_correlation: 0.4
-    max_trace_pvalue: 0.1
+    min_correlation: 0.6
+    max_trace_pvalue: 0.05
     min_half_life_hours: 1.0
     max_half_life_hours: 30.0
     expiry_multiplier: 4.0
