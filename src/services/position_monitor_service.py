@@ -57,6 +57,11 @@ class PositionMonitorConfig(BaseModel):
     sync_interval_ms: int = 1000
     max_holding_period: Optional[int] = 86400
     max_holding_period_enabled: bool = True
+    # Close a still-green position that never hit TP / mean-reversion exit.
+    # ``None`` disables. Requires unrealized PnL above ``min_profitable_pnl_usd``.
+    max_profitable_holding_period: Optional[int] = None
+    max_profitable_holding_period_enabled: bool = True
+    min_profitable_pnl_usd: float = 2.0
     enabled: bool = True
     stop_loss_mode: Literal["fixed", "trailing"] = "trailing"
     stream_prefix: str = "market_data"
@@ -466,6 +471,15 @@ class PositionMonitorService(Service, TickListener):
                     await self._trigger_close(
                         position, reason=PositionCloseReason.TAKE_PROFIT_HIT
                     )
+                    continue
+
+            if self._is_profitable_holding_exceeded(
+                position, combined_pnl_usd=combined_pnl_usd
+            ):
+                await self._trigger_close(
+                    position,
+                    reason=PositionCloseReason.PROFITABLE_HOLDING_EXCEEDED,
+                )
 
     def _resolve_max_holding_period(self, position: Position) -> Optional[float]:
         """Return the effective holding-period cap in seconds.
@@ -483,6 +497,37 @@ class PositionMonitorService(Service, TickListener):
         if global_cap is not None:
             return float(global_cap)
         return None
+
+    def _is_profitable_holding_exceeded(
+        self,
+        position: Position,
+        *,
+        combined_pnl_usd: float,
+    ) -> bool:
+        """True when a still-green position has been open longer than the cap.
+
+        Does not invalidate baskets and does not lock trading — it frees
+        capital stuck in mild winners that never hit TP / mean reversion.
+        """
+        if not self.config.max_profitable_holding_period_enabled:
+            return False
+        cap = self.config.max_profitable_holding_period
+        if cap is None:
+            return False
+        if combined_pnl_usd <= self.config.min_profitable_pnl_usd:
+            return False
+        holding_period = (
+            datetime.now(timezone.utc) - position.entry_time
+        ).total_seconds()
+        if holding_period <= float(cap):
+            return False
+        logger.info(
+            f"Position {position.id} profitable holding exceeded: "
+            f"held={holding_period:.0f}s > cap={cap}s, "
+            f"pnl_usd={combined_pnl_usd:.2f} "
+            f"> min={self.config.min_profitable_pnl_usd:.2f}"
+        )
+        return True
 
     def _is_trailing_stop_hit(
         self,

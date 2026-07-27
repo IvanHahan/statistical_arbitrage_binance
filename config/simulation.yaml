@@ -15,6 +15,10 @@ position_monitor:
     tick_accumulation_sec: 60 # Align with pair strategy candle period
   max_holding_period: 10000000 # Maximum hold time in seconds (forever)
   max_holding_period_enabled: true # disable timeout closes in simulation
+  # Close mild winners that never hit TP / mean-reversion after this many seconds.
+  max_profitable_holding_period: 14400 # 4 hours
+  max_profitable_holding_period_enabled: true
+  min_profitable_pnl_usd: 0.5 # must still be green by at least this much
 
 logging:
   verbosity: INFO

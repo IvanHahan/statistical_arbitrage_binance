@@ -780,6 +780,29 @@ async def test_on_position_closed_keeps_basket_on_take_profit(strategy, basket):
 
 
 @pytest.mark.asyncio
+async def test_on_position_closed_keeps_basket_on_profitable_holding(
+    strategy, basket
+):
+    """PROFITABLE_HOLDING_EXCEEDED does not expire the basket."""
+    position = MagicMock(spec=Position)
+    position.id = "pos_1"
+    position.legs = []
+    position.metadata = {
+        "basket_assets": list(basket.assets),
+        "triggered_by": "position_monitor",
+        "reason": PositionCloseReason.PROFITABLE_HOLDING_EXCEEDED,
+    }
+
+    expire_spy = AsyncMock(wraps=strategy.basket_manager.expire_basket)
+    strategy.basket_manager.expire_basket = expire_spy  # type: ignore[method-assign]
+
+    await strategy.on_position_closed(position)
+
+    expire_spy.assert_not_awaited()
+    assert strategy.basket_manager.is_active(basket.assets)
+
+
+@pytest.mark.asyncio
 async def test_on_position_closed_keeps_basket_on_mean_reversion(strategy, basket):
     """Strategy's own MEAN_REVERSION close does not expire the basket."""
     position = MagicMock(spec=Position)
