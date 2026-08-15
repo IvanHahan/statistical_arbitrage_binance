@@ -17,6 +17,7 @@ from uuid import uuid4
 import pytest
 import pytest_asyncio
 
+from src.data_operations.positions import PositionCRUD
 from src.domain import (
     ExecutionResult,
     Order,
@@ -27,10 +28,7 @@ from src.domain import (
     TradeLeg,
 )
 from src.execution import BaseExecutionEngine
-from src.data_operations.positions import PositionCRUD
 from src.services.event_bus import EventType
-from tests.unit.conftest import CapturingEventBus
-from tests.unit.trading_service_helpers import make_mock_event_bus_service
 from src.services.trading_service import (
     MAX_LOCK_DURATION_SEC,
     TELEGRAM_MAX_MESSAGE_LENGTH,
@@ -40,6 +38,8 @@ from src.services.trading_service import (
     TradingService,
     _extract_error_code,
 )
+from tests.unit.conftest import CapturingEventBus
+from tests.unit.trading_service_helpers import make_mock_event_bus_service
 
 
 @pytest.fixture
@@ -915,9 +915,7 @@ class TestNotifyExecutionFailureErrorCode:
         assert len(body) <= TELEGRAM_MAX_MESSAGE_LENGTH
 
     @pytest.mark.asyncio
-    async def test_alert_body_without_code_is_unchanged(
-        self, trade_manager, mock_bus
-    ):
+    async def test_alert_body_without_code_is_unchanged(self, trade_manager, mock_bus):
         """Regression guard: when no `code=` token is present, no suffix is
         appended and the message keeps its original shape."""
         signal = self._build_signal()
@@ -1349,7 +1347,7 @@ async def test_partial_close_passes_metadata_to_close_position(
     mock_execution_engine,
     mock_position_crud,
 ):
-    """Partial close should pass metadata={'partial_close': True} to close_position."""
+    """Partial close should pass signal close-reason plus partial_close flag."""
     await _setup_partial_close(
         trade_manager,
         sample_close_signal,
@@ -1363,10 +1361,11 @@ async def test_partial_close_passes_metadata_to_close_position(
 
     await trade_manager.on_trade_signal(sample_close_signal)
 
-    # close_position should have been called with metadata containing partial_close
     mock_position_crud.close_position.assert_awaited_once()
     call_kwargs = mock_position_crud.close_position.await_args.kwargs
-    assert call_kwargs.get("metadata") == {"reason": "N/A", "partial_close": True}
+    meta = call_kwargs.get("metadata") or {}
+    assert meta.get("reason") == "MEAN_REVERSION"
+    assert meta.get("partial_close") is True
 
 
 @pytest.mark.asyncio

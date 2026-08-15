@@ -21,20 +21,25 @@ from src.data_operations.discovered_baskets import (
     assets_match,
     basket_assets_key,
 )
+from src.data_operations.positions import PositionCRUD
 from src.domain import (
     INVALIDATING_CLOSE_REASONS,
     Position,
+    PositionCloseReason,
     Signal,
     TickData,
     TradeLeg,
 )
-from src.data_operations.positions import PositionCRUD
 from src.services.event_bus import EventType, get_bus
 from src.services.event_bus.in_memory import Listener
 from src.services.event_bus.market_symbols import publish_market_symbols_updated
+from src.services.event_bus.payloads import (
+    parse_json_data,
+    parse_position,
+    parse_tick_data,
+)
 from src.services.event_bus.service import RedisEventBusService
 from src.strategies.base_strategy import BaseStrategy, running_mode_label
-from src.services.event_bus.payloads import parse_json_data, parse_position, parse_tick_data
 from src.utils.logging import logger
 
 
@@ -43,6 +48,8 @@ class BasketStrategyConfig(BaseModel):
 
     zscore_entry: float = 2.0
     zscore_exit: float = 0.5
+    # Close (and refuse new entries) when |z| reaches this. ``None`` disables.
+    zscore_stop: Optional[float] = None
     max_positions: int = 1
     max_positions_per_basket: int = 1
     commission_rate: float = 0.0005
@@ -55,6 +62,8 @@ class BasketStrategyConfig(BaseModel):
     # ADR-018 D4: per-position risk thresholds derived from spread variance
     stop_loss_spread_multiplier: float = 3.0
     half_life_multiplier: float = 5.0
+    # Cap the stamped stop_loss_pct. ``None`` leaves the spread formula uncapped.
+    max_stop_loss_pct: Optional[float] = None
 
 
 class BasketStrategyService(BaseStrategy):
@@ -97,6 +106,7 @@ class BasketStrategyService(BaseStrategy):
         logger.info(
             f"BasketStrategyService initialized: {strategy_name} "
             f"z_entry={self.config.zscore_entry}, z_exit={self.config.zscore_exit}, "
+            f"z_stop={self.config.zscore_stop}, "
             f"max_positions={self.config.max_positions}"
         )
 
@@ -243,8 +253,7 @@ class BasketStrategyService(BaseStrategy):
             return await crud.get_active_baskets(strategy_type=self.strategy_name)
         except Exception as exc:
             logger.warning(
-                f"Failed to load discovered baskets for "
-                f"{self.strategy_name}: {exc}"
+                f"Failed to load discovered baskets for " f"{self.strategy_name}: {exc}"
             )
             return []
 
@@ -252,9 +261,7 @@ class BasketStrategyService(BaseStrategy):
         self._baskets[basket.assets] = basket
         self._init_entry_timing(basket.assets)
 
-    async def _merge_open_position_baskets(
-        self, crud: DiscoveredBasketCRUD
-    ) -> None:
+    async def _merge_open_position_baskets(self, crud: DiscoveredBasketCRUD) -> None:
         """Attach exit-only baskets for open positions not already tracked."""
         tracked_keys = {basket_assets_key(a) for a in self._baskets}
         for assets, position in (await self._get_active_position_baskets()).items():
@@ -348,9 +355,7 @@ class BasketStrategyService(BaseStrategy):
             auto_selected=False,
         )
 
-    async def _publish_market_symbols(
-        self, *, symbols: set[str] | None = None
-    ) -> None:
+    async def _publish_market_symbols(self, *, symbols: set[str] | None = None) -> None:
         """Announce tick symbols for this strategy's MARKET_TICK listener."""
         target = self.symbols if symbols is None else symbols
         await publish_market_symbols_updated(
@@ -406,9 +411,7 @@ class BasketStrategyService(BaseStrategy):
                 await crud.invalidate_basket(self.strategy_name, assets)
             except Exception as exc:
                 label = "/".join(assets)
-                logger.warning(
-                    f"Failed to invalidate basket {label} in DB: {exc}"
-                )
+                logger.warning(f"Failed to invalidate basket {label} in DB: {exc}")
             await self.reload_baskets()
             return
 
@@ -546,8 +549,7 @@ class BasketStrategyService(BaseStrategy):
         reason = position.metadata.get("reason")
         triggered_by = position.metadata.get("triggered_by")
         risk_close = (
-            triggered_by == "position_monitor"
-            and reason in INVALIDATING_CLOSE_REASONS
+            triggered_by == "position_monitor" and reason in INVALIDATING_CLOSE_REASONS
         )
         if risk_close:
             assets = position.metadata.get("basket_assets")
@@ -686,6 +688,14 @@ class BasketStrategyService(BaseStrategy):
             )
             return
 
+        if self.config.zscore_stop is not None and abs(z) >= self.config.zscore_stop:
+            self._log_throttled(
+                "entry_eval",
+                f"Entry skip: z={z:.4f} already past zscore_stop="
+                f"{self.config.zscore_stop} — relationship likely broken",
+            )
+            return
+
         if n_active >= self.config.max_positions_per_basket:
             self._log_throttled(
                 "entry_eval",
@@ -770,6 +780,8 @@ class BasketStrategyService(BaseStrategy):
             if total_abs_w > 0
             else None
         )
+        if stop_loss_pct is not None and self.config.max_stop_loss_pct is not None:
+            stop_loss_pct = min(stop_loss_pct, self.config.max_stop_loss_pct)
         max_holding_period = int(
             basket.half_life_hours * self.config.half_life_multiplier * 3600
         )
@@ -818,13 +830,21 @@ class BasketStrategyService(BaseStrategy):
                 continue
 
             if abs(z) < self.config.zscore_exit:
-                await self._close_position(position, "MEAN_REVERSION")
+                await self._close_position(position, PositionCloseReason.MEAN_REVERSION)
+            elif (
+                self.config.zscore_stop is not None
+                and abs(z) >= self.config.zscore_stop
+            ):
+                await self._close_position(position, PositionCloseReason.ZSCORE_STOP)
 
     async def _close_position(
         self,
         position: Position,
-        reason: str = "UNKNOWN",
+        reason: str | PositionCloseReason = "UNKNOWN",
     ) -> None:
+        reason_value = (
+            reason.value if isinstance(reason, PositionCloseReason) else reason
+        )
         legs = [
             TradeLeg(
                 id=leg.id,
@@ -843,7 +863,7 @@ class BasketStrategyService(BaseStrategy):
             legs=legs,
             confidence=1.0,
             metadata={
-                "reason": reason,
+                "reason": reason_value,
             },
         )
 
@@ -854,8 +874,12 @@ class BasketStrategyService(BaseStrategy):
 
         logger.info(
             f"Closed basket position {position.id}: "
-            f"{len(position.legs)} legs, reason={reason}"
+            f"{len(position.legs)} legs, reason={reason_value}"
         )
+        if reason_value == PositionCloseReason.ZSCORE_STOP:
+            assets = self._basket_assets_from_position(position)
+            if assets:
+                await self.expire_basket(assets)
 
     def get_metrics(self) -> Dict:
         last_tick_per_symbol = {

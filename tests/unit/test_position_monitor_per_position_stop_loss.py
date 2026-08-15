@@ -10,9 +10,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from src.domain import Position, PositionLeg
 from src.data_operations.positions import PositionCRUD
-from src.services.position_monitor_service import PositionMonitorConfig, PositionMonitorService
+from src.domain import Position, PositionLeg
+from src.services.position_monitor_service import (
+    PositionMonitorConfig,
+    PositionMonitorService,
+)
 from tests.unit.trading_service_helpers import make_mock_event_bus_service
 
 
@@ -81,19 +84,20 @@ def position_monitor(config: PositionMonitorConfig) -> PositionMonitorService:
 
 
 @pytest.mark.asyncio
-async def test_stop_loss_pct_from_metadata_used(position_monitor: PositionMonitorService) -> None:
-    """When metadata has stop_loss_pct, it is used instead of global config."""
+async def test_stop_loss_pct_from_metadata_used(
+    position_monitor: PositionMonitorService,
+) -> None:
+    """When stamped SL is tighter than global, the stamped value is used."""
     pos = make_position(
         "sl_pos_1",
         legs=[
             {"symbol": "BTCUSDT", "side": "LONG", "entry_price": 50000.0},
             {"symbol": "ETHUSDT", "side": "SHORT", "entry_price": 3000.0},
         ],
-        metadata={"stop_loss_pct": 0.05},
+        metadata={"stop_loss_pct": 0.01},  # tighter than global 0.02
     )
-    # Set PnL% via total_unrealized_pnl / position_budget_usd in metadata
-    # -4% = -400/10000
-    pos.total_unrealized_pnl = -400.0
+    # -0.5% = -50/10000 -> under 1% stamp (and 2% global)
+    pos.total_unrealized_pnl = -50.0
     pos.metadata["position_budget_usd"] = 10000.0
     position_monitor._position_risk_state[pos.id] = {
         "is_closing": False,
@@ -108,7 +112,37 @@ async def test_stop_loss_pct_from_metadata_used(position_monitor: PositionMonito
 
 
 @pytest.mark.asyncio
-async def test_stop_loss_pct_from_metadata_triggers(position_monitor: PositionMonitorService) -> None:
+async def test_stop_loss_uses_min_of_metadata_and_global(
+    position_monitor: PositionMonitorService,
+) -> None:
+    """A wide stamped SL is capped by the global monitor stop_loss_pct."""
+    pos = make_position(
+        "sl_pos_cap",
+        legs=[
+            {"symbol": "BTCUSDT", "side": "LONG", "entry_price": 50000.0},
+            {"symbol": "ETHUSDT", "side": "SHORT", "entry_price": 3000.0},
+        ],
+        metadata={"stop_loss_pct": 0.05},  # wider than global 0.02
+    )
+    # -3% = -300/10000 -> misses 5% stamp, hits 2% global cap
+    pos.total_unrealized_pnl = -300.0
+    pos.metadata["position_budget_usd"] = 10000.0
+    position_monitor._position_risk_state[pos.id] = {
+        "is_closing": False,
+        "best_combined_pnl_pct": 0.0,
+    }
+
+    position_monitor.position_crud.get_active_positions = AsyncMock(return_value=[pos])
+
+    with patch.object(position_monitor, "_trigger_close", AsyncMock()) as mock_close:
+        await position_monitor._check_positions_for_symbol("BTCUSDT", 50000.0)
+        mock_close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_stop_loss_pct_from_metadata_triggers(
+    position_monitor: PositionMonitorService,
+) -> None:
     """When metadata has stop_loss_pct, it triggers close at that threshold."""
     pos = make_position(
         "sl_pos_2",
@@ -118,7 +152,7 @@ async def test_stop_loss_pct_from_metadata_triggers(position_monitor: PositionMo
         ],
         metadata={"stop_loss_pct": 0.05},
     )
-    # -6% = -600/10000 -> HIT at -5%
+    # -6% = -600/10000 -> HIT at min(5%, 2% global)=2%
     pos.total_unrealized_pnl = -600.0
     pos.metadata["position_budget_usd"] = 10000.0
     position_monitor._position_risk_state[pos.id] = {
@@ -134,7 +168,9 @@ async def test_stop_loss_pct_from_metadata_triggers(position_monitor: PositionMo
 
 
 @pytest.mark.asyncio
-async def test_stop_loss_pct_fallback_to_global(position_monitor: PositionMonitorService) -> None:
+async def test_stop_loss_pct_fallback_to_global(
+    position_monitor: PositionMonitorService,
+) -> None:
     """When metadata has no stop_loss_pct, global config.stop_loss_pct is used."""
     pos = make_position(
         "sl_pos_3",
@@ -253,7 +289,9 @@ async def test_max_holding_period_disabled_skips_close(
 
 
 @pytest.mark.asyncio
-async def test_max_holding_period_fallback(position_monitor: PositionMonitorService) -> None:
+async def test_max_holding_period_fallback(
+    position_monitor: PositionMonitorService,
+) -> None:
     """When metadata has no max_holding_period, global config is used."""
     pos = make_position(
         "hp_pos_2",
@@ -281,7 +319,9 @@ async def test_max_holding_period_fallback(position_monitor: PositionMonitorServ
 
 
 @pytest.mark.asyncio
-async def test_max_holding_period_not_exceeded(position_monitor: PositionMonitorService) -> None:
+async def test_max_holding_period_not_exceeded(
+    position_monitor: PositionMonitorService,
+) -> None:
     """Position under the effective (min) max_holding_period is NOT closed."""
     pos = make_position(
         "hp_pos_3",
@@ -313,7 +353,9 @@ async def test_max_holding_period_not_exceeded(position_monitor: PositionMonitor
 
 
 @pytest.mark.asyncio
-async def test_both_fields_independent(position_monitor: PositionMonitorService) -> None:
+async def test_both_fields_independent(
+    position_monitor: PositionMonitorService,
+) -> None:
     """stop_loss_pct and max_holding_period from metadata operate independently."""
     pos = make_position(
         "both_pos",

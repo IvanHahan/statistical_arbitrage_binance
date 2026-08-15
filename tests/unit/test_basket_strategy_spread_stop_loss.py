@@ -4,9 +4,6 @@ Tests that BasketStrategy stamps stop_loss_pct and max_holding_period
 on Signal metadata when opening a position.
 """
 
-
-from tests.unit.trading_service_helpers import make_mock_event_bus_service
-from tests.unit.conftest import published_trade_signals
 import asyncio
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -20,6 +17,8 @@ from src.services.basket_strategy_service import (
     BasketStrategyConfig,
     BasketStrategyService,
 )
+from tests.unit.conftest import published_trade_signals
+from tests.unit.trading_service_helpers import make_mock_event_bus_service
 
 
 def _make_strategy(
@@ -115,6 +114,23 @@ async def test_stop_loss_pct_from_discovery_std(
     avg_price = float(np.mean(prices))
     old_broken_sl = 3.0 * basket.spread_std / avg_price
     assert metadata.get("stop_loss_pct") != pytest.approx(old_broken_sl)
+
+
+@pytest.mark.asyncio
+async def test_stop_loss_pct_capped_by_max_stop_loss_pct(
+    strategy: BasketStrategyService, basket: DiscoveredBasket
+) -> None:
+    """max_stop_loss_pct clamps a wide spread-derived stamp."""
+    strategy.config.max_stop_loss_pct = 0.015
+    strategy.basket_manager.add_basket(
+        basket.assets, discovered=basket, expires_at=basket.expires_at
+    )
+
+    with patch.object(strategy, "_manage_exits", AsyncMock()):
+        await strategy._manage_entries(-2.5, basket, np.array([100.0, 50.0, 30.0]), 0)
+
+    sl_pct = published_trade_signals()[0]["metadata"]["stop_loss_pct"]
+    assert sl_pct == pytest.approx(0.015)
 
 
 @pytest.mark.asyncio
@@ -251,3 +267,5 @@ def test_config_defaults() -> None:
     cfg = BasketStrategyConfig()
     assert cfg.stop_loss_spread_multiplier == 3.0
     assert cfg.half_life_multiplier == 5.0
+    assert cfg.zscore_stop is None
+    assert cfg.max_stop_loss_pct is None

@@ -15,9 +15,6 @@ Tests cover:
 - Basket lifecycle (discovery, invalidation, position-closed cleanup)
 """
 
-
-from tests.unit.trading_service_helpers import make_mock_event_bus_service
-from tests.unit.conftest import published_trade_signals, published_trading_unlocks
 import json
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
@@ -27,13 +24,15 @@ import pytest
 import pytest_asyncio
 
 from src.basket_discovery.models import DiscoveredBasket
-from src.domain import Position, PositionCloseReason, TickData
 from src.data_operations.positions import PositionCRUD
+from src.domain import Position, PositionCloseReason, TickData
 from src.services.basket_strategy_service import (
     BasketStrategyConfig,
     BasketStrategyService,
 )
 from src.strategies.base_strategy import RUNNING_MODE_EXIT_ONLY, RUNNING_MODE_FULL
+from tests.unit.conftest import published_trade_signals, published_trading_unlocks
+from tests.unit.trading_service_helpers import make_mock_event_bus_service
 
 # ============================================================================
 # Helpers
@@ -149,6 +148,8 @@ def test_config_defaults():
     cfg = BasketStrategyConfig()
     assert cfg.zscore_entry == 2.0
     assert cfg.zscore_exit == 0.5
+    assert cfg.zscore_stop is None
+    assert cfg.max_stop_loss_pct is None
     assert cfg.commission_rate == 0.0005
 
 
@@ -307,6 +308,7 @@ async def test_entry_skipped_when_zscore_below_threshold(strategy, basket):
 @pytest.mark.asyncio
 async def test_exit_closes_position_on_mean_reversion(strategy, basket):
     """Exit when |z| < zscore_exit (mean reversion)."""
+
     # Create a mock open position for this basket
     def _mock_leg(symbol, side):
         leg = MagicMock(symbol=symbol, side=side)
@@ -344,6 +346,71 @@ async def test_exit_closes_position_on_mean_reversion(strategy, basket):
     assert signals
     signal_dict = signals[-1]
     assert signal_dict["signal_type"] == "CLOSE"
+    assert signal_dict["metadata"]["reason"] == "MEAN_REVERSION"
+
+
+@pytest.mark.asyncio
+async def test_exit_closes_position_on_zscore_stop(strategy, basket):
+    """Exit when |z| >= zscore_stop (spread expanded against the trade)."""
+    strategy.config.zscore_stop = 3.2
+
+    def _mock_leg(symbol, side):
+        leg = MagicMock(symbol=symbol, side=side)
+        leg.id = f"leg_{symbol}"
+        leg.quantity = 0.01
+        leg.current_price = 40000.0 if symbol == "BTCUSDT" else 2500.0
+        leg.entry_price = leg.current_price
+        return leg
+
+    position = MagicMock(spec=Position)
+    position.id = "test_pos_zstop"
+    position.legs = [
+        _mock_leg("BTCUSDT", "LONG"),
+        _mock_leg("ETHUSDT", "SHORT"),
+        _mock_leg("BNBUSDT", "SHORT"),
+    ]
+    position.metadata = {"basket_assets": list(basket.assets)}
+
+    strategy.position_crud.get_active_positions.return_value = [position]
+
+    w = np.array(basket.cointegrating_vector)
+    log_prices = np.log([40000.0, 2500.0, 300.0])
+    state = strategy._baskets[basket.assets]
+    state.spread_std = 0.01
+    # z = (spread - mean) / std = 4.0 >= 3.2
+    state.spread_mean = float(w @ log_prices) - 4.0 * state.spread_std
+
+    for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("BNBUSDT", 300.0)]:
+        strategy.prices[asset] = price
+
+    await strategy.process_basket(basket)
+
+    signals = published_trade_signals()
+    assert signals
+    signal_dict = signals[-1]
+    assert signal_dict["signal_type"] == "CLOSE"
+    assert signal_dict["metadata"]["reason"] == "ZSCORE_STOP"
+    assert strategy._baskets[basket.assets].expires_at <= datetime.now(timezone.utc)
+
+
+@pytest.mark.asyncio
+async def test_entry_skipped_when_zscore_past_stop(strategy, basket):
+    """Do not enter a basket whose live |z| is already past zscore_stop."""
+    strategy.config.zscore_stop = 3.2
+    strategy.position_crud.get_active_positions.return_value = []
+
+    w = np.array(basket.cointegrating_vector)
+    log_prices = np.log([40000.0, 2500.0, 300.0])
+    state = strategy._baskets[basket.assets]
+    state.spread_std = 0.01
+    state.spread_mean = float(w @ log_prices) - 4.0 * state.spread_std
+
+    for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("BNBUSDT", 300.0)]:
+        strategy.prices[asset] = price
+
+    await strategy.process_basket(basket)
+
+    assert not published_trade_signals()
 
 
 @pytest.mark.asyncio
@@ -465,9 +532,11 @@ def test_is_profitable_clearly_profitable(strategy, basket):
     """High z + high spread_std → comfortably above commission + margin."""
     w = np.array(basket.cointegrating_vector)
     total_abs_w = float(np.sum(np.abs(w)))
-    min_required = 2 * strategy.config.commission_rate + strategy.config.min_profit_margin_pct
+    min_required = (
+        2 * strategy.config.commission_rate + strategy.config.min_profit_margin_pct
+    )
 
-    z = 4.0   # large deviation
+    z = 4.0  # large deviation
     z_change = abs(z) - strategy.config.zscore_exit  # 3.5
     basket.spread_std = 0.05  # high volatility spread
 
@@ -481,7 +550,9 @@ def test_is_profitable_clearly_unprofitable(strategy, basket):
     """Low z + low spread_std → below commission + margin."""
     w = np.array(basket.cointegrating_vector)
     total_abs_w = float(np.sum(np.abs(w)))
-    min_required = 2 * strategy.config.commission_rate + strategy.config.min_profit_margin_pct
+    min_required = (
+        2 * strategy.config.commission_rate + strategy.config.min_profit_margin_pct
+    )
 
     z = 2.0
     z_change = abs(z) - strategy.config.zscore_exit  # 1.5
@@ -497,7 +568,9 @@ def test_is_profitable_negative_z(strategy, basket):
     """Negative z behaves identically to positive z (uses abs(z))."""
     w = np.array(basket.cointegrating_vector)
     total_abs_w = float(np.sum(np.abs(w)))
-    min_required = 2 * strategy.config.commission_rate + strategy.config.min_profit_margin_pct
+    min_required = (
+        2 * strategy.config.commission_rate + strategy.config.min_profit_margin_pct
+    )
 
     z_neg = -3.0
     z_pos = 3.0
@@ -515,7 +588,9 @@ def test_is_profitable_at_entry_threshold(strategy, basket):
     """At exactly zscore_entry, profitability depends on spread_std."""
     w = np.array(basket.cointegrating_vector)
     total_abs_w = float(np.sum(np.abs(w)))
-    min_required = 2 * strategy.config.commission_rate + strategy.config.min_profit_margin_pct
+    min_required = (
+        2 * strategy.config.commission_rate + strategy.config.min_profit_margin_pct
+    )
     z_change = strategy.config.zscore_entry - strategy.config.zscore_exit  # 1.5
 
     # With spread_std large enough to be profitable
@@ -576,7 +651,9 @@ def test_is_profitable_commission_edge(strategy, basket):
     """Commission alone (without margin) can eat all expected profit."""
     w = np.array(basket.cointegrating_vector)
     total_abs_w = float(np.sum(np.abs(w)))
-    min_required = 2 * strategy.config.commission_rate + strategy.config.min_profit_margin_pct
+    min_required = (
+        2 * strategy.config.commission_rate + strategy.config.min_profit_margin_pct
+    )
 
     # Set spread_std so expected_profit_pct is between
     # 2 * commission_rate and (2 * commission_rate + margin)
@@ -780,6 +857,27 @@ async def test_on_position_closed_keeps_basket_on_take_profit(strategy, basket):
 
 
 @pytest.mark.asyncio
+async def test_on_position_closed_keeps_basket_on_profitable_holding(strategy, basket):
+    """PROFITABLE_HOLDING_EXCEEDED does not expire the basket."""
+    position = MagicMock(spec=Position)
+    position.id = "pos_1"
+    position.legs = []
+    position.metadata = {
+        "basket_assets": list(basket.assets),
+        "triggered_by": "position_monitor",
+        "reason": PositionCloseReason.PROFITABLE_HOLDING_EXCEEDED,
+    }
+
+    expire_spy = AsyncMock(wraps=strategy.basket_manager.expire_basket)
+    strategy.basket_manager.expire_basket = expire_spy  # type: ignore[method-assign]
+
+    await strategy.on_position_closed(position)
+
+    expire_spy.assert_not_awaited()
+    assert strategy.basket_manager.is_active(basket.assets)
+
+
+@pytest.mark.asyncio
 async def test_on_position_closed_keeps_basket_on_mean_reversion(strategy, basket):
     """Strategy's own MEAN_REVERSION close does not expire the basket."""
     position = MagicMock(spec=Position)
@@ -800,9 +898,7 @@ async def test_on_position_closed_keeps_basket_on_mean_reversion(strategy, baske
 
 
 @pytest.mark.asyncio
-async def test_on_position_closed_keeps_basket_when_metadata_missing(
-    strategy, basket
-):
+async def test_on_position_closed_keeps_basket_when_metadata_missing(strategy, basket):
     """A position without basket_assets metadata is ignored."""
     position = MagicMock(spec=Position)
     position.id = "pos_1"
@@ -857,9 +953,7 @@ async def test_on_position_closed_does_not_publish_trading_unlock_on_normal_clos
 
     await strategy.on_position_closed(position)
 
-    publisher_calls = [
-        c for c in published_trading_unlocks()
-    ]
+    publisher_calls = [c for c in published_trading_unlocks()]
     assert len(publisher_calls) == 0
 
 

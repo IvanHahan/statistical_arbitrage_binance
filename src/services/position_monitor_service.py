@@ -20,11 +20,11 @@ from src.domain import (
 from src.services.event_bus import EventType, get_bus
 from src.services.event_bus.in_memory import Listener
 from src.services.event_bus.market_symbols import publish_market_symbols_updated
+from src.services.event_bus.payloads import parse_tick_data
 from src.services.event_bus.service import RedisEventBusService
 from src.services.service import Service, make_service_state
-from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig
-from src.services.event_bus.payloads import parse_tick_data
 from src.strategies.base_strategy import TickListener
+from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig
 from src.utils.logging import logger
 
 SERVICE_ID = "position_monitor"
@@ -57,6 +57,11 @@ class PositionMonitorConfig(BaseModel):
     sync_interval_ms: int = 1000
     max_holding_period: Optional[int] = 86400
     max_holding_period_enabled: bool = True
+    # Close a still-green position that never hit TP / mean-reversion exit.
+    # ``None`` disables. Requires unrealized PnL above ``min_profitable_pnl_usd``.
+    max_profitable_holding_period: Optional[int] = None
+    max_profitable_holding_period_enabled: bool = True
+    min_profitable_pnl_usd: float = 2.0
     enabled: bool = True
     stop_loss_mode: Literal["fixed", "trailing"] = "trailing"
     stream_prefix: str = "market_data"
@@ -275,9 +280,7 @@ class PositionMonitorService(Service, TickListener):
         if to_remove:
             self.remove_symbols(to_remove)
 
-    async def _publish_market_symbols(
-        self, *, symbols: set[str] | None = None
-    ) -> None:
+    async def _publish_market_symbols(self, *, symbols: set[str] | None = None) -> None:
         """Publish open-position symbol demand for the market collector."""
         if symbols is None:
             symbols = set(await self.position_crud.get_active_symbols())
@@ -330,9 +333,7 @@ class PositionMonitorService(Service, TickListener):
             position.total_unrealized_pnl = sum(
                 leg.unrealized_pnl for leg in position.legs
             )
-            position.total_expected_pnl = sum(
-                leg.expected_pnl for leg in position.legs
-            )
+            position.total_expected_pnl = sum(leg.expected_pnl for leg in position.legs)
             await self.position_crud.store_pnl(position)
 
     async def _on_market_tick_event(self, payload: dict) -> None:
@@ -386,9 +387,7 @@ class PositionMonitorService(Service, TickListener):
     async def _check_positions_for_symbol(
         self, symbol: str, current_price: float
     ) -> None:
-        active_positions = await self.position_crud.get_active_positions(
-            symbol=symbol
-        )
+        active_positions = await self.position_crud.get_active_positions(symbol=symbol)
 
         for position in active_positions:
             self._initialize_position_risk_state(position)
@@ -422,9 +421,7 @@ class PositionMonitorService(Service, TickListener):
                 )
                 continue
 
-            per_position_sl = position.metadata.get(
-                "stop_loss_pct", self.config.stop_loss_pct
-            )
+            per_position_sl = self._resolve_stop_loss_pct(position)
             max_holding_period = self._resolve_max_holding_period(position)
 
             if (
@@ -466,6 +463,28 @@ class PositionMonitorService(Service, TickListener):
                     await self._trigger_close(
                         position, reason=PositionCloseReason.TAKE_PROFIT_HIT
                     )
+                    continue
+
+            if self._is_profitable_holding_exceeded(
+                position, combined_pnl_usd=combined_pnl_usd
+            ):
+                await self._trigger_close(
+                    position,
+                    reason=PositionCloseReason.PROFITABLE_HOLDING_EXCEEDED,
+                )
+
+    def _resolve_stop_loss_pct(self, position: Position) -> float:
+        """Return the effective stop-loss fraction.
+
+        Uses the tighter (minimum) of the strategy-stamped metadata value and
+        the global monitor config. A wide basket stamp (3–7%) must not override
+        a tighter operator cap.
+        """
+        stamped = position.metadata.get("stop_loss_pct")
+        global_cap = self.config.stop_loss_pct
+        if stamped is not None:
+            return min(float(stamped), float(global_cap))
+        return float(global_cap)
 
     def _resolve_max_holding_period(self, position: Position) -> Optional[float]:
         """Return the effective holding-period cap in seconds.
@@ -483,6 +502,37 @@ class PositionMonitorService(Service, TickListener):
         if global_cap is not None:
             return float(global_cap)
         return None
+
+    def _is_profitable_holding_exceeded(
+        self,
+        position: Position,
+        *,
+        combined_pnl_usd: float,
+    ) -> bool:
+        """True when a still-green position has been open longer than the cap.
+
+        Does not invalidate baskets and does not lock trading — it frees
+        capital stuck in mild winners that never hit TP / mean reversion.
+        """
+        if not self.config.max_profitable_holding_period_enabled:
+            return False
+        cap = self.config.max_profitable_holding_period
+        if cap is None:
+            return False
+        if combined_pnl_usd <= self.config.min_profitable_pnl_usd:
+            return False
+        holding_period = (
+            datetime.now(timezone.utc) - position.entry_time
+        ).total_seconds()
+        if holding_period <= float(cap):
+            return False
+        logger.info(
+            f"Position {position.id} profitable holding exceeded: "
+            f"held={holding_period:.0f}s > cap={cap}s, "
+            f"pnl_usd={combined_pnl_usd:.2f} "
+            f"> min={self.config.min_profitable_pnl_usd:.2f}"
+        )
+        return True
 
     def _is_trailing_stop_hit(
         self,
