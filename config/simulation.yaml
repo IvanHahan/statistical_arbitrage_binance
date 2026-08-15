@@ -112,7 +112,7 @@ basket_discoveries:
     min_correlation: 0.6
     max_trace_pvalue: 0.05
     min_half_life_hours: 1.0
-    max_half_life_hours: 16.0 # prefer baskets that can revert inside the 24h hold
+    max_half_life_hours: 30.0
     expiry_multiplier: 4.0
     max_expiry_hours: 12.0
     max_baskets: 40
@@ -133,8 +133,6 @@ basket_discoveries:
     basket_size: 5
     universe: top50 # C(40,5) = 658,008 — feasible
     universe_top_k: 40
-    max_baskets: 20
-    max_half_life_hours: 12.0
   basket_strategy_7:
     <<: *discovery_base
     basket_size: 7
