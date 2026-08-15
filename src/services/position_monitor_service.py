@@ -20,11 +20,11 @@ from src.domain import (
 from src.services.event_bus import EventType, get_bus
 from src.services.event_bus.in_memory import Listener
 from src.services.event_bus.market_symbols import publish_market_symbols_updated
+from src.services.event_bus.payloads import parse_tick_data
 from src.services.event_bus.service import RedisEventBusService
 from src.services.service import Service, make_service_state
-from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig
-from src.services.event_bus.payloads import parse_tick_data
 from src.strategies.base_strategy import TickListener
+from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig
 from src.utils.logging import logger
 
 SERVICE_ID = "position_monitor"
@@ -280,9 +280,7 @@ class PositionMonitorService(Service, TickListener):
         if to_remove:
             self.remove_symbols(to_remove)
 
-    async def _publish_market_symbols(
-        self, *, symbols: set[str] | None = None
-    ) -> None:
+    async def _publish_market_symbols(self, *, symbols: set[str] | None = None) -> None:
         """Publish open-position symbol demand for the market collector."""
         if symbols is None:
             symbols = set(await self.position_crud.get_active_symbols())
@@ -335,9 +333,7 @@ class PositionMonitorService(Service, TickListener):
             position.total_unrealized_pnl = sum(
                 leg.unrealized_pnl for leg in position.legs
             )
-            position.total_expected_pnl = sum(
-                leg.expected_pnl for leg in position.legs
-            )
+            position.total_expected_pnl = sum(leg.expected_pnl for leg in position.legs)
             await self.position_crud.store_pnl(position)
 
     async def _on_market_tick_event(self, payload: dict) -> None:
@@ -391,9 +387,7 @@ class PositionMonitorService(Service, TickListener):
     async def _check_positions_for_symbol(
         self, symbol: str, current_price: float
     ) -> None:
-        active_positions = await self.position_crud.get_active_positions(
-            symbol=symbol
-        )
+        active_positions = await self.position_crud.get_active_positions(symbol=symbol)
 
         for position in active_positions:
             self._initialize_position_risk_state(position)
@@ -427,9 +421,7 @@ class PositionMonitorService(Service, TickListener):
                 )
                 continue
 
-            per_position_sl = position.metadata.get(
-                "stop_loss_pct", self.config.stop_loss_pct
-            )
+            per_position_sl = self._resolve_stop_loss_pct(position)
             max_holding_period = self._resolve_max_holding_period(position)
 
             if (
@@ -480,6 +472,19 @@ class PositionMonitorService(Service, TickListener):
                     position,
                     reason=PositionCloseReason.PROFITABLE_HOLDING_EXCEEDED,
                 )
+
+    def _resolve_stop_loss_pct(self, position: Position) -> float:
+        """Return the effective stop-loss fraction.
+
+        Uses the tighter (minimum) of the strategy-stamped metadata value and
+        the global monitor config. A wide basket stamp (3–7%) must not override
+        a tighter operator cap.
+        """
+        stamped = position.metadata.get("stop_loss_pct")
+        global_cap = self.config.stop_loss_pct
+        if stamped is not None:
+            return min(float(stamped), float(global_cap))
+        return float(global_cap)
 
     def _resolve_max_holding_period(self, position: Position) -> Optional[float]:
         """Return the effective holding-period cap in seconds.

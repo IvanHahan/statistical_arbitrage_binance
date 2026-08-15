@@ -21,6 +21,7 @@ class PositionCloseReason(str, Enum):
     TRAILING_STOP_HIT = "TRAILING_STOP_HIT"
     TAKE_PROFIT_HIT = "TAKE_PROFIT_HIT"
     MEAN_REVERSION = "MEAN_REVERSION"
+    ZSCORE_STOP = "ZSCORE_STOP"
     MANUAL = "Manual"
 
 
@@ -28,6 +29,7 @@ class PositionCloseReason(str, Enum):
 INVALIDATING_CLOSE_REASONS = {
     PositionCloseReason.STOP_LOSS_HIT,
     PositionCloseReason.HOLDING_PERIOD_EXCEEDED,
+    PositionCloseReason.ZSCORE_STOP,
 }
 
 

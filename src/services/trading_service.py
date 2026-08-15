@@ -328,7 +328,7 @@ class TradingService(Service):
                     if l.price is not None
                 }
 
-                close_metadata = {}
+                close_metadata = dict(signal.metadata or {})
                 if execution_result.error:
                     close_metadata["partial_close"] = True
                 position = await self._persist_close_position(
