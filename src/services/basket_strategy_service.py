@@ -50,6 +50,8 @@ class BasketStrategyConfig(BaseModel):
     zscore_exit: float = 0.5
     # Close (and refuse new entries) when |z| reaches this. ``None`` disables.
     zscore_stop: Optional[float] = None
+    # Exit when |z| moves this many sigma against the entry z (same sign).
+    zscore_adverse_expansion: Optional[float] = None
     max_positions: int = 1
     max_positions_per_basket: int = 1
     commission_rate: float = 0.0005
@@ -107,6 +109,7 @@ class BasketStrategyService(BaseStrategy):
             f"BasketStrategyService initialized: {strategy_name} "
             f"z_entry={self.config.zscore_entry}, z_exit={self.config.zscore_exit}, "
             f"z_stop={self.config.zscore_stop}, "
+            f"z_adverse={self.config.zscore_adverse_expansion}, "
             f"max_positions={self.config.max_positions}"
         )
 
@@ -723,6 +726,26 @@ class BasketStrategyService(BaseStrategy):
 
         await self._open_position(z, basket, prices)
 
+    def _should_zscore_stop(self, position: Position, z: float) -> bool:
+        """True when live z hits the absolute cap or adverse expansion from entry."""
+        if self.config.zscore_stop is not None and abs(z) >= self.config.zscore_stop:
+            return True
+
+        expansion = self.config.zscore_adverse_expansion
+        if expansion is None:
+            return False
+
+        z_entry_raw = position.metadata.get("z_score_at_entry")
+        if z_entry_raw is None:
+            return False
+
+        z_entry = float(z_entry_raw)
+        if z_entry > 0 and z > z_entry:
+            return (z - z_entry) >= expansion
+        if z_entry < 0 and z < z_entry:
+            return (z_entry - z) >= expansion
+        return False
+
     def _is_profitable(self, z: float, basket: DiscoveredBasket) -> bool:
         z_change = abs(z) - self.config.zscore_exit
         expected_spread_change = z_change * basket.spread_std
@@ -831,10 +854,7 @@ class BasketStrategyService(BaseStrategy):
 
             if abs(z) < self.config.zscore_exit:
                 await self._close_position(position, PositionCloseReason.MEAN_REVERSION)
-            elif (
-                self.config.zscore_stop is not None
-                and abs(z) >= self.config.zscore_stop
-            ):
+            elif self._should_zscore_stop(position, z):
                 await self._close_position(position, PositionCloseReason.ZSCORE_STOP)
 
     async def _close_position(

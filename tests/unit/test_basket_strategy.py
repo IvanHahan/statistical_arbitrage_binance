@@ -149,6 +149,7 @@ def test_config_defaults():
     assert cfg.zscore_entry == 2.0
     assert cfg.zscore_exit == 0.5
     assert cfg.zscore_stop is None
+    assert cfg.zscore_adverse_expansion is None
     assert cfg.max_stop_loss_pct is None
     assert cfg.commission_rate == 0.0005
 
@@ -411,6 +412,51 @@ async def test_entry_skipped_when_zscore_past_stop(strategy, basket):
     await strategy.process_basket(basket)
 
     assert not published_trade_signals()
+
+
+@pytest.mark.asyncio
+async def test_exit_closes_on_adverse_z_expansion(strategy, basket):
+    """Exit when z moves against entry by zscore_adverse_expansion."""
+    strategy.config.zscore_stop = 3.5
+    strategy.config.zscore_adverse_expansion = 0.8
+
+    def _mock_leg(symbol, side):
+        leg = MagicMock(symbol=symbol, side=side)
+        leg.id = f"leg_{symbol}"
+        leg.quantity = 0.01
+        leg.current_price = 40000.0 if symbol == "BTCUSDT" else 2500.0
+        leg.entry_price = leg.current_price
+        return leg
+
+    position = MagicMock(spec=Position)
+    position.id = "test_pos_adverse"
+    position.legs = [
+        _mock_leg("BTCUSDT", "LONG"),
+        _mock_leg("ETHUSDT", "SHORT"),
+        _mock_leg("BNBUSDT", "SHORT"),
+    ]
+    position.metadata = {
+        "basket_assets": list(basket.assets),
+        "z_score_at_entry": 2.2,
+    }
+
+    strategy.position_crud.get_active_positions.return_value = [position]
+
+    w = np.array(basket.cointegrating_vector)
+    log_prices = np.log([40000.0, 2500.0, 300.0])
+    state = strategy._baskets[basket.assets]
+    state.spread_std = 0.01
+    # z = +3.05 → +0.85 from entry +2.2 (below absolute cap 3.5)
+    state.spread_mean = float(w @ log_prices) - 3.05 * state.spread_std
+
+    for asset, price in [("BTCUSDT", 40000.0), ("ETHUSDT", 2500.0), ("BNBUSDT", 300.0)]:
+        strategy.prices[asset] = price
+
+    await strategy.process_basket(basket)
+
+    signals = published_trade_signals()
+    assert signals
+    assert signals[-1]["metadata"]["reason"] == "ZSCORE_STOP"
 
 
 @pytest.mark.asyncio
