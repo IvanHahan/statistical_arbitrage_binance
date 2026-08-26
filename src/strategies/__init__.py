@@ -1,5 +1,11 @@
 from typing import Iterator, Optional, Type, Tuple, Any
 
+from .agent_strategy import (
+    AgentStrategy,
+    AgentStrategyConfig,
+    is_agent_strategy,
+    iter_agent_strategy_entries,
+)
 from .base_strategy import BaseStrategy
 from .llm_strategy import LLMStrategy
 from .trend_strategy import TrendStrategy
@@ -24,8 +30,24 @@ def get_strategy_class(name: str) -> Optional[Type[BaseStrategy]]:
         from src.services.basket_strategy_service import BasketStrategyService
 
         return BasketStrategyService
+    if is_agent_strategy(name):
+        return AgentStrategy
     if name == "trend_strategy":
         return TrendStrategy
     if name == "llm_strategy":
         return LLMStrategy
     return None
+
+
+__all__ = [
+    "AgentStrategy",
+    "AgentStrategyConfig",
+    "BaseStrategy",
+    "LLMStrategy",
+    "TrendStrategy",
+    "get_strategy_class",
+    "is_agent_strategy",
+    "is_basket_strategy",
+    "iter_agent_strategy_entries",
+    "iter_basket_strategy_entries",
+]

@@ -25,10 +25,10 @@ class RedisConfig(PydanticBaseSettings):
     - Nested in ``Settings``: ``REDIS__HOST`` / ``REDIS__PORT``
       (``env_nested_delimiter = "__"``).
 
-    The ``db`` field is a within-mode logical db number (not a
-    cross-mode identifier) and stays a regular field. The
-    ``trading_testnet`` / ``trading_live`` cross-mode db-index split
-    was rejected by ADR-006 § Decision 1; the topology is the identity.
+    The ``db`` field selects the Redis logical database. Per ADR-021,
+    compose uses ``REDIS_DB=0`` for testnet and ``REDIS_DB=1`` for live
+    against a **single** Redis container (superseding ADR-006's dual
+    Redis services).
 
     The image's connection is fixed at build time — there is no
     runtime mode flag flip on the config (T-034c deleted the prior

@@ -1,0 +1,66 @@
+# Optional agent-strategy slice (ADR-020 / T-047).
+# Merge or copy these `strategies:` entries into your active simulation YAML
+# when running the TradingAgents pipeline. Analysis runs in-process from
+# AgentScreenerJob (asyncio.to_thread → propagate). Keep analysis_dry_run
+# true unless LLM provider keys are set on the app container.
+
+environment: simulation
+
+global_config:
+  commission_rate: 0.0005
+  backoff_entry_sec: 1800
+
+position_monitor:
+  stop_loss_mode: fixed
+  stop_loss_pct: 0.015
+  take_profit_pct: null
+  take_profit_usd: null
+  max_holding_period: 86400
+  max_holding_period_enabled: true
+
+logging:
+  verbosity: INFO
+  debug: false
+  log_dir: ./logs/
+
+market_collector:
+  symbols:
+    - BTCUSDT
+
+execution:
+  execution_mode: exchange
+  client_type: futures
+  leverage_ratio: 3
+  margin_mode: CROSSED
+  dry_run: true
+
+trade_manager:
+  position_budget_usd: 100
+
+strategies:
+  agent_crypto:
+    profile: crypto_binance
+    top_k: 5
+    screener_interval_sec: 900
+    quote_asset: USDT
+    max_positions: 3
+    trade_actions: [Buy, Sell]
+    analysis_dry_run: true
+    stop_loss_pct: 0.02
+
+  agent_equity:
+    profile: equity_yahoo
+    top_k: 5
+    screener_interval_sec: 3600
+    universe:
+      - AAPL
+      - MSFT
+      - NVDA
+      - GOOGL
+      - AMZN
+    # Only symbols listed here can open on Binance (tokenized / listed products).
+    # Empty map ⇒ equity decisions notify but do not trade until mapped.
+    symbol_map: {}
+    max_positions: 2
+    trade_actions: [Buy, Sell]
+    analysis_dry_run: true

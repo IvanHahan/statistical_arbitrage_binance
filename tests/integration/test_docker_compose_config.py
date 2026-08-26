@@ -131,11 +131,10 @@ def _app_services(compose: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
 
 
 def _expected_infra_host(service_name: str) -> str:
-    """The per-service infra host binding (per ADR-012).
+    """The per-service TimescaleDB mode suffix (per ADR-012).
 
-    `app-testnet` / `trading-engine-testnet` -> `timescaledb-testnet`
-    + `redis-testnet`. `app-live` / `trading-engine-live` ->
-    `timescaledb-live` + `redis-live`.
+    Redis is shared (ADR-021); apps still use mode-specific env files
+    (``.env.testnet`` / ``.env.live``) and ``REDIS_DB`` 0 vs 1.
     """
     if "live" in service_name:
         return "live"
@@ -188,13 +187,12 @@ class TestAppServiceEnvironment:
 
     def test_per_mode_infra_binding_via_env_file(self, compose_path: Path) -> None:
         """Each `app-*` / `trading-engine-*` service must point at the
-        correct per-mode infra (per ADR-012 § D1).
+        correct per-mode infra (per ADR-012 § D1 + ADR-021).
 
-        The per-service binding is expressed via the `env_file:`
-        reference (`.env.testnet` for testnet services; `.env.live`
-        for live services) — the env file carries the per-service
-        `DATABASE_HOST` / `REDIS_HOST` pointing at the correct
-        `timescaledb-<mode>` / `redis-<mode>` compose service.
+        Env-file presence is required. Redis host/DB are asserted on the
+        compose ``environment:`` block (repo SSOT) so a stale local
+        ``.env.live`` does not fail CI; templates document the same
+        values for operators.
         """
         compose = _load_compose(compose_path)
         for name, svc in _app_services(compose):
@@ -206,7 +204,17 @@ class TestAppServiceEnvironment:
                 f"{compose_path.name}::{name} must reference "
                 f"`env_file: {expected_env_file}` so the per-service "
                 "env file carries the per-mode DATABASE_HOST / "
-                "REDIS_HOST. See ADR-012 § D1."
+                "REDIS_DB. See ADR-012 § D1 + ADR-021."
+            )
+            compose_env = _parse_env_block(svc.get("environment", {}))
+            assert compose_env.get("REDIS_HOST") == "redis", (
+                f"{compose_path.name}::{name} compose REDIS_HOST must be "
+                f"'redis' (ADR-021), got {compose_env.get('REDIS_HOST')!r}"
+            )
+            expected_db = "1" if "live" in name else "0"
+            assert str(compose_env.get("REDIS_DB")) == expected_db, (
+                f"{compose_path.name}::{name} compose REDIS_DB must be "
+                f"{expected_db}, got {compose_env.get('REDIS_DB')!r}"
             )
 
     def test_per_service_db_host_present(self, compose_path: Path) -> None:

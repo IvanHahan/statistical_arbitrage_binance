@@ -86,7 +86,7 @@ services:
       - DATABASE_NAME=trading_db
       - DATABASE_USER=postgres
       - DATABASE_PASSWORD=postgres
-      - REDIS_HOST=redis-testnet
+      - REDIS_HOST=redis
       - REDIS_PORT=6379
       - REDIS_DB=0
       - BINANCE_SDK=futures
@@ -95,7 +95,7 @@ services:
         condition: service_completed_successfully
       timescaledb-testnet:
         condition: service_healthy
-      redis-testnet:
+      redis:
         condition: service_healthy
     volumes:
       - ./src:/app/src
@@ -133,16 +133,16 @@ services:
       - DATABASE_NAME=trading_db
       - DATABASE_USER=postgres
       - DATABASE_PASSWORD=postgres
-      - REDIS_HOST=redis-live
+      - REDIS_HOST=redis
       - REDIS_PORT=6379
-      - REDIS_DB=0
+      - REDIS_DB=1
       - BINANCE_SDK=futures
     depends_on:
       migration-live:
         condition: service_completed_successfully
       timescaledb-live:
         condition: service_healthy
-      redis-live:
+      redis:
         condition: service_healthy
     volumes:
       - ./src:/app/src
@@ -218,36 +218,17 @@ services:
       start_period: 0s
 
   # ============================================================================
-  # Redis — TESTNET stack (host port 6379).
+  # Redis — shared by testnet + live (ADR-021).
+  # Isolate modes with REDIS_DB=0 (testnet) and REDIS_DB=1 (live).
+  # Host port 6379 only (6380 removed).
   # ============================================================================
-  redis-testnet:
+  redis:
     image: redis:7.2-alpine
-    container_name: trading_redis_testnet
+    container_name: trading_redis
     ports:
       - "6379:6379"
     volumes:
-      - redis_testnet:/data
-    networks:
-      - trading_network
-    restart: unless-stopped
-    command: redis-server --appendonly yes
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 10s
-      retries: 5
-      start_period: 5s
-
-  # ============================================================================
-  # Redis — LIVE stack (host port 6380).
-  # ============================================================================
-  redis-live:
-    image: redis:7.2-alpine
-    container_name: trading_redis_live
-    ports:
-      - "6380:6379"
-    volumes:
-      - redis_live:/data
+      - redis_data:/data
     networks:
       - trading_network
     restart: unless-stopped
@@ -266,8 +247,7 @@ services:
 volumes:
   tsdb_testnet:
   tsdb_live:
-  redis_testnet:
-  redis_live:
+  redis_data:
 
 networks:
   trading_network:

@@ -23,9 +23,9 @@ help:
 	@echo ""
 	@echo "Docker infrastructure (per-mode stacks; see ADR-006 + ADR-012):"
 	@echo "  docker-up           - Bring up the FULL testnet stack (default; safe local default)"
-	@echo "  docker-up-testnet   - Bring up timescaledb-testnet + redis-testnet + migration-testnet + app-testnet"
-	@echo "  docker-up-live      - Bring up timescaledb-live + redis-live + migration-live + app-live"
-	@echo "  docker-up-both      - Bring up both stacks (full isolation)"
+	@echo "  docker-up-testnet   - Bring up timescaledb-testnet + redis + migration-testnet + app-testnet"
+	@echo "  docker-up-live      - Bring up timescaledb-live + redis + migration-live + app-live"
+	@echo "  docker-up-both      - Bring up both stacks (shared redis DB 0/1; ADR-021)"
 	@echo "  docker-down         - Stop whichever stack is up (with log of what was stopped)"
 	@echo "  docker-down-testnet - Stop testnet stack only"
 	@echo "  docker-down-live    - Stop live stack only"
@@ -102,35 +102,35 @@ docker-up:
 	@make docker-up-testnet
 
 docker-up-testnet:
-	@echo "[T-034d/ADR-012] Bringing up testnet stack: timescaledb-testnet + redis-testnet + migration-testnet + app-testnet..."
-	docker compose up -d timescaledb-testnet redis-testnet migration-testnet app-testnet
+	@echo "[ADR-012/021] Bringing up testnet stack: timescaledb-testnet + redis + migration-testnet + app-testnet..."
+	docker compose up -d timescaledb-testnet redis migration-testnet app-testnet
 
 docker-up-live:
-	@echo "[T-034d/ADR-012] Bringing up live stack: timescaledb-live + redis-live + migration-live + app-live..."
-	docker compose up -d timescaledb-live redis-live migration-live app-live
+	@echo "[ADR-012/021] Bringing up live stack: timescaledb-live + redis + migration-live + app-live..."
+	docker compose up -d timescaledb-live redis migration-live app-live
 
 docker-up-both:
-	@echo "[T-034d/ADR-012] Bringing up BOTH stacks (testnet + live)..."
-	docker compose up -d timescaledb-testnet redis-testnet migration-testnet app-testnet timescaledb-live redis-live migration-live app-live
+	@echo "[ADR-012/021] Bringing up BOTH stacks (shared redis; ADR-021)..."
+	docker compose up -d timescaledb-testnet redis migration-testnet app-testnet timescaledb-live migration-live app-live
 
 docker-down:
-	@echo "[T-034d/ADR-012] Stopping whichever stack is up (use docker-down-testnet / docker-down-live / docker-down-both to be explicit)..."
+	@echo "[ADR-012] Stopping whichever stack is up (use docker-down-testnet / docker-down-live / docker-down-both to be explicit)..."
 	docker compose down
 
 docker-down-testnet:
-	@echo "[T-034d/ADR-012] Stopping testnet stack..."
-	docker compose stop timescaledb-testnet redis-testnet migration-testnet app-testnet
-	docker compose rm -f timescaledb-testnet redis-testnet migration-testnet app-testnet
+	@echo "[ADR-012/021] Stopping testnet app/DB (leaves shared redis running)..."
+	docker compose stop timescaledb-testnet migration-testnet app-testnet
+	docker compose rm -f timescaledb-testnet migration-testnet app-testnet
 
 docker-down-live:
-	@echo "[T-034d/ADR-012] Stopping live stack..."
-	docker compose stop timescaledb-live redis-live migration-live app-live
-	docker compose rm -f timescaledb-live redis-live migration-live app-live
+	@echo "[ADR-012/021] Stopping live app/DB (leaves shared redis running)..."
+	docker compose stop timescaledb-live migration-live app-live
+	docker compose rm -f timescaledb-live migration-live app-live
 
 docker-down-both:
-	@echo "[T-034d/ADR-012] Stopping BOTH stacks..."
-	docker compose stop timescaledb-testnet redis-testnet migration-testnet app-testnet timescaledb-live redis-live migration-live app-live
-	docker compose rm -f timescaledb-testnet redis-testnet migration-testnet app-testnet timescaledb-live redis-live migration-live app-live
+	@echo "[ADR-012/021] Stopping BOTH stacks including shared redis..."
+	docker compose stop timescaledb-testnet migration-testnet app-testnet timescaledb-live migration-live app-live redis
+	docker compose rm -f timescaledb-testnet migration-testnet app-testnet timescaledb-live migration-live app-live redis
 
 docker-logs:
 	docker compose logs -f
@@ -219,26 +219,26 @@ db-reset-live:
 dev-start-testnet: docker-up
 	@echo "Testnet infrastructure services started (no app container)"
 	@echo "TimescaleDB (testnet): localhost:5432"
-	@echo "Redis (testnet):       localhost:6379"
+	@echo "Redis (shared):       localhost:6379  (REDIS_DB=0 for testnet)"
 	@echo "Prometheus: http://localhost:9090"
 	@echo "Grafana: http://localhost:3000"
 	@echo ""
 	@echo "Run the app locally: make run"
 
 dev-start-live:
-	@echo "[T-034d/ADR-012] Bringing up LIVE infra (no app container)..."
-	docker compose up -d timescaledb-live redis-live
+	@echo "[ADR-012/021] Bringing up LIVE infra (no app container)..."
+	docker compose up -d timescaledb-live redis
 	@echo "Live infrastructure services started (no app container)"
 	@echo "TimescaleDB (live): localhost:5433"
-	@echo "Redis (live):       localhost:6380"
+	@echo "Redis (shared):     localhost:6379  (use REDIS_DB=1 for live)"
 	@echo ""
 	@echo "Run the app locally: make run (with MODE=live + .env.live)"
 
 dev-start-both:
-	docker compose up -d timescaledb-testnet redis-testnet timescaledb-live redis-live
-	@echo "BOTH infra stacks started (no app containers)"
-	@echo "Testnet: localhost:5432 (TSDB) + localhost:6379 (Redis)"
-	@echo "Live:    localhost:5433 (TSDB) + localhost:6380 (Redis)"
+	docker compose up -d timescaledb-testnet timescaledb-live redis
+	@echo "BOTH infra stacks started (no app containers; shared redis ADR-021)"
+	@echo "Testnet: localhost:5432 (TSDB) + Redis DB 0 on :6379"
+	@echo "Live:    localhost:5433 (TSDB) + Redis DB 1 on :6379"
 
 dev-stop: docker-down
 	@echo "Infrastructure services stopped"

@@ -1,0 +1,175 @@
+"""Unit tests for AgentStrategy decision policy (ADR-020)."""
+
+from __future__ import annotations
+
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from src.agent_pipeline.schemas import AgentDecisionPayload
+from src.strategies.agent_strategy import AgentStrategy, AgentStrategyConfig
+from src.strategies.base_strategy import BaseStrategy, TickListener
+
+
+@pytest.fixture
+def position_crud():
+    crud = MagicMock()
+    crud.get_active_positions = AsyncMock(return_value=[])
+    return crud
+
+
+@pytest.fixture
+def strategy(position_crud):
+    cfg = AgentStrategyConfig(
+        profile="crypto_binance",
+        max_positions=2,
+        symbol_map={},
+    )
+    return AgentStrategy(
+        config=cfg,
+        position_crud=position_crud,
+        strategy_name="agent_crypto",
+    )
+
+
+def test_agent_strategy_is_not_tick_listener(strategy):
+    assert isinstance(strategy, BaseStrategy)
+    assert not isinstance(strategy, TickListener)
+
+
+@pytest.mark.asyncio
+async def test_hold_does_not_emit_signal(strategy, monkeypatch):
+    published = []
+
+    async def fake_publish(event_type, payload):
+        published.append((event_type, payload))
+
+    monkeypatch.setattr(
+        "src.strategies.agent_strategy.get_bus",
+        lambda: MagicMock(publish=fake_publish),
+    )
+    monkeypatch.setattr(
+        "src.strategies.agent_strategy.publish_alert",
+        AsyncMock(),
+    )
+    strategy.start_listening()
+    await strategy.handle_decision(
+        AgentDecisionPayload(
+            strategy_name="agent_crypto",
+            yahoo_ticker="SOL-USD",
+            binance_symbol="SOLUSDT",
+            analysis_date="2026-08-26",
+            action="Hold",
+            rating="Hold",
+            summary="neutral",
+        )
+    )
+    assert published == []
+
+
+@pytest.mark.asyncio
+async def test_buy_emits_trade_signal(strategy, monkeypatch):
+    published = []
+
+    async def fake_publish(event_type, payload):
+        published.append((str(event_type), payload))
+
+    monkeypatch.setattr(
+        "src.strategies.agent_strategy.get_bus",
+        lambda: MagicMock(publish=fake_publish),
+    )
+    monkeypatch.setattr(
+        "src.strategies.agent_strategy.publish_alert",
+        AsyncMock(),
+    )
+    strategy.start_listening()
+    await strategy.handle_decision(
+        AgentDecisionPayload(
+            strategy_name="agent_crypto",
+            yahoo_ticker="SOL-USD",
+            binance_symbol="SOLUSDT",
+            analysis_date="2026-08-26",
+            action="Buy",
+            rating="Buy",
+            summary="bullish",
+            confidence=0.8,
+        )
+    )
+    assert len(published) == 1
+    assert published[0][0] == "trade_signal"
+    assert "SOLUSDT" in published[0][1]["data"]
+
+
+@pytest.mark.asyncio
+async def test_unmapped_equity_skips(position_crud, monkeypatch):
+    cfg = AgentStrategyConfig(profile="equity_yahoo", symbol_map={})
+    strategy = AgentStrategy(
+        config=cfg,
+        position_crud=position_crud,
+        strategy_name="agent_equity",
+    )
+    alerts = []
+
+    async def fake_alert(msg, level="info"):
+        alerts.append(msg)
+
+    monkeypatch.setattr(
+        "src.strategies.agent_strategy.publish_alert",
+        fake_alert,
+    )
+    monkeypatch.setattr(
+        "src.strategies.agent_strategy.get_bus",
+        lambda: MagicMock(publish=AsyncMock()),
+    )
+    strategy.start_listening()
+    await strategy.handle_decision(
+        AgentDecisionPayload(
+            strategy_name="agent_equity",
+            yahoo_ticker="AAPL",
+            binance_symbol=None,
+            analysis_date="2026-08-26",
+            action="Buy",
+            rating="Buy",
+            summary="earnings",
+        )
+    )
+    assert any("no Binance symbol" in a for a in alerts)
+
+
+@pytest.mark.asyncio
+async def test_exit_only_ignores_opens(strategy, monkeypatch):
+    published = []
+
+    async def fake_publish(event_type, payload):
+        published.append(payload)
+
+    monkeypatch.setattr(
+        "src.strategies.agent_strategy.get_bus",
+        lambda: MagicMock(publish=fake_publish),
+    )
+    monkeypatch.setattr(
+        "src.strategies.agent_strategy.publish_alert",
+        AsyncMock(),
+    )
+    strategy.start_listening()
+    strategy.run_exit_only()
+    await strategy.handle_decision(
+        AgentDecisionPayload(
+            strategy_name="agent_crypto",
+            yahoo_ticker="SOL-USD",
+            binance_symbol="SOLUSDT",
+            analysis_date="2026-08-26",
+            action="Buy",
+            rating="Buy",
+            summary="bullish",
+        )
+    )
+    assert published == []
+
+
+def test_get_strategy_class_agent():
+    from src.strategies import get_strategy_class
+    from src.strategies.agent_strategy import AgentStrategy as AS
+
+    assert get_strategy_class("agent_crypto") is AS
+    assert get_strategy_class("agent_equity") is AS

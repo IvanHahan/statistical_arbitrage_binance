@@ -47,7 +47,7 @@ Run `make test-integration` if you touched `src/services/event_bus/`, `src/execu
 
 ## Repo layout
 ```
-docker-compose.yml          One-image, two-service dev compose: app-testnet (port 8000) + app-live (port 8001), same `trading-engine` image, each with its own `env_file:` (`.env.testnet` / `.env.live`); plus TimescaleDB + Redis per mode and per-mode one-shot migrations. See ADR-012.
+docker-compose.yml          One-image, two-service dev compose: app-testnet (port 8000) + app-live (port 8001), same `trading-engine` image, each with its own `env_file:` (`.env.testnet` / `.env.live`); TimescaleDB per mode; **one shared Redis** with `REDIS_DB=0|1` (ADR-021); per-mode migrations. See ADR-012 + ADR-021.
 docker-compose.prod.yml     Production compose: same one-image two-service split. See ADR-012.
 Dockerfile                  Single shared build target → `trading-engine:<sha>`. Mode is in the env file, not the image (ADR-012).
 
@@ -67,8 +67,9 @@ src/
 │   ├── postgres_service.py / redis_service.py
 │   ├── telegram_bot_service.py / telegram_notifier_service.py
 │   └── event_bus/               Redis Streams bus
-├── jobs/                    BaseJob + BasketDiscoveryJob + PositionReconcilerJob
-├── strategies/              BaseStrategy + trend / llm / price_tracker (basket lives under services/)
+├── jobs/                    BaseJob + BasketDiscoveryJob + AgentScreenerJob + PositionReconcilerJob
+├── strategies/              BaseStrategy + trend / llm / agent (basket under services/)
+├── agent_pipeline/          ADR-020 symbol map, decision schemas, in-process analyzer
 ├── execution/               Atomic multi-leg orders (exchange + paper)
 ├── basket_discovery/        Engine + models (job lives in src/jobs/)
 ├── telegram_bot/            Operator UI (commands, keyboards)
@@ -140,6 +141,7 @@ active work see `docs/TRACKER.md`; for session continuity see `docs/HANDOFF.md`.
 - Per-strategy dry-run — `dry_run` is global by design (ADR-015 D1).
 - Writing `stop_loss_pct` or `max_holding_period` into `Position.metadata` from outside the strategy — per [ADR-018](docs/adrs/adr-018-spread-based-stop-loss.md) D1 + D2 the strategy is the sole writer; `PositionMonitorService` is the sole reader (fallback to global config).
 - Re-introducing a per-exchange image / `Dockerfile.ibkr`, a runtime `EXCHANGE` switch (`switch_exchange`, `set_exchange`, Telegram `/exchange` toggle), or any `self.exchange =` assignment outside `Settings` — binding under [ADR-019](docs/adrs/adr-19-multi-exchange-engine.md) once Phase 0 lands. `EXCHANGE=binance|ibkr` is a sibling of `MODE`, startup-only, env-var-bound. (Phase 0 config axis not yet on `main`.)
+- Calling `TradingAgentsGraph.propagate` (or importing LangGraph) on strategy tick paths, collectors, or `TradingService`. Analysis belongs in `src/agent_pipeline/analyzer.py`, invoked only from `AgentScreenerJob` via `asyncio.to_thread` (ADR-020). Do not make `BaseStrategy` a mandatory `TickListener` again — tick-driven strategies opt in via the mixin; event-driven strategies (AgentStrategy) must not fake ticks.
 
 ## Skills that auto-load
 - `methodology` — process SSOT (DoD, handoff, PR checklist, branching, coverage) + templates

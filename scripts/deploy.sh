@@ -68,13 +68,13 @@ done
 services_for_stack() {
   case "$STACK" in
     live)
-      echo "timescaledb-live redis-live migration-live app-live"
+      echo "timescaledb-live redis migration-live app-live"
       ;;
     testnet)
-      echo "timescaledb-testnet redis-testnet migration-testnet app-testnet"
+      echo "timescaledb-testnet redis migration-testnet app-testnet"
       ;;
     both)
-      echo "timescaledb-testnet redis-testnet migration-testnet app-testnet timescaledb-live redis-live migration-live app-live"
+      echo "timescaledb-testnet redis migration-testnet app-testnet timescaledb-live migration-live app-live"
       ;;
   esac
 }

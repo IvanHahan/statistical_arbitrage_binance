@@ -14,7 +14,7 @@ from src.execution import create_execution_engine
 from src.infra.db import init_db
 from src.infra.exchange import BinanceClient, BinanceWebSocketClient
 from src.infra.redis_client import init_redis
-from src.jobs import BasketDiscoveryJob, PositionReconcilerJob
+from src.jobs import AgentScreenerJob, BasketDiscoveryJob, PositionReconcilerJob
 from src.services.basket_strategy_service import BasketStrategyService
 from src.services.event_bus.service import RedisEventBusService
 from src.services.market_collector_service import MarketCollectorService
@@ -27,9 +27,12 @@ from src.services.scheduler_service import SchedulerService
 from src.services.trading_service import TradingService
 from src.strategies import (
     get_strategy_class,
+    is_agent_strategy,
     is_basket_strategy,
+    iter_agent_strategy_entries,
     iter_basket_strategy_entries,
 )
+from src.strategies.agent_strategy import AgentStrategy, AgentStrategyConfig
 from src.utils.config import Settings, TelegramConfig
 from src.utils.logging import logger
 
@@ -124,8 +127,35 @@ def build_service_registry(settings: Settings) -> ServiceRegistry:
             job.job_id,
         )
 
+    for name, str_cfg in iter_agent_strategy_entries(settings.strategies):
+        agent_cfg: AgentStrategyConfig
+        if isinstance(str_cfg, AgentStrategyConfig):
+            agent_cfg = str_cfg
+        else:
+            agent_cfg = AgentStrategyConfig(**(str_cfg or {}))
+        agent_strategy = AgentStrategy(
+            config=agent_cfg,
+            position_crud=position_crud,
+            event_bus_service=event_bus,
+            db_pool=db,
+            strategy_name=name,
+        )
+        registry.register(agent_strategy)
+        screener = AgentScreenerJob(
+            strategy=agent_strategy,
+            config=agent_cfg,
+            exchange_client=exchange_client,
+        )
+        scheduler.register(screener)
+        logger.info(
+            "Agent registered: {} (profile={}, job_id={})",
+            name,
+            agent_cfg.profile,
+            screener.job_id,
+        )
+
     for name, str_cfg in settings.strategies.items():
-        if is_basket_strategy(name):
+        if is_basket_strategy(name) or is_agent_strategy(name):
             continue
         cls = get_strategy_class(name)
         if cls is None:
