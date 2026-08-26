@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from uuid import uuid4
 
 import numpy as np
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from src.basket_discovery.models import DiscoveredBasket
 from src.data_operations.discovered_baskets import (
@@ -66,6 +66,8 @@ class BasketStrategyConfig(BaseModel):
     half_life_multiplier: float = 5.0
     # Cap the stamped stop_loss_pct. ``None`` leaves the spread formula uncapped.
     max_stop_loss_pct: Optional[float] = None
+    # Skip loaded baskets that contain any of these symbols (hub / toxic names).
+    exclude_symbols: List[str] = Field(default_factory=list)
 
 
 class BasketStrategyService(BaseStrategy):
@@ -253,12 +255,19 @@ class BasketStrategyService(BaseStrategy):
         self, crud: DiscoveredBasketCRUD
     ) -> List[DiscoveredBasket]:
         try:
-            return await crud.get_active_baskets(strategy_type=self.strategy_name)
+            baskets = await crud.get_active_baskets(strategy_type=self.strategy_name)
         except Exception as exc:
             logger.warning(
                 f"Failed to load discovered baskets for " f"{self.strategy_name}: {exc}"
             )
             return []
+        return [b for b in baskets if not self._basket_has_excluded_symbol(b)]
+
+    def _basket_has_excluded_symbol(self, basket: DiscoveredBasket) -> bool:
+        excluded = {s.upper() for s in self.config.exclude_symbols}
+        if not excluded:
+            return False
+        return any(a.upper() in excluded for a in basket.assets)
 
     def _install_basket(self, basket: DiscoveredBasket) -> None:
         self._baskets[basket.assets] = basket

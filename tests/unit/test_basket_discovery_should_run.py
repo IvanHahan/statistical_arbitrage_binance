@@ -71,6 +71,29 @@ async def test_skip_state_blocked_active_when_any_active_basket():
 
 
 @pytest.mark.asyncio
+async def test_skip_state_expires_excluded_then_runs():
+    """Excluded-symbol baskets are soft-expired so discovery can refill."""
+    from src.basket_discovery.models import BasketDiscoveryConfig
+
+    toxic = MagicMock()
+    toxic.assets = ("BTCUSDT", "STXUSDT", "ETHUSDT")
+    crud = MagicMock()
+    # First call (expire pass) returns toxic; second (gate) is empty.
+    crud.get_active_baskets = AsyncMock(side_effect=[[toxic], []])
+    crud.invalidate_basket = AsyncMock(return_value=1)
+
+    job = BasketDiscoveryJob(
+        strategy=_strategy(running=True),
+        crud=crud,
+        discovery_config=BasketDiscoveryConfig(exclude_symbols=["STXUSDT"]),
+    )
+    assert await job.skip_state() is None
+    crud.invalidate_basket.assert_awaited_once_with(
+        "basket_strategy_3", toxic.assets
+    )
+
+
+@pytest.mark.asyncio
 async def test_skip_state_skips_db_when_strategy_stopped():
     crud = MagicMock()
     crud.get_active_baskets = AsyncMock(return_value=[])

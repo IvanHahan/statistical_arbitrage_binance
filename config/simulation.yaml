@@ -92,17 +92,28 @@ strategies:
     backoff_entry_sec: 180
   basket_strategy_3:
     <<: *basket_base
-    max_positions: 7
+    # Live book (Aug 25–26): 1W/13L, −$48 — almost all STX/DASH hub triples.
+    # Quality over quantity: fewer slots, higher entry, room for MR before stop.
+    zscore_entry: 2.5
+    zscore_stop: 3.5
+    zscore_adverse_expansion: 1.0
+    max_positions: 5
+    max_stop_loss_pct: 0.018
+    half_life_multiplier: 2.5
+    exclude_symbols: &toxic_hubs
+      - STXUSDT
+      - DASHUSDT
+      - ASTERUSDT
   basket_strategy_5:
     <<: *basket_base
-    # k=5 was worst SL/z-stop book — stricter entry, faster cut, tighter SL
-    zscore_entry: 2.5
-    zscore_stop: 2.8
-    zscore_adverse_expansion: 0.6
-    max_positions: 5
-    stop_loss_spread_multiplier: 2.0
-    max_stop_loss_pct: 0.012
+    # Prior knobs set z_stop=2.8 with entry=2.5 (only 0.3σ room) — killed trades.
+    zscore_entry: 2.6
+    zscore_stop: 3.5
+    zscore_adverse_expansion: 0.9
+    max_positions: 4
+    max_stop_loss_pct: 0.015
     half_life_multiplier: 2.0
+    exclude_symbols: *toxic_hubs
   basket_strategy_7:
     <<: *basket_base
     max_positions: 0
@@ -138,14 +149,23 @@ basket_discoveries:
   basket_strategy_3:
     <<: *discovery_base
     basket_size: 3
-    universe: top100 # C(100,3) = 161,700 — feasible
+    min_correlation: 0.7
+    max_half_life_hours: 16.0
+    max_baskets: 12
+    max_expiry_hours: 8.0
+    max_symbol_appearances: 2 # stop STX/DASH hub monopoly in selected set
+    exclude_symbols: *toxic_hubs
+    universe: top100
   basket_strategy_5:
     <<: *discovery_base
     basket_size: 5
-    min_correlation: 0.65 # tighter co-movement for 5-leg books
-    max_half_life_hours: 12.0 # prefer fast-reverting k=5 baskets
-    max_baskets: 12
-    universe: top50 # C(40,5) = 658,008 — feasible
+    min_correlation: 0.7
+    max_half_life_hours: 12.0
+    max_baskets: 8
+    max_expiry_hours: 8.0
+    max_symbol_appearances: 2
+    exclude_symbols: *toxic_hubs
+    universe: top50
     universe_top_k: 40
   basket_strategy_7:
     <<: *discovery_base
@@ -159,5 +179,5 @@ basket_discoveries:
     universe_top_k: 20
 
 trade_manager:
-  max_positions: 20 # k=2(8) + k=3(7) + k=5(5)
+  max_positions: 17 # k=2(8) + k=3(5) + k=5(4)
   position_budget_usd: 300.0

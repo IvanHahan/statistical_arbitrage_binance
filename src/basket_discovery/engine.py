@@ -368,13 +368,55 @@ def _filter_and_rank_baskets(
 
     results.sort(key=_score, reverse=True)
 
-    if max_baskets > 0:
-        selected = results[:max_baskets]
-        for dp in selected:
-            dp["auto_selected"] = True
-        return selected
+    selected = _select_diverse_baskets(
+        results,
+        max_baskets=max_baskets,
+        max_symbol_appearances=config.max_symbol_appearances,
+    )
+    for dp in selected:
+        dp["auto_selected"] = True
+    return selected
 
-    return results
+
+def _select_diverse_baskets(
+    ranked: List[Dict[str, Any]],
+    *,
+    max_baskets: int,
+    max_symbol_appearances: Optional[int],
+) -> List[Dict[str, Any]]:
+    """Take top-scoring baskets with an optional per-symbol appearance cap.
+
+    Without a cap this is ``ranked[:max_baskets]``. With a cap, skip any
+    candidate that would push a symbol past ``max_symbol_appearances`` so
+    one hub asset cannot dominate the selected set.
+    """
+    if max_baskets <= 0:
+        return list(ranked)
+
+    if max_symbol_appearances is None:
+        return ranked[:max_baskets]
+
+    selected: List[Dict[str, Any]] = []
+    appearances: Dict[str, int] = {}
+    skipped = 0
+    for dp in ranked:
+        assets = dp["assets"]
+        if any(appearances.get(a, 0) >= max_symbol_appearances for a in assets):
+            skipped += 1
+            continue
+        selected.append(dp)
+        for a in assets:
+            appearances[a] = appearances.get(a, 0) + 1
+        if len(selected) >= max_baskets:
+            break
+
+    if skipped:
+        logger.info(
+            f"Diversity filter: selected {len(selected)}/{max_baskets} "
+            f"(skipped {skipped} hub-overlapping baskets, "
+            f"max_symbol_appearances={max_symbol_appearances})"
+        )
+    return selected
 
 
 def _basket_composite_score(stats: Dict[str, Any]) -> float:

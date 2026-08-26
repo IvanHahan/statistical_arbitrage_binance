@@ -212,6 +212,7 @@ class BasketDiscoveryJob(BaseJob):
 
         try:
             assert self.crud is not None
+            await self._expire_excluded_baskets()
             active = await self.crud.get_active_baskets(
                 strategy_type=self.strategy_name
             )
@@ -226,6 +227,31 @@ class BasketDiscoveryJob(BaseJob):
 
         return None
 
+    async def _expire_excluded_baskets(self) -> int:
+        """Soft-expire active baskets that contain configured exclude symbols.
+
+        Lets discovery refill after a denylist change without waiting for
+        natural expiry (otherwise BLOCKED_ACTIVE keeps the toxic set forever).
+        """
+        assert self.crud is not None
+        excluded = {s.upper() for s in (self.discovery_config.exclude_symbols or [])}
+        if not excluded:
+            return 0
+
+        active = await self.crud.get_active_baskets(strategy_type=self.strategy_name)
+        expired = 0
+        for basket in active:
+            if any(a.upper() in excluded for a in basket.assets):
+                expired += await self.crud.invalidate_basket(
+                    self.strategy_name, basket.assets
+                )
+        if expired:
+            logger.info(
+                f"Expired {expired} excluded-symbol basket(s) for "
+                f"'{self.strategy_name}' (exclude={sorted(excluded)})"
+            )
+        return expired
+
     # ------------------------------------------------------------------
     # Universe resolution
     # ------------------------------------------------------------------
@@ -234,9 +260,8 @@ class BasketDiscoveryJob(BaseJob):
         universe_config = self.discovery_config.universe
 
         if isinstance(universe_config, list):
-            return universe_config
-
-        if isinstance(universe_config, str) and universe_config.lower().startswith(
+            symbols = list(universe_config)
+        elif isinstance(universe_config, str) and universe_config.lower().startswith(
             "top"
         ):
             import re
@@ -246,12 +271,28 @@ class BasketDiscoveryJob(BaseJob):
             assert self.exchange_client is not None
             try:
                 symbols = await get_top_symbols_by_volume(self.exchange_client, k=k)
-                if symbols:
-                    return symbols
+                if not symbols:
+                    symbols = list(self.fallback_symbols)
             except Exception as e:
                 logger.warning(f"Volume-based top-{k} failed: {e}; falling back")
+                symbols = list(self.fallback_symbols)
+        else:
+            symbols = list(self.fallback_symbols)
 
-        return self.fallback_symbols
+        excluded = {
+            s.upper() for s in (self.discovery_config.exclude_symbols or [])
+        }
+        if not excluded:
+            return symbols
+
+        filtered = [s for s in symbols if s.upper() not in excluded]
+        dropped = len(symbols) - len(filtered)
+        if dropped:
+            logger.info(
+                f"Universe exclude for '{self.strategy_name}': "
+                f"dropped {dropped} symbol(s) {sorted(excluded)}"
+            )
+        return filtered
 
     async def _delete_expired_without_positions(self) -> int:
         """Hard-delete expired baskets that have no open positions."""

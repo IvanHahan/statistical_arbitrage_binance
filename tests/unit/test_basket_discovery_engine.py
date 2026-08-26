@@ -1,6 +1,5 @@
 """Unit tests for BasketDiscoveryEngine (ADR-016)."""
 
-from tests.unit.conftest import published_trade_signals, published_trading_unlocks
 import numpy as np
 import pytest
 
@@ -225,6 +224,71 @@ def test_filter_rejects_out_of_range_half_life():
     ]
     results = _filter_and_rank_baskets(basket_stats, 30, config)
     assert len(results) == 0
+
+
+def test_diversity_caps_hub_symbol_appearances():
+    """max_symbol_appearances prevents one hub from dominating the set."""
+    config = BasketDiscoveryConfig(
+        min_half_life_hours=1.0,
+        max_half_life_hours=100.0,
+        max_baskets=5,
+        max_symbol_appearances=1,
+    )
+    # HUB appears in the three highest-scoring candidates; with cap=1 only
+    # the first is kept, then non-overlapping baskets fill the rest.
+    basket_stats = [
+        {
+            "assets": ("HUB", "A", "B"),
+            "cointegrating_vector": (1.0, -0.5, -0.5),
+            "spread_mean": 0.0,
+            "spread_std": 0.01,
+            "half_life_hours": 5.0,
+            "trace_pvalue": 0.01,
+            "correlation": 0.95,
+        },
+        {
+            "assets": ("HUB", "C", "D"),
+            "cointegrating_vector": (1.0, -0.5, -0.5),
+            "spread_mean": 0.0,
+            "spread_std": 0.01,
+            "half_life_hours": 5.0,
+            "trace_pvalue": 0.01,
+            "correlation": 0.94,
+        },
+        {
+            "assets": ("HUB", "E", "F"),
+            "cointegrating_vector": (1.0, -0.5, -0.5),
+            "spread_mean": 0.0,
+            "spread_std": 0.01,
+            "half_life_hours": 5.0,
+            "trace_pvalue": 0.01,
+            "correlation": 0.93,
+        },
+        {
+            "assets": ("X", "Y", "Z"),
+            "cointegrating_vector": (1.0, -0.5, -0.5),
+            "spread_mean": 0.0,
+            "spread_std": 0.01,
+            "half_life_hours": 5.0,
+            "trace_pvalue": 0.01,
+            "correlation": 0.80,
+        },
+    ]
+    results = _filter_and_rank_baskets(basket_stats, 30, config)
+    assert len(results) == 2
+    assert results[0]["assets"] == ("HUB", "A", "B")
+    assert results[1]["assets"] == ("X", "Y", "Z")
+    hub_count = sum(1 for r in results if "HUB" in r["assets"])
+    assert hub_count == 1
+
+
+def test_config_accepts_exclude_and_diversity_knobs():
+    cfg = BasketDiscoveryConfig(
+        exclude_symbols=["STXUSDT", "DASHUSDT"],
+        max_symbol_appearances=2,
+    )
+    assert cfg.exclude_symbols == ["STXUSDT", "DASHUSDT"]
+    assert cfg.max_symbol_appearances == 2
 
 
 def test_filter_caps_expiry_at_max_expiry_hours():

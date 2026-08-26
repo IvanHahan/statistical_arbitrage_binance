@@ -161,3 +161,22 @@ class BasketDiscoveryConfig(BaseModel):
             "tests instead of O(C(n,k))."
         ),
     )
+    exclude_symbols: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Symbols dropped from the discovery universe before search. "
+            "Use for names that dominate correlated losing clusters "
+            "(e.g. STXUSDT / DASHUSDT hub baskets)."
+        ),
+    )
+    max_symbol_appearances: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "After ranking, greedily pick baskets so each symbol appears "
+            "in at most this many selected baskets. ``None`` disables "
+            "(take top ``max_baskets`` by score only). Caps hub-symbol "
+            "concentration that turns one alt trend into many simultaneous "
+            "stop-outs."
+        ),
+    )
