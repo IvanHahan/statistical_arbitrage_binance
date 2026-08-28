@@ -44,6 +44,7 @@ strategies:
     screener_interval_sec: 86400
     quote_asset: USDT
     max_positions: 3
+    position_budget_size: 100
     trade_actions: [Buy, Sell]
     analysis_dry_run: true
     quant_shortlist: 30

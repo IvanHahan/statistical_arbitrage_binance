@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from src.agent_pipeline.schemas import AgentDecisionPayload
+from src.domain import Signal
 from src.strategies.agent_strategy import AgentStrategy, AgentStrategyConfig
 from src.strategies.base_strategy import BaseStrategy, TickListener
 
@@ -165,6 +166,83 @@ async def test_exit_only_ignores_opens(strategy, monkeypatch):
         )
     )
     assert published == []
+
+
+@pytest.mark.asyncio
+async def test_position_budget_size_on_signal_metadata(position_crud, monkeypatch):
+    published = []
+
+    async def fake_publish(event_type, payload):
+        published.append(payload)
+
+    monkeypatch.setattr(
+        "src.strategies.agent_strategy.get_bus",
+        lambda: MagicMock(publish=fake_publish),
+    )
+    monkeypatch.setattr(
+        "src.strategies.agent_strategy.publish_alert",
+        AsyncMock(),
+    )
+    cfg = AgentStrategyConfig(
+        profile="crypto_binance",
+        position_budget_size=250.0,
+    )
+    strategy = AgentStrategy(
+        config=cfg,
+        position_crud=position_crud,
+        strategy_name="agent_crypto",
+    )
+    strategy.start_listening()
+    await strategy.handle_decision(
+        AgentDecisionPayload(
+            strategy_name="agent_crypto",
+            yahoo_ticker="SOL-USD",
+            binance_symbol="SOLUSDT",
+            analysis_date="2026-08-26",
+            action="Buy",
+            rating="Buy",
+            summary="bullish",
+        )
+    )
+    assert len(published) == 1
+    signal = Signal.model_validate_json(published[0]["data"])
+    assert signal.metadata["position_budget_usd"] == 250.0
+
+
+@pytest.mark.asyncio
+async def test_no_position_budget_size_omits_metadata_key(position_crud, monkeypatch):
+    published = []
+
+    async def fake_publish(event_type, payload):
+        published.append(payload)
+
+    monkeypatch.setattr(
+        "src.strategies.agent_strategy.get_bus",
+        lambda: MagicMock(publish=fake_publish),
+    )
+    monkeypatch.setattr(
+        "src.strategies.agent_strategy.publish_alert",
+        AsyncMock(),
+    )
+    strategy = AgentStrategy(
+        config=AgentStrategyConfig(profile="crypto_binance"),
+        position_crud=position_crud,
+        strategy_name="agent_crypto",
+    )
+    strategy.start_listening()
+    await strategy.handle_decision(
+        AgentDecisionPayload(
+            strategy_name="agent_crypto",
+            yahoo_ticker="SOL-USD",
+            binance_symbol="SOLUSDT",
+            analysis_date="2026-08-26",
+            action="Buy",
+            rating="Buy",
+            summary="bullish",
+        )
+    )
+    signal = Signal.model_validate_json(published[0]["data"])
+    assert "position_budget_usd" not in signal.metadata
 
 
 def test_get_strategy_class_agent():

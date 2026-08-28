@@ -37,6 +37,9 @@ class AgentStrategyConfig(BaseModel):
     # Actions that may open risk when running full.
     trade_actions: List[str] = Field(default_factory=lambda: ["Buy", "Sell"])
     default_confidence: float = 0.6
+    # When set, written to signal.metadata["position_budget_usd"] and overrides
+    # trade_manager.position_budget_usd for agent opens only.
+    position_budget_size: Optional[float] = None
     analysis_dry_run: bool = True
     stop_loss_pct: Optional[float] = None
     max_holding_period: Optional[float] = None
@@ -198,6 +201,8 @@ class AgentStrategy(BaseStrategy):
             metadata["stop_loss_pct"] = self.config.stop_loss_pct
         if self.config.max_holding_period is not None:
             metadata["max_holding_period"] = self.config.max_holding_period
+        if self.config.position_budget_size is not None:
+            metadata["position_budget_usd"] = self.config.position_budget_size
 
         leg = TradeLeg(symbol=binance_symbol, side=side)
         signal = Signal(
