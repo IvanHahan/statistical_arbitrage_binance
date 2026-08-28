@@ -6,7 +6,7 @@
 # STAGE 1: Builder
 # Purpose: Compile dependencies, run tests, prepare wheels for runtime
 # ==============================================================================
-FROM python:3.11-slim as builder
+FROM python:3.12-slim as builder
 
 # Install build dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -38,7 +38,7 @@ RUN ls -la /build/wheels/ > /build/wheels.txt
 # STAGE 2: Runtime
 # Purpose: Minimal execution environment with only production dependencies
 # ==============================================================================
-FROM python:3.11-slim as runtime
+FROM python:3.12-slim as runtime
 
 # Install runtime dependencies only (no build tools)
 RUN apt-get update && apt-get install -y --no-install-recommends \
