@@ -79,8 +79,6 @@ services_for_stack() {
   esac
 }
 
-SERVICES="$(services_for_stack)"
-
 echo "==> Repo: $ROOT"
 echo "==> Branch: $BRANCH | stack: $STACK | wipe volumes: $WIPE"
 
@@ -96,6 +94,15 @@ git fetch origin "$BRANCH"
 git checkout "$BRANCH"
 git pull --ff-only origin "$BRANCH"
 echo "==> HEAD: $(git log -1 --oneline)"
+
+# Re-exec after pull so edits to this script (service names, etc.) apply.
+if [[ "${DEPLOY_REEXECED:-}" != 1 ]]; then
+  export DEPLOY_REEXECED=1
+  exec "$0" "$@"
+fi
+
+SERVICES="$(services_for_stack)"
+echo "==> Services: $SERVICES"
 
 if [[ "$WIPE" -eq 1 ]]; then
   echo "==> Stopping stack and DELETING volumes (-v)"
