@@ -2,7 +2,7 @@
 
 Investigates the root cause of -2019 errors for GALAUSDT/AEVOUSDT and
 GALAUSDT/LDOUSDT on Binance Futures testnet using the current
-simulation.yaml config.
+default.yaml config.
 
 Run:
     .venv/bin/python scripts/diag_margin_issue.py
@@ -27,7 +27,7 @@ from src.infra.exchange.binance_client import (  # noqa: E402
 )
 from src.utils.config import Settings  # noqa: E402
 
-SETTINGS = Settings.from_yaml(os.path.join(_PROJECT_ROOT, "config", "simulation.yaml"))
+SETTINGS = Settings.from_yaml(os.path.join(_PROJECT_ROOT, "config", "default.yaml"))
 POSITION_BUDGET_USD = SETTINGS.trade_manager.position_budget_usd
 LEVERAGE = int(SETTINGS.execution.leverage_ratio or 3)
 MARGIN_MODE = SETTINGS.execution.margin_mode or "CROSSED"

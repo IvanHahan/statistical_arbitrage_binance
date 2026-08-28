@@ -33,8 +33,8 @@ from src.infra.exchange.binance_client import (  # noqa: E402
 
 
 PAIR = ("CHRUSDT", "ONEUSDT")
-POSITION_BUDGET_USD = 300.0  # from config/simulation.yaml trade_manager.position_budget_usd
-LEVERAGE = 10                # from config/simulation.yaml execution.leverage_ratio
+POSITION_BUDGET_USD = 300.0  # from config/default.yaml trade_manager.position_budget_usd
+LEVERAGE = 3                 # from config/default.yaml execution.leverage_ratio
 MARGIN_MODE = "CROSSED"
 
 

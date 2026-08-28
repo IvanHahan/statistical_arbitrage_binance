@@ -1,7 +1,6 @@
 """Static regression tests for the simulation YAMLs (T-035).
 
-The simulation YAMLs (``config/simulation.yaml`` +
-``config/simulation_basket.yaml``) carry STRATEGY + EXECUTION +
+The default YAML (``config/default.yaml``) carries STRATEGY + EXECUTION +
 RISK knobs only. The exchange mode (testnet / live) and the
 connection targets (DB / Redis / Telegram / Binance) come from the
 per-image env file (``.env.testnet`` / ``.env.live``); the simulation
@@ -15,8 +14,7 @@ stray ``binance.mode`` in the YAML could override the per-image
 this at runtime, but the static check here is the first line of
 defence.
 
-The test is parametrized over the two YAML files so a regression in
-either is caught.
+The test is parametrized over the default YAML so a regression is caught.
 """
 
 from __future__ import annotations
@@ -29,8 +27,7 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SIMULATION_YAMLS = [
-    REPO_ROOT / "config" / "simulation.yaml",
-    REPO_ROOT / "config" / "simulation_basket.yaml",
+    REPO_ROOT / "config" / "default.yaml",
 ]
 
 

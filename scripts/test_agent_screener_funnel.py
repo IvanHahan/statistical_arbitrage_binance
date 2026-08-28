@@ -13,7 +13,7 @@ Examples::
     python scripts/test_agent_screener_funnel.py --profile equity_yahoo --pick-n 2 \\
         --strategy agent_equity
 
-    # Load full strategy block from simulation_agent.yaml
+    # Load full strategy block from default.yaml
     python scripts/test_agent_screener_funnel.py --strategy agent_crypto --pick-n 5
 
 Requires ``OPENAI_COMPATIBLE_API_KEY`` (Zen) or ``OPENAI_API_KEY`` for ranker LLM.
@@ -246,8 +246,8 @@ def main() -> int:
     )
     parser.add_argument(
         "--config",
-        default=str(_REPO_ROOT / "config" / "simulation_agent.yaml"),
-        help="YAML config path (default: config/simulation_agent.yaml)",
+        default=str(_REPO_ROOT / "config" / "default.yaml"),
+        help="YAML config path (default: config/default.yaml)",
     )
     parser.add_argument(
         "--pick-n",

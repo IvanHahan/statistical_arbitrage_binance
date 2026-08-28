@@ -7,7 +7,7 @@ from src.utils.config import Settings
 
 
 def test_simulation_yaml_defines_multiple_basket_instances():
-    config = Settings.from_yaml(Path("config/simulation.yaml"))
+    config = Settings.from_yaml(Path("config/default.yaml"))
     names = [name for name, _ in iter_basket_strategy_entries(config.strategies)]
     assert names == [
         "basket_strategy_2",

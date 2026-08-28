@@ -1,4 +1,4 @@
-"""Run pair discovery engine using config/simulation.yaml settings."""
+"""Run basket discovery engine using config/default.yaml settings."""
 
 import asyncio
 import os
@@ -20,8 +20,8 @@ from src.pair_discovery.models import DiscoveryConfig
 
 
 async def main():
-    # Load simulation.yaml
-    config_path = os.path.join(os.path.dirname(__file__), "..", "config", "simulation.yaml")
+    # Load default.yaml
+    config_path = os.path.join(os.path.dirname(__file__), "..", "config", "default.yaml")
     with open(config_path, "r") as f:
         sim_config = yaml.safe_load(f)
 

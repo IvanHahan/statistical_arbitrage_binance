@@ -79,7 +79,7 @@ src/
 tests/
 ├── unit/                    per-module unit tests
 └── integration/             full-flow integration tests (gated by `integration` marker)
-config/                      YAML configs (simulation.yaml, simulation_basket.yaml, …)
+config/                      YAML config (`default.yaml` — strategies, execution, risk)
 scripts/                     offline tools
 alembic/                     schema migrations
 docs/                        scope / design / TRACKER / HANDOFF / todo / adrs/

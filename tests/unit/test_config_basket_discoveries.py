@@ -12,6 +12,7 @@ from pathlib import Path
 
 from src.basket_discovery.models import BasketDiscoveryConfig
 from src.services.basket_strategy_service import BasketStrategyConfig
+from src.strategies.agent_strategy import AgentStrategyConfig
 from src.utils.config import Settings
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -81,13 +82,21 @@ basket_discoveries:
     assert s.basket_discoveries["basket_strategy"].basket_size == 3
 
 
-def test_simulation_basket_yaml_parses_four_instances():
-    """The in-repo ``config/simulation_basket.yaml`` parses into four
-    basket instances (k=3/5/7/10) with four matching discovery configs."""
-    s = Settings.from_yaml(REPO_ROOT / "config" / "simulation_basket.yaml")
-    for size in (3, 5, 7, 10):
+def test_default_yaml_parses_basket_instances():
+    """The in-repo ``config/default.yaml`` parses basket instances with
+    matching discovery configs."""
+    s = Settings.from_yaml(REPO_ROOT / "config" / "default.yaml")
+    for size in (2, 3, 5, 7, 10):
         name = f"basket_strategy_{size}"
         assert name in s.strategies, f"{name} missing from strategies"
         assert isinstance(s.strategies[name], BasketStrategyConfig)
         assert name in s.basket_discoveries, f"{name} missing from basket_discoveries"
         assert s.basket_discoveries[name].basket_size == size
+
+
+def test_default_yaml_parses_agent_strategies():
+    """``config/default.yaml`` includes ADR-020 agent strategy instances."""
+    s = Settings.from_yaml(REPO_ROOT / "config" / "default.yaml")
+    assert isinstance(s.strategies["agent_crypto"], AgentStrategyConfig)
+    assert s.strategies["agent_crypto"].position_budget_size == 2000.0
+    assert isinstance(s.strategies["agent_equity"], AgentStrategyConfig)
