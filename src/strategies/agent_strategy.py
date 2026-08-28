@@ -28,7 +28,7 @@ class AgentStrategyConfig(BaseModel):
 
     profile: Literal["crypto_binance", "equity_yahoo"] = "crypto_binance"
     top_k: int = 5
-    screener_interval_sec: float = 900.0
+    screener_interval_sec: float = 86400.0
     quote_asset: str = "USDT"
     universe: List[str] = Field(default_factory=list)
     symbol_map: Dict[str, str] = Field(default_factory=dict)

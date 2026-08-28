@@ -54,7 +54,31 @@ class AgentScreenerJob(BaseJob):
     async def skip_state(self) -> JobState | None:
         if not self.strategy.is_running:
             return JobState.BLOCKED_STRATEGY
+        if not self.strategy.can_open_positions:
+            return JobState.BLOCKED_STRATEGY
+        try:
+            active = await self.strategy.position_crud.get_active_positions(
+                strategy_type=self.strategy_name
+            )
+        except Exception as exc:
+            logger.warning(
+                f"AgentScreenerJob '{self.strategy_name}': position gate failed: {exc}"
+            )
+            return JobState.BLOCKED
+        if len(active) >= self.config.max_positions:
+            logger.info(
+                f"AgentScreenerJob '{self.strategy_name}': "
+                f"{len(active)}/{self.config.max_positions} positions — skip"
+            )
+            return JobState.BLOCKED_ACTIVE
         return None
+
+    async def _available_entry_slots(self) -> int:
+        """How many new positions this strategy may still open."""
+        active = await self.strategy.position_crud.get_active_positions(
+            strategy_type=self.strategy_name
+        )
+        return max(0, self.config.max_positions - len(active))
 
     def _asset_type(self) -> AssetType:
         if self.config.profile == "crypto_binance":
@@ -68,7 +92,13 @@ class AgentScreenerJob(BaseJob):
             )
             return
         async with self._lock:
-            candidates = await self._screen()
+            slots = await self._available_entry_slots()
+            if slots <= 0:
+                logger.info(
+                    f"AgentScreenerJob '{self.strategy_name}': no entry slots"
+                )
+                return
+            candidates = (await self._screen())[:slots]
             if not candidates:
                 logger.info(
                     f"AgentScreenerJob '{self.strategy_name}': no candidates"
