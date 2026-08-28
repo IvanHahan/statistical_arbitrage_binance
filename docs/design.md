@@ -87,10 +87,13 @@ Operator (Telegram)
 │      ├─ PositionMonitorService                            │
 │      ├─ BasketStrategyService × N (ADR-017)               │
 │      ├─ TrendStrategy / LLMStrategy (optional)            │
+│      ├─ AgentStrategy + AgentScreenerJob (ADR-020; optional)│
+│      │     ↳ quant → LLM rank → in-process analyzer        │
 │      └─ TelegramBotService / TelegramNotifierService      │
 │                                                           │
 │  Jobs (via SchedulerService):                             │
 │      BasketDiscoveryJob × N                               │
+│      AgentScreenerJob × N (when agent strategies enabled) │
 │      PositionReconcilerJob                                │
 └──────────────────────────────────────────────────────────┘
         │                    │
@@ -203,7 +206,9 @@ src/
 │   ├── telegram_bot_service.py / telegram_notifier_service.py
 │   └── event_bus/
 ├── jobs/                  # BaseJob, BasketDiscoveryJob, PositionReconcilerJob
-├── strategies/            # BaseStrategy, trend, llm, price_tracker
+├── strategies/            # BaseStrategy, trend, llm, agent, price_tracker
+├── agent_pipeline/        # ADR-020 symbol map, quant screener, LLM ranker, analyzer
+├── jobs/                  # BasketDiscovery, AgentScreener, PositionReconciler
 ├── execution/
 ├── basket_discovery/      # engine + models (no job here)
 ├── telegram_bot/

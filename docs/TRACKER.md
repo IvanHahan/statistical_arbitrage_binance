@@ -1,7 +1,7 @@
 # tracker.md
 
-**Version:** 1.52
-**Last updated:** 2026-07-15
+**Version:** 1.53
+**Last updated:** 2026-08-26
 **Status:** Active task tracking — single source of truth for work items
 
 ---
@@ -21,6 +21,24 @@ files (`docs/adrs/`) and git history.
 ---
 
 ## Active Tasks
+
+## T-047 — [feature] TradingAgents agent strategy pipeline (ADR-020)
+- Status: 🔵 ~95% (in-process path on branch; PR/merge pending) | Dates: filed 2026-08-26
+- Owner: Dev
+- Branch: `feature/tradingagents-agent-strategy`
+- Scope: ScreenerJob → in-process analyzer (`to_thread` → `propagate`) →
+  AgentStrategy → Signals on Binance; `agent_crypto` + `agent_equity`;
+  BaseStrategy/TickListener split. Binding: [ADR-020](docs/adrs/adr-020-tradingagents-agent-strategy.md) (Proposed).
+- Acceptance criteria:
+  - ADR-020 on disk; `AGENT_DECISIONS` reliable delivery; no Redis sidecar
+  - `BaseStrategy` no longer subclasses `TickListener`; Trend/LLM/Basket still tick-driven
+  - `ScreenerJob` + `AgentStrategy` wired in builder; YAML + `analysis_dry_run`
+  - `tradingagents` pip dep; analyzer only from ScreenerJob via `asyncio.to_thread`
+  - Unit tests (analyzer + decision→signal); lint on changed files green
+  - AGENTS anti-pattern: no `propagate` on ticks / collectors / TradingService
+- Evidence: branch `feature/tradingagents-agent-strategy`; unit tests `test_agent_*`.
+- Dependencies: none (IBKR out of scope)
+- Notes: equity trades only when `symbol_map` yields Binance symbol.
 
 ## T-045 — [feature] Multi-exchange support — IBKR backend (ADR-019)
 - Status: 🔵 Phase 0 (~15%; ADR-019 ✅; config axis pending) | Dates: filed 2026-07-02, last touched 2026-07-15
@@ -121,6 +139,7 @@ files (`docs/adrs/`) and git history.
 
 | Date | Version | Changes | Author |
 |------|---------|---------|--------|
+| 2026-08-26 | 1.53 | T-047 filed — TradingAgents agent pipeline (ADR-020). | Dev |
 | 2026-07-15 | 1.52 | Post-`refactor/services` docs sync: T-046 ✅ ServiceRegistry; T-048 ✅ ADR-018 D7 (renumbered from duplicate T-045); T-040/043/044 marked merged on `main`; T-045 kept for IBKR with path-remap notes; T-039 marked landed on `main`. | Dev |
 | 2026-07-02 | 1.51 | T-045 filed — multi-exchange IBKR (ADR-019). Tracker shrunk for done tasks. | Dev |
 | 2026-06-26 | 1.50 | T-044 code-complete (ADR-018). | Dev |

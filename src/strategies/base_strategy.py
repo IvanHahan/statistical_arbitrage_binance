@@ -1,4 +1,9 @@
-"""Base strategy interface — a :class:`~src.services.service.Service` subclass."""
+"""Base strategy interface — a :class:`~src.services.service.Service` subclass.
+
+``TickListener`` is an **opt-in** mixin for market-driven strategies
+(Trend / LLM / Basket). Event-driven strategies (e.g. AgentStrategy)
+subclass :class:`BaseStrategy` only (ADR-020 D4).
+"""
 
 from __future__ import annotations
 
@@ -32,7 +37,12 @@ def running_mode_label(mode: str) -> str:
 
 
 class TickListener(ABC):
-    """Mixin for components that consume parsed :class:`TickData`."""
+    """Mixin for components that consume parsed :class:`TickData`.
+
+    Used by Trend / LLM / Basket strategies and by
+    :class:`~src.services.position_monitor_service.PositionMonitorService`.
+    Not part of :class:`BaseStrategy` (ADR-020 D4).
+    """
 
     @property
     @abstractmethod
@@ -45,7 +55,7 @@ class TickListener(ABC):
         pass
 
 
-class BaseStrategy(Service, TickListener):
+class BaseStrategy(Service):
     """Common strategy contract with service lifecycle and running modes.
 
     While active, a strategy is in one of two running states:
@@ -54,7 +64,9 @@ class BaseStrategy(Service, TickListener):
     - ``RUNNING_EXIT_ONLY`` — may close positions only.
 
     ``STOPPED`` is the fully shut path handled by
-    :meth:`stop_listening` / :meth:`Runner.pause_strategy`.
+    :meth:`stop_listening` / disarm helpers.
+
+    Tick-driven strategies also inherit :class:`TickListener`.
     """
 
     strategy_name: str
@@ -93,23 +105,18 @@ class BaseStrategy(Service, TickListener):
 
     @property
     def can_open_positions(self) -> bool:
-        """Whether the strategy may open new positions on ticks."""
+        """Whether the strategy may open new positions."""
         return self._state == self.State.RUNNING_FULL
 
     @property
     def can_close_positions(self) -> bool:
-        """Whether the strategy may close existing positions on ticks."""
+        """Whether the strategy may close existing positions."""
         return self._state in self._active_running_states()
 
-    @abstractmethod
     async def process(self) -> Optional[Signal]:
-        pass
+        """Optional sync hook; tick-driven strategies may override."""
+        return None
 
-    @abstractmethod
-    async def on_tick(self, tick: TickData) -> None:
-        pass
-
-    @abstractmethod
     def validate_signal(self, signal: Signal) -> bool:
         return True
 
@@ -124,11 +131,11 @@ class BaseStrategy(Service, TickListener):
         """Default no-op; event-bus strategies override."""
 
     def start_listening(self) -> None:
-        """Start reacting to ticks in full (entries + exits) mode."""
+        """Start in full (entries + exits) mode."""
         self._mark_running_full()
 
     def stop_listening(self) -> None:
-        """Stop reacting to ticks."""
+        """Stop the strategy (operator shut)."""
         self._mark_stopped()
 
     def run_full(self) -> None:

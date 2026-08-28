@@ -39,7 +39,7 @@ from src.services.event_bus.payloads import (
     parse_tick_data,
 )
 from src.services.event_bus.service import RedisEventBusService
-from src.strategies.base_strategy import BaseStrategy, running_mode_label
+from src.strategies.base_strategy import BaseStrategy, TickListener, running_mode_label
 from src.utils.logging import logger
 
 
@@ -70,7 +70,7 @@ class BasketStrategyConfig(BaseModel):
     exclude_symbols: List[str] = Field(default_factory=list)
 
 
-class BasketStrategyService(BaseStrategy):
+class BasketStrategyService(BaseStrategy, TickListener):
     """Statistical arbitrage strategy for cointegrated asset baskets.
 
     Basket state is loaded from PostgreSQL on start and whenever a

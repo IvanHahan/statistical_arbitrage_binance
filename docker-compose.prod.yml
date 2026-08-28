@@ -9,8 +9,8 @@ version: '3.9'
 # (`trading-engine-blue` + `trading-engine-green` + `nginx` LB) is
 # dropped — the LB is not useful when the two services target different
 # exchanges; per-mode canary in CI instead. The two-stack topology
-# (ADR-006 § D1) is preserved unchanged: 4 separate infra services
-# (timescaledb-testnet + timescaledb-live + redis-testnet + redis-live).
+# (ADR-006 § D1) is preserved for TimescaleDB; Redis is a single shared
+# service with logical DB isolation (ADR-021): REDIS_DB=0 testnet, =1 live.
 # Usage: docker-compose -f docker-compose.prod.yml up -d
 # ==============================================================================
 
@@ -78,42 +78,16 @@ services:
         max-file: "3"
 
   # ============================================================================
-  # Redis - TESTNET stack (host port 6379; per ADR-006 § D1).
+  # Redis — shared (ADR-021). REDIS_DB=0 testnet, REDIS_DB=1 live.
   # ============================================================================
-  redis-testnet:
+  redis:
     image: redis:7.2-alpine
-    container_name: trading-redis-testnet-prod
+    container_name: trading-redis-prod
     command: redis-server --appendonly yes --appendfsync everysec
     volumes:
-      - trading_redis_testnet_data:/data
+      - trading_redis_data:/data
     ports:
       - "6379:6379"
-    networks:
-      - trading-net
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 10s
-    restart: always
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
-
-  # ============================================================================
-  # Redis - LIVE stack (host port 6380; per ADR-006 § D1).
-  # ============================================================================
-  redis-live:
-    image: redis:7.2-alpine
-    container_name: trading-redis-live-prod
-    command: redis-server --appendonly yes --appendfsync everysec
-    volumes:
-      - trading_redis_live_data:/data
-    ports:
-      - "6380:6379"
     networks:
       - trading-net
     healthcheck:
@@ -200,7 +174,7 @@ services:
       DATABASE_PORT: "5432"
       DATABASE_NAME: trading_db
       DATABASE_USER: trading
-      REDIS_HOST: redis-testnet
+      REDIS_HOST: redis
       REDIS_PORT: "6379"
       REDIS_DB: "0"
       BINANCE_SDK: futures
@@ -222,7 +196,7 @@ services:
         condition: service_completed_successfully
       timescaledb-testnet:
         condition: service_healthy
-      redis-testnet:
+      redis:
         condition: service_healthy
     logging:
       driver: json-file
@@ -247,9 +221,9 @@ services:
       DATABASE_PORT: "5432"
       DATABASE_NAME: trading_db
       DATABASE_USER: trading
-      REDIS_HOST: redis-live
+      REDIS_HOST: redis
       REDIS_PORT: "6379"
-      REDIS_DB: "0"
+      REDIS_DB: "1"
       BINANCE_SDK: futures
     ports:
       - "8001:8000"
@@ -269,7 +243,7 @@ services:
         condition: service_completed_successfully
       timescaledb-live:
         condition: service_healthy
-      redis-live:
+      redis:
         condition: service_healthy
     logging:
       driver: json-file
@@ -278,7 +252,7 @@ services:
         max-file: "3"
 
 # ==============================================================================
-# Volumes - Persistent Data Storage (per-mode; see ADR-006 § D1)
+# Volumes - Persistent Data Storage (TimescaleDB per-mode; Redis shared ADR-021)
 # ==============================================================================
 volumes:
   trading_db_testnet_data:
@@ -287,11 +261,8 @@ volumes:
   trading_db_live_data:
     name: trading_db_live_data_prod
     driver: local
-  trading_redis_testnet_data:
-    name: trading_redis_testnet_data_prod
-    driver: local
-  trading_redis_live_data:
-    name: trading_redis_live_data_prod
+  trading_redis_data:
+    name: trading_redis_data_prod
     driver: local
   trading_logs:
     name: trading_logs_prod

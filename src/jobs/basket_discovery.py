@@ -199,7 +199,7 @@ class BasketDiscoveryJob(BaseJob):
         return True
 
     async def should_run(self) -> bool:
-        """Run when strategy is running and no non-expired baskets exist."""
+        """Run when strategy is running and active basket count is below cap."""
         return await self.skip_state() is None
 
     async def skip_state(self) -> JobState | None:
@@ -222,7 +222,7 @@ class BasketDiscoveryJob(BaseJob):
             )
             return JobState.BLOCKED
 
-        if active:
+        if len(active) >= self.discovery_config.max_baskets:
             return JobState.BLOCKED_ACTIVE
 
         return None

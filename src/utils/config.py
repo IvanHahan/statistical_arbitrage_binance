@@ -22,6 +22,7 @@ from src.services.position_monitor_service import PositionMonitorConfig
 from src.services.basket_strategy_service import BasketStrategyConfig
 from src.strategies.llm_strategy import LLMStrategyConfig
 from src.strategies.trend_strategy import TrendStrategyConfig
+from src.strategies.agent_strategy import AgentStrategyConfig, is_agent_strategy
 from src.services.trading_service import TradeManagerConfig
 
 
@@ -205,6 +206,8 @@ class Settings(PydanticBaseSettings):
                     strategies[name] = TrendStrategyConfig(**config)
                 elif name == "llm_strategy":
                     strategies[name] = LLMStrategyConfig(**config)
+                elif is_agent_strategy(name):
+                    strategies[name] = AgentStrategyConfig(**config)
                 else:
                     strategies[name] = config  # Keep as dict for unknown strategies
             data["strategies"] = strategies

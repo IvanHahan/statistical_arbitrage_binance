@@ -19,7 +19,7 @@ from pydantic import BaseModel
 
 from src.domain import Candlestick, Position, Signal, TickData, TradeLeg
 from src.data_operations.positions import PositionCRUD
-from src.strategies.base_strategy import BaseStrategy
+from src.strategies.base_strategy import BaseStrategy, TickListener
 from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig, TrendAnalysis
 from src.services.event_bus import EventType, get_bus
 from src.services.event_bus.in_memory import Listener
@@ -69,7 +69,7 @@ class TrendStrategyConfig(BaseModel):
 # ============================================================================
 
 
-class TrendStrategy(BaseStrategy):
+class TrendStrategy(BaseStrategy, TickListener):
     """Trend-following strategy using EMA crossovers and momentum indicators."""
 
     strategy_name = "trend_strategy"

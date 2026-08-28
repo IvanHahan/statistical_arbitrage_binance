@@ -1,0 +1,126 @@
+# ADR-020: TradingAgents agent strategy pipeline
+
+| Field | Value |
+|---|---|
+| **Status** | Proposed |
+| **Date** | 2026-08-26 |
+| **Author** | Ivan Hahanov |
+| **Supersedes** | — (extends strategy surface; does not change ADR-016/017 basket model) |
+| **Superseded by** | — |
+
+---
+
+## Context
+
+The operator wants multi-agent LLM research (Tauric Research
+[TradingAgents](https://github.com/TauricResearch/TradingAgents)) wired into
+the trading engine as a first-class strategy path: screen a universe, run
+per-ticker multi-agent analysis, then optionally open Binance positions under
+the same Telegram / dry-run / PositionMonitor harness as existing strategies.
+
+TradingAgents is a separate package: LangGraph, sync I/O, heavy vendor deps. It
+exposes `TradingAgentsGraph.propagate(ticker, date)` for **one ticker per
+run** — not a chat advisor and not an exchange client. Calling `propagate` on
+the asyncio event loop would violate AGENTS async rules; analysis therefore
+runs via `asyncio.to_thread` from the screener job only.
+
+`BaseStrategy` must not force every strategy to implement `on_tick` /
+`symbols`. An agent strategy is **event-driven** (decisions), not tick-driven;
+protective SL/TP already lives on `PositionMonitorService`.
+
+---
+
+## Decision
+
+### D1 — Pipeline: ScreenerJob → quant → LLM rank → analyzer → AgentStrategy
+
+```
+ScreenerJob (BaseJob; daily when slots available)
+  → quant shortlist (profile-specific)
+  → optional LLM batch rank (cheap model; screen_mode=llm_rank)
+  → agent_pipeline.analyzer (asyncio.to_thread → propagate)
+  → events:agent_decisions
+AgentStrategy (BaseStrategy, no ticks)
+  → policy gates → TRADE_SIGNAL
+TradingService / PositionMonitor
+```
+
+**Quant shortlist (stage 1):** `crypto_binance` uses Binance 24h tickers
+(volume, bounded \|change\|, exclude open symbols). `equity_yahoo` filters
+YAML universe to `symbol_map`-tradable names and optionally sorts via yfinance
+quotes.
+
+**LLM rank (stage 2):** NOOA CodeAct agent (`ranker_agent.py`) using the same
+Zen/OpenAI-compatible LLM env as TradingAgents. The agent calls keyless
+DuckDuckGo web helpers (`search_web`, `fetch_page`); on failure falls back to
+quant order. `screen_mode=volume` skips rank entirely.
+
+Screener skips when `max_positions` reached (`BLOCKED_ACTIVE`). Deep analysis
+runs at most `min(entry_slots, top_k)` tickers per cycle.
+
+### D2 — One bot BaseJob; analysis only from ScreenerJob
+
+Only `ScreenerJob` is registered with `SchedulerService`
+(`job_id = f"agent_screener:{strategy_name}"`). There is **no** separate
+`AgentAnalysisJob`. Analysis lives in `src/agent_pipeline/analyzer.py`,
+invoked only from `AgentScreenerJob` via `asyncio.to_thread`. Collectors,
+`TradingService`, and strategy tick paths must not call `propagate`.
+
+### D3 — Decisions stream; isolate by `strategy_name` (ADR-017 style)
+
+- `EventType.AGENT_DECISIONS` / Redis key `events:agent_decisions`
+- Payload carries `strategy_name`; consumers early-return on mismatch
+- Reliable delivery (no drop-oldest) so queued decisions are not discarded
+- No `AGENT_CANDIDATES` hop — screening and analysis are the same job
+
+### D4 — `BaseStrategy` is not a `TickListener`
+
+`BaseStrategy` remains `Service` + running modes + Telegram identity.
+`TickListener` is an opt-in mixin for Trend / LLM / Basket.
+`AgentStrategy` does not subscribe to `MARKET_TICK`. Risk exits for open
+agent positions remain on `PositionMonitorService`.
+
+### D5 — AgentStrategy is the policy / arming layer
+
+After decisions arrive, `AgentStrategy` applies: running mode
+(full / exit-only), Binance symbol map, rating→side, max positions,
+sizing metadata, `strategy_name` on `Signal`, Telegram notification.
+It does not call TradingAgents and does not schedule analysis.
+
+### D6 — Instances: `agent_crypto` and `agent_equity`
+
+One `ScreenerJob` / `AgentStrategy` implementation; YAML instances with
+profiles `crypto_binance` and `equity_yahoo`. Venue for this slice is
+**Binance only** (no IBKR). Equity Yahoo tickers execute only when
+`symbol_map` yields a Binance symbol; otherwise notify and skip.
+
+### D7 — Keep `LLMStrategy`
+
+In-process trend+LLM path remains; Agent path is additive.
+
+### D8 — Analysis dry-run flag
+
+`AgentStrategyConfig.analysis_dry_run` (default `True`) stubs Hold decisions
+without calling the LLM. Set `false` and provide provider API keys in the app
+env when running real `propagate()`.
+
+---
+
+## Consequences
+
+- `tradingagents` is a trading-engine pip dependency (larger image).
+- Package `src/agent_pipeline/` holds symbol map, schemas, screener, ranker,
+  and analyzer.
+- AGENTS anti-pattern: no `propagate` on strategy ticks, collectors, or
+  `TradingService`; analyzer helper may be used from `AgentScreenerJob` only.
+- Symbol demand for PositionMonitor still comes from open positions /
+  collector paths when agent trades are live.
+
+---
+
+## Non-goals (this ADR)
+
+- IBKR / ADR-019 execution
+- Conversational “what should I buy?” chat
+- Out-of-process Redis/FastAPI TradingAgents sidecar
+- Deleting `LLMStrategy`

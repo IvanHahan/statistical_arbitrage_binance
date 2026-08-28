@@ -149,21 +149,23 @@ basket_discoveries:
   basket_strategy_3:
     <<: *discovery_base
     basket_size: 3
-    min_correlation: 0.7
-    max_half_life_hours: 16.0
+    # Post-wipe: 106 Johansen hits → 1 half-life pass at 16h cap; loosen to refill.
+    min_correlation: 0.65
+    max_half_life_hours: 28.0
     max_baskets: 12
     max_expiry_hours: 8.0
-    max_symbol_appearances: 2 # stop STX/DASH hub monopoly in selected set
+    max_symbol_appearances: 3 # diversity without starving the book
     exclude_symbols: *toxic_hubs
     universe: top100
   basket_strategy_5:
     <<: *discovery_base
     basket_size: 5
-    min_correlation: 0.7
-    max_half_life_hours: 12.0
+    # Live logs: 0/21–23 passed half-life at 12h — k=5 never discovered.
+    min_correlation: 0.65
+    max_half_life_hours: 28.0
     max_baskets: 8
     max_expiry_hours: 8.0
-    max_symbol_appearances: 2
+    max_symbol_appearances: 3
     exclude_symbols: *toxic_hubs
     universe: top50
     universe_top_k: 40
