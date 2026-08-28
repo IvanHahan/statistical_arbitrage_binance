@@ -60,5 +60,8 @@ types-PyYAML==6.0.12.20250915
 matplotlib==3.10.7
 openai==2.8.0
 
+# Agent ranker (NOOA CodeAct + keyless web search; ADR-020 stage 2)
+nooa==0.0.9
+
 # TradingAgents multi-agent analysis (ADR-020) — used via agent_pipeline.analyzer
 tradingagents @ git+https://github.com/TauricResearch/TradingAgents.git

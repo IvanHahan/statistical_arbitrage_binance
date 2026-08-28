@@ -88,7 +88,7 @@ Operator (Telegram)
 │      ├─ BasketStrategyService × N (ADR-017)               │
 │      ├─ TrendStrategy / LLMStrategy (optional)            │
 │      ├─ AgentStrategy + AgentScreenerJob (ADR-020; optional)│
-│      │     ↳ in-process analyzer (to_thread → propagate)  │
+│      │     ↳ quant → LLM rank → in-process analyzer        │
 │      └─ TelegramBotService / TelegramNotifierService      │
 │                                                           │
 │  Jobs (via SchedulerService):                             │
@@ -207,7 +207,7 @@ src/
 │   └── event_bus/
 ├── jobs/                  # BaseJob, BasketDiscoveryJob, PositionReconcilerJob
 ├── strategies/            # BaseStrategy, trend, llm, agent, price_tracker
-├── agent_pipeline/        # ADR-020 symbol map, schemas, in-process analyzer
+├── agent_pipeline/        # ADR-020 symbol map, quant screener, LLM ranker, analyzer
 ├── jobs/                  # BasketDiscovery, AgentScreener, PositionReconciler
 ├── execution/
 ├── basket_discovery/      # engine + models (no job here)

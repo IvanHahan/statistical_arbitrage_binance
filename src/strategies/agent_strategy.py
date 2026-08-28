@@ -40,6 +40,14 @@ class AgentStrategyConfig(BaseModel):
     analysis_dry_run: bool = True
     stop_loss_pct: Optional[float] = None
     max_holding_period: Optional[float] = None
+    # Screener funnel (quant → optional LLM rank → TradingAgents)
+    quant_shortlist: int = 30
+    min_quote_volume_usd: float = 5_000_000.0
+    max_abs_change_pct: float = 25.0
+    screen_mode: Literal["volume", "llm_rank"] = "llm_rank"
+    rank_model: str = ""
+    rank_nooa_max_iterations: int = 12
+    exclude_open_symbols: bool = True
 
 
 def is_agent_strategy(name: str) -> bool:

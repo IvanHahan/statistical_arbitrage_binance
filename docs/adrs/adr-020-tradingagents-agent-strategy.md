@@ -32,11 +32,12 @@ protective SL/TP already lives on `PositionMonitorService`.
 
 ## Decision
 
-### D1 — Pipeline: ScreenerJob → in-process analyzer → AgentStrategy → TradingService
+### D1 — Pipeline: ScreenerJob → quant → LLM rank → analyzer → AgentStrategy
 
 ```
-ScreenerJob (BaseJob)
-  → screen universe
+ScreenerJob (BaseJob; daily when slots available)
+  → quant shortlist (profile-specific)
+  → optional LLM batch rank (cheap model; screen_mode=llm_rank)
   → agent_pipeline.analyzer (asyncio.to_thread → propagate)
   → events:agent_decisions
 AgentStrategy (BaseStrategy, no ticks)
@@ -44,8 +45,18 @@ AgentStrategy (BaseStrategy, no ticks)
 TradingService / PositionMonitor
 ```
 
-No Redis sidecar / compose `tradingagents-worker`. TradingAgents is a pip
-dependency of the trading-engine; the upstream repo stays unmodified.
+**Quant shortlist (stage 1):** `crypto_binance` uses Binance 24h tickers
+(volume, bounded \|change\|, exclude open symbols). `equity_yahoo` filters
+YAML universe to `symbol_map`-tradable names and optionally sorts via yfinance
+quotes.
+
+**LLM rank (stage 2):** NOOA CodeAct agent (`ranker_agent.py`) using the same
+Zen/OpenAI-compatible LLM env as TradingAgents. The agent calls keyless
+DuckDuckGo web helpers (`search_web`, `fetch_page`); on failure falls back to
+quant order. `screen_mode=volume` skips rank entirely.
+
+Screener skips when `max_positions` reached (`BLOCKED_ACTIVE`). Deep analysis
+runs at most `min(entry_slots, top_k)` tickers per cycle.
 
 ### D2 — One bot BaseJob; analysis only from ScreenerJob
 
@@ -98,7 +109,8 @@ env when running real `propagate()`.
 ## Consequences
 
 - `tradingagents` is a trading-engine pip dependency (larger image).
-- Package `src/agent_pipeline/` holds symbol map, schemas, and analyzer.
+- Package `src/agent_pipeline/` holds symbol map, schemas, screener, ranker,
+  and analyzer.
 - AGENTS anti-pattern: no `propagate` on strategy ticks, collectors, or
   `TradingService`; analyzer helper may be used from `AgentScreenerJob` only.
 - Symbol demand for PositionMonitor still comes from open positions /

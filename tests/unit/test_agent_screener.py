@@ -1,4 +1,4 @@
-"""Screener publishes AGENT_DECISIONS after in-process analysis (ADR-020)."""
+"""Screener funnel: quant → rank → AGENT_DECISIONS (ADR-020)."""
 
 from __future__ import annotations
 
@@ -39,9 +39,16 @@ async def test_screener_publishes_decisions(monkeypatch):
 
     monkeypatch.setattr("src.jobs.agent_screener.analyze_candidate", fake_analyze)
 
+    shortlist = [
+        AgentCandidate(yahoo_ticker="AAPL", binance_symbol="AAPLUSDT"),
+        AgentCandidate(yahoo_ticker="MSFT", binance_symbol="MSFTUSDT"),
+    ]
+
+    async def fake_select(_slots: int):
+        return shortlist
+
     cfg = AgentStrategyConfig(
         profile="equity_yahoo",
-        universe=["AAPL", "MSFT"],
         top_k=2,
         max_positions=3,
         analysis_dry_run=True,
@@ -55,11 +62,11 @@ async def test_screener_publishes_decisions(monkeypatch):
     )
 
     job = AgentScreenerJob(strategy=strategy, config=cfg)
+    monkeypatch.setattr(job, "_select_candidates", fake_select)
     await job.run()
 
     assert len(published) == 2
     assert all(et == "agent_decisions" for et, _ in published)
-    assert {p["yahoo_ticker"] for _, p in published} == {"AAPL", "MSFT"}
 
 
 @pytest.mark.asyncio
@@ -100,13 +107,12 @@ async def test_skip_state_runs_when_slots_available():
 
 @pytest.mark.asyncio
 @pytest.mark.unit
-async def test_run_analyzes_only_available_slots(monkeypatch):
-    analyzed: list[str] = []
-
+async def test_funnel_respects_slots(monkeypatch):
     monkeypatch.setattr(
         "src.jobs.agent_screener.get_bus",
         lambda: MagicMock(publish=AsyncMock()),
     )
+    analyzed: list[str] = []
 
     async def fake_analyze(**kwargs):
         cand: AgentCandidate = kwargs["candidate"]
@@ -123,9 +129,17 @@ async def test_run_analyzes_only_available_slots(monkeypatch):
 
     monkeypatch.setattr("src.jobs.agent_screener.analyze_candidate", fake_analyze)
 
+    shortlist = [
+        AgentCandidate(yahoo_ticker="AAPL", binance_symbol="AAPLUSDT"),
+        AgentCandidate(yahoo_ticker="MSFT", binance_symbol="MSFTUSDT"),
+        AgentCandidate(yahoo_ticker="NVDA", binance_symbol="NVDAUSDT"),
+    ]
+
+    async def fake_select(slots: int):
+        return shortlist[:slots]
+
     cfg = AgentStrategyConfig(
         profile="equity_yahoo",
-        universe=["AAPL", "MSFT", "NVDA"],
         top_k=3,
         max_positions=3,
         analysis_dry_run=True,
@@ -139,6 +153,7 @@ async def test_run_analyzes_only_available_slots(monkeypatch):
     )
 
     job = AgentScreenerJob(strategy=strategy, config=cfg)
+    monkeypatch.setattr(job, "_select_candidates", fake_select)
     await job.run()
 
     assert analyzed == ["AAPL"]

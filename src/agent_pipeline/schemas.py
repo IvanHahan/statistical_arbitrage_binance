@@ -16,6 +16,7 @@ class AgentCandidate(BaseModel):
     binance_symbol: Optional[str] = None
     score: float = 0.0
     reason: str = ""
+    extras: dict[str, Any] = Field(default_factory=dict)
 
 
 class AgentDecisionPayload(BaseModel):

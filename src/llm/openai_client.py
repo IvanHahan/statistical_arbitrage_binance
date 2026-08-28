@@ -1,5 +1,6 @@
 import os
-from typing import Any, Optional
+from dataclasses import dataclass, field
+from typing import Any, List, Optional
 
 from openai import AsyncOpenAI
 from pydantic import Field
@@ -10,16 +11,49 @@ class OpenAISettings(BaseSettings):
     api_key: str = Field(default_factory=lambda: os.getenv("OPENAI_API_KEY", ""))
 
 
+@dataclass
+class OpenAIResponseTrace:
+    """Responses API result with output-item trace (web_search verification)."""
+
+    output_text: str
+    output_item_types: List[str] = field(default_factory=list)
+    web_search_call_count: int = 0
+
+    @property
+    def used_web_search(self) -> bool:
+        return self.web_search_call_count > 0
+
+
 class OpenAIClient:
     def __init__(self, settings: Optional[OpenAISettings] = None):
         self.settings = settings or OpenAISettings()
         self.client = AsyncOpenAI(api_key=self.settings.api_key)
 
-    async def run(self, message: str, model: str = "gpt-5-nano", **kwargs: Any) -> Any:
+    async def run_with_trace(
+        self, message: str, model: str = "gpt-5-nano", **kwargs: Any
+    ) -> OpenAIResponseTrace:
         response = await self.client.responses.create(
-            model=model, tools=[{"type": "web_search"}], input=message
+            model=model,
+            tools=[{"type": "web_search"}],
+            input=message,
+            **kwargs,
         )
-        return response.output_text
+        item_types: List[str] = []
+        web_search_calls = 0
+        for item in response.output or []:
+            item_type = str(getattr(item, "type", type(item).__name__))
+            item_types.append(item_type)
+            if item_type == "web_search_call":
+                web_search_calls += 1
+        return OpenAIResponseTrace(
+            output_text=response.output_text or "",
+            output_item_types=item_types,
+            web_search_call_count=web_search_calls,
+        )
+
+    async def run(self, message: str, model: str = "gpt-5-nano", **kwargs: Any) -> Any:
+        trace = await self.run_with_trace(message, model=model, **kwargs)
+        return trace.output_text
 
 
 prompt = """
