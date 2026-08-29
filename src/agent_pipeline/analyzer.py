@@ -79,7 +79,6 @@ def analyze_candidate_sync(
     candidate: AgentCandidate,
     asset_type: AssetType,
     analysis_date: Optional[str] = None,
-    dry_run: bool = True,
 ) -> AgentDecisionPayload:
     """Run TradingAgents for one candidate (blocking / sync).
 
@@ -87,16 +86,13 @@ def analyze_candidate_sync(
     """
     date_str = analysis_date or datetime.now(UTC).strftime("%Y-%m-%d")
     yahoo = candidate.yahoo_ticker.strip()
-    if dry_run:
-        action, rating, summary = "Hold", "Hold", "analysis_dry_run stub"
-    else:
-        try:
-            graph = _get_graph()
-            _, decision = graph.propagate(yahoo, date_str, asset_type=asset_type)
-            action, rating, summary = normalize_action(decision)
-        except Exception:
-            logger.exception("propagate failed for %s", yahoo)
-            action, rating, summary = "Hold", "Hold", f"error analyzing {yahoo}"
+    try:
+        graph = _get_graph()
+        _, decision = graph.propagate(yahoo, date_str, asset_type=asset_type)
+        action, rating, summary = normalize_action(decision)
+    except Exception:
+        logger.exception("propagate failed for %s", yahoo)
+        action, rating, summary = "Hold", "Hold", f"error analyzing {yahoo}"
 
     action_lit: Literal["Buy", "Hold", "Sell"]
     if action == "Buy":
@@ -123,7 +119,6 @@ async def analyze_candidate(
     candidate: AgentCandidate,
     asset_type: AssetType,
     analysis_date: Optional[str] = None,
-    dry_run: bool = True,
 ) -> AgentDecisionPayload:
     """Async wrapper: runs :func:`analyze_candidate_sync` in a worker thread."""
     import asyncio
@@ -134,7 +129,6 @@ async def analyze_candidate(
         candidate=candidate,
         asset_type=asset_type,
         analysis_date=analysis_date,
-        dry_run=dry_run,
     )
 
 

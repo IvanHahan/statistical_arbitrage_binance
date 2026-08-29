@@ -40,21 +40,6 @@ def test_normalize_action(raw, expected_action):
 
 
 @pytest.mark.unit
-def test_analyze_candidate_dry_run_no_graph():
-    cand = AgentCandidate(yahoo_ticker="BTC-USD", binance_symbol="BTCUSDT")
-    decision = analyze_candidate_sync(
-        strategy_name="agent_crypto",
-        candidate=cand,
-        asset_type="crypto",
-        dry_run=True,
-    )
-    assert decision.action == "Hold"
-    assert decision.summary == "analysis_dry_run stub"
-    assert decision.binance_symbol == "BTCUSDT"
-    assert decision.strategy_name == "agent_crypto"
-
-
-@pytest.mark.unit
 def test_analyze_candidate_calls_propagate(monkeypatch):
     fake_graph = MagicMock()
     fake_graph.propagate.return_value = ({}, "BUY strongly")
@@ -69,7 +54,6 @@ def test_analyze_candidate_calls_propagate(monkeypatch):
         candidate=cand,
         asset_type="crypto",
         analysis_date="2026-08-26",
-        dry_run=False,
     )
     fake_graph.propagate.assert_called_once_with(
         "SOL-USD", "2026-08-26", asset_type="crypto"
@@ -91,7 +75,6 @@ def test_analyze_candidate_propagate_error_holds(monkeypatch):
         strategy_name="agent_crypto",
         candidate=cand,
         asset_type="crypto",
-        dry_run=False,
     )
     assert decision.action == "Hold"
     assert "error analyzing" in decision.summary

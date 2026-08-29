@@ -51,7 +51,6 @@ async def test_screener_publishes_decisions(monkeypatch):
         profile="equity_yahoo",
         top_k=2,
         max_positions=3,
-        analysis_dry_run=True,
     )
     crud = MagicMock()
     crud.get_active_positions = AsyncMock(return_value=[])
@@ -142,7 +141,6 @@ async def test_funnel_respects_slots(monkeypatch):
         profile="equity_yahoo",
         top_k=3,
         max_positions=3,
-        analysis_dry_run=True,
     )
     crud = MagicMock()
     crud.get_active_positions = AsyncMock(return_value=[MagicMock(), MagicMock()])

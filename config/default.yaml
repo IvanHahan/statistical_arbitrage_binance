@@ -71,8 +71,8 @@ strategies:
     max_positions: 0
 
   # ADR-020: TradingAgents pipeline (AgentScreenerJob → in-process analyzer).
-  # Set analysis_dry_run: false when LLM provider keys are configured on the
-  # app container. position_budget_size overrides trade_manager for agent opens.
+  # Requires TradingAgents LLM provider keys on the app container.
+  # position_budget_size overrides trade_manager for agent opens.
   agent_crypto:
     profile: crypto_binance
     top_k: 5
@@ -81,7 +81,6 @@ strategies:
     max_positions: 3
     position_budget_size: 2000.0
     trade_actions: [Buy, Sell]
-    analysis_dry_run: true
     quant_shortlist: 30
     min_quote_volume_usd: 5000000
     max_abs_change_pct: 25
@@ -109,7 +108,6 @@ strategies:
     symbol_map: {}
     max_positions: 2
     trade_actions: [Buy, Sell]
-    analysis_dry_run: true
 
   # ADR-017: one BasketStrategy instance per basket size (k = 2/3/5/7/10).
   # Each name follows the `basket_strategy_<size>` convention and must have a

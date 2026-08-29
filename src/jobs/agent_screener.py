@@ -120,14 +120,12 @@ class AgentScreenerJob(BaseJob):
                 return
             candidates = candidates[:slots]
             asset_type = self._asset_type()
-            dry_run = bool(self.config.analysis_dry_run)
             published = 0
             for cand in candidates:
                 decision = await analyze_candidate(
                     strategy_name=self.strategy_name,
                     candidate=cand,
                     asset_type=asset_type,
-                    dry_run=dry_run,
                 )
                 await get_bus().publish(
                     EventType.AGENT_DECISIONS,
@@ -136,8 +134,7 @@ class AgentScreenerJob(BaseJob):
                 published += 1
             logger.info(
                 f"AgentScreenerJob '{self.strategy_name}' published "
-                f"{published} decisions (dry_run={dry_run}, "
-                f"mode={self.config.screen_mode})"
+                f"{published} decisions (mode={self.config.screen_mode})"
             )
 
 

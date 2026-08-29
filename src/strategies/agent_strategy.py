@@ -40,7 +40,6 @@ class AgentStrategyConfig(BaseModel):
     # When set, written to signal.metadata["position_budget_usd"] and overrides
     # trade_manager.position_budget_usd for agent opens only.
     position_budget_size: Optional[float] = None
-    analysis_dry_run: bool = True
     stop_loss_pct: Optional[float] = None
     max_holding_period: Optional[float] = None
     # Screener funnel (quant → optional LLM rank → TradingAgents)
