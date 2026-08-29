@@ -67,7 +67,8 @@ strategies:
     price_tracker:
       lookback_period: 100
       tick_accumulation_sec: 1800
-    max_positions: 3 # Maximum concurrent positions
+    # Disabled by default — needs OPENAI_API_KEY; agent_* use TradingAgents keys.
+    max_positions: 0
 
   # ADR-020: TradingAgents pipeline (AgentScreenerJob → in-process analyzer).
   # Set analysis_dry_run: false when LLM provider keys are configured on the

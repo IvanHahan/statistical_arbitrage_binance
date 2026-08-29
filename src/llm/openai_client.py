@@ -25,9 +25,27 @@ class OpenAIResponseTrace:
 
 
 class OpenAIClient:
+    """Thin AsyncOpenAI wrapper.
+
+    Client construction is deferred until first use so importing / registering
+    ``LLMStrategy`` does not crash when ``OPENAI_API_KEY`` is unset (agent
+    strategies use different provider env vars).
+    """
+
     def __init__(self, settings: Optional[OpenAISettings] = None):
         self.settings = settings or OpenAISettings()
-        self.client = AsyncOpenAI(api_key=self.settings.api_key)
+        self._client: Optional[AsyncOpenAI] = None
+
+    @property
+    def client(self) -> AsyncOpenAI:
+        if self._client is None:
+            key = (self.settings.api_key or "").strip()
+            if not key:
+                raise RuntimeError(
+                    "OPENAI_API_KEY is not set; required for LLMStrategy / OpenAIClient"
+                )
+            self._client = AsyncOpenAI(api_key=key)
+        return self._client
 
     async def run_with_trace(
         self, message: str, model: str = "gpt-5-nano", **kwargs: Any
