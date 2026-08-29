@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
-import asyncio
-from typing import TYPE_CHECKING, List, Set
+from typing import TYPE_CHECKING, Dict, List, Set, Tuple
 
 from src.agent_pipeline.schemas import AgentCandidate
-from src.agent_pipeline.symbol_map import binance_to_yahoo, resolve_binance_symbol
-from src.domain import Position, Ticker24h
+from src.agent_pipeline.symbol_map import binance_to_yahoo
+from src.domain import ExchangeSymbol, Position, Ticker24h
 from src.infra.exchange import BinanceClient
 from src.utils.logging import logger
 
 if TYPE_CHECKING:
     from src.strategies.agent_strategy import AgentStrategyConfig
+
+_TRADIFI_CONTRACT = "TRADIFI_PERPETUAL"
+_EQUITY_UNDERLYING = "EQUITY"
 
 
 def held_binance_symbols(positions: List[Position]) -> Set[str]:
@@ -31,17 +33,57 @@ def _crypto_composite_score(ticker: Ticker24h) -> float:
     return vol * (1.0 + min(momentum, 10.0) / 100.0)
 
 
+def _trading_symbol_index(
+    symbols: List[ExchangeSymbol],
+) -> Dict[str, ExchangeSymbol]:
+    """Map TRADING symbol → ExchangeSymbol."""
+    return {
+        s.symbol.upper(): s
+        for s in symbols
+        if s.status == "TRADING" and s.symbol
+    }
+
+
+def _passes_volume_filters(
+    ticker: Ticker24h,
+    *,
+    quote: str,
+    min_vol: float,
+    max_chg: float,
+    held_symbols: Set[str],
+    exclude_open: bool,
+) -> bool:
+    if not ticker.symbol.endswith(quote):
+        return False
+    if ticker.quote_volume <= 0 or ticker.last_price <= 0:
+        return False
+    if ticker.quote_volume < min_vol:
+        return False
+    if abs(ticker.price_change_percent) > max_chg:
+        return False
+    sym = ticker.symbol.upper()
+    if exclude_open and sym in held_symbols:
+        return False
+    return True
+
+
 async def build_quant_shortlist_crypto(
     config: "AgentStrategyConfig",
     *,
     exchange_client: BinanceClient,
     held_symbols: Set[str],
 ) -> List[AgentCandidate]:
-    """Binance 24h tickers → filtered quant shortlist."""
+    """Binance 24h tickers → filtered quant shortlist (crypto only)."""
     shortlist_n = max(1, config.quant_shortlist)
     try:
         exchange_info = await exchange_client.get_exchange_info()
-        valid = {s.symbol for s in exchange_info.symbols if s.status == "TRADING"}
+        by_symbol = _trading_symbol_index(exchange_info.symbols)
+        # Crypto path: TRADING and not TradFi (missing contract_type = crypto-ok).
+        valid = {
+            sym
+            for sym, meta in by_symbol.items()
+            if (meta.contract_type or "").upper() != _TRADIFI_CONTRACT
+        }
         tickers = await exchange_client.fetch_all_tickers()
     except Exception as exc:
         logger.warning(f"Quant screener crypto: ticker fetch failed: {exc}")
@@ -52,18 +94,16 @@ async def build_quant_shortlist_crypto(
     max_chg = float(config.max_abs_change_pct)
     filtered: List[Ticker24h] = []
     for t in tickers:
-        if not t.symbol.endswith(quote):
+        if t.symbol.upper() not in valid:
             continue
-        if t.quote_volume <= 0 or t.last_price <= 0:
-            continue
-        if valid and t.symbol not in valid:
-            continue
-        if t.quote_volume < min_vol:
-            continue
-        if abs(t.price_change_percent) > max_chg:
-            continue
-        sym = t.symbol.upper()
-        if config.exclude_open_symbols and sym in held_symbols:
+        if not _passes_volume_filters(
+            t,
+            quote=quote,
+            min_vol=min_vol,
+            max_chg=max_chg,
+            held_symbols=held_symbols,
+            exclude_open=config.exclude_open_symbols,
+        ):
             continue
         filtered.append(t)
 
@@ -91,81 +131,77 @@ async def build_quant_shortlist_crypto(
     return out
 
 
-def _fetch_yahoo_quote_metrics(yahoo_ticker: str) -> tuple[float, float]:
-    """Sync yfinance snapshot; returns (volume, change_pct)."""
-    try:
-        import yfinance as yf  # type: ignore[import-untyped]
-    except ImportError:
-        return 0.0, 0.0
-    try:
-        info = yf.Ticker(yahoo_ticker).info or {}
-    except Exception:
-        return 0.0, 0.0
-    volume = float(info.get("averageVolume") or info.get("volume") or 0)
-    change_pct = float(
-        info.get("regularMarketChangePercent")
-        or info.get("fiftyDayAverageChangePercent")
-        or 0
-    )
-    return volume, change_pct
-
-
 async def build_quant_shortlist_equity(
     config: "AgentStrategyConfig",
     *,
+    exchange_client: BinanceClient,
     held_symbols: Set[str],
 ) -> List[AgentCandidate]:
-    """YAML universe → tradable, not-held shortlist with optional yfinance sort."""
-    universe = list(config.universe or [])
-    if not universe:
-        logger.warning("Quant screener equity: empty universe")
+    """Binance TradFi EQUITY perps → volume-ranked quant shortlist."""
+    shortlist_n = max(1, config.quant_shortlist)
+    try:
+        exchange_info = await exchange_client.get_exchange_info()
+        by_symbol = _trading_symbol_index(exchange_info.symbols)
+        equity_meta: Dict[str, ExchangeSymbol] = {
+            sym: meta
+            for sym, meta in by_symbol.items()
+            if (meta.underlying_type or "").upper() == _EQUITY_UNDERLYING
+            and (meta.quote_asset or "").upper() == config.quote_asset.upper()
+        }
+        tickers = await exchange_client.fetch_all_tickers()
+    except Exception as exc:
+        logger.warning(f"Quant screener equity: ticker fetch failed: {exc}")
         return []
 
-    shortlist_n = max(1, min(config.quant_shortlist, len(universe)))
-    pool: List[AgentCandidate] = []
-    for idx, ticker in enumerate(universe):
-        yahoo = ticker.strip().upper()
-        binance = resolve_binance_symbol(
-            yahoo,
-            symbol_map=config.symbol_map,
-            default_quote=config.quote_asset,
-        )
-        if not binance:
+    if not equity_meta:
+        logger.warning("Quant screener equity: no EQUITY USDT perps on exchange")
+        return []
+
+    quote = config.quote_asset.upper()
+    min_vol = float(config.min_quote_volume_usd)
+    max_chg = float(config.max_abs_change_pct)
+    filtered: List[Tuple[Ticker24h, ExchangeSymbol]] = []
+    for t in tickers:
+        meta = equity_meta.get(t.symbol.upper())
+        if meta is None:
             continue
-        sym = binance.upper()
-        if config.exclude_open_symbols and sym in held_symbols:
+        if not _passes_volume_filters(
+            t,
+            quote=quote,
+            min_vol=min_vol,
+            max_chg=max_chg,
+            held_symbols=held_symbols,
+            exclude_open=config.exclude_open_symbols,
+        ):
             continue
-        pool.append(
+        filtered.append((t, meta))
+
+    filtered.sort(key=lambda pair: _crypto_composite_score(pair[0]), reverse=True)
+    out: List[AgentCandidate] = []
+    for t, meta in filtered[:shortlist_n]:
+        yahoo = (meta.base_asset or "").strip().upper()
+        if not yahoo:
+            continue
+        score = _crypto_composite_score(t)
+        out.append(
             AgentCandidate(
                 yahoo_ticker=yahoo,
-                binance_symbol=binance,
-                score=float(len(universe) - idx),
-                reason="configured_universe",
-                extras={"profile": "equity_yahoo", "universe_rank": idx},
+                binance_symbol=t.symbol,
+                score=score,
+                reason=(
+                    f"volume={t.quote_volume:.0f} "
+                    f"chg={t.price_change_percent:.2f}%"
+                ),
+                extras={
+                    "quote_volume": t.quote_volume,
+                    "price_change_percent": t.price_change_percent,
+                    "profile": "equity_yahoo",
+                    "underlying_type": meta.underlying_type,
+                    "contract_type": meta.contract_type,
+                },
             )
         )
-
-    if not pool:
-        return []
-
-    async def enrich(cand: AgentCandidate) -> AgentCandidate:
-        vol, chg = await asyncio.to_thread(
-            _fetch_yahoo_quote_metrics, cand.yahoo_ticker
-        )
-        score = vol * (1.0 + min(abs(chg), 10.0) / 100.0) if vol > 0 else cand.score
-        extras = dict(cand.extras)
-        extras["quote_volume"] = vol
-        extras["price_change_percent"] = chg
-        reason = cand.reason
-        if vol > 0:
-            reason = f"volume={vol:.0f} chg={chg:.2f}%"
-        return cand.model_copy(
-            update={"score": score, "reason": reason, "extras": extras}
-        )
-
-    enriched = await asyncio.gather(*[enrich(c) for c in pool])
-    ranked = sorted(enriched, key=lambda c: c.score, reverse=True)
-    return list(ranked[:shortlist_n])
+    return out
 
 
 async def build_quant_shortlist(
@@ -175,16 +211,22 @@ async def build_quant_shortlist(
     held_symbols: Set[str],
 ) -> List[AgentCandidate]:
     """Profile-specific stage-1 quant shortlist."""
+    if exchange_client is None:
+        logger.error(
+            f"Quant screener {config.profile} requires exchange_client"
+        )
+        return []
     if config.profile == "crypto_binance":
-        if exchange_client is None:
-            logger.error("Quant screener crypto requires exchange_client")
-            return []
         return await build_quant_shortlist_crypto(
             config,
             exchange_client=exchange_client,
             held_symbols=held_symbols,
         )
-    return await build_quant_shortlist_equity(config, held_symbols=held_symbols)
+    return await build_quant_shortlist_equity(
+        config,
+        exchange_client=exchange_client,
+        held_symbols=held_symbols,
+    )
 
 
 __all__ = [

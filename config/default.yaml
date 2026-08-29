@@ -93,21 +93,18 @@ strategies:
     profile: equity_yahoo
     top_k: 5
     screener_interval_sec: 86400
-    quant_shortlist: 10
+    quote_asset: USDT
+    # Discover Binance TradFi EQUITY perps (volume / change filters).
+    quant_shortlist: 30
+    min_quote_volume_usd: 5000000
+    max_abs_change_pct: 25
     screen_mode: llm_rank
     rank_nooa_max_iterations: 20
     exclude_open_symbols: true
-    universe:
-      - AAPL
-      - MSFT
-      - NVDA
-      - GOOGL
-      - AMZN
-    # Only symbols listed here can open on Binance (tokenized / listed products).
-    # Empty map ⇒ equity decisions notify but do not trade until mapped.
-    symbol_map: {}
     max_positions: 2
+    position_budget_size: 2000.0
     trade_actions: [Buy, Sell]
+    stop_loss_pct: 0.02
 
   # ADR-017: one BasketStrategy instance per basket size (k = 2/3/5/7/10).
   # Each name follows the `basket_strategy_<size>` convention and must have a

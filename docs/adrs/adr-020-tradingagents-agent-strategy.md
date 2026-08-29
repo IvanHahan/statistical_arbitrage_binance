@@ -46,9 +46,10 @@ TradingService / PositionMonitor
 ```
 
 **Quant shortlist (stage 1):** `crypto_binance` uses Binance 24h tickers
-(volume, bounded \|change\|, exclude open symbols). `equity_yahoo` filters
-YAML universe to `symbol_map`-tradable names and optionally sorts via yfinance
-quotes.
+(volume, bounded \|change\|, exclude open symbols, exclude
+`TRADIFI_PERPETUAL`). `equity_yahoo` discovers Binance futures with
+`underlying_type=EQUITY` (USDT), ranks by the same volume score, and sets
+Yahoo ticker = `base_asset` (tradable by construction; no YAML universe).
 
 **LLM rank (stage 2):** NOOA CodeAct agent (`ranker_agent.py`) using the same
 Zen/OpenAI-compatible LLM env as TradingAgents. The agent calls keyless
@@ -91,8 +92,9 @@ It does not call TradingAgents and does not schedule analysis.
 
 One `ScreenerJob` / `AgentStrategy` implementation; YAML instances with
 profiles `crypto_binance` and `equity_yahoo`. Venue for this slice is
-**Binance only** (no IBKR). Equity Yahoo tickers execute only when
-`symbol_map` yields a Binance symbol; otherwise notify and skip.
+**Binance only** (no IBKR). Equity candidates come from TradFi
+`EQUITY` perpetuals (`binance_symbol` set at screen time); `symbol_map`
+is unused for discovery.
 
 ### D7 — Keep `LLMStrategy`
 

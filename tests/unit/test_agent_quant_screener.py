@@ -6,7 +6,6 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from src.agent_pipeline import screener as screener_mod
 from src.agent_pipeline.screener import (
     build_quant_shortlist_crypto,
     build_quant_shortlist_equity,
@@ -43,6 +42,26 @@ def _ticker(
     )
 
 
+def _ex_sym(
+    symbol: str,
+    *,
+    status: str = "TRADING",
+    base_asset: str | None = None,
+    quote_asset: str = "USDT",
+    underlying_type: str | None = "COIN",
+    contract_type: str | None = "PERPETUAL",
+) -> MagicMock:
+    base = base_asset or symbol.replace("USDT", "")
+    return MagicMock(
+        symbol=symbol,
+        status=status,
+        base_asset=base,
+        quote_asset=quote_asset,
+        underlying_type=underlying_type,
+        contract_type=contract_type,
+    )
+
+
 @pytest.mark.unit
 def test_held_binance_symbols():
     pos = Position(
@@ -75,8 +94,10 @@ async def test_crypto_quant_filters_volume_change_and_held():
     client.get_exchange_info = AsyncMock(
         return_value=MagicMock(
             symbols=[
-                MagicMock(symbol="SOLUSDT", status="TRADING"),
-                MagicMock(symbol="BTCUSDT", status="TRADING"),
+                _ex_sym("SOLUSDT"),
+                _ex_sym("BTCUSDT"),
+                _ex_sym("LOWVOLUSDT"),
+                _ex_sym("PUMPUSDT"),
             ]
         )
     )
@@ -98,19 +119,93 @@ async def test_crypto_quant_filters_volume_change_and_held():
 
 @pytest.mark.asyncio
 @pytest.mark.unit
-async def test_equity_quant_requires_symbol_map_and_excludes_held(monkeypatch):
+async def test_crypto_quant_excludes_tradifi_perpetuals():
     cfg = AgentStrategyConfig(
-        profile="equity_yahoo",
-        universe=["AAPL", "MSFT", "NVDA"],
-        symbol_map={"AAPL": "AAPLUSDT", "MSFT": "MSFTUSDT"},
+        profile="crypto_binance",
         quant_shortlist=5,
+        min_quote_volume_usd=1_000_000,
+        max_abs_change_pct=50,
         exclude_open_symbols=True,
     )
+    client = MagicMock()
+    client.get_exchange_info = AsyncMock(
+        return_value=MagicMock(
+            symbols=[
+                _ex_sym("SOLUSDT"),
+                _ex_sym(
+                    "SNDKUSDT",
+                    underlying_type="EQUITY",
+                    contract_type="TRADIFI_PERPETUAL",
+                ),
+            ]
+        )
+    )
+    client.fetch_all_tickers = AsyncMock(
+        return_value=[
+            _ticker("SNDKUSDT", quote_volume=99_000_000, price_change_percent=2),
+            _ticker("SOLUSDT", quote_volume=10_000_000, price_change_percent=5),
+        ]
+    )
+    out = await build_quant_shortlist_crypto(
+        cfg,
+        exchange_client=client,
+        held_symbols=set(),
+    )
+    assert [c.binance_symbol for c in out] == ["SOLUSDT"]
 
-    def fake_metrics(yahoo: str) -> tuple[float, float]:
-        return {"AAPL": (1e6, 1.0), "MSFT": (2e6, -0.5)}.get(yahoo, (0.0, 0.0))
 
-    monkeypatch.setattr(screener_mod, "_fetch_yahoo_quote_metrics", fake_metrics)
-    out = await build_quant_shortlist_equity(cfg, held_symbols={"MSFTUSDT"})
-    assert len(out) == 1
-    assert out[0].yahoo_ticker == "AAPL"
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_equity_quant_discovers_equity_perps_and_excludes_held():
+    cfg = AgentStrategyConfig(
+        profile="equity_yahoo",
+        quant_shortlist=5,
+        min_quote_volume_usd=1_000_000,
+        max_abs_change_pct=25,
+        exclude_open_symbols=True,
+    )
+    client = MagicMock()
+    client.get_exchange_info = AsyncMock(
+        return_value=MagicMock(
+            symbols=[
+                _ex_sym("BTCUSDT"),
+                _ex_sym(
+                    "AAPLUSDT",
+                    underlying_type="EQUITY",
+                    contract_type="TRADIFI_PERPETUAL",
+                ),
+                _ex_sym(
+                    "NVDAUSDT",
+                    underlying_type="EQUITY",
+                    contract_type="TRADIFI_PERPETUAL",
+                ),
+                _ex_sym(
+                    "MSFTUSDT",
+                    underlying_type="EQUITY",
+                    contract_type="TRADIFI_PERPETUAL",
+                ),
+                _ex_sym(
+                    "SKHYNIXUSDT",
+                    base_asset="SKHYNIX",
+                    underlying_type="KR_EQUITY",
+                    contract_type="TRADIFI_PERPETUAL",
+                ),
+            ]
+        )
+    )
+    client.fetch_all_tickers = AsyncMock(
+        return_value=[
+            _ticker("BTCUSDT", quote_volume=50_000_000, price_change_percent=1),
+            _ticker("NVDAUSDT", quote_volume=20_000_000, price_change_percent=3),
+            _ticker("AAPLUSDT", quote_volume=15_000_000, price_change_percent=2),
+            _ticker("MSFTUSDT", quote_volume=12_000_000, price_change_percent=1),
+            _ticker("SKHYNIXUSDT", quote_volume=40_000_000, price_change_percent=4),
+        ]
+    )
+    out = await build_quant_shortlist_equity(
+        cfg,
+        exchange_client=client,
+        held_symbols={"MSFTUSDT"},
+    )
+    assert [c.binance_symbol for c in out] == ["NVDAUSDT", "AAPLUSDT"]
+    assert [c.yahoo_ticker for c in out] == ["NVDA", "AAPL"]

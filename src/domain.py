@@ -369,6 +369,9 @@ class ExchangeSymbol(BaseModel):
     is_spot_trading_allowed: bool = False
     is_margin_trading_allowed: bool = False
     filters: List[Dict[str, Any]] = Field(default_factory=list)
+    # Futures TradFi metadata (snake_cased by BinanceClient._normalize_keys).
+    underlying_type: Optional[str] = None
+    contract_type: Optional[str] = None
 
 
 class ExchangeInfo(BaseModel):
