@@ -94,10 +94,14 @@ strategies:
     top_k: 5
     screener_interval_sec: 86400
     quote_asset: USDT
-    # Discover Binance TradFi EQUITY perps (volume / change filters).
+    # Discover Binance TradFi EQUITY perps; hybrid = liquidity + Yahoo PE/PB.
     quant_shortlist: 30
     min_quote_volume_usd: 5000000
     max_abs_change_pct: 25
+    quant_style: hybrid
+    hybrid_liquidity_weight: 0.5
+    hybrid_value_weight: 0.5
+    exclude_bases: [SOXL, SOXS, TQQQ, SQQQ, KORU, SPCX, MUU, MVLL, SNXX, DRAM]
     screen_mode: llm_rank
     rank_nooa_max_iterations: 20
     exclude_open_symbols: true

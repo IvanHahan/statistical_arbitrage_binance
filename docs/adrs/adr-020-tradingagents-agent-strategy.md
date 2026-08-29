@@ -48,8 +48,10 @@ TradingService / PositionMonitor
 **Quant shortlist (stage 1):** `crypto_binance` uses Binance 24h tickers
 (volume, bounded \|change\|, exclude open symbols, exclude
 `TRADIFI_PERPETUAL`). `equity_yahoo` discovers Binance futures with
-`underlying_type=EQUITY` (USDT), ranks by the same volume score, and sets
-Yahoo ticker = `base_asset` (tradable by construction; no YAML universe).
+`underlying_type=EQUITY` (USDT), applies an optional base denylist, then
+ranks by `quant_style`: `volume` (liquidity score) or `hybrid` (blend of
+liquidity percentile + Yahoo trailing P/E / P/B cheapness percentiles).
+Yahoo ticker = `base_asset` (tradable by construction).
 
 **LLM rank (stage 2):** NOOA CodeAct agent (`ranker_agent.py`) using the same
 Zen/OpenAI-compatible LLM env as TradingAgents. The agent calls keyless

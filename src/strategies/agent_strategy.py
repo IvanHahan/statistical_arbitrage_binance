@@ -46,6 +46,12 @@ class AgentStrategyConfig(BaseModel):
     quant_shortlist: int = 30
     min_quote_volume_usd: float = 5_000_000.0
     max_abs_change_pct: float = 25.0
+    # Equity stage-1 sort: volume-only or liquidity+Yahoo value hybrid.
+    quant_style: Literal["volume", "hybrid"] = "volume"
+    hybrid_liquidity_weight: float = 0.5
+    hybrid_value_weight: float = 0.5
+    # Drop these Binance base assets before ranking (leveraged / junk ETFs).
+    exclude_bases: List[str] = Field(default_factory=list)
     screen_mode: Literal["volume", "llm_rank"] = "llm_rank"
     rank_model: str = ""
     rank_nooa_max_iterations: int = 20
