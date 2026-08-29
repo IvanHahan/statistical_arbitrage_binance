@@ -48,7 +48,7 @@ class AgentStrategyConfig(BaseModel):
     max_abs_change_pct: float = 25.0
     screen_mode: Literal["volume", "llm_rank"] = "llm_rank"
     rank_model: str = ""
-    rank_nooa_max_iterations: int = 12
+    rank_nooa_max_iterations: int = 20
     exclude_open_symbols: bool = True
 
 

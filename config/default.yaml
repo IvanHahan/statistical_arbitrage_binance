@@ -85,7 +85,7 @@ strategies:
     min_quote_volume_usd: 5000000
     max_abs_change_pct: 25
     screen_mode: llm_rank
-    rank_nooa_max_iterations: 12
+    rank_nooa_max_iterations: 20
     exclude_open_symbols: true
     stop_loss_pct: 0.02
 
@@ -95,7 +95,7 @@ strategies:
     screener_interval_sec: 86400
     quant_shortlist: 10
     screen_mode: llm_rank
-    rank_nooa_max_iterations: 12
+    rank_nooa_max_iterations: 20
     exclude_open_symbols: true
     universe:
       - AAPL

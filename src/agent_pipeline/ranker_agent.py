@@ -18,6 +18,10 @@ from src.agent_pipeline.schemas import AgentCandidate
 if TYPE_CHECKING:
     from src.strategies.agent_strategy import AgentStrategyConfig
 
+# Keep in sync with AgentStrategyConfig.rank_nooa_max_iterations default /
+# config/default.yaml — CodeAct binds this at decorate-time.
+_NOOA_MAX_ITERATIONS = 20
+
 
 @dataclass
 class RankerAgentTrace:
@@ -91,7 +95,7 @@ class AgentRankerAgent(Agent):
         pick_n: int,
         trace: RankerAgentTrace,
         llm: Any,
-        max_iterations: int = 12,
+        max_iterations: int = _NOOA_MAX_ITERATIONS,
     ) -> None:
         super().__init__(llm=llm)
         self.candidates = candidates
@@ -114,7 +118,7 @@ class AgentRankerAgent(Agent):
     @strategy(  # type: ignore[misc]
         CodeActStrategy(
             config=CodeActConfig(
-                max_iterations=12,
+                max_iterations=_NOOA_MAX_ITERATIONS,
                 max_retries=2,
                 max_consecutive_text_only=4,
             )
@@ -124,10 +128,10 @@ class AgentRankerAgent(Agent):
         """Rank tickers for multi-day swing research (not scalping).
 
         Review self.candidate_table, self.allowed_tickers, and self.pick_n.
-        Call self.search_web for promising names (at least once).
-        Optionally self.fetch_page on a result URL.
-        Return exactly self.pick_n yahoo tickers from self.allowed_tickers,
-        best first.
+        Call self.search_web at most a few times for the most promising names.
+        Optionally self.fetch_page on one result URL.
+        Then return exactly self.pick_n yahoo tickers from self.allowed_tickers,
+        best first. Prefer finishing early over exhaustive research.
         """
         ...
 

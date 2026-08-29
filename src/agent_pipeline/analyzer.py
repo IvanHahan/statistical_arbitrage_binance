@@ -7,7 +7,9 @@ off the asyncio event loop (e.g. ``asyncio.to_thread``). Only
 
 from __future__ import annotations
 
+import os
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, Literal, Optional
 
 from src.agent_pipeline.schemas import AgentCandidate, AgentDecisionPayload
@@ -16,12 +18,79 @@ from src.utils.logging import logger
 AssetType = Literal["crypto", "stock"]
 
 _graph: Any | None = None
+_ohlcv_cache_patched: bool = False
 
 
 def reset_graph_for_tests() -> None:
     """Clear the lazy graph singleton (unit tests only)."""
-    global _graph
+    global _graph, _ohlcv_cache_patched
     _graph = None
+    _ohlcv_cache_patched = False
+
+
+def _purge_poisoned_ohlcv_caches(cache_dir: str) -> int:
+    """Remove 0-byte / unreadable Yahoo OHLCV cache CSVs.
+
+    TradingAgents ``load_ohlcv`` calls ``pd.read_csv`` on existing files;
+    a prior failed fetch can leave an empty file that raises
+    ``EmptyDataError`` and aborts ``propagate``.
+    """
+    root = Path(cache_dir)
+    if not root.is_dir():
+        return 0
+    removed = 0
+    for path in root.glob("*-YFin-data-*.csv"):
+        try:
+            if path.stat().st_size == 0:
+                path.unlink(missing_ok=True)
+                removed += 1
+                continue
+            import pandas as pd
+
+            pd.read_csv(path, nrows=1, encoding="utf-8")
+        except Exception:
+            path.unlink(missing_ok=True)
+            removed += 1
+    return removed
+
+
+def _patch_tradingagents_empty_ohlcv_cache() -> None:
+    """Harden installed TradingAgents against empty OHLCV cache files."""
+    global _ohlcv_cache_patched
+    if _ohlcv_cache_patched:
+        return
+    try:
+        import pandas as pd
+        from tradingagents.dataflows import (  # type: ignore[import-not-found]
+            stockstats_utils as ssu,
+        )
+    except Exception:
+        logger.warning("Could not patch TradingAgents OHLCV cache loader")
+        return
+
+    original = ssu.load_ohlcv
+
+    def load_ohlcv_safe(symbol: str, curr_date: str) -> Any:
+        try:
+            return original(symbol, curr_date)
+        except pd.errors.EmptyDataError:
+            try:
+                from tradingagents.dataflows.config import (  # type: ignore[import-not-found]
+                    get_config,
+                )
+
+                removed = _purge_poisoned_ohlcv_caches(get_config()["data_cache_dir"])
+                logger.warning(
+                    "Empty OHLCV cache for {} — purged {} file(s), retrying",
+                    symbol,
+                    removed,
+                )
+            except Exception:
+                logger.exception("Failed to purge OHLCV cache after EmptyDataError")
+            return original(symbol, curr_date)
+
+    ssu.load_ohlcv = load_ohlcv_safe  # type: ignore[assignment]
+    _ohlcv_cache_patched = True
 
 
 def _get_graph() -> Any:
@@ -37,6 +106,15 @@ def _get_graph() -> Any:
         TradingAgentsGraph = _tg.TradingAgentsGraph
 
         config = DEFAULT_CONFIG.copy()
+        cache_dir = config.get("data_cache_dir") or ""
+        if cache_dir:
+            os.makedirs(cache_dir, exist_ok=True)
+            removed = _purge_poisoned_ohlcv_caches(cache_dir)
+            if removed:
+                logger.info(
+                    "Purged {} poisoned TradingAgents OHLCV cache file(s)", removed
+                )
+        _patch_tradingagents_empty_ohlcv_cache()
         _graph = TradingAgentsGraph(debug=False, config=config)
         logger.info("TradingAgentsGraph initialized for agent analyzer")
     return _graph
@@ -91,7 +169,7 @@ def analyze_candidate_sync(
         _, decision = graph.propagate(yahoo, date_str, asset_type=asset_type)
         action, rating, summary = normalize_action(decision)
     except Exception:
-        logger.exception("propagate failed for %s", yahoo)
+        logger.exception("propagate failed for {}", yahoo)
         action, rating, summary = "Hold", "Hold", f"error analyzing {yahoo}"
 
     action_lit: Literal["Buy", "Hold", "Sell"]
