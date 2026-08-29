@@ -131,6 +131,14 @@ class AgentStrategy(BaseStrategy):
 
     async def handle_decision(self, decision: AgentDecisionPayload) -> None:
         """Apply policy gates and optionally emit a trade signal."""
+        if decision.extras.get("analysis_failed"):
+            await publish_alert(
+                f"Agent {self.strategy_name}: analysis FAILED for "
+                f"{decision.yahoo_ticker}\n{decision.summary[:500]}",
+                level="warning",
+            )
+            return
+
         binance_symbol = decision.binance_symbol or resolve_binance_symbol(
             decision.yahoo_ticker,
             symbol_map=self.config.symbol_map,

@@ -41,6 +41,7 @@ def test_agent_strategy_is_not_tick_listener(strategy):
 @pytest.mark.asyncio
 async def test_hold_does_not_emit_signal(strategy, monkeypatch):
     published = []
+    alerts = AsyncMock()
 
     async def fake_publish(event_type, payload):
         published.append((event_type, payload))
@@ -51,7 +52,7 @@ async def test_hold_does_not_emit_signal(strategy, monkeypatch):
     )
     monkeypatch.setattr(
         "src.strategies.agent_strategy.publish_alert",
-        AsyncMock(),
+        alerts,
     )
     strategy.start_listening()
     await strategy.handle_decision(
@@ -66,6 +67,44 @@ async def test_hold_does_not_emit_signal(strategy, monkeypatch):
         )
     )
     assert published == []
+    alerts.assert_awaited_once()
+    assert alerts.await_args.kwargs.get("level") == "info"
+
+
+@pytest.mark.asyncio
+async def test_analysis_failed_alerts_warning(strategy, monkeypatch):
+    published = []
+    alerts = AsyncMock()
+
+    async def fake_publish(event_type, payload):
+        published.append((event_type, payload))
+
+    monkeypatch.setattr(
+        "src.strategies.agent_strategy.get_bus",
+        lambda: MagicMock(publish=fake_publish),
+    )
+    monkeypatch.setattr(
+        "src.strategies.agent_strategy.publish_alert",
+        alerts,
+    )
+    strategy.start_listening()
+    await strategy.handle_decision(
+        AgentDecisionPayload(
+            strategy_name="agent_crypto",
+            yahoo_ticker="TRUMP-USD",
+            binance_symbol="TRUMPUSDT",
+            analysis_date="2026-08-29",
+            action="Hold",
+            rating="Hold",
+            summary="analysis failed (NoMarketDataError): stale OHLCV",
+            extras={"analysis_failed": True, "error_type": "NoMarketDataError"},
+        )
+    )
+    assert published == []
+    alerts.assert_awaited_once()
+    assert alerts.await_args.kwargs.get("level") == "warning"
+    assert "analysis FAILED" in alerts.await_args.args[0]
+    assert "TRUMP-USD" in alerts.await_args.args[0]
 
 
 @pytest.mark.asyncio

@@ -77,4 +77,7 @@ def test_analyze_candidate_propagate_error_holds(monkeypatch):
         asset_type="crypto",
     )
     assert decision.action == "Hold"
-    assert "error analyzing" in decision.summary
+    assert decision.extras.get("analysis_failed") is True
+    assert decision.extras.get("error_type") == "RuntimeError"
+    assert "analysis failed" in decision.summary
+    assert "llm down" in decision.summary

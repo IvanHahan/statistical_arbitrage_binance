@@ -86,13 +86,21 @@ def analyze_candidate_sync(
     """
     date_str = analysis_date or datetime.now(UTC).strftime("%Y-%m-%d")
     yahoo = candidate.yahoo_ticker.strip()
+    extras: dict[str, Any] = {}
     try:
         graph = _get_graph()
         _, decision = graph.propagate(yahoo, date_str, asset_type=asset_type)
         action, rating, summary = normalize_action(decision)
-    except Exception:
+    except Exception as exc:
         logger.exception("propagate failed for {}", yahoo)
-        action, rating, summary = "Hold", "Hold", f"error analyzing {yahoo}"
+        action, rating = "Hold", "Hold"
+        err_name = type(exc).__name__
+        err_detail = str(exc).strip().replace("\n", " ")[:300]
+        summary = f"analysis failed ({err_name}): {err_detail}" if err_detail else (
+            f"analysis failed ({err_name})"
+        )
+        extras["analysis_failed"] = True
+        extras["error_type"] = err_name
 
     action_lit: Literal["Buy", "Hold", "Sell"]
     if action == "Buy":
@@ -110,6 +118,7 @@ def analyze_candidate_sync(
         rating=rating,
         action=action_lit,
         summary=summary,
+        extras=extras,
     )
 
 
