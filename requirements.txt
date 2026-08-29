@@ -26,13 +26,13 @@ loguru==0.7.2
 
 # Configuration and Environment
 python-dotenv==1.0.0
-pydantic==2.12.3
-pydantic-settings==2.11.0
+pydantic==2.13.4
+pydantic-settings==2.15.0
 PyYAML==6.0.3
 
 # HTTP Client
 httpx==0.28.1
-aiohttp==3.13.1
+aiohttp==3.14.3
 
 # Scheduling
 apscheduler==3.11.0
@@ -58,10 +58,25 @@ types-redis==4.6.0.20241004
 types-PyYAML==6.0.12.20250915
 
 matplotlib==3.10.7
-openai==2.8.0
+# langchain-openai>=1.6 needs openai>=2.45; 2.8.0 caused Docker pip to
+# backtrack for hours through every langchain-* release.
+openai==2.54.0
 
 # Agent ranker (NOOA CodeAct + keyless web search; ADR-020 stage 2)
 nooa==0.0.9
 
-# TradingAgents multi-agent analysis (ADR-020) — used via agent_pipeline.analyzer
-tradingagents @ git+https://github.com/TauricResearch/TradingAgents.git
+# TradingAgents multi-agent analysis (ADR-020) — used via agent_pipeline.analyzer.
+# Pin the LangChain stack first so pip does not re-resolve wide ranges from
+# tradingagents' pyproject (that hung image builds for 30–90+ minutes).
+langchain-core==1.6.0
+langchain-openai==1.6.0
+langchain-anthropic==1.6.1
+langchain-google-genai==4.3.5
+langchain-experimental==0.4.2
+langgraph==1.2.11
+langgraph-checkpoint-sqlite==3.1.1
+# nooa pulls litellm; pin so pip does not walk every litellm release.
+litellm==1.98.0
+yfinance==1.6.0
+stockstats==0.6.8
+tradingagents @ git+https://github.com/TauricResearch/TradingAgents.git@a33fd4c0f134485a43553a2c23a63cb14adbd88f
