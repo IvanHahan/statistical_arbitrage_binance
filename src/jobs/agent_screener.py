@@ -81,7 +81,12 @@ class AgentScreenerJob(BaseJob):
             return "crypto"
         return "stock"
 
-    async def _select_candidates(self, slots: int) -> List[AgentCandidate]:
+    async def _select_candidates(self) -> List[AgentCandidate]:
+        """Quant shortlist → ranker; always take ``top_k`` for analysis.
+
+        Open-slot / ``max_positions`` gating happens in ``AgentStrategy`` when
+        applying Buy/Sell decisions — Holds must not shrink the analyze batch.
+        """
         active = await self.strategy.position_crud.get_active_positions(
             strategy_type=self.strategy_name
         )
@@ -94,7 +99,7 @@ class AgentScreenerJob(BaseJob):
         if not shortlist:
             return []
 
-        pick_n = min(slots, max(1, self.config.top_k))
+        pick_n = max(1, self.config.top_k)
         if self.config.screen_mode == "llm_rank":
             return await rank_candidates_llm(shortlist, pick_n, self.config)
         return shortlist[:pick_n]
@@ -106,22 +111,33 @@ class AgentScreenerJob(BaseJob):
             )
             return
         async with self._lock:
-            slots = await self._available_entry_slots()
-            if slots <= 0:
+            open_budget = await self._available_entry_slots()
+            if open_budget <= 0:
                 logger.info(
                     f"AgentScreenerJob '{self.strategy_name}': no entry slots"
                 )
                 return
-            candidates = await self._select_candidates(slots)
+            candidates = await self._select_candidates()
             if not candidates:
                 logger.info(
                     f"AgentScreenerJob '{self.strategy_name}': no candidates"
                 )
                 return
-            candidates = candidates[:slots]
             asset_type = self._asset_type()
+            trade_actions = {
+                a for a in self.config.trade_actions if a in ("Buy", "Sell")
+            }
             published = 0
+            # Sequential on purpose: after each tradeable decision we can stop
+            # early once remaining open slots are exhausted (Holds continue).
             for cand in candidates:
+                if open_budget <= 0:
+                    logger.info(
+                        f"AgentScreenerJob '{self.strategy_name}': "
+                        f"open slots exhausted after {published} decision(s); "
+                        f"skipping remaining {len(candidates) - published}"
+                    )
+                    break
                 decision = await analyze_candidate(
                     strategy_name=self.strategy_name,
                     candidate=cand,
@@ -132,6 +148,8 @@ class AgentScreenerJob(BaseJob):
                     decision.model_dump(mode="json"),
                 )
                 published += 1
+                if decision.action in trade_actions:
+                    open_budget -= 1
             logger.info(
                 f"AgentScreenerJob '{self.strategy_name}' published "
                 f"{published} decisions (mode={self.config.screen_mode})"

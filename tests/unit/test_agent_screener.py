@@ -44,7 +44,7 @@ async def test_screener_publishes_decisions(monkeypatch):
         AgentCandidate(yahoo_ticker="MSFT", binance_symbol="MSFTUSDT"),
     ]
 
-    async def fake_select(_slots: int):
+    async def fake_select():
         return shortlist
 
     cfg = AgentStrategyConfig(
@@ -106,7 +106,8 @@ async def test_skip_state_runs_when_slots_available():
 
 @pytest.mark.asyncio
 @pytest.mark.unit
-async def test_funnel_respects_slots(monkeypatch):
+async def test_funnel_analyzes_top_k_not_slots(monkeypatch):
+    """Analyze full top_k even when fewer open slots remain; Holds don't shrink batch."""
     monkeypatch.setattr(
         "src.jobs.agent_screener.get_bus",
         lambda: MagicMock(publish=AsyncMock()),
@@ -134,13 +135,71 @@ async def test_funnel_respects_slots(monkeypatch):
         AgentCandidate(yahoo_ticker="NVDA", binance_symbol="NVDAUSDT"),
     ]
 
-    async def fake_select(slots: int):
-        return shortlist[:slots]
+    async def fake_select():
+        return shortlist
 
     cfg = AgentStrategyConfig(
         profile="equity_yahoo",
         top_k=3,
         max_positions=3,
+    )
+    crud = MagicMock()
+    # 2 open → 1 slot left; all Holds → still analyze all top_k=3
+    crud.get_active_positions = AsyncMock(return_value=[MagicMock(), MagicMock()])
+    strategy = AgentStrategy(
+        config=cfg,
+        position_crud=crud,
+        strategy_name="agent_equity",
+    )
+
+    job = AgentScreenerJob(strategy=strategy, config=cfg)
+    monkeypatch.setattr(job, "_select_candidates", fake_select)
+    await job.run()
+
+    assert analyzed == ["AAPL", "MSFT", "NVDA"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_funnel_stops_early_when_trade_fills_slots(monkeypatch):
+    """Sequential analysis stops once Buy/Sell decisions consume open slots."""
+    monkeypatch.setattr(
+        "src.jobs.agent_screener.get_bus",
+        lambda: MagicMock(publish=AsyncMock()),
+    )
+    analyzed: list[str] = []
+
+    async def fake_analyze(**kwargs):
+        cand: AgentCandidate = kwargs["candidate"]
+        analyzed.append(cand.yahoo_ticker)
+        # First name Buys (fills the only free slot); later names must not run.
+        action = "Buy" if cand.yahoo_ticker == "AAPL" else "Hold"
+        return AgentDecisionPayload(
+            strategy_name=kwargs["strategy_name"],
+            yahoo_ticker=cand.yahoo_ticker,
+            binance_symbol=cand.binance_symbol,
+            analysis_date="2026-08-26",
+            action=action,
+            rating=action,
+            summary="stub",
+        )
+
+    monkeypatch.setattr("src.jobs.agent_screener.analyze_candidate", fake_analyze)
+
+    shortlist = [
+        AgentCandidate(yahoo_ticker="AAPL", binance_symbol="AAPLUSDT"),
+        AgentCandidate(yahoo_ticker="MSFT", binance_symbol="MSFTUSDT"),
+        AgentCandidate(yahoo_ticker="NVDA", binance_symbol="NVDAUSDT"),
+    ]
+
+    async def fake_select():
+        return shortlist
+
+    cfg = AgentStrategyConfig(
+        profile="equity_yahoo",
+        top_k=3,
+        max_positions=3,
+        trade_actions=["Buy", "Sell"],
     )
     crud = MagicMock()
     crud.get_active_positions = AsyncMock(return_value=[MagicMock(), MagicMock()])
