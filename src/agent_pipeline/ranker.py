@@ -58,7 +58,7 @@ async def rank_candidates_llm(
             candidates, pick_n, config
         )
         logger.info(
-            "Agent NOOA ranker web_search_calls=%d page_fetch_calls=%d",
+            "Agent NOOA ranker web_search_calls={} page_fetch_calls={}",
             trace.web_search_calls,
             trace.page_fetch_calls,
         )
@@ -67,7 +67,7 @@ async def rank_candidates_llm(
             return candidates[:pick_n]
         ordered = _order_by_ranked_tickers(candidates, ranked_tickers, pick_n)
         logger.info(
-            "Agent ranker picked %d/%d: %s",
+            "Agent ranker picked {}/{}: {}",
             len(ordered),
             pick_n,
             [c.yahoo_ticker for c in ordered],

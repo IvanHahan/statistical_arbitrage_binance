@@ -179,7 +179,7 @@ class SchedulerService(Service):
         self._engine_started = True
         for job in self._jobs.values():
             self._update_next_run(job)
-        logger.info("Scheduler started with %s job(s)", len(self._jobs))
+        logger.info("Scheduler started with {} job(s)", len(self._jobs))
 
     def stop_engine(self) -> None:
         """Shut down APScheduler (one-shot)."""
@@ -196,7 +196,7 @@ class SchedulerService(Service):
             try:
                 job.teardown()
             except Exception:  # noqa: BLE001
-                logger.debug("Scheduler: teardown for job '%s'", job.job_id)
+                logger.debug("Scheduler: teardown for job '{}'", job.job_id)
 
     def remove_job(self, job_id: str) -> None:
         """Remove an APScheduler trigger by id. Idempotent."""
