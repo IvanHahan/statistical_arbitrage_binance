@@ -217,7 +217,7 @@ class SchedulerService(Service):
         job.pause()
         self._remove_trigger(job_id)
         job.set_next_run(None)
-        logger.info("Scheduler: job '%s' paused", job_id)
+        logger.info("Scheduler: job '{}' paused", job_id)
 
     def resume_job(self, job_id: str) -> None:
         """Resume scheduling for *job_id*."""
@@ -228,7 +228,7 @@ class SchedulerService(Service):
         self._pending_paused.discard(job_id)
         if self._engine_started and self._should_schedule(job):
             self._schedule_job(job)
-        logger.info("Scheduler: job '%s' resumed", job_id)
+        logger.info("Scheduler: job '{}' resumed", job_id)
 
     def run_job_now(self, job_id: str) -> asyncio.Task[None]:
         """Run *job_id* immediately and reset its interval counter."""
@@ -236,7 +236,7 @@ class SchedulerService(Service):
         if job is None:
             raise KeyError(f"Scheduler: no job with id {job_id!r}")
         if job.is_paused:
-            logger.info("Scheduler: run_job_now skipped for paused '%s'", job_id)
+            logger.info("Scheduler: run_job_now skipped for paused '{}'", job_id)
 
             async def _noop() -> None:
                 return None
