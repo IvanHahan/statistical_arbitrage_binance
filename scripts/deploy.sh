@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Pull main and rebuild the compose stack.
+# Pull main, rebuild the compose stack, and prune unused Docker data.
 #
 # Usage:
 #   ./scripts/deploy.sh                  # live, keep volumes (default)
@@ -127,6 +127,9 @@ docker compose build $SERVICES
 echo "==> Starting: $SERVICES"
 # shellcheck disable=SC2086
 docker compose up -d $SERVICES
+
+echo "==> Pruning unused Docker data (dangling images, stopped containers, …)"
+docker system prune -f
 
 echo "==> Waiting for health..."
 sleep 8
