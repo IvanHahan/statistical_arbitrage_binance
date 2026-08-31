@@ -200,7 +200,12 @@ class BasketDiscoveryJob(BaseJob):
         return True
 
     async def should_run(self) -> bool:
-        """Run when strategy is running and active basket count is below cap."""
+        """Run only when the strategy is running and has no active baskets.
+
+        ``max_baskets`` still caps how many results a single discovery run
+        persists; it is not a fill target. Once any active baskets exist,
+        wait until they all expire / are invalidated before rediscovering.
+        """
         return await self.skip_state() is None
 
     async def skip_state(self) -> JobState | None:
@@ -223,7 +228,9 @@ class BasketDiscoveryJob(BaseJob):
             )
             return JobState.BLOCKED
 
-        if len(active) >= self.discovery_config.max_baskets:
+        # Do not top up toward max_baskets. Rediscover only when the book
+        # is empty (all expired / invalidated). Cap still applies on upsert.
+        if active:
             return JobState.BLOCKED_ACTIVE
 
         return None

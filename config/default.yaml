@@ -176,7 +176,7 @@ basket_discoveries:
     max_half_life_hours: 30.0
     expiry_multiplier: 4.0
     max_expiry_hours: 24.0
-    max_baskets: 40
+    max_baskets: 40  # per-run upsert cap; discovery skips while any are active
     timeframe: "1h"
     batch_size: 1000
     semaphore_limit: 5

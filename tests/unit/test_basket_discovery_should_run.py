@@ -58,7 +58,8 @@ async def test_skip_state_none_when_all_baskets_expired():
 
 
 @pytest.mark.asyncio
-async def test_skip_state_runs_when_under_max_baskets():
+async def test_skip_state_blocked_active_when_any_baskets():
+    """Do not rediscover / top up while any active baskets remain."""
     from src.basket_discovery.models import BasketDiscoveryConfig
 
     crud = MagicMock()
@@ -69,8 +70,8 @@ async def test_skip_state_runs_when_under_max_baskets():
         crud=crud,
         discovery_config=BasketDiscoveryConfig(max_baskets=12),
     )
-    assert await job.skip_state() is None
-    assert await job.should_run() is True
+    assert await job.skip_state() == JobState.BLOCKED_ACTIVE
+    assert await job.should_run() is False
 
 
 @pytest.mark.asyncio
