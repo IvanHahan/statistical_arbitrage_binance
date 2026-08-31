@@ -13,10 +13,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import multiprocessing as mp
 from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Dict, Iterable, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional, TypeVar
 
 from apscheduler.events import (  # type: ignore[import-untyped]
     EVENT_JOB_EXECUTED,
@@ -34,6 +36,8 @@ logger = logging.getLogger(__name__)
 
 SERVICE_ID = "scheduler"
 _DEFAULT_PROCESS_POOL_WORKERS = 2
+
+_T = TypeVar("_T")
 
 
 @dataclass(frozen=True)
@@ -84,12 +88,55 @@ class SchedulerService(Service):
 
     @property
     def process_pool(self) -> ProcessPoolExecutor:
-        """Shared executor for CPU-bound scheduled jobs (created on first use)."""
+        """Shared executor for CPU-bound scheduled jobs (created on first use).
+
+        Uses the ``spawn`` start method so worker processes do not fork the
+        already-initialized parent. Forking after native libs such as
+        ``curl_cffi`` (agent / Yahoo path) segfaults and permanently breaks
+        the pool — basket discovery then fails every tick until restart.
+        """
         if self._process_pool is None:
             self._process_pool = ProcessPoolExecutor(
-                max_workers=self._process_pool_workers
+                max_workers=self._process_pool_workers,
+                mp_context=mp.get_context("spawn"),
             )
         return self._process_pool
+
+    def reset_process_pool(self) -> ProcessPoolExecutor:
+        """Replace a broken process pool with a fresh ``spawn`` executor.
+
+        Prefer :meth:`run_in_process_pool`, which calls this on
+        ``BrokenProcessPool`` and retries once. Direct use is for tests
+        or operators that already caught the break themselves.
+        """
+        self._shutdown_process_pool(wait=False)
+        pool = self.process_pool
+        logger.warning(
+            "Scheduler process pool recreated "
+            f"(workers={self._process_pool_workers}, start_method=spawn)"
+        )
+        return pool
+
+    async def run_in_process_pool(
+        self,
+        fn: Callable[..., _T],
+        /,
+        *args: Any,
+    ) -> _T:
+        """Run *fn* in the shared process pool; recreate once if broken.
+
+        Owns submit + ``BrokenProcessPool`` recovery so CPU-bound jobs
+        (e.g. basket discovery) do not reimplement pool lifecycle.
+        """
+        loop = asyncio.get_running_loop()
+        try:
+            return await loop.run_in_executor(self.process_pool, fn, *args)
+        except BrokenProcessPool:
+            logger.warning(
+                "Process pool broken during CPU job; recreating and retrying once"
+            )
+            pool = self.reset_process_pool()
+            return await loop.run_in_executor(pool, fn, *args)
 
     async def should_start(self) -> bool:
         return self._jobs_ready
@@ -103,10 +150,10 @@ class SchedulerService(Service):
         self.stop_engine()
         self._shutdown_process_pool()
 
-    def _shutdown_process_pool(self) -> None:
+    def _shutdown_process_pool(self, *, wait: bool = True) -> None:
         if self._process_pool is None:
             return
-        self._process_pool.shutdown(wait=True)
+        self._process_pool.shutdown(wait=wait)
         self._process_pool = None
         logger.info("Scheduler process pool shut down")
 

@@ -27,7 +27,7 @@ the real ``AsyncIOScheduler`` (it already runs under an event loop).
 from __future__ import annotations
 
 from datetime import timedelta
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -605,11 +605,77 @@ def test_process_pool_lazy_create():
     """``process_pool`` creates an executor on first access when none injected."""
     fake_pool = MagicMock()
     with pytest.MonkeyPatch.context() as mp:
+        ctor = MagicMock(return_value=fake_pool)
         mp.setattr(
             "src.services.scheduler_service.ProcessPoolExecutor",
-            MagicMock(return_value=fake_pool),
+            ctor,
         )
         sched = SchedulerService(apscheduler=MagicMock())
         assert sched._process_pool is None
         assert sched.process_pool is fake_pool
         assert sched.process_pool is fake_pool  # idempotent
+        kwargs = ctor.call_args.kwargs
+        assert kwargs.get("mp_context") is not None
+        assert kwargs["mp_context"].get_start_method() == "spawn"
+
+
+def test_reset_process_pool_replaces_broken_executor():
+    """``reset_process_pool`` shuts down the old pool and creates a fresh one."""
+    old_pool = MagicMock()
+    new_pool = MagicMock()
+    with pytest.MonkeyPatch.context() as mp:
+        ctor = MagicMock(return_value=new_pool)
+        mp.setattr(
+            "src.services.scheduler_service.ProcessPoolExecutor",
+            ctor,
+        )
+        sched = SchedulerService(apscheduler=MagicMock(), process_pool=old_pool)
+        assert sched.reset_process_pool() is new_pool
+        old_pool.shutdown.assert_called_once_with(wait=False)
+        assert sched._process_pool is new_pool
+
+
+@pytest.mark.asyncio
+async def test_run_in_process_pool_retries_after_broken_pool(mocker):
+    """BrokenProcessPool → reset → one successful retry."""
+    from concurrent.futures.process import BrokenProcessPool
+
+    broken = MagicMock()
+    healthy = MagicMock()
+    sched = SchedulerService(apscheduler=MagicMock(), process_pool=broken)
+    reset = mocker.patch.object(sched, "reset_process_pool", return_value=healthy)
+
+    loop = MagicMock()
+    loop.run_in_executor = AsyncMock(side_effect=[BrokenProcessPool(), "ok"])
+    mocker.patch(
+        "src.services.scheduler_service.asyncio.get_running_loop",
+        return_value=loop,
+    )
+
+    def _fn(x: int) -> str:
+        return f"v{x}"
+
+    assert await sched.run_in_process_pool(_fn, 1) == "ok"
+    reset.assert_called_once()
+    assert loop.run_in_executor.await_count == 2
+    assert loop.run_in_executor.await_args_list[0].args[0] is broken
+    assert loop.run_in_executor.await_args_list[1].args[0] is healthy
+
+
+@pytest.mark.asyncio
+async def test_run_in_process_pool_happy_path(mocker):
+    """Successful submit does not recreate the pool."""
+    pool = MagicMock()
+    sched = SchedulerService(apscheduler=MagicMock(), process_pool=pool)
+    reset = mocker.patch.object(sched, "reset_process_pool")
+
+    loop = MagicMock()
+    loop.run_in_executor = AsyncMock(return_value=42)
+    mocker.patch(
+        "src.services.scheduler_service.asyncio.get_running_loop",
+        return_value=loop,
+    )
+
+    assert await sched.run_in_process_pool(lambda: 42) == 42
+    reset.assert_not_called()
+    loop.run_in_executor.assert_awaited_once()

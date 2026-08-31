@@ -3,9 +3,10 @@
 A ``BaseJob`` (ADR-008 D3) that gates first on its paired strategy
 being running, then on the DB
 (``discovered_basket_crud.get_active_baskets``), fetches historical
-data, runs Johansen analysis on a ``ProcessPoolExecutor``, persists
-results to PostgreSQL, prunes expired rows with no open positions, and
-publishes ``baskets:updated`` so strategies reload from the DB.
+data, runs Johansen analysis via
+:meth:`SchedulerService.run_in_process_pool`, persists results to
+PostgreSQL, prunes expired rows with no open positions, and publishes
+``baskets:updated`` so strategies reload from the DB.
 One job per basket strategy instance (ADR-017 D3).
 """
 
@@ -13,7 +14,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from concurrent.futures import ProcessPoolExecutor
 from typing import TYPE_CHECKING, List, Optional, Tuple
 
 from src.basket_discovery.engine import (
@@ -34,6 +34,7 @@ from src.utils.alerts import publish_alert
 from src.utils.logging import logger
 
 if TYPE_CHECKING:
+    from src.services.scheduler_service import SchedulerService
     from src.strategies.base_strategy import BaseStrategy
 
 
@@ -45,7 +46,9 @@ class BasketDiscoveryJob(BaseJob):
     notifies strategies via ``baskets:updated``.
 
     Holds a reference to its paired basket strategy and refuses to run
-    while that strategy is not running.
+    while that strategy is not running. CPU-bound Johansen analysis is
+    delegated to :class:`~src.services.scheduler_service.SchedulerService`
+    (pool owner per ADR-008).
     """
 
     @property
@@ -64,7 +67,7 @@ class BasketDiscoveryJob(BaseJob):
         strategy_name: str = "basket_strategy",
         exchange_client: Optional[BinanceClient] = None,
         db_pool: Optional[DatabasePool] = None,
-        process_pool: Optional[ProcessPoolExecutor] = None,
+        scheduler: Optional["SchedulerService"] = None,
         crud: Optional[DiscoveredBasketCRUD] = None,
         fallback_symbols: Optional[List[str]] = None,
         discovery_config: Optional[BasketDiscoveryConfig] = None,
@@ -77,7 +80,7 @@ class BasketDiscoveryJob(BaseJob):
         )
         self.exchange_client = exchange_client
         self.db_pool = db_pool
-        self.process_pool = process_pool
+        self.scheduler = scheduler
         self.crud = crud
         self.fallback_symbols = fallback_symbols or []
         self.discovery_config = discovery_config or BasketDiscoveryConfig()
@@ -107,8 +110,8 @@ class BasketDiscoveryJob(BaseJob):
         async with self._lock:
             assert self.exchange_client is not None
             assert self.db_pool is not None
-            assert self.process_pool is not None
             assert self.crud is not None
+            assert self.scheduler is not None
             logger.info(f"BasketDiscoveryJob starting for '{self.strategy_name}'")
             await publish_alert(
                 f"🔍 Basket Discovery Started\n\n"
@@ -126,7 +129,7 @@ class BasketDiscoveryJob(BaseJob):
     async def _run_discovery(self) -> None:
         """Fetch data, analyze, and publish results."""
         assert self.exchange_client is not None
-        assert self.process_pool is not None
+        assert self.scheduler is not None
         universe = await self._resolve_universe()
         if len(universe) < self.discovery_config.basket_size:
             logger.warning(f"Universe too small for '{self.strategy_name}'")
@@ -152,10 +155,8 @@ class BasketDiscoveryJob(BaseJob):
             return
 
         prices_dict = {sym: prices_df[sym].dropna().tolist() for sym in available}
-        loop = asyncio.get_running_loop()
         try:
-            raw_results = await loop.run_in_executor(
-                self.process_pool,
+            raw_results = await self.scheduler.run_in_process_pool(
                 analyze_baskets_sync,
                 prices_dict,
                 available,

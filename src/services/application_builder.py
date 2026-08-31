@@ -114,7 +114,7 @@ def build_service_registry(settings: Settings) -> ServiceRegistry:
             strategy=strategy,
             exchange_client=exchange_client,
             db_pool=db,
-            process_pool=scheduler.process_pool,
+            scheduler=scheduler,
             fallback_symbols=_BASKET_DISCOVERY_FALLBACK_SYMBOLS,
             discovery_config=discovery_config,
             position_crud=position_crud,
