@@ -232,19 +232,23 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
                 f"({type(e).__name__}: {e}); falling back to leg.price={leg.price}"
             )
 
+        filled_qty = leg.quantity or 0.0
+        if filled_qty <= 0 and leg.quote_qty and avg_price > 0:
+            filled_qty = leg.quote_qty / avg_price
+
         order = Order(
             symbol=leg.symbol,
             side=leg.side,
             quote_qty=leg.quote_qty,
-            qty=leg.quantity,
+            qty=filled_qty or leg.quantity,
             order_type="market",
             market="futures" if self.config.client_type == "futures" else "spot",
             client_order_id=leg.id,
             order_id=f"DRYRUN-{uuid.uuid4().hex[:12]}",
             status="FILLED",
-            filled_qty=leg.quantity or 0.0,
+            filled_qty=filled_qty,
             avg_price=avg_price,
-            commission=(leg.quantity or 0.0) * avg_price * 0.0004,
+            commission=filled_qty * avg_price * 0.0004,
             latency_ms=random.randint(1, 50),
         )
 

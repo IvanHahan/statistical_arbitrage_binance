@@ -376,6 +376,28 @@ class TestExchangeExecutionEngineDryRun:
         assert result.avg_price == 50000.0
         assert result.status == "FILLED"
 
+    @pytest.mark.asyncio
+    async def test_dry_run_quote_qty_only_derives_filled_qty(self):
+        """Agent-style legs: budget via quote_qty, no quantity/price on signal."""
+        client = _mock_client()
+        client.fetch_book_ticker.return_value = {
+            "symbol": "KORUUSDT",
+            "bid_price": "10.0",
+            "bid_qty": "100.0",
+            "ask_price": "10.02",
+            "ask_qty": "100.0",
+        }
+        engine = ExchangeExecutionEngine(
+            client=client, config=_futures_config(dry_run=True)
+        )
+        leg = TradeLeg(symbol="KORUUSDT", side="SELL", quote_qty=2000.0)
+
+        result = await engine._execute_leg_dry_run(leg, idx=0)
+
+        assert result.avg_price == pytest.approx(10.0)
+        assert result.filled_qty == pytest.approx(200.0)
+        assert result.qty == pytest.approx(200.0)
+
 
 # ---------------------------------------------------------------------------
 # Paper engine unaffected by the flag (T-039b pre-flight pin)
