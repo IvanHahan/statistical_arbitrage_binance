@@ -71,7 +71,7 @@ src/
 ├── strategies/              BaseStrategy + trend / llm / agent (basket under services/)
 ├── agent_pipeline/          ADR-020 symbol map, decision schemas, in-process analyzer
 ├── execution/               Atomic multi-leg orders (exchange + paper)
-├── basket_discovery/        Engine + models (job lives in src/jobs/)
+├── basket_discovery/        Engine + models + universe/ funnel (job lives in src/jobs/)
 ├── telegram_bot/            Operator UI (commands, keyboards)
 ├── infra/                   exchange (binance), db (asyncpg), redis_client
 ├── data_operations/         PositionCRUD, discovered_baskets, pnl
@@ -141,6 +141,7 @@ active work see `docs/TRACKER.md`; for session continuity see `docs/HANDOFF.md`.
 - Per-strategy dry-run — `dry_run` is global by design (ADR-015 D1).
 - Writing `stop_loss_pct` or `max_holding_period` into `Position.metadata` from outside the strategy — per [ADR-018](docs/adrs/adr-018-spread-based-stop-loss.md) D1 + D2 the strategy is the sole writer; `PositionMonitorService` is the sole reader (fallback to global config).
 - Re-introducing a per-exchange image / `Dockerfile.ibkr`, a runtime `EXCHANGE` switch (`switch_exchange`, `set_exchange`, Telegram `/exchange` toggle), or any `self.exchange =` assignment outside `Settings` — binding under [ADR-019](docs/adrs/adr-19-multi-exchange-engine.md). `EXCHANGE=binance|ibkr` is a sibling of `MODE`, startup-only, env-var-bound. Static-guard: `tests/unit/test_no_runtime_exchange_switch.py`.
+- Adding a venue-specific discovery job (`IBKRBasketDiscoveryJob`, `BinanceBasketDiscoveryJob`, etc.) — binding under [ADR-017](docs/adrs/adr-017-multi-instance-basket-strategy.md) + [ADR-022](docs/adrs/adr-022-basket-universe-funnel.md). One `BasketDiscoveryJob` per strategy; venue differences are `universe/` builders + YAML config.
 - Calling `TradingAgentsGraph.propagate` (or importing LangGraph) on strategy tick paths, collectors, or `TradingService`. Analysis belongs in `src/agent_pipeline/analyzer.py`, invoked only from `AgentScreenerJob` via `asyncio.to_thread` (ADR-020). Do not make `BaseStrategy` a mandatory `TickListener` again — tick-driven strategies opt in via the mixin; event-driven strategies (AgentStrategy) must not fake ticks.
 
 ## Skills that auto-load

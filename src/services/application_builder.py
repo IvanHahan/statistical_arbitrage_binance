@@ -113,6 +113,7 @@ def build_service_registry(settings: Settings) -> ServiceRegistry:
         job = BasketDiscoveryJob(
             strategy=strategy,
             exchange_client=exchange_client,
+            exchange=settings.exchange,
             db_pool=db,
             scheduler=scheduler,
             fallback_symbols=_BASKET_DISCOVERY_FALLBACK_SYMBOLS,

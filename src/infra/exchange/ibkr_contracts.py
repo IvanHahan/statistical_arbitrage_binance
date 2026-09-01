@@ -12,7 +12,6 @@ from ib_async import ContFuture, Contract, Future
 
 ContractPurpose = Literal["discovery", "execution"]
 
-# Root symbol -> (exchange, currency). Extend via YAML/config later.
 _DEFAULT_FUTURES_MAP: dict[str, Tuple[str, str]] = {
     "ES": ("CME", "USD"),
     "NQ": ("CME", "USD"),
@@ -58,7 +57,10 @@ def build_contract(
 
 __all__ = [
     "ContractPurpose",
+    "FUTURES_ROOTS",
     "build_contract",
     "lookup_exchange_currency",
     "normalize_symbol",
 ]
+
+FUTURES_ROOTS: tuple[str, ...] = tuple(_DEFAULT_FUTURES_MAP.keys())

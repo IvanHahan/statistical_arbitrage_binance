@@ -41,6 +41,7 @@ Accepted ADRs are immutable (methodology §14). Supersede with a new ADR to chan
 | [ADR-017](adrs/adr-017-multi-instance-basket-strategy.md) | Multi-instance basket strategy | Accepted |
 | [ADR-018](adrs/adr-018-spread-based-stop-loss.md) | Spread-based stop-loss + D7 invalidate | Accepted |
 | [ADR-019](adrs/adr-19-multi-exchange-engine.md) | Multi-exchange (IBKR) | Accepted |
+| [ADR-022](adrs/adr-022-basket-universe-funnel.md) | Basket universe funnel (pool → sample → cluster) | Accepted |
 
 ---
 
@@ -148,8 +149,9 @@ pair discovery / pair manager packages, `position_manager/` package, standalone
 
 ## 3. Data Flow (basket)
 
-1. `BasketDiscoveryJob` ranks volume, runs Johansen in the process pool, publishes
-   `baskets:updated`.
+1. `BasketDiscoveryJob` resolves universe via `basket_discovery/universe/` (liquid pool →
+   sampler; optional correlation clustering in engine), runs Johansen in the process pool,
+   publishes `baskets:updated`.
 2. `BasketStrategyService` persists/updates `discovered_baskets`, syncs market-symbol demand.
 3. `MarketCollectorService` streams ticks; strategy computes `w · log(prices)` z-score.
 4. Strategy publishes signals → `TradingService` → execution engine → `PositionCRUD.create`.
@@ -159,7 +161,7 @@ pair discovery / pair manager packages, `position_manager/` package, standalone
    (ADR-018 D7 / T-048).
 
 Detail: [ADR-016](adrs/adr-016-basket-strategy-johansen.md), [ADR-017](adrs/adr-017-multi-instance-basket-strategy.md),
-[ADR-018](adrs/adr-018-spread-based-stop-loss.md).
+[ADR-018](adrs/adr-018-spread-based-stop-loss.md), [ADR-022](adrs/adr-022-basket-universe-funnel.md).
 
 ---
 
@@ -212,7 +214,7 @@ src/
 ├── agent_pipeline/        # ADR-020 symbol map, quant screener, LLM ranker, analyzer
 ├── jobs/                  # BasketDiscovery, AgentScreener, PositionReconciler
 ├── execution/
-├── basket_discovery/      # engine + models (no job here)
+├── basket_discovery/      # engine + models + universe funnel (no job here)
 ├── telegram_bot/
 ├── infra/                 # db, redis_client, exchange/binance_*
 ├── data_operations/       # positions, discovered_baskets, pnl

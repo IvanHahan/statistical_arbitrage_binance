@@ -49,15 +49,13 @@ basket_discoveries:
     semaphore_limit: 3
     check_interval_sec: 3600
     lookback_days: 90
-    universe:
+    universe: auto_liquid
+    liquid_pool_size: 12
+    universe_sample_size: 8
+    sample_method: stratified
+    core_symbols:
       - ES
       - NQ
-      - RTY
-      - YM
-      - CL
-      - GC
-      - NG
-      - ZB
 
   basket_strategy_5:
     basket_size: 5
