@@ -1,9 +1,7 @@
 """Exchange execution engine that places orders via exchange API."""
 
 import asyncio
-import random
 import time
-import uuid
 from typing import TYPE_CHECKING, List, Literal, Optional
 
 from src.domain import Order, TradeLeg
@@ -12,7 +10,7 @@ from src.utils.logging import logger
 
 if TYPE_CHECKING:
     from src.domain import SymbolInfo
-    from src.infra.exchange import BinanceClient
+    from src.infra.exchange.base import BaseExchangeClient, FuturesExchangeClient
 
 
 class ExchangeExecutionEngine(BaseExecutionEngine):
@@ -28,7 +26,7 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
 
     def __init__(
         self,
-        client: "BinanceClient",
+        client: "BaseExchangeClient",
         config: ExecutionConfig,
     ):
         super().__init__(config)
@@ -104,20 +102,39 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
         current = self._symbol_leverage_cache.get(symbol)
 
         if current is None:
-            # Symbol not in account response — set both to be safe.
-            await self.client.set_leverage(symbol=symbol, leverage=desired_leverage)
-            await self.client.set_margin_type(symbol=symbol, margin_type=desired_margin)
+            futures_client = self._futures_client()
+            if futures_client is None:
+                return
+            await futures_client.set_leverage(
+                symbol=symbol, leverage=desired_leverage
+            )
+            await futures_client.set_margin_type(
+                symbol=symbol, margin_type=desired_margin
+            )
             self._symbol_leverage_cache[symbol] = (desired_leverage, desired_margin)
             return
 
         current_leverage, current_margin = current
+        futures_client = self._futures_client()
+        if futures_client is None:
+            return
         if current_leverage != desired_leverage:
-            await self.client.set_leverage(symbol=symbol, leverage=desired_leverage)
+            await futures_client.set_leverage(symbol=symbol, leverage=desired_leverage)
             self._symbol_leverage_cache[symbol] = (desired_leverage, current_margin)
 
         if current_margin != desired_margin:
-            await self.client.set_margin_type(symbol=symbol, margin_type=desired_margin)
+            await futures_client.set_margin_type(
+                symbol=symbol, margin_type=desired_margin
+            )
             self._symbol_leverage_cache[symbol] = (desired_leverage, desired_margin)
+
+    def _futures_client(self) -> "FuturesExchangeClient | None":
+        client = self.client
+        if callable(getattr(client, "set_leverage", None)) and callable(
+            getattr(client, "set_margin_type", None)
+        ):
+            return client  # type: ignore[return-value]
+        return None
 
     async def _execute_leg(self, leg: TradeLeg, idx: int) -> Order:
         """Execute a single trade leg via the exchange client.
@@ -189,76 +206,6 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
         filled_order.latency_ms = int((time.time() - start_time) * 1000)
         return filled_order
 
-    async def _execute_leg_dry_run(self, leg: TradeLeg, idx: int) -> Order:
-        """Stubbed order for dry-run mode (ADR-015 D2).
-
-        Fabricates a ``FILLED`` ``Order`` with a ``DRYRUN-<uuid>`` prefix so
-        the downstream ``TradeManager`` + position manager see a realistic
-        fill. No real order is placed; no leverage / margin type is changed;
-        no order status is polled. The fill price defaults to ``leg.price``;
-        if ``self.client.fetch_book_ticker(leg.symbol)`` succeeds the best
-        ask (BUY) or best bid (SELL) is used for fill realism — the request
-        is best-effort and falls back to ``leg.price`` on failure.
-
-        Uses ``fetch_book_ticker`` (``/fapi/v1/ticker/bookTicker``) rather
-        than ``fetch_order_book`` (``/fapi/v1/depth``) because the depth
-        endpoint requires ``limit ∈ {5, 10, 20, 50, 100, 500, 1000}`` —
-        ``limit=1`` is rejected with ``-4021``, which would otherwise
-        retry 3× and poison the circuit breaker. See
-        :data:`_NON_RETRYABLE_CLIENT_CODES` and TRACKER T-039g.
-
-        Args:
-            leg: TradeLeg to simulate
-            idx: Index of the leg in the signal (unused; reserved for future
-                per-leg log enrichment)
-
-        Returns:
-            Filled Order object with ``order_id`` prefixed ``DRYRUN-``.
-        """
-        avg_price = leg.price if leg.price is not None else 0.0
-        try:
-            ticker = await self.client.fetch_book_ticker(symbol=leg.symbol)
-            if leg.side == "BUY":
-                ask_price = ticker.get("ask_price") if ticker else None
-                if ask_price is not None and float(ask_price) > 0:
-                    avg_price = float(ask_price)
-            elif leg.side == "SELL":
-                bid_price = ticker.get("bid_price") if ticker else None
-                if bid_price is not None and float(bid_price) > 0:
-                    avg_price = float(bid_price)
-        except Exception as e:
-            logger.debug(
-                f"[DRY-RUN] bookTicker pull failed for {leg.symbol} "
-                f"({type(e).__name__}: {e}); falling back to leg.price={leg.price}"
-            )
-
-        filled_qty = leg.quantity or 0.0
-        if filled_qty <= 0 and leg.quote_qty and avg_price > 0:
-            filled_qty = leg.quote_qty / avg_price
-
-        order = Order(
-            symbol=leg.symbol,
-            side=leg.side,
-            quote_qty=leg.quote_qty,
-            qty=filled_qty or leg.quantity,
-            order_type="market",
-            market="futures" if self.config.client_type == "futures" else "spot",
-            client_order_id=leg.id,
-            order_id=f"DRYRUN-{uuid.uuid4().hex[:12]}",
-            status="FILLED",
-            filled_qty=filled_qty,
-            avg_price=avg_price,
-            commission=filled_qty * avg_price * 0.0004,
-            latency_ms=random.randint(1, 50),
-        )
-
-        logger.info(
-            f"[DRY-RUN] Would have placed {leg.side} {order.qty} {leg.symbol} "
-            f"@ {avg_price}"
-        )
-
-        return order
-
     async def _rollback(self, filled_orders: List[Order], execution_id: str) -> None:
         """Reverse all filled orders to maintain atomicity.
 
@@ -271,10 +218,7 @@ class ExchangeExecutionEngine(BaseExecutionEngine):
             execution_id: Execution ID for logging context
         """
         if self.config.dry_run:
-            logger.warning(
-                f"Execution {execution_id}: [DRY-RUN] Rollback is a no-op "
-                f"(no real orders were placed)."
-            )
+            self._log_dry_run_rollback_noop(execution_id)
             return
 
         for idx, order in enumerate(filled_orders):

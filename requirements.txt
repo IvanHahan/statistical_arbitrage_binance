@@ -79,4 +79,6 @@ langgraph-checkpoint-sqlite==3.1.1
 litellm==1.98.0
 yfinance==1.6.0
 stockstats==0.6.8
+# IBKR backend (ADR-019)
+ib-async==2.1.0
 tradingagents @ git+https://github.com/TauricResearch/TradingAgents.git@a33fd4c0f134485a43553a2c23a63cb14adbd88f

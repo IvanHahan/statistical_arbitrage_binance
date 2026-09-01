@@ -15,6 +15,7 @@ from src.basket_discovery.models import BasketDiscoveryConfig
 from src.execution import ExecutionConfig
 from src.infra.db import DatabaseConfig
 from src.infra.exchange.binance_client import BinanceClientConfig
+from src.infra.exchange.ibkr_config import IBKRClientConfig
 from src.infra.redis_client import RedisConfig
 from src.services.market_collector_service import MarketCollectorConfig
 from src.jobs.position_reconciler import PositionReconcilerConfig
@@ -77,6 +78,10 @@ class GlobalConfig(BaseModel):
 class Settings(PydanticBaseSettings):
     """System-wide configuration settings."""
 
+    exchange: Literal["binance", "ibkr"] = Field(
+        default="binance",
+        description="Active exchange backend; startup-only (ADR-019).",
+    )
     mode: Literal["testnet", "live"] = Field(
         default="testnet",
         description="Active exchange mode (testnet/live); see ADR-011.",
@@ -91,6 +96,7 @@ class Settings(PydanticBaseSettings):
     redis: RedisConfig = RedisConfig()
     market_collector: MarketCollectorConfig = MarketCollectorConfig()
     binance: BinanceClientConfig = BinanceClientConfig()
+    ibkr: IBKRClientConfig = Field(default_factory=IBKRClientConfig)
     strategies: Dict[str, Any] = {
         "trend_strategy": TrendStrategyConfig(),
         "llm_strategy": LLMStrategyConfig(),
@@ -113,8 +119,8 @@ class Settings(PydanticBaseSettings):
         env_nested_delimiter = "__"
 
     @model_validator(mode="after")
-    def _unify_binance_mode(self) -> "Settings":
-        """Unify ``Settings.binance.mode`` with ``Settings.mode`` (T-035).
+    def _unify_exchange_modes(self) -> "Settings":
+        """Unify per-backend mode fields with ``Settings.mode`` (T-035 / ADR-019).
 
         ``Settings.mode`` (top-level, bound from the ``MODE`` env var)
         is the source of truth for the per-image mode (testnet / live).
@@ -127,7 +133,7 @@ class Settings(PydanticBaseSettings):
         regardless of the per-image ``MODE`` env var.
 
         ADR-012 § D1 binds the image's mode to the env file
-        (``.env.testnet`` / ``.env.live``); the per-mode ``MODE`` env
+        (``.env.binance-testnet`` / ``.env.binance-live``); the per-mode ``MODE`` env
         var is the source of truth. This validator makes
         ``Settings.binance.mode`` follow ``Settings.mode`` so the
         two can never disagree, regardless of whether the
@@ -144,6 +150,8 @@ class Settings(PydanticBaseSettings):
         """
         if self.binance.mode != self.mode:
             self.binance.mode = self.mode
+        if self.ibkr.mode != self.mode:
+            self.ibkr.mode = self.mode
         return self
 
     def propagate_global_config(self) -> None:

@@ -25,7 +25,7 @@ services:
     environment:
       ALEMBIC_TESTNET_URL: postgresql+asyncpg://postgres:postgres@timescaledb-testnet:5432/trading_db
     env_file:
-      - .env.testnet
+      - .env.binance-testnet
     depends_on:
       timescaledb-testnet:
         condition: service_healthy
@@ -42,7 +42,7 @@ services:
     environment:
       ALEMBIC_LIVE_URL: postgresql+asyncpg://postgres:postgres@timescaledb-live:5432/trading_db
     env_file:
-      - .env.live
+      - .env.binance-live
     depends_on:
       timescaledb-live:
         condition: service_healthy
@@ -62,7 +62,7 @@ services:
   # The `environment:` block below carries the docker-default values for
   # the connection targets (DATABASE_HOST / REDIS_HOST / ports / names
   # / MODE / BINANCE_SDK) so the apps start even if the operator's
-  # `.env.testnet` / `.env.live` is missing those entries. Compose
+  # `.env.binance-testnet` / `.env.binance-live` is missing those entries. Compose
   # semantics: the `env_file:` entries override `environment:` when
   # the same key is present in both, so secrets and per-service
   # overrides always win. The env file is the source of truth for
@@ -78,7 +78,7 @@ services:
     ports:
       - "8000:8000"
     env_file:
-      - .env.testnet
+      - .env.binance-testnet
     environment:
       - MODE=testnet
       - DATABASE_HOST=timescaledb-testnet
@@ -125,7 +125,7 @@ services:
     ports:
       - "8001:8000"
     env_file:
-      - .env.live
+      - .env.binance-live
     environment:
       - MODE=live
       - DATABASE_HOST=timescaledb-live
@@ -218,9 +218,9 @@ services:
       start_period: 0s
 
   # ============================================================================
-  # Redis — shared by testnet + live (ADR-021).
-  # Isolate modes with REDIS_DB=0 (testnet) and REDIS_DB=1 (live).
-  # Host port 6379 only (6380 removed).
+  # Redis — shared by all stacks (ADR-021 extended for IBKR ADR-019).
+  # Isolate with REDIS_DB: 0=binance-testnet, 1=binance-live,
+  # 2=ibkr-testnet, 3=ibkr-live.
   # ============================================================================
   redis:
     image: redis:7.2-alpine
@@ -241,12 +241,223 @@ services:
       start_period: 5s
 
   # ============================================================================
+  # IBKR stack (profile: ibkr) — ADR-019 / T-045
+  # ============================================================================
+  ib-gateway-testnet:
+    image: ghcr.io/gnz-ftw/ib-gateway-docker:stable
+    container_name: trading_ib_gateway_testnet
+    profiles: [ibkr]
+    ports:
+      - "4001:4002"
+    env_file:
+      - .env.ibkr-testnet
+    environment:
+      TRADING_MODE: paper
+    networks:
+      - trading_network
+    restart: unless-stopped
+
+  ib-gateway-live:
+    image: ghcr.io/gnz-ftw/ib-gateway-docker:stable
+    container_name: trading_ib_gateway_live
+    profiles: [ibkr]
+    ports:
+      - "4003:4002"
+    env_file:
+      - .env.ibkr-live
+    environment:
+      TRADING_MODE: live
+    networks:
+      - trading_network
+    restart: unless-stopped
+
+  migration-ibkr-testnet:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: trading_migration_ibkr_testnet
+    profiles: [ibkr]
+    environment:
+      ALEMBIC_TESTNET_URL: postgresql+asyncpg://postgres:postgres@timescaledb-ibkr-testnet:5432/trading_db
+    env_file:
+      - .env.ibkr-testnet
+    depends_on:
+      timescaledb-ibkr-testnet:
+        condition: service_healthy
+    command: ["python", "scripts/migrate.py"]
+    networks:
+      - trading_network
+    restart: "no"
+
+  migration-ibkr-live:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: trading_migration_ibkr_live
+    profiles: [ibkr]
+    environment:
+      ALEMBIC_LIVE_URL: postgresql+asyncpg://postgres:postgres@timescaledb-ibkr-live:5432/trading_db
+    env_file:
+      - .env.ibkr-live
+    depends_on:
+      timescaledb-ibkr-live:
+        condition: service_healthy
+    command: ["python", "scripts/migrate.py"]
+    networks:
+      - trading_network
+    restart: "no"
+
+  app-ibkr-testnet:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: trading_app_ibkr_testnet
+    profiles: [ibkr]
+    image: trading-engine:latest
+    ports:
+      - "8002:8000"
+    env_file:
+      - .env.ibkr-testnet
+    environment:
+      - MODE=testnet
+      - EXCHANGE=ibkr
+      - CONFIG_PATH=config/simulation_ibkr.yaml
+      - DATABASE_HOST=timescaledb-ibkr-testnet
+      - DATABASE_PORT=5432
+      - DATABASE_NAME=trading_db
+      - DATABASE_USER=postgres
+      - DATABASE_PASSWORD=postgres
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - REDIS_DB=2
+      - IBKR_HOST=ib-gateway-testnet
+      - IBKR_PORT=4002
+    depends_on:
+      migration-ibkr-testnet:
+        condition: service_completed_successfully
+      timescaledb-ibkr-testnet:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      ib-gateway-testnet:
+        condition: service_started
+    volumes:
+      - ./src:/app/src
+      - ./config:/app/config
+      - ./logs:/app/logs
+    networks:
+      - trading_network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 300s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  app-ibkr-live:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: trading_app_ibkr_live
+    profiles: [ibkr]
+    image: trading-engine:latest
+    ports:
+      - "8003:8000"
+    env_file:
+      - .env.ibkr-live
+    environment:
+      - MODE=live
+      - EXCHANGE=ibkr
+      - CONFIG_PATH=config/simulation_ibkr.yaml
+      - DATABASE_HOST=timescaledb-ibkr-live
+      - DATABASE_PORT=5432
+      - DATABASE_NAME=trading_db
+      - DATABASE_USER=postgres
+      - DATABASE_PASSWORD=postgres
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - REDIS_DB=3
+      - IBKR_HOST=ib-gateway-live
+      - IBKR_PORT=4002
+    depends_on:
+      migration-ibkr-live:
+        condition: service_completed_successfully
+      timescaledb-ibkr-live:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      ib-gateway-live:
+        condition: service_started
+    volumes:
+      - ./src:/app/src
+      - ./config:/app/config
+      - ./logs:/app/logs
+    networks:
+      - trading_network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 300s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  timescaledb-ibkr-testnet:
+    image: timescale/timescaledb:2.11.2-pg15
+    container_name: trading_timescaledb_ibkr_testnet
+    profiles: [ibkr]
+    ports:
+      - "5434:5432"
+    environment:
+      POSTGRES_DB: trading_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      - tsdb_ibkr_testnet:/var/lib/postgresql/data
+      - ./scripts/init_db.sql:/docker-entrypoint-initdb.d/init_db.sql
+    networks:
+      - trading_network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "psql -U postgres -d trading_db -c 'SELECT 1' >/dev/null"]
+      interval: 5s
+      timeout: 10s
+      retries: 10
+      start_period: 0s
+
+  timescaledb-ibkr-live:
+    image: timescale/timescaledb:2.11.2-pg15
+    container_name: trading_timescaledb_ibkr_live
+    profiles: [ibkr]
+    ports:
+      - "5435:5432"
+    environment:
+      POSTGRES_DB: trading_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      - tsdb_ibkr_live:/var/lib/postgresql/data
+      - ./scripts/init_db.sql:/docker-entrypoint-initdb.d/init_db.sql
+    networks:
+      - trading_network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "psql -U postgres -d trading_db -c 'SELECT 1' >/dev/null"]
+      interval: 5s
+      timeout: 10s
+      retries: 10
+      start_period: 0s
+
+  # ============================================================================
   # Prometheus / Grafana removed (T-XXX)
   # ============================================================================
 
 volumes:
   tsdb_testnet:
   tsdb_live:
+  tsdb_ibkr_testnet:
+  tsdb_ibkr_live:
   redis_data:
 
 networks:

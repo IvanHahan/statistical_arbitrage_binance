@@ -15,7 +15,7 @@ from src.services.redis_service import RedisService
 def make_market_collector_service(
     *,
     config: MarketCollectorConfig | None = None,
-    exchange_ws_client: MagicMock | None = None,
+    exchange_feed: MagicMock | None = None,
     event_bus_service: RedisEventBusService | None = None,
 ) -> MarketCollectorService:
     redis_wrapper = MagicMock()
@@ -36,6 +36,6 @@ def make_market_collector_service(
     return MarketCollectorService(
         config or MarketCollectorConfig(),
         event_bus_service=event_bus_service,
-        exchange_ws_client=exchange_ws_client or MagicMock(),
+        exchange_feed=exchange_feed or MagicMock(),
         exchange_client=MagicMock(),
     )

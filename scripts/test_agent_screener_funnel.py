@@ -6,7 +6,7 @@ Does not call ``analyze_candidate`` / ``TradingAgentsGraph.propagate``.
 
 Examples::
 
-    # Crypto (live Binance tickers; needs BINANCE_* in .env.testnet)
+    # Crypto (live Binance tickers; needs BINANCE_* in .env.binance-testnet)
     python scripts/test_agent_screener_funnel.py --profile crypto_binance --pick-n 3
 
     # Equity YAML universe
@@ -40,7 +40,13 @@ if str(_REPO_ROOT) not in sys.path:
 
 
 def _load_dotenv() -> None:
-    for name in (".env.testnet", ".env", ".env.live"):
+    for name in (
+        ".env.binance-testnet",
+        ".env.testnet",
+        ".env",
+        ".env.binance-live",
+        ".env.live",
+    ):
         env_path = _REPO_ROOT / name
         if not env_path.is_file():
             continue

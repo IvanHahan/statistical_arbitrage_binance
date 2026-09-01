@@ -10,7 +10,8 @@ version: '3.9'
 # dropped — the LB is not useful when the two services target different
 # exchanges; per-mode canary in CI instead. The two-stack topology
 # (ADR-006 § D1) is preserved for TimescaleDB; Redis is a single shared
-# service with logical DB isolation (ADR-021): REDIS_DB=0 testnet, =1 live.
+# service with logical DB isolation (ADR-021): REDIS_DB=0 testnet, =1 live,
+# =2 ibkr-testnet, =3 ibkr-live. IBKR services use profile `ibkr`.
 # Usage: docker-compose -f docker-compose.prod.yml up -d
 # ==============================================================================
 
@@ -115,7 +116,7 @@ services:
     environment:
       ALEMBIC_TESTNET_URL: postgresql+asyncpg://trading:${DATABASE_PASSWORD}@timescaledb-testnet:5432/${DATABASE__TESTNET_DB_NAME}
     env_file:
-      - .env.testnet
+      - .env.binance-testnet
     depends_on:
       timescaledb-testnet:
         condition: service_healthy
@@ -136,7 +137,7 @@ services:
     environment:
       ALEMBIC_LIVE_URL: postgresql+asyncpg://trading:${DATABASE_PASSWORD}@timescaledb-live:5432/${DATABASE__LIVE_DB_NAME}
     env_file:
-      - .env.live
+      - .env.binance-live
     depends_on:
       timescaledb-live:
         condition: service_healthy
@@ -156,7 +157,7 @@ services:
   # ============================================================================
 
   # ============================================================================
-  # Trading Engine - TESTNET (port 8000, MODE=testnet, env_file: .env.testnet)
+  # Trading Engine - TESTNET (port 8000, MODE=testnet, env_file: .env.binance-testnet)
   # Per ADR-012: same `trading-engine` image as `trading-engine-live`; the
   # env file is the only thing that differs. No `DEPLOYMENT_COLOR` label.
   # ============================================================================
@@ -164,7 +165,7 @@ services:
     image: ${DOCKER_REGISTRY}/trading-engine:${APP_VERSION}
     container_name: trading-engine-testnet
     env_file:
-      - .env.testnet
+      - .env.binance-testnet
     environment:
       ENVIRONMENT: production
       LOG_LEVEL: INFO
@@ -205,13 +206,13 @@ services:
         max-file: "3"
 
   # ============================================================================
-  # Trading Engine - LIVE (port 8001, MODE=live, env_file: .env.live)
+  # Trading Engine - LIVE (port 8001, MODE=live, env_file: .env.binance-live)
   # ============================================================================
   trading-engine-live:
     image: ${DOCKER_REGISTRY}/trading-engine:${APP_VERSION}
     container_name: trading-engine-live
     env_file:
-      - .env.live
+      - .env.binance-live
     environment:
       ENVIRONMENT: production
       LOG_LEVEL: INFO
@@ -251,6 +252,227 @@ services:
         max-size: "10m"
         max-file: "3"
 
+  # ============================================================================
+  # IBKR stack (profile: ibkr) — ADR-019 / T-045
+  # ============================================================================
+  ib-gateway-testnet:
+    image: ghcr.io/gnz-ftw/ib-gateway-docker:stable
+    container_name: trading_ib_gateway_testnet_prod
+    profiles: [ibkr]
+    ports:
+      - "4001:4002"
+    env_file:
+      - .env.ibkr-testnet
+    environment:
+      TRADING_MODE: paper
+    networks:
+      - trading-net
+    restart: always
+
+  ib-gateway-live:
+    image: ghcr.io/gnz-ftw/ib-gateway-docker:stable
+    container_name: trading_ib_gateway_live_prod
+    profiles: [ibkr]
+    ports:
+      - "4003:4002"
+    env_file:
+      - .env.ibkr-live
+    environment:
+      TRADING_MODE: live
+    networks:
+      - trading-net
+    restart: always
+
+  migration-ibkr-testnet:
+    image: ${DOCKER_REGISTRY}/trading-engine:${APP_VERSION}
+    container_name: trading_migration_ibkr_testnet_prod
+    profiles: [ibkr]
+    env_file:
+      - .env.ibkr-testnet
+    environment:
+      ALEMBIC_TESTNET_URL: postgresql+asyncpg://trading:${DATABASE_PASSWORD}@timescaledb-ibkr-testnet:5432/${DATABASE__TESTNET_DB_NAME}
+    depends_on:
+      timescaledb-ibkr-testnet:
+        condition: service_healthy
+    command: ["python", "scripts/migrate.py"]
+    networks:
+      - trading-net
+    restart: "no"
+
+  migration-ibkr-live:
+    image: ${DOCKER_REGISTRY}/trading-engine:${APP_VERSION}
+    container_name: trading_migration_ibkr_live_prod
+    profiles: [ibkr]
+    env_file:
+      - .env.ibkr-live
+    environment:
+      ALEMBIC_LIVE_URL: postgresql+asyncpg://trading:${DATABASE_PASSWORD}@timescaledb-ibkr-live:5432/${DATABASE__LIVE_DB_NAME}
+    depends_on:
+      timescaledb-ibkr-live:
+        condition: service_healthy
+    command: ["python", "scripts/migrate.py"]
+    networks:
+      - trading-net
+    restart: "no"
+
+  trading-engine-ibkr-testnet:
+    image: ${DOCKER_REGISTRY}/trading-engine:${APP_VERSION}
+    container_name: trading-engine-ibkr-testnet
+    profiles: [ibkr]
+    env_file:
+      - .env.ibkr-testnet
+    environment:
+      ENVIRONMENT: production
+      LOG_LEVEL: INFO
+      DEPLOYMENT_ENV: production
+      MODE: testnet
+      EXCHANGE: ibkr
+      CONFIG_PATH: config/simulation_ibkr.yaml
+      DATABASE_HOST: timescaledb-ibkr-testnet
+      DATABASE_PORT: "5432"
+      DATABASE_NAME: ${DATABASE__TESTNET_DB_NAME}
+      DATABASE_USER: trading
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_DB: "2"
+      IBKR_HOST: ib-gateway-testnet
+      IBKR_PORT: "4002"
+    ports:
+      - "8002:8000"
+    networks:
+      - trading-net
+    volumes:
+      - trading_logs:/app/logs
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health/ready"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    restart: always
+    depends_on:
+      migration-ibkr-testnet:
+        condition: service_completed_successfully
+      timescaledb-ibkr-testnet:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      ib-gateway-testnet:
+        condition: service_started
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  trading-engine-ibkr-live:
+    image: ${DOCKER_REGISTRY}/trading-engine:${APP_VERSION}
+    container_name: trading-engine-ibkr-live
+    profiles: [ibkr]
+    env_file:
+      - .env.ibkr-live
+    environment:
+      ENVIRONMENT: production
+      LOG_LEVEL: INFO
+      DEPLOYMENT_ENV: production
+      MODE: live
+      EXCHANGE: ibkr
+      CONFIG_PATH: config/simulation_ibkr.yaml
+      DATABASE_HOST: timescaledb-ibkr-live
+      DATABASE_PORT: "5432"
+      DATABASE_NAME: ${DATABASE__LIVE_DB_NAME}
+      DATABASE_USER: trading
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_DB: "3"
+      IBKR_HOST: ib-gateway-live
+      IBKR_PORT: "4002"
+    ports:
+      - "8003:8000"
+    networks:
+      - trading-net
+    volumes:
+      - trading_logs:/app/logs
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health/ready"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    restart: always
+    depends_on:
+      migration-ibkr-live:
+        condition: service_completed_successfully
+      timescaledb-ibkr-live:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      ib-gateway-live:
+        condition: service_started
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  timescaledb-ibkr-testnet:
+    image: timescale/timescaledb:latest-pg15
+    container_name: trading-db-ibkr-testnet-prod
+    profiles: [ibkr]
+    environment:
+      POSTGRES_USER: trading
+      POSTGRES_PASSWORD: ${DATABASE_PASSWORD}
+      POSTGRES_DB: ${DATABASE__TESTNET_DB_NAME}
+      POSTGRES_INITDB_ARGS: "-c shared_preload_libraries=timescaledb"
+    volumes:
+      - trading_db_ibkr_testnet_data:/var/lib/postgresql/data
+      - ./scripts/init_db.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+    ports:
+      - "5434:5432"
+    networks:
+      - trading-net
+    healthcheck:
+      test: ["CMD-SHELL", "psql -U trading -d ${DATABASE__TESTNET_DB_NAME} -c 'SELECT 1' >/dev/null"]
+      interval: 5s
+      timeout: 10s
+      retries: 10
+      start_period: 0s
+    restart: always
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  timescaledb-ibkr-live:
+    image: timescale/timescaledb:latest-pg15
+    container_name: trading-db-ibkr-live-prod
+    profiles: [ibkr]
+    environment:
+      POSTGRES_USER: trading
+      POSTGRES_PASSWORD: ${DATABASE_PASSWORD}
+      POSTGRES_DB: ${DATABASE__LIVE_DB_NAME}
+      POSTGRES_INITDB_ARGS: "-c shared_preload_libraries=timescaledb"
+    volumes:
+      - trading_db_ibkr_live_data:/var/lib/postgresql/data
+      - ./scripts/init_db.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+    ports:
+      - "5435:5432"
+    networks:
+      - trading-net
+    healthcheck:
+      test: ["CMD-SHELL", "psql -U trading -d ${DATABASE__LIVE_DB_NAME} -c 'SELECT 1' >/dev/null"]
+      interval: 5s
+      timeout: 10s
+      retries: 10
+      start_period: 0s
+    restart: always
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
 # ==============================================================================
 # Volumes - Persistent Data Storage (TimescaleDB per-mode; Redis shared ADR-021)
 # ==============================================================================
@@ -260,6 +482,12 @@ volumes:
     driver: local
   trading_db_live_data:
     name: trading_db_live_data_prod
+    driver: local
+  trading_db_ibkr_testnet_data:
+    name: trading_db_ibkr_testnet_data_prod
+    driver: local
+  trading_db_ibkr_live_data:
+    name: trading_db_ibkr_live_data_prod
     driver: local
   trading_redis_data:
     name: trading_redis_data_prod

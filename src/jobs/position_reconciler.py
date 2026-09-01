@@ -19,7 +19,8 @@ from pydantic import BaseModel, Field
 
 from src.data_operations.positions import PositionCRUD
 from src.domain import AccountInfo, Position, PositionInfo
-from src.infra.exchange.binance_client import BinanceClient, BinanceClientError
+from src.infra.exchange.base import BaseExchangeClient, ExchangeClientError
+from src.infra.exchange.binance_client import BinanceClientError
 from src.jobs.base import BaseJob
 from src.utils.alerts import publish_alert
 from src.utils.logging import logger
@@ -230,7 +231,7 @@ class PositionReconcilerJob(BaseJob):
     def __init__(
         self,
         position_crud: PositionCRUD,
-        exchange_client: BinanceClient,
+        exchange_client: BaseExchangeClient,
         config: PositionReconcilerConfig,
         *,
         dry_run: bool = False,
@@ -272,7 +273,7 @@ class PositionReconcilerJob(BaseJob):
                 db_positions = await self._position_crud.get_all_active_positions()
                 account = await self._exchange_client.account_info()
                 exchange_positions = self._extract_exchange_positions(account)
-            except (BinanceClientError, asyncio.TimeoutError) as e:
+            except (ExchangeClientError, BinanceClientError, asyncio.TimeoutError) as e:
                 logger.warning(f"PositionReconcilerJob transient error: {e}")
                 return None
             except Exception as e:  # noqa: BLE001

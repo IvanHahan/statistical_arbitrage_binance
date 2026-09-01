@@ -6,11 +6,14 @@ Consumes Binance combined streams (e.g., wss://fstream.binance.com/stream?stream
 
 import asyncio
 import json
+from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Union
 
 import websockets
 from websockets.exceptions import ConnectionClosed
 
+from src.domain import TickData
+from src.services.market_data_feed import MarketDataFeed, TickCallback
 from src.utils.logging import logger
 
 from .binance_client import BinanceClientConfig
@@ -25,11 +28,7 @@ class BinanceWebSocketClientError(Exception):
 class BinanceWebSocketClient:
     """Lightweight WebSocket client for Binance combined streams.
 
-    Provides:
-    - Single-socket combined stream subscription via Binance's /stream endpoint
-    - Built-in ping/pong keepalive (websockets handles this automatically)
-    - Auto-reconnect with exponential backoff on disconnect
-    - Graceful shutdown via ``close()``
+    Implements :class:`~src.services.market_data_feed.MarketDataFeed`.
     """
 
     def __init__(self, config: BinanceClientConfig):
@@ -59,6 +58,20 @@ class BinanceWebSocketClient:
         streams = "/".join(f"{s.lower()}@{update}" for s in symbol_list)
         return f"{base}/stream?streams={streams}"
 
+    @staticmethod
+    def parse_book_ticker(symbol: str, ticker: dict) -> TickData:
+        """Normalize Binance ``bookTicker`` payload to :class:`TickData`."""
+        return TickData(
+            symbol=ticker.get("s", symbol),
+            timestamp=int(ticker.get("E") or datetime.now(timezone.utc).timestamp()),
+            bid_volume=float(ticker.get("B", 0)),
+            ask_volume=float(ticker.get("A", 0)),
+            price=(float(ticker["b"]) + float(ticker["a"])) / 2,
+            volume=float(ticker.get("B", 0)) + float(ticker.get("A", 0)),
+            bid=float(ticker["b"]),
+            ask=float(ticker["a"]),
+        )
+
     async def close(self) -> None:
         """Signal shutdown and close any active WebSocket."""
         self._stop.set()
@@ -74,7 +87,7 @@ class BinanceWebSocketClient:
     async def watch_ticker(
         self,
         symbols: Union[str, List[str]],
-        callback: Optional[Callable] = None,
+        callback: Optional[TickCallback] = None,
         update: str = "bookTicker",
     ) -> None:
         """Subscribe to Binance combined WebSocket streams.
@@ -83,11 +96,8 @@ class BinanceWebSocketClient:
 
         Args:
             symbols: Symbol or list of symbols (e.g., ["BTCUSDT", "ETHUSDT"]).
-            callback: ``async def cb(symbol: str, data: dict)`` invoked per tick.
-            update: Stream type suffix (default "bookTicker"). Examples: "markPrice".
-
-        Raises:
-            ValueError: If no symbols are provided.
+            callback: ``async def cb(symbol: str, tick: TickData)`` per tick.
+            update: Stream type suffix (default "bookTicker").
         """
         symbol_list = [symbols] if isinstance(symbols, str) else symbols
         if not symbol_list:
@@ -135,10 +145,11 @@ class BinanceWebSocketClient:
                                 )
 
                             if callback and symbol:
+                                tick = self.parse_book_ticker(symbol, data)
                                 if asyncio.iscoroutinefunction(callback):
-                                    await callback(symbol, data)
+                                    await callback(symbol, tick)
                                 else:
-                                    callback(symbol, data)
+                                    callback(symbol, tick)
                         except Exception:
                             logger.exception("Error processing WebSocket message")
 

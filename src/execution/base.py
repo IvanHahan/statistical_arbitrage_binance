@@ -1,14 +1,18 @@
 """Base execution engine with common orchestration logic."""
 
 import asyncio
+import random
 import uuid
 from abc import ABC, abstractmethod
-from typing import List, Literal, Optional
+from typing import TYPE_CHECKING, List, Literal, Optional
 
 from pydantic import BaseModel
 
 from src.domain import ExecutionResult, Order, Signal, TradeLeg
 from src.utils.logging import logger
+
+if TYPE_CHECKING:
+    from src.infra.exchange.base import BaseExchangeClient
 
 
 class ExecutionConfig(BaseModel):
@@ -79,6 +83,68 @@ class BaseExecutionEngine(ABC):
         self.config = config
         self.total_trades = 0
         self.is_listening = False
+
+    @property
+    def _exchange_client(self) -> "BaseExchangeClient | None":
+        return getattr(self, "client", None)
+
+    async def _execute_leg_dry_run(self, leg: TradeLeg, idx: int) -> Order:
+        """Stubbed order for dry-run mode (ADR-015 D2).
+
+        Shared by exchange backends (Binance, IBKR). Fabricates a ``FILLED``
+        ``Order`` with a ``DRYRUN-<uuid>`` prefix. No real order is placed.
+        """
+        avg_price = leg.price if leg.price is not None else 0.0
+        client = self._exchange_client
+        if client is not None:
+            try:
+                ticker = await client.fetch_book_ticker(symbol=leg.symbol)
+                if leg.side == "BUY":
+                    ask_price = ticker.get("ask_price") if ticker else None
+                    if ask_price is not None and float(ask_price) > 0:
+                        avg_price = float(ask_price)
+                elif leg.side == "SELL":
+                    bid_price = ticker.get("bid_price") if ticker else None
+                    if bid_price is not None and float(bid_price) > 0:
+                        avg_price = float(bid_price)
+            except Exception as e:
+                logger.debug(
+                    f"[DRY-RUN] bookTicker pull failed for {leg.symbol} "
+                    f"({type(e).__name__}: {e}); falling back to leg.price={leg.price}"
+                )
+
+        filled_qty = leg.quantity or 0.0
+        if filled_qty <= 0 and leg.quote_qty and avg_price > 0:
+            filled_qty = leg.quote_qty / avg_price
+
+        order = Order(
+            symbol=leg.symbol,
+            side=leg.side,
+            quote_qty=leg.quote_qty,
+            qty=filled_qty or leg.quantity,
+            order_type="market",
+            market="futures" if self.config.client_type == "futures" else "spot",
+            client_order_id=leg.id,
+            order_id=f"DRYRUN-{uuid.uuid4().hex[:12]}",
+            status="FILLED",
+            filled_qty=filled_qty,
+            avg_price=avg_price,
+            commission=filled_qty * avg_price * 0.0004,
+            latency_ms=random.randint(1, 50),
+        )
+
+        logger.info(
+            f"[DRY-RUN] Would have placed {leg.side} {order.qty} {leg.symbol} "
+            f"@ {avg_price}"
+        )
+
+        return order
+
+    def _log_dry_run_rollback_noop(self, execution_id: str) -> None:
+        logger.warning(
+            f"Execution {execution_id}: [DRY-RUN] Rollback is a no-op "
+            f"(no real orders were placed)."
+        )
 
     @abstractmethod
     async def _execute_leg(self, leg: TradeLeg, idx: int) -> Order:

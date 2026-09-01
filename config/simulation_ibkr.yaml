@@ -1,0 +1,81 @@
+# IBKR basket-only config (ADR-019). Use with EXCHANGE=ibkr env.
+
+execution:
+  execution_mode: exchange
+  client_type: futures
+  dry_run: false
+  leverage_ratio: null
+  margin_mode: null
+  order_timeout_seconds: 60
+  max_retries: 3
+  max_positions: 5
+
+trade_manager:
+  max_positions: 5
+  position_budget_usd: 500.0
+
+strategies:
+  basket_strategy_3: &basket_base
+    zscore_entry: 2.0
+    zscore_exit: 0.5
+    zscore_stop: 3.0
+    zscore_adverse_expansion: 0.8
+    max_positions: 3
+    max_positions_per_basket: 1
+    commission_rate: 0.0002
+    min_profit_margin_pct: 0.002
+    stop_loss_spread_multiplier: 2.5
+    max_stop_loss_pct: 0.02
+    half_life_multiplier: 3.0
+    backoff_entry_sec: 180
+
+  basket_strategy_5:
+    <<: *basket_base
+    max_positions: 2
+    zscore_entry: 2.2
+
+basket_discoveries:
+  basket_strategy_3:
+    basket_size: 3
+    min_correlation: 0.65
+    max_trace_pvalue: 0.05
+    min_half_life_hours: 2.0
+    max_half_life_hours: 48.0
+    expiry_multiplier: 4.0
+    max_expiry_hours: 48.0
+    max_baskets: 8
+    timeframe: "1h"
+    batch_size: 500
+    semaphore_limit: 3
+    check_interval_sec: 3600
+    lookback_days: 90
+    universe:
+      - ES
+      - NQ
+      - RTY
+      - YM
+      - CL
+      - GC
+      - NG
+      - ZB
+
+  basket_strategy_5:
+    basket_size: 5
+    min_correlation: 0.7
+    max_trace_pvalue: 0.05
+    min_half_life_hours: 2.0
+    max_half_life_hours: 48.0
+    expiry_multiplier: 4.0
+    max_expiry_hours: 48.0
+    max_baskets: 4
+    timeframe: "1h"
+    batch_size: 500
+    semaphore_limit: 3
+    check_interval_sec: 3600
+    lookback_days: 90
+    universe:
+      - ES
+      - NQ
+      - RTY
+      - CL
+      - GC

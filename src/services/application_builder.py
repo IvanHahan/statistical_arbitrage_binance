@@ -10,9 +10,8 @@ from typing import Any
 
 from src.basket_discovery.models import BasketDiscoveryConfig
 from src.data_operations.positions import PositionCRUD
-from src.execution import create_execution_engine
 from src.infra.db import init_db
-from src.infra.exchange import BinanceClient, BinanceWebSocketClient
+from src.services.exchange_factory import build_exchange_resources
 from src.infra.redis_client import init_redis
 from src.jobs import AgentScreenerJob, BasketDiscoveryJob, PositionReconcilerJob
 from src.services.basket_strategy_service import BasketStrategyService
@@ -73,8 +72,9 @@ def build_service_registry(settings: Settings) -> ServiceRegistry:
 
     db = init_db(settings.database)
     redis = init_redis(settings.redis)
-    exchange_client = BinanceClient(settings.binance)
-    exchange_ws_client = BinanceWebSocketClient(settings.binance)
+    exchange = build_exchange_resources(settings)
+    exchange_client = exchange.client
+    exchange_feed = exchange.feed
 
     registry = ServiceRegistry()
 
@@ -86,7 +86,7 @@ def build_service_registry(settings: Settings) -> ServiceRegistry:
     market_collector = MarketCollectorService(
         settings.market_collector,
         event_bus_service=event_bus,
-        exchange_ws_client=exchange_ws_client,
+        exchange_feed=exchange_feed,
         exchange_client=exchange_client,
     )
 
@@ -179,10 +179,7 @@ def build_service_registry(settings: Settings) -> ServiceRegistry:
         config=settings.trade_manager,
         event_bus_service=event_bus,
         position_crud=position_crud,
-        execution_engine=create_execution_engine(
-            config=settings.execution,
-            client=exchange_client,
-        ),
+        execution_engine=exchange.execution_engine,
     )
     registry.register(position_monitor)
     registry.register(trading)

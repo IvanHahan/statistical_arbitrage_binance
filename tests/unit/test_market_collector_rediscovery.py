@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from src.infra.exchange.binance_ws_client import BinanceWebSocketClient
 from src.services.market_collector_service import MarketCollectorConfig
 from tests.unit.market_collector_helpers import make_market_collector_service
 
@@ -25,7 +26,7 @@ def exchange_client():
 def collector(config, exchange_client):
     return make_market_collector_service(
         config=config,
-        exchange_ws_client=exchange_client,
+        exchange_feed=exchange_client,
     )
 
 
@@ -117,14 +118,17 @@ class TestMarketTickPublishing:
         event_bus = collector._event_bus_service
         event_bus.publish = AsyncMock()
 
-        ticker = {
-            "s": "BTCUSDT",
-            "b": "50000",
-            "a": "50100",
-            "B": "10",
-            "A": "10",
-            "E": 1234567890000,
-        }
+        ticker = BinanceWebSocketClient.parse_book_ticker(
+            "BTCUSDT",
+            {
+                "s": "BTCUSDT",
+                "b": "50000",
+                "a": "50100",
+                "B": "10",
+                "A": "10",
+                "E": 1234567890000,
+            },
+        )
 
         await collector._on_ticker_update("BTCUSDT", ticker)
 

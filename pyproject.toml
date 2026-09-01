@@ -20,6 +20,7 @@ markers = [
     "unit: marks tests as unit tests",
     "redis: marks tests that require Redis",
     "asyncio: marks tests as async tests",
+    "ibkr: marks tests that require IB Gateway (ADR-019)",
 ]
 
 [tool.coverage.run]

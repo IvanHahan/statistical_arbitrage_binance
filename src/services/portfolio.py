@@ -12,13 +12,14 @@ from __future__ import annotations
 from typing import Any
 
 from src.data_operations.positions import PositionCRUD
+from src.infra.exchange.base import BaseExchangeClient
 from src.infra.exchange.binance_client import BinanceClient
 
-_client: BinanceClient | None = None
+_client: BaseExchangeClient | None = None
 _position_crud: PositionCRUD | None = None
 
 
-def configure_portfolio(client: BinanceClient, position_crud: PositionCRUD) -> None:
+def configure_portfolio(client: BaseExchangeClient, position_crud: PositionCRUD) -> None:
     """Store the portfolio statistics dependencies at startup.
 
     This is the single write point for the module-level state.  It is

@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| **Status** | Proposed |
+| **Status** | Accepted |
 | **Date** | 2026-07-02 |
 | **Author** | Ivan Hahanov |
 | **Supersedes** | — (extends ADR-012 to the *exchange* axis; supersedes the "Single exchange (Binance)" limitation recorded in `docs/design.md` §14, which was never an ADR — this is
@@ -277,9 +277,8 @@ each `depends_on` its gateway (healthy) + its DB + Redis + migration,
 `.env.ibkr-live.template`: `EXCHANGE=ibkr`, `MODE=testnet|live`, IBKR
 creds, `IBKR_GATEWAY_HOST=ib-gateway-testnet|live` + port +
 `IBKR_CLIENT_ID`, dedicated `DATABASE_HOST` / `REDIS_HOST`, a separate
-Telegram bot, `EXECUTION__DRY_RUN=false`. Existing `.env.testnet.template`
-/ `.env.live.template` gain `EXCHANGE=binance` (so the Binance identity is
-explicit, not implicit).
+Telegram bot, `EXECUTION__DRY_RUN=false`. Binance templates are
+`.env.binance-testnet.template` / `.env.binance-live.template` (`EXCHANGE=binance`).
 
 **3.4 — Makefile.** `docker-up-ibkr-testnet`, `docker-up-ibkr-live`,
 `docker-up-ibkr-both`, `db-migrate-ibkr-testnet` /

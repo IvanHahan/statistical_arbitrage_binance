@@ -40,7 +40,7 @@ Accepted ADRs are immutable (methodology §14). Supersede with a new ADR to chan
 | [ADR-016](adrs/adr-016-basket-strategy-johansen.md) | Basket strategy (Johansen) | Accepted |
 | [ADR-017](adrs/adr-017-multi-instance-basket-strategy.md) | Multi-instance basket strategy | Accepted |
 | [ADR-018](adrs/adr-018-spread-based-stop-loss.md) | Spread-based stop-loss + D7 invalidate | Accepted |
-| [ADR-019](adrs/adr-19-multi-exchange-engine.md) | Multi-exchange (IBKR) | Proposed |
+| [ADR-019](adrs/adr-19-multi-exchange-engine.md) | Multi-exchange (IBKR) | Accepted |
 
 ---
 
@@ -112,10 +112,10 @@ Operator (Telegram)
 | API | FastAPI / uvicorn | health endpoints |
 | Messaging | Redis Streams | `src/services/event_bus/` |
 | DB | PostgreSQL 15 / TimescaleDB | asyncpg |
-| Exchange | Binance Futures | `python-binance` + custom WS |
+| Exchange | Binance Futures / IBKR Futures | `EXCHANGE=binance|ibkr`; `ib-async` + gateway sidecar for IBKR |
 | Scheduling | APScheduler AsyncIOScheduler | `SchedulerService` |
-| Operator UI | Pyrogram Telegram bot | registry lookup, no Runner |
-| Deploy | Docker Compose | one image, two env files (ADR-012) |
+| Operator UI | Pyrogram Telegram bot | one bot per (exchange × mode) stack |
+| Deploy | Docker Compose | one image; Binance + IBKR env files (ADR-012/019); shared Redis DB 0–3 (ADR-021) |
 
 ---
 
@@ -136,7 +136,8 @@ Operator (Telegram)
 | Basket discovery | `jobs/basket_discovery.py` + `basket_discovery/` | Johansen offline search |
 | Reconciler | `jobs/position_reconciler.py` | DB ↔ exchange detect/alert |
 | Execution | `execution/` | atomic multi-leg exchange/paper |
-| Exchange clients | `infra/exchange/` | Binance REST + WS only (for now) |
+| Exchange clients | `infra/exchange/` | Binance + IBKR (`BaseExchangeClient`, gateway sidecar) |
+| Exchange factory | `services/exchange_factory.py` | `EXCHANGE` dispatch at startup |
 | Telegram | `telegram_bot/` + `TelegramBotService` | operator commands |
 
 **Removed from runtime (do not resurrect without ADR):** `src/runner.py`, pair strategy /
@@ -167,7 +168,8 @@ Detail: [ADR-016](adrs/adr-016-basket-strategy-johansen.md), [ADR-017](adrs/adr-
 Binding: [ADR-012](adrs/adr-012-one-image-two-env-files.md).
 
 - One `trading-engine:<sha>` image.
-- `app-testnet` (`.env.testnet`, port 8000) and `app-live` (`.env.live`, port 8001).
+- `app-testnet` (`.env.binance-testnet`, port 8000) and `app-live` (`.env.binance-live`, port 8001).
+- `app-ibkr-testnet` (`.env.ibkr-testnet`, port 8002) and `app-ibkr-live` (`.env.ibkr-live`, port 8003).
 - Dedicated TimescaleDB + Redis per mode.
 - `MODE` and credentials live in the env file — **no runtime mode switch**
   (static-guard: `tests/unit/test_runner_no_switch_mode.py`).

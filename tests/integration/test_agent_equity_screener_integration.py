@@ -5,7 +5,7 @@ testnet — this module uses ``mode=live`` for public market data only.
 
 Prerequisites:
 - ``BINANCE_API_KEY`` / ``BINANCE_API_SECRET`` (loaded from ``.env`` /
-  ``.env.live``)
+  ``.env.binance-live`` or legacy ``.env.live``)
 - Network access to Binance + Yahoo (hybrid)
 
 Run::
@@ -36,8 +36,8 @@ pytestmark = [pytest.mark.integration, pytest.mark.slow]
 
 _ROOT = Path(__file__).resolve().parents[2]
 # Prefer live env when present (same keys the app-live container uses).
-load_dotenv(_ROOT / ".env.live", override=False)
-load_dotenv(_ROOT / ".env", override=False)
+for _env_name in (".env.binance-live", ".env.live", ".env"):
+    load_dotenv(_ROOT / _env_name, override=False)
 
 _API_KEY = os.getenv("BINANCE_API_KEY", "")
 _API_SECRET = os.getenv("BINANCE_API_SECRET", "")

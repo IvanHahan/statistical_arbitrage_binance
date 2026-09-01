@@ -63,17 +63,20 @@ def patched_infra():
         manually_started=False,
     )
 
+    exchange_resources = MagicMock(name="ExchangeResources")
+    exchange_resources.client = MagicMock(name="exchange_client")
+    exchange_resources.feed = MagicMock(name="exchange_feed")
+    exchange_resources.execution_engine = MagicMock(name="execution_engine")
+
     with (
         patch("src.services.application_builder.init_db", return_value=MagicMock()),
         patch("src.services.application_builder.init_redis", return_value=MagicMock()),
-        patch("src.services.application_builder.BinanceClient", MagicMock()),
-        patch("src.services.application_builder.BinanceWebSocketClient", MagicMock()),
         patch(
-            "src.services.scheduler_service.ProcessPoolExecutor",
-            MagicMock(),
+            "src.services.application_builder.build_exchange_resources",
+            return_value=exchange_resources,
         ),
         patch(
-            "src.services.application_builder.create_execution_engine",
+            "src.services.scheduler_service.ProcessPoolExecutor",
             MagicMock(),
         ),
         patch("src.services.application_builder.configure_portfolio"),

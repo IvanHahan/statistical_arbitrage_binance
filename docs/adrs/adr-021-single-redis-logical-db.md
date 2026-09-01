@@ -37,6 +37,8 @@ Volume: `redis_data`. Drop `redis-testnet`, `redis-live`, host port 6380.
 |---|---|---|
 | testnet | `redis` | `0` |
 | live | `redis` | `1` |
+| ibkr-testnet | `redis` | `2` |
+| ibkr-live | `redis` | `3` |
 
 Apps and optional `tradingagents-worker-*` services set `REDIS_DB`
 accordingly (`REDIS_URL=redis://redis:6379/0` or `/1`).

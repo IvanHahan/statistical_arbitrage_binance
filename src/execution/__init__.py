@@ -2,13 +2,14 @@ from typing import Optional
 
 from src.execution.base import BaseExecutionEngine, ConfigurationError, ExecutionConfig
 from src.execution.exchange import ExchangeExecutionEngine
+from src.execution.ibkr import IBKRExecutionEngine
 from src.execution.paper import PaperExecutionEngine
-from src.infra.exchange import BinanceClient
+from src.infra.exchange.base import BaseExchangeClient, FuturesExchangeClient
 
 
 def create_execution_engine(
     config: ExecutionConfig,
-    client: Optional["BinanceClient"] = None,
+    client: Optional["BaseExchangeClient"] = None,
 ) -> BaseExecutionEngine:
     if config.execution_mode == "paper":
         return PaperExecutionEngine(
@@ -17,7 +18,7 @@ def create_execution_engine(
     elif config.execution_mode == "exchange":
         if client is None:
             raise ConfigurationError(
-                "BinanceClient is required for 'exchange' execution mode"
+                "Exchange client is required for 'exchange' execution mode"
             )
         return ExchangeExecutionEngine(
             client=client,
@@ -40,5 +41,6 @@ __all__ = [
     "ExchangeExecutionEngine",
     "ExecutionEngine",
     "PaperExecutionEngine",
+    "IBKRExecutionEngine",
     "create_execution_engine",
 ]

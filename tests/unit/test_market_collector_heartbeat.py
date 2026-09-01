@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from src.infra.exchange.binance_ws_client import BinanceWebSocketClient
 from src.services.event_bus import EventType
 from src.services.market_collector_service import MarketCollectorConfig
 from tests.unit.market_collector_helpers import make_market_collector_service
@@ -23,6 +24,12 @@ def _raw_payload(symbol: str, price: float = 100.0) -> dict:
     }
 
 
+def _tick(symbol: str, price: float = 100.0):
+    return BinanceWebSocketClient.parse_book_ticker(
+        symbol, _raw_payload(symbol, price)
+    )
+
+
 @pytest.fixture
 def collector():
     event_bus = MagicMock()
@@ -30,7 +37,7 @@ def collector():
     exchange_client = MagicMock()
     exchange_client.watch_ticker = AsyncMock()
     service = make_market_collector_service(
-        exchange_ws_client=exchange_client,
+        exchange_feed=exchange_client,
         event_bus_service=event_bus,
     )
     return service
@@ -41,7 +48,7 @@ class TestCollectorCache:
     async def test_reactive_update_populates_cache(self, collector):
         collector.symbols = ["ACTUSDT"]
 
-        await collector._on_ticker_update("ACTUSDT", _raw_payload("ACTUSDT", 0.0105))
+        await collector._on_ticker_update("ACTUSDT", _tick("ACTUSDT", 0.0105))
 
         cached = collector.get_last_known_tick("ACTUSDT")
         assert cached is not None
@@ -52,7 +59,7 @@ class TestCollectorCache:
     async def test_reactive_update_publishes_market_tick(self, collector):
         collector.symbols = ["ACTUSDT"]
 
-        await collector._on_ticker_update("ACTUSDT", _raw_payload("ACTUSDT", 0.0105))
+        await collector._on_ticker_update("ACTUSDT", _tick("ACTUSDT", 0.0105))
 
         collector._event_bus_service.publish.assert_awaited_once_with(
             EventType.MARKET_TICK,
@@ -63,8 +70,8 @@ class TestCollectorCache:
     async def test_get_all_last_known_ticks_returns_copy(self, collector):
         collector.symbols = ["ACTUSDT", "KMNOUSDT"]
 
-        await collector._on_ticker_update("ACTUSDT", _raw_payload("ACTUSDT", 0.0105))
-        await collector._on_ticker_update("KMNOUSDT", _raw_payload("KMNOUSDT", 1.23))
+        await collector._on_ticker_update("ACTUSDT", _tick("ACTUSDT", 0.0105))
+        await collector._on_ticker_update("KMNOUSDT", _tick("KMNOUSDT", 1.23))
 
         all_ticks = collector.get_all_last_known_ticks()
         assert set(all_ticks.keys()) == {"ACTUSDT", "KMNOUSDT"}
@@ -101,7 +108,7 @@ class TestStartCallsPrefetch:
         event_bus.publish = AsyncMock()
         service = make_market_collector_service(
             config=MarketCollectorConfig(prefetch_tickers_on_start=True),
-            exchange_ws_client=exchange_client,
+            exchange_feed=exchange_client,
             event_bus_service=event_bus,
         )
         service.symbols = ["BTCUSDT"]

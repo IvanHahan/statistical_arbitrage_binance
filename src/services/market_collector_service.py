@@ -10,7 +10,8 @@ from typing import Any, Optional
 from pydantic import BaseModel
 
 from src.domain import TickData
-from src.infra.exchange import BinanceClient, BinanceWebSocketClient
+from src.infra.exchange.base import BaseExchangeClient
+from src.services.market_data_feed import MarketDataFeed
 from src.services.event_bus import EventType
 from src.services.event_bus.in_memory import Listener
 from src.services.event_bus.market_symbols import MarketSymbolsUpdatedEvent
@@ -81,14 +82,14 @@ class MarketCollectorService(Service):
         config: MarketCollectorConfig,
         *,
         event_bus_service: RedisEventBusService,
-        exchange_ws_client: BinanceWebSocketClient,
-        exchange_client: BinanceClient,
+        exchange_feed: MarketDataFeed,
+        exchange_client: BaseExchangeClient,
     ) -> None:
         super().__init__(service_id=SERVICE_ID, name="Market Collector")
         self.depends_on(event_bus_service)
         self._config = config
         self._event_bus_service = event_bus_service
-        self._exchange_ws_client = exchange_ws_client
+        self._exchange_feed = exchange_feed
         self._exchange_client = exchange_client
 
         self.symbols: list[str] = []
@@ -212,7 +213,7 @@ class MarketCollectorService(Service):
         logger.info(f"Starting data collection for {len(self.symbols)} symbols")
 
         self._ws_task = asyncio.create_task(
-            self._exchange_ws_client.watch_ticker(
+            self._exchange_feed.watch_ticker(
                 self.symbols, callback=self._on_ticker_update
             )
         )
@@ -224,7 +225,7 @@ class MarketCollectorService(Service):
             f"MarketCollectorService stopping collection: "
             f"collecting={self.is_collecting} symbols={self.symbols}"
         )
-        await self._exchange_ws_client.close()
+        await self._exchange_feed.close()
         self.metrics.connection_state = "disconnected"
 
         if self._ws_task:
@@ -318,9 +319,8 @@ class MarketCollectorService(Service):
                 f"Published initial tick(s) for {published}/{len(symbols)} symbol(s)"
             )
 
-    async def _on_ticker_update(self, symbol: str, ticker: dict) -> None:
+    async def _on_ticker_update(self, symbol: str, tick: TickData) -> None:
         try:
-            tick = self._parse_ticker(symbol, ticker)
             now = datetime.now(timezone.utc)
             self.metrics.last_update_timestamp = now
             self._last_tick_per_symbol[symbol] = now
@@ -331,18 +331,6 @@ class MarketCollectorService(Service):
 
         except Exception as exc:  # noqa: BLE001
             logger.error(f"Error processing ticker update: {exc}", exc_info=True)
-
-    def _parse_ticker(self, symbol: str, ticker: dict) -> TickData:
-        return TickData(
-            symbol=ticker["s"],
-            timestamp=int(ticker["E"] or datetime.now().timestamp()),
-            bid_volume=float(ticker["B"]),
-            ask_volume=float(ticker["A"]),
-            price=(float(ticker["b"]) + float(ticker["a"])) / 2,
-            volume=float(ticker["B"]) + float(ticker["A"]),
-            bid=float(ticker["b"]),
-            ask=float(ticker["a"]),
-        )
 
     def get_last_known_tick(self, symbol: str) -> TickData | None:
         return self._last_known_tick.get(symbol)

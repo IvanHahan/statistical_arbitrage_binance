@@ -24,7 +24,7 @@ from statsmodels.tsa.vector_ar.vecm import (
     coint_johansen  # type: ignore[import-untyped]
 )
 
-from src.infra.exchange.binance_client import BinanceClient
+from src.infra.exchange.base import BaseExchangeClient
 from src.utils.logging import logger
 
 from .models import BasketDiscoveryConfig, DiscoveredBasket
@@ -96,7 +96,7 @@ def _compute_half_life(spread: np.ndarray, timeframe: str = "1h") -> float:
 
 
 async def get_top_symbols_by_volume(
-    client: BinanceClient,
+    client: BaseExchangeClient,
     k: int,
     quote_asset: str = "USDT",
 ) -> List[str]:
@@ -540,7 +540,7 @@ class BasketDiscoveryEngine:
     Uses Johansen cointegration on triples (k=3) for basket discovery.
     """
 
-    def __init__(self, client: BinanceClient, config: BasketDiscoveryConfig):
+    def __init__(self, client: BaseExchangeClient, config: BasketDiscoveryConfig):
         self.client = client
         self.config = config
 

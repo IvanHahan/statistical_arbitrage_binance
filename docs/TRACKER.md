@@ -41,28 +41,12 @@ files (`docs/adrs/`) and git history.
 - Notes: equity trades only when `symbol_map` yields Binance symbol.
 
 ## T-045 — [feature] Multi-exchange support — IBKR backend (ADR-019)
-- Status: 🔵 Phase 0 (~15%; ADR-019 ✅; config axis pending) | Dates: filed 2026-07-02, last touched 2026-07-15
+- Status: ✅ Done (Phases 0–4 on branch) | Dates: filed 2026-07-02, completed 2026-09-01
 - Owner: Dev
-- Branch: `feature/ibkr-integration` (rebase onto post-T-046 `main` before coding)
-- Scope: second exchange backend (IBKR futures, basket-only) via startup-only
-  `EXCHANGE=binance|ibkr` — sibling of `MODE` in the one-image-N-env-files model.
-  Binding: [ADR-019](docs/adrs/adr-19-multi-exchange-engine.md) (Status: Proposed).
-- Design: ADR-019 phases 0–4. **Path remap required (T-046):** every ADR/todo reference to
-  `runner.py` / `trade_manager.py` / `portfolio_manager.py` / `market_collector/` /
-  `PairDiscoveryJob` must target the ServiceRegistry tree (see HANDOFF + todo.md map).
-  Pair job gate is obsolete — pair stack deleted on `main`.
-- Sub-tasks:
-  - **T-045a (Phase 0)** — `Settings.exchange` + `_unify_exchange` + `IBKRClientConfig` +
-    env templates `EXCHANGE=binance` + AGENTS anti-pattern. ADR ✅; code pending.
-  - **T-045b (Phase 1)** — `BaseExchangeClient` / `FuturesExchangeClient` / `MarketDataFeed`;
-    retype consumers in current modules; Binance behaviour-identical green gate.
-  - **T-045c–e (Phase 2)** — `IBKRClient` / feed / execution engine / builder dispatch.
-  - **T-045f (Phase 3)** — compose profile `ibkr`, gateway sidecars, dedicated DB/Redis, env templates.
-  - **T-045g–h (Phase 4)** — dry-run inheritance, static guards, integration marker `ibkr`, docs.
-- Acceptance criteria: see ADR-019 + prior tracker v1.51 narrative (unchanged intent; paths remapped).
-- Evidence: ADR-019 on disk. Code not started on current `main`.
-- Dependencies: T-046 ✅ (must build on ServiceRegistry tree).
-- Notes: continuous-vs-front-month futures mapping remains the main design risk (isolate in `IBKRClient`).
+- Branch: `feature/ibkr-integration`
+- Scope: IBKR futures basket-only via `EXCHANGE=ibkr`; shared Redis DB 2/3; dedicated IBKR TimescaleDB; IB Gateway sidecars.
+- Evidence: `src/infra/exchange/ibkr_*.py`, `src/services/exchange_factory.py`, `config/simulation_ibkr.yaml`, compose profile `ibkr`, unit tests `test_ibkr_*`, `test_config_exchange`, `test_no_runtime_exchange_switch`.
+- Notes: Agent strategies remain Binance-only (ADR-020). Integration tests gated `IBKR_INTEGRATION=1`.
 
 ## T-039 — [feature] Dry-run mode (ADR-015)
 - Status: ✅ on `main` (core behaviour landed via merge; static-guard / final docs polish optional)

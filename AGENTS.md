@@ -16,7 +16,7 @@
 - **Lifecycle:** `Service` ABC + `ServiceRegistry` (`src/services/`); composition root is `build_service_registry()` in `src/services/application_builder.py` (no `Runner`)
 - **Event bus:** Redis Streams transport via `src/services/event_bus/` (in-process API + Redis backend)
 - **Storage:** PostgreSQL 15 / TimescaleDB via asyncpg (source of truth) + Redis (live PnL, ephemeral state)
-- **Exchange:** Binance Futures via `python-binance` `AsyncClient` + custom WS client (`src/infra/exchange/`). Multi-exchange (IBKR) is planned under ADR-019 — not landed.
+- **Exchange:** Binance Futures (`python-binance`) or IBKR Futures (`ib-async` + IB Gateway sidecar). Startup-only `EXCHANGE=binance|ibkr` per [ADR-019](docs/adrs/adr-19-multi-exchange-engine.md).
 - **Scheduling:** APScheduler `AsyncIOScheduler` + shared `ProcessPoolExecutor` owned by `src/services/scheduler_service.py` (`SchedulerService`; builder registers jobs; new scheduled work subclasses `BaseJob` in `src/jobs/`)
 - **Web:** FastAPI on `src/main.py` (port 8000; `/health`, `/health/live`)
 - **Migrations:** Alembic (`alembic/`)
@@ -47,7 +47,7 @@ Run `make test-integration` if you touched `src/services/event_bus/`, `src/execu
 
 ## Repo layout
 ```
-docker-compose.yml          One-image, two-service dev compose: app-testnet (port 8000) + app-live (port 8001), same `trading-engine` image, each with its own `env_file:` (`.env.testnet` / `.env.live`); TimescaleDB per mode; **one shared Redis** with `REDIS_DB=0|1` (ADR-021); per-mode migrations. See ADR-012 + ADR-021.
+docker-compose.yml          One-image compose: Binance app-testnet/live + IBKR app-ibkr-* (profile ibkr); shared Redis DB 0–3 (ADR-021); four TimescaleDB volumes. See ADR-012 + ADR-019.
 docker-compose.prod.yml     Production compose: same one-image two-service split. See ADR-012.
 Dockerfile                  Single shared build target → `trading-engine:<sha>`. Mode is in the env file, not the image (ADR-012).
 
@@ -140,7 +140,7 @@ active work see `docs/TRACKER.md`; for session continuity see `docs/HANDOFF.md`.
 - Mutating `dry_run` at runtime from any caller. The field is env-var-bound and **structurally immutable at runtime** per [ADR-015](docs/adrs/adr-015-dry-run.md) D1 + D5. Change only via `EXECUTION__DRY_RUN=true|false` in the env file + container restart.
 - Per-strategy dry-run — `dry_run` is global by design (ADR-015 D1).
 - Writing `stop_loss_pct` or `max_holding_period` into `Position.metadata` from outside the strategy — per [ADR-018](docs/adrs/adr-018-spread-based-stop-loss.md) D1 + D2 the strategy is the sole writer; `PositionMonitorService` is the sole reader (fallback to global config).
-- Re-introducing a per-exchange image / `Dockerfile.ibkr`, a runtime `EXCHANGE` switch (`switch_exchange`, `set_exchange`, Telegram `/exchange` toggle), or any `self.exchange =` assignment outside `Settings` — binding under [ADR-019](docs/adrs/adr-19-multi-exchange-engine.md) once Phase 0 lands. `EXCHANGE=binance|ibkr` is a sibling of `MODE`, startup-only, env-var-bound. (Phase 0 config axis not yet on `main`.)
+- Re-introducing a per-exchange image / `Dockerfile.ibkr`, a runtime `EXCHANGE` switch (`switch_exchange`, `set_exchange`, Telegram `/exchange` toggle), or any `self.exchange =` assignment outside `Settings` — binding under [ADR-019](docs/adrs/adr-19-multi-exchange-engine.md). `EXCHANGE=binance|ibkr` is a sibling of `MODE`, startup-only, env-var-bound. Static-guard: `tests/unit/test_no_runtime_exchange_switch.py`.
 - Calling `TradingAgentsGraph.propagate` (or importing LangGraph) on strategy tick paths, collectors, or `TradingService`. Analysis belongs in `src/agent_pipeline/analyzer.py`, invoked only from `AgentScreenerJob` via `asyncio.to_thread` (ADR-020). Do not make `BaseStrategy` a mandatory `TickListener` again — tick-driven strategies opt in via the mixin; event-driven strategies (AgentStrategy) must not fake ticks.
 
 ## Skills that auto-load

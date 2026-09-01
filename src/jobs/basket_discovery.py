@@ -27,7 +27,7 @@ from src.data_operations.discovered_baskets import DiscoveredBasketCRUD, assets_
 from src.data_operations.positions import PositionCRUD
 from src.domain import Position
 from src.infra.db import DatabasePool
-from src.infra.exchange import BinanceClient
+from src.infra.exchange.base import BaseExchangeClient
 from src.jobs.base import BaseJob, JobState
 from src.services.event_bus import EventType, get_bus
 from src.utils.alerts import publish_alert
@@ -65,7 +65,7 @@ class BasketDiscoveryJob(BaseJob):
         self,
         strategy: Optional["BaseStrategy"] = None,
         strategy_name: str = "basket_strategy",
-        exchange_client: Optional[BinanceClient] = None,
+        exchange_client: Optional[BaseExchangeClient] = None,
         db_pool: Optional[DatabasePool] = None,
         scheduler: Optional["SchedulerService"] = None,
         crud: Optional[DiscoveredBasketCRUD] = None,

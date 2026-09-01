@@ -1,6 +1,6 @@
 # Makefile for Statistical Arbitrage Trading System
 
-.PHONY: help install install-dev test test-unit test-integration test-cov lint format type-check clean build docker-up docker-down docker-up-testnet docker-up-live docker-up-both docker-down-testnet docker-down-live docker-down-both docker-logs docker-clean setup dev-start dev-stop run pre-commit db-migrate-testnet db-migrate-live
+.PHONY: help install install-dev test test-unit test-integration test-cov lint format type-check clean build docker-up docker-down docker-up-testnet docker-up-live docker-up-both docker-up-ibkr-testnet docker-up-ibkr-live docker-up-ibkr-both docker-down-testnet docker-down-live docker-down-both docker-logs docker-clean setup dev-start dev-stop run pre-commit db-migrate-testnet db-migrate-live db-migrate-ibkr-testnet db-migrate-ibkr-live
 
 # Default target
 help:
@@ -25,7 +25,10 @@ help:
 	@echo "  docker-up           - Bring up the FULL testnet stack (default; safe local default)"
 	@echo "  docker-up-testnet   - Bring up timescaledb-testnet + redis + migration-testnet + app-testnet"
 	@echo "  docker-up-live      - Bring up timescaledb-live + redis + migration-live + app-live"
-	@echo "  docker-up-both      - Bring up both stacks (shared redis DB 0/1; ADR-021)"
+	@echo "  docker-up-both      - Bring up both Binance stacks (shared redis DB 0/1; ADR-021)"
+	@echo "  docker-up-ibkr-testnet - IBKR paper stack (profile ibkr; ports 8002, 5434, 4001)"
+	@echo "  docker-up-ibkr-live    - IBKR live stack (profile ibkr; ports 8003, 5435, 4003)"
+	@echo "  docker-up-ibkr-both    - Both IBKR stacks + shared redis"
 	@echo "  docker-down         - Stop whichever stack is up (with log of what was stopped)"
 	@echo "  docker-down-testnet - Stop testnet stack only"
 	@echo "  docker-down-live    - Stop live stack only"
@@ -36,6 +39,8 @@ help:
 	@echo "Database operations (per-mode, per ADR-012):"
 	@echo "  db-migrate-testnet  - Run Alembic migrations on the testnet DB only"
 	@echo "  db-migrate-live     - Run Alembic migrations on the live DB only"
+	@echo "  db-migrate-ibkr-testnet - Run Alembic on IBKR testnet DB"
+	@echo "  db-migrate-ibkr-live    - Run Alembic on IBKR live DB"
 	@echo "  db-init-testnet     - Initialise the testnet DB with init_db.sql"
 	@echo "  db-init-live        - Initialise the live DB with init_db.sql"
 	@echo "  db-reset-testnet    - Drop the testnet volume and re-initialise"
@@ -86,7 +91,7 @@ check: lint type-check test
 # Build (T-034d / ADR-012)
 # One image, two env files. The single `trading-engine:<sha>` image is
 # used by both `app-testnet` and `app-live` (each pointing at its own
-# `.env.testnet` / `.env.live`). The image is built once.
+# `.env.binance-testnet` / `.env.binance-live`). The image is built once.
 build:
 	docker build -t trading-engine:latest .
 
@@ -110,8 +115,20 @@ docker-up-live:
 	docker compose up -d timescaledb-live redis migration-live app-live
 
 docker-up-both:
-	@echo "[ADR-012/021] Bringing up BOTH stacks (shared redis; ADR-021)..."
+	@echo "[ADR-012/021] Bringing up BOTH Binance stacks (shared redis; ADR-021)..."
 	docker compose up -d timescaledb-testnet redis migration-testnet app-testnet timescaledb-live migration-live app-live
+
+docker-up-ibkr-testnet:
+	@echo "[ADR-019] Bringing up IBKR testnet stack (profile ibkr)..."
+	docker compose --profile ibkr up -d redis timescaledb-ibkr-testnet migration-ibkr-testnet ib-gateway-testnet app-ibkr-testnet
+
+docker-up-ibkr-live:
+	@echo "[ADR-019] Bringing up IBKR live stack (profile ibkr)..."
+	docker compose --profile ibkr up -d redis timescaledb-ibkr-live migration-ibkr-live ib-gateway-live app-ibkr-live
+
+docker-up-ibkr-both:
+	@echo "[ADR-019] Bringing up BOTH IBKR stacks..."
+	docker compose --profile ibkr up -d redis timescaledb-ibkr-testnet timescaledb-ibkr-live migration-ibkr-testnet migration-ibkr-live ib-gateway-testnet ib-gateway-live app-ibkr-testnet app-ibkr-live
 
 docker-down:
 	@echo "[ADR-012] Stopping whichever stack is up (use docker-down-testnet / docker-down-live / docker-down-both to be explicit)..."
@@ -147,7 +164,7 @@ setup: install-dev docker-up
 	make test-unit
 	@echo ""
 	@echo "Setup complete! Next steps:"
-	@echo "1. Copy .env.testnet.template to .env.testnet and configure your API keys"
+	@echo "1. Copy .env.binance-testnet.template to .env.binance-testnet and configure your API keys"
 	@echo "2. Run 'make test' to verify everything works"
 	@echo "3. Start developing!"
 
@@ -187,6 +204,14 @@ db-migrate-testnet:
 db-migrate-live:
 	@echo "[T-034d/ADR-012] Running Alembic migrations on the live DB only..."
 	docker compose run --rm migration-live python scripts/migrate.py
+
+db-migrate-ibkr-testnet:
+	@echo "[ADR-019] Running Alembic migrations on IBKR testnet DB..."
+	docker compose --profile ibkr run --rm migration-ibkr-testnet python scripts/migrate.py
+
+db-migrate-ibkr-live:
+	@echo "[ADR-019] Running Alembic migrations on IBKR live DB..."
+	docker compose --profile ibkr run --rm migration-ibkr-live python scripts/migrate.py
 
 db-stamp:
 	@echo "[T-034d/ADR-012] db-stamp is per-mode — use db-migrate-testnet or db-migrate-live"
@@ -232,7 +257,7 @@ dev-start-live:
 	@echo "TimescaleDB (live): localhost:5433"
 	@echo "Redis (shared):     localhost:6379  (use REDIS_DB=1 for live)"
 	@echo ""
-	@echo "Run the app locally: make run (with MODE=live + .env.live)"
+	@echo "Run the app locally: make run (with MODE=live + .env.binance-live)"
 
 dev-start-both:
 	docker compose up -d timescaledb-testnet timescaledb-live redis

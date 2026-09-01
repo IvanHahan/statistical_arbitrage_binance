@@ -44,7 +44,7 @@ pytestmark = pytest.mark.integration
 def _make_service(
     *,
     config: MarketCollectorConfig,
-    exchange_ws_client,
+    exchange_feed,
     exchange_client,
 ) -> MarketCollectorService:
     redis_wrapper = MagicMock()
@@ -55,7 +55,7 @@ def _make_service(
     return MarketCollectorService(
         config=config,
         event_bus_service=event_bus_service,
-        exchange_ws_client=exchange_ws_client,
+        exchange_feed=exchange_feed,
         exchange_client=exchange_client,
     )
 
@@ -116,7 +116,7 @@ class TestPrefetchLastTickers:
         config = MarketCollectorConfig(prefetch_tickers_on_start=True)
         collector = _make_service(
             config=config,
-            exchange_ws_client=binance_ws_client,
+            exchange_feed=binance_ws_client,
             exchange_client=testnet_binance_futures_client,
         )
         collector.symbols = list(ACTIVE_SYMBOLS)
@@ -155,7 +155,7 @@ class TestPrefetchLastTickers:
     ):
         collector = _make_service(
             config=MarketCollectorConfig(),
-            exchange_ws_client=binance_ws_client,
+            exchange_feed=binance_ws_client,
             exchange_client=testnet_binance_futures_client,
         )
         collector.symbols = []
@@ -174,7 +174,7 @@ class TestStartPrefetchEndToEnd:
         config = MarketCollectorConfig(prefetch_tickers_on_start=True)
         collector = _make_service(
             config=config,
-            exchange_ws_client=binance_ws_client,
+            exchange_feed=binance_ws_client,
             exchange_client=testnet_binance_futures_client,
         )
         collector.symbols = ["BTCUSDT", "ETHUSDT"]
@@ -207,7 +207,7 @@ class TestStartPrefetchEndToEnd:
         config = MarketCollectorConfig(prefetch_tickers_on_start=False)
         collector = _make_service(
             config=config,
-            exchange_ws_client=binance_ws_client,
+            exchange_feed=binance_ws_client,
             exchange_client=testnet_binance_futures_client,
         )
         collector.symbols = ["BTCUSDT", "ETHUSDT"]
