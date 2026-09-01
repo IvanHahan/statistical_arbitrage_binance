@@ -95,6 +95,7 @@ class AgentScreenerJob(BaseJob):
             self.config,
             exchange_client=self.exchange_client,
             held_symbols=held,
+            strategy_name=self.strategy_name,
         )
         if not shortlist:
             return []

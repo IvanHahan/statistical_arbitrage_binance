@@ -56,6 +56,22 @@ class AgentStrategyConfig(BaseModel):
     rank_model: str = ""
     rank_nooa_max_iterations: int = 20
     exclude_open_symbols: bool = True
+    # Shortlist sampling (stage 1b): pool → sample → optional LLM rank → TradingAgents
+    shortlist_pool_size: int = Field(
+        default=150,
+        ge=1,
+        description="Score-ranked pool size before sampling.",
+    )
+    sample_method: Literal["top_n", "weighted", "stratified", "epsilon", "rotate"] = (
+        "top_n"
+    )
+    sample_epsilon: float = Field(default=0.2, ge=0.0, le=1.0)
+    sample_seed: Literal["daily", "hourly", "random"] = "daily"
+    sample_weight_alpha: float = Field(default=0.5, ge=0.0, le=1.0)
+    core_tickers: List[str] = Field(
+        default_factory=list,
+        description="Yahoo or Binance symbols always included when present in pool.",
+    )
 
 
 def is_agent_strategy(name: str) -> bool:

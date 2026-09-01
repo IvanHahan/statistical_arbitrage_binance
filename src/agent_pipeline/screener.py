@@ -6,6 +6,7 @@ import asyncio
 import math
 from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Set, Tuple
 
+from src.agent_pipeline.sampling_adapter import sample_agent_candidates
 from src.agent_pipeline.schemas import AgentCandidate
 from src.agent_pipeline.symbol_map import binance_to_yahoo
 from src.domain import ExchangeSymbol, Position, Ticker24h
@@ -145,9 +146,10 @@ async def build_quant_shortlist_crypto(
     *,
     exchange_client: BinanceClient,
     held_symbols: Set[str],
+    strategy_name: str = "agent_crypto",
 ) -> List[AgentCandidate]:
     """Binance 24h tickers → filtered quant shortlist (crypto only)."""
-    shortlist_n = max(1, config.quant_shortlist)
+    pool_cap = max(config.shortlist_pool_size, config.quant_shortlist)
     try:
         exchange_info = await exchange_client.get_exchange_info()
         by_symbol = _trading_symbol_index(exchange_info.symbols)
@@ -181,11 +183,11 @@ async def build_quant_shortlist_crypto(
         filtered.append(t)
 
     filtered.sort(key=_crypto_composite_score, reverse=True)
-    out: List[AgentCandidate] = []
-    for t in filtered[:shortlist_n]:
+    pool: List[AgentCandidate] = []
+    for t in filtered[:pool_cap]:
         yahoo = binance_to_yahoo(t.symbol)
         score = _crypto_composite_score(t)
-        out.append(
+        pool.append(
             AgentCandidate(
                 yahoo_ticker=yahoo,
                 binance_symbol=t.symbol,
@@ -201,20 +203,20 @@ async def build_quant_shortlist_crypto(
                 },
             )
         )
-    return out
+    return sample_agent_candidates(pool, config, strategy_name=strategy_name)
 
 
 def _equity_candidates_volume_sort(
     filtered: List[Tuple[Ticker24h, ExchangeSymbol]],
     *,
-    shortlist_n: int,
+    pool_cap: int,
     quant_style: str,
 ) -> List[AgentCandidate]:
     ranked = sorted(
         filtered, key=lambda pair: _crypto_composite_score(pair[0]), reverse=True
     )
     out: List[AgentCandidate] = []
-    for t, meta in ranked[:shortlist_n]:
+    for t, meta in ranked[:pool_cap]:
         yahoo = (meta.base_asset or "").strip().upper()
         if not yahoo:
             continue
@@ -245,7 +247,7 @@ async def _equity_candidates_hybrid_sort(
     filtered: List[Tuple[Ticker24h, ExchangeSymbol]],
     *,
     config: "AgentStrategyConfig",
-    shortlist_n: int,
+    pool_cap: int,
 ) -> List[AgentCandidate]:
     w_liq, w_val = _normalize_hybrid_weights(
         config.hybrid_liquidity_weight, config.hybrid_value_weight
@@ -298,7 +300,7 @@ async def _equity_candidates_hybrid_sort(
 
     scored.sort(key=lambda x: x[0], reverse=True)
     out: List[AgentCandidate] = []
-    for final, i in scored[:shortlist_n]:
+    for final, i in scored[:pool_cap]:
         t, meta = filtered[i]
         yahoo = tickers[i]
         if not yahoo:
@@ -336,9 +338,10 @@ async def build_quant_shortlist_equity(
     *,
     exchange_client: BinanceClient,
     held_symbols: Set[str],
+    strategy_name: str = "agent_equity",
 ) -> List[AgentCandidate]:
     """Binance TradFi EQUITY perps → volume or hybrid-ranked quant shortlist."""
-    shortlist_n = max(1, config.quant_shortlist)
+    pool_cap = max(config.shortlist_pool_size, config.quant_shortlist)
     try:
         exchange_info = await exchange_client.get_exchange_info()
         by_symbol = _trading_symbol_index(exchange_info.symbols)
@@ -387,12 +390,14 @@ async def build_quant_shortlist_equity(
 
     style = getattr(config, "quant_style", "volume") or "volume"
     if style == "hybrid":
-        return await _equity_candidates_hybrid_sort(
-            filtered, config=config, shortlist_n=shortlist_n
+        pool = await _equity_candidates_hybrid_sort(
+            filtered, config=config, pool_cap=pool_cap
         )
-    return _equity_candidates_volume_sort(
-        filtered, shortlist_n=shortlist_n, quant_style="volume"
-    )
+    else:
+        pool = _equity_candidates_volume_sort(
+            filtered, pool_cap=pool_cap, quant_style="volume"
+        )
+    return sample_agent_candidates(pool, config, strategy_name=strategy_name)
 
 
 async def build_quant_shortlist(
@@ -400,6 +405,7 @@ async def build_quant_shortlist(
     *,
     exchange_client: BinanceClient | None,
     held_symbols: Set[str],
+    strategy_name: str = "agent_strategy",
 ) -> List[AgentCandidate]:
     """Profile-specific stage-1 quant shortlist."""
     if exchange_client is None:
@@ -412,11 +418,13 @@ async def build_quant_shortlist(
             config,
             exchange_client=exchange_client,
             held_symbols=held_symbols,
+            strategy_name=strategy_name,
         )
     return await build_quant_shortlist_equity(
         config,
         exchange_client=exchange_client,
         held_symbols=held_symbols,
+        strategy_name=strategy_name,
     )
 
 

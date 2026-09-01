@@ -36,7 +36,8 @@ protective SL/TP already lives on `PositionMonitorService`.
 
 ```
 ScreenerJob (BaseJob; daily when slots available)
-  → quant shortlist (profile-specific)
+  → quant pool (profile-specific; score-ranked)
+  → sample shortlist (shared src/sampling/; stage 1b)
   → optional LLM batch rank (cheap model; screen_mode=llm_rank)
   → agent_pipeline.analyzer (asyncio.to_thread → propagate)
   → events:agent_decisions
@@ -45,13 +46,21 @@ AgentStrategy (BaseStrategy, no ticks)
 TradingService / PositionMonitor
 ```
 
-**Quant shortlist (stage 1):** `crypto_binance` uses Binance 24h tickers
+**Quant pool (stage 1a):** `crypto_binance` uses Binance 24h tickers
 (volume, bounded \|change\|, exclude open symbols, exclude
 `TRADIFI_PERPETUAL`). `equity_yahoo` discovers Binance futures with
 `underlying_type=EQUITY` (USDT), applies an optional base denylist, then
 ranks by `quant_style`: `volume` (liquidity score) or `hybrid` (blend of
 liquidity percentile + Yahoo trailing P/E / P/B cheapness percentiles).
-Yahoo ticker = `base_asset` (tradable by construction).
+Yahoo ticker = `base_asset` (tradable by construction). Top
+`shortlist_pool_size` names form the pool.
+
+**Sample shortlist (stage 1b):** shared `src/sampling/` engine (same as
+ADR-022 basket funnel) draws `quant_shortlist` from the pool via
+`sample_method` (`top_n`, `weighted`, `epsilon`, `rotate`, `stratified`).
+Agent profiles default to `rotate` with `rotate_order=ranked` (sliding window
+over the liquid tier). Deterministic `sample_seed: daily` for reproducible
+logs. `core_tickers` always included when present in the pool.
 
 **LLM rank (stage 2):** NOOA CodeAct agent (`ranker_agent.py`) using the same
 Zen/OpenAI-compatible LLM env as TradingAgents. The agent calls keyless

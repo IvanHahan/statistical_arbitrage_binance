@@ -82,6 +82,9 @@ strategies:
     position_budget_size: 2000.0
     trade_actions: [Buy, Sell]
     quant_shortlist: 30
+    shortlist_pool_size: 150
+    sample_method: rotate
+    sample_seed: daily
     min_quote_volume_usd: 5000000
     max_abs_change_pct: 25
     screen_mode: llm_rank
@@ -96,6 +99,9 @@ strategies:
     quote_asset: USDT
     # Discover Binance TradFi EQUITY perps; hybrid = liquidity + Yahoo PE/PB.
     quant_shortlist: 30
+    shortlist_pool_size: 150
+    sample_method: rotate
+    sample_seed: daily
     min_quote_volume_usd: 5000000
     max_abs_change_pct: 25
     quant_style: hybrid

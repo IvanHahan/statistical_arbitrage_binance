@@ -1,6 +1,6 @@
 # tracker.md
 
-**Version:** 1.54
+**Version:** 1.55
 **Last updated:** 2026-09-01
 **Status:** Active task tracking — single source of truth for work items
 
@@ -109,6 +109,16 @@ files (`docs/adrs/`) and git history.
 - Notes: Pre-existing unit failures to triage before merge:
   `test_telegram_services_jobs_status` (unrelated to funnel).
 
+### T-053 — [feature] Agent shortlist sampling (shared with basket funnel)
+- Status: ✅ Done (code-complete) | Dates: filed 2026-09-01
+- Scope: `src/sampling/` (`SamplePolicy`, `ScoredItem`, `sample_from_scored_pool`);
+  basket `universe/sampler.py` thin adapter; agent stage-1b via
+  `agent_pipeline/sampling_adapter.py`; `rotate` + `shortlist_pool_size` in
+  `default.yaml`.
+- Dependencies: ADR-022 sampling semantics, ADR-020 agent screener
+- Evidence: `tests/unit/test_sampling_engine.py`, `test_agent_shortlist_sampling.py`,
+  `test_basket_universe_sampler.py` regression green.
+
 ### T-010 — [feature] Metrics and Observability
 - Status: ⚪ 0%
 - Scope: Prometheus counters/gauges for discovery + strategy (pair-scoped wording is obsolete —
@@ -159,8 +169,8 @@ files (`docs/adrs/`) and git history.
 
 ## Task Numbering
 
-**Current highest number:** T-052
-**Next task:** T-050 (after T-049/T-052 merge) or T-052 (ship branch)
+**Current highest number:** T-053
+**Next task:** T-050 (basket prod tuning) or T-052 (merge ibkr-integration)
 
 > **Collision note:** Two independent workstreams briefly shared **T-045** (IBKR vs ADR-018 D7).
 > IBKR keeps **T-045**. ADR-018 D7 completion is recorded as **T-048**. Local branches named
@@ -172,6 +182,7 @@ files (`docs/adrs/`) and git history.
 
 | Date | Version | Changes | Author |
 |------|---------|---------|--------|
+| 2026-09-01 | 1.55 | T-053 ✅ agent shortlist sampling via shared `src/sampling/`. | Dev |
 | 2026-09-01 | 1.54 | T-049 filed (ADR-022 basket funnel, code-complete on branch). Backlog: T-050 prod tuning, T-051 equities/GICS Phase D, T-052 merge ibkr-integration. | Dev |
 | 2026-08-26 | 1.53 | T-047 filed — TradingAgents agent pipeline (ADR-020). | Dev |
 | 2026-07-15 | 1.52 | Post-`refactor/services` docs sync: T-046 ✅ ServiceRegistry; T-048 ✅ ADR-018 D7 (renumbered from duplicate T-045); T-040/043/044 marked merged on `main`; T-045 kept for IBKR with path-remap notes; T-039 marked landed on `main`. | Dev |

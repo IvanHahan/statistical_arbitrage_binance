@@ -70,6 +70,7 @@ src/
 ├── jobs/                    BaseJob + BasketDiscoveryJob + AgentScreenerJob + PositionReconcilerJob
 ├── strategies/              BaseStrategy + trend / llm / agent (basket under services/)
 ├── agent_pipeline/          ADR-020 symbol map, decision schemas, in-process analyzer
+├── sampling/                Shared scored-pool sampler (ADR-022 basket + ADR-020 agent)
 ├── execution/               Atomic multi-leg orders (exchange + paper)
 ├── basket_discovery/        Engine + models + universe/ funnel (job lives in src/jobs/)
 ├── telegram_bot/            Operator UI (commands, keyboards)
