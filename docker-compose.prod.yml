@@ -327,7 +327,7 @@ services:
       DEPLOYMENT_ENV: production
       MODE: testnet
       EXCHANGE: ibkr
-      CONFIG_PATH: config/simulation_ibkr.yaml
+      CONFIG_PATH: config/ibkr.yaml
       DATABASE_HOST: timescaledb-ibkr-testnet
       DATABASE_PORT: "5432"
       DATABASE_NAME: ${DATABASE__TESTNET_DB_NAME}
@@ -377,7 +377,7 @@ services:
       DEPLOYMENT_ENV: production
       MODE: live
       EXCHANGE: ibkr
-      CONFIG_PATH: config/simulation_ibkr.yaml
+      CONFIG_PATH: config/ibkr.yaml
       DATABASE_HOST: timescaledb-ibkr-live
       DATABASE_PORT: "5432"
       DATABASE_NAME: ${DATABASE__LIVE_DB_NAME}

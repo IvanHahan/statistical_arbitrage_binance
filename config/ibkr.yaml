@@ -1,4 +1,4 @@
-# IBKR basket-only config (ADR-019). Use with EXCHANGE=ibkr env.
+# IBKR basket + agent config (ADR-019, ADR-023, ADR-024). Use with EXCHANGE=ibkr env.
 
 execution:
   execution_mode: exchange
@@ -36,16 +36,21 @@ strategies:
 
   agent_ibkr:
     profile: futures_ibkr
+    quant_style: anomaly
     top_k: 5
     screener_interval_sec: 86400
     max_positions: 2
     position_budget_size: 2000.0
     trade_actions: [Buy, Sell]
-    quant_shortlist: 8
-    shortlist_pool_size: 11
+    quant_pool_size: 100
+    quant_shortlist: 20
+    quant_lookback_days: 60
+    quant_news_enabled: false
+    scanner_scan_code: MOST_ACTIVE
+    scanner_max_rows: 300
+    shortlist_pool_size: 100
     sample_method: rotate
     sample_seed: daily
-    core_tickers: [ES, NQ]
     screen_mode: llm_rank
     stop_loss_pct: 0.02
     exclude_open_symbols: true
@@ -65,13 +70,12 @@ basket_discoveries:
     semaphore_limit: 3
     check_interval_sec: 3600
     lookback_days: 90
-    universe: auto_liquid
-    liquid_pool_size: 12
-    universe_sample_size: 8
+    universe: scanner_liquid
+    scanner_scan_code: MOST_ACTIVE
+    scanner_max_rows: 300
+    liquid_pool_size: 100
+    universe_sample_size: 80
     sample_method: stratified
-    core_symbols:
-      - ES
-      - NQ
 
   basket_strategy_5:
     basket_size: 5
@@ -87,9 +91,9 @@ basket_discoveries:
     semaphore_limit: 3
     check_interval_sec: 3600
     lookback_days: 90
-    universe:
-      - ES
-      - NQ
-      - RTY
-      - CL
-      - GC
+    universe: scanner_liquid
+    scanner_scan_code: MOST_ACTIVE
+    scanner_max_rows: 300
+    liquid_pool_size: 100
+    universe_sample_size: 80
+    sample_method: stratified

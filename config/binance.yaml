@@ -1,3 +1,5 @@
+# Binance basket + agent config. Use with EXCHANGE=binance env.
+
 environment: simulation
 
 global_config:

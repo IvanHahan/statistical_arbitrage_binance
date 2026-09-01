@@ -25,7 +25,10 @@ def _normalize_sample_config(config: BasketDiscoveryConfig) -> BasketDiscoveryCo
             updates["liquid_pool_size"] = max(k, config.liquid_pool_size)
         if updates:
             return config.model_copy(update=updates)
-    if isinstance(universe, str) and universe.lower() == "auto_liquid":
+    if isinstance(universe, str) and universe.lower() in (
+        "auto_liquid",
+        "scanner_liquid",
+    ):
         updates = {}
         if config.universe_sample_size is None:
             updates["universe_sample_size"] = 80

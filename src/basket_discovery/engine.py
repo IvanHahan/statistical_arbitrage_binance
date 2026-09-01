@@ -15,7 +15,6 @@ pipeline is::
 """
 
 import asyncio
-import random
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -29,6 +28,8 @@ from src.basket_discovery.universe.grouper import (
     correlation_clusters,
     filter_pairs_by_cluster,
 )
+from src.sampling.policy import SamplePolicy
+from src.sampling.rng import rng_for_run
 from src.basket_discovery.universe.binance_volume import get_top_symbols_by_volume
 from src.infra.exchange.base import BaseExchangeClient
 from src.utils.logging import logger
@@ -400,19 +401,20 @@ def _select_seed_pairs(
         if not eligible:
             eligible = all_pairs[: seed_count * 2]
         weights = [max(c, 0.01) for c, _, _ in eligible]
-        rng = random.Random(seed_count)
-        k = min(seed_count, len(eligible))
-        picked = rng.choices(eligible, weights=weights, k=k)
+        policy = SamplePolicy(sample_size=seed_count, seed=config.sample_seed)
+        rng = rng_for_run(policy, "greedy_seed_pairs")
         seen: Set[Tuple[str, str]] = set()
         out: List[Tuple[str, str]] = []
-        for _, s1, s2 in picked:
+        attempts = 0
+        max_attempts = max(seed_count * 20, len(eligible))
+        while len(out) < seed_count and attempts < max_attempts:
+            _, s1, s2 = rng.choices(eligible, weights=weights, k=1)[0]
+            attempts += 1
             key = (s1, s2) if s1 <= s2 else (s2, s1)
             if key in seen:
                 continue
             seen.add(key)
             out.append((s1, s2))
-            if len(out) >= seed_count:
-                break
         return out
     return [(s1, s2) for _, s1, s2 in all_pairs[:seed_count]]
 

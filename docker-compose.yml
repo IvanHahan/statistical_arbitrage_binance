@@ -321,7 +321,7 @@ services:
     environment:
       - MODE=testnet
       - EXCHANGE=ibkr
-      - CONFIG_PATH=config/simulation_ibkr.yaml
+      - CONFIG_PATH=config/ibkr.yaml
       - DATABASE_HOST=timescaledb-ibkr-testnet
       - DATABASE_PORT=5432
       - DATABASE_NAME=trading_db
@@ -369,7 +369,7 @@ services:
     environment:
       - MODE=live
       - EXCHANGE=ibkr
-      - CONFIG_PATH=config/simulation_ibkr.yaml
+      - CONFIG_PATH=config/ibkr.yaml
       - DATABASE_HOST=timescaledb-ibkr-live
       - DATABASE_PORT=5432
       - DATABASE_NAME=trading_db

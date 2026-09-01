@@ -6,8 +6,8 @@ This script provides a configurable simulation framework that supports:
 3. Configurable via YAML
 
 Usage:
-    python scripts/run_simulation.py --config config/default.yaml
-    python scripts/run_simulation.py --config config/default.yaml --log-level DEBUG
+    python scripts/run_simulation.py --config config/binance.yaml
+    python scripts/run_simulation.py --config config/binance.yaml --log-level DEBUG
 """
 
 import argparse
@@ -235,8 +235,8 @@ def parse_args():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  python scripts/run_simulation.py --config config/default.yaml
-  python scripts/run_simulation.py --config config/default.yaml --log-level DEBUG
+  python scripts/run_simulation.py --config config/binance.yaml
+  python scripts/run_simulation.py --config config/binance.yaml --log-level DEBUG
         """,
     )
 

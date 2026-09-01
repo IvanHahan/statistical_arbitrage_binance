@@ -80,7 +80,7 @@ src/
 tests/
 ├── unit/                    per-module unit tests
 └── integration/             full-flow integration tests (gated by `integration` marker)
-config/                      YAML config (`default.yaml` — strategies, execution, risk)
+config/                      YAML config (`binance.yaml` / `ibkr.yaml` — strategies, execution, risk)
 scripts/                     offline tools
 alembic/                     schema migrations
 docs/                        scope / design / TRACKER / HANDOFF / todo / adrs/
@@ -145,6 +145,7 @@ active work see `docs/TRACKER.md`; for session continuity see `docs/HANDOFF.md`.
 - Adding a venue-specific discovery job (`IBKRBasketDiscoveryJob`, `BinanceBasketDiscoveryJob`, etc.) — binding under [ADR-017](docs/adrs/adr-017-multi-instance-basket-strategy.md) + [ADR-022](docs/adrs/adr-022-basket-universe-funnel.md). One `BasketDiscoveryJob` per strategy; venue differences are `universe/` builders + YAML config.
 - Calling `TradingAgentsGraph.propagate` (or importing LangGraph) on strategy tick paths, collectors, or `TradingService`. Analysis belongs in `src/agent_pipeline/analyzer.py`, invoked only from `AgentScreenerJob` via `asyncio.to_thread` (ADR-020). Do not make `BaseStrategy` a mandatory `TickListener` again — tick-driven strategies opt in via the mixin; event-driven strategies (AgentStrategy) must not fake ticks.
 - Running Binance quant screener (`crypto_binance` / `equity_yahoo`) when `EXCHANGE=ibkr` — IBKR agent uses profile `futures_ibkr` + `screener_ibkr_futures` only ([ADR-023](docs/adrs/adr-023-ibkr-futures-agent.md)).
+- Using hardcoded `FUTURES_ROOTS` or YAML symbol lists as the IBKR production universe — use IBKR Market Scanner ([ADR-024](docs/adrs/adr-024-ibkr-scanner-universe.md)); catalog fallback only via `IBKR_SCANNER_FALLBACK=catalog`.
 
 ## Skills that auto-load
 - `methodology` — process SSOT (DoD, handoff, PR checklist, branching, coverage) + templates

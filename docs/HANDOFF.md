@@ -1,7 +1,7 @@
 # handoff.md (canonical schema v1.1)
 
 ## Context Snapshot
-- **T-045 / ADR-019 IBKR backend** implemented: `EXCHANGE=binance|ibkr`, `IBKRClient` + feed + execution, compose profile `ibkr`, `config/simulation_ibkr.yaml`.
+- **T-045 / ADR-019 IBKR backend** implemented: `EXCHANGE=binance|ibkr`, `IBKRClient` + feed + execution, compose profile `ibkr`, `config/ibkr.yaml`.
 - Four-stack model: Binance testnet/live + IBKR testnet/live; one Redis (DB 0–3); four TimescaleDB containers; two IB Gateway sidecars.
 - Basket discovery/engine unchanged; IBKR uses explicit futures universe in YAML.
 

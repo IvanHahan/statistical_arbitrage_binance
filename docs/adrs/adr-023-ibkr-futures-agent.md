@@ -32,8 +32,8 @@ Yahoo symbol for a given future.
 ### D1 — One optional instance: `agent_ibkr`
 
 When `EXCHANGE=ibkr`, YAML may define `agent_ibkr` with profile
-`futures_ibkr` in `config/simulation_ibkr.yaml` only. Binance stacks keep
-`agent_crypto` / `agent_equity` in `default.yaml`. One `AgentScreenerJob`
+`futures_ibkr` in `config/ibkr.yaml` only. Binance stacks keep
+`agent_crypto` / `agent_equity` in `binance.yaml`. One `AgentScreenerJob`
 per instance (`job_id = agent_screener:{strategy_name}`).
 
 ### D2 — Futures-only universe on IBKR

@@ -88,7 +88,7 @@ Operator (Telegram)
 │      ├─ PositionMonitorService                            │
 │      ├─ BasketStrategyService × N (ADR-017)               │
 │      ├─ TrendStrategy / LLMStrategy (optional)            │
-│      ├─ AgentStrategy + AgentScreenerJob (ADR-020 Binance; ADR-023 optional IBKR futures)│
+│      ├─ AgentStrategy + AgentScreenerJob (ADR-020 Binance; ADR-023/024 IBKR scanner + quant)│
 │      │     ↳ quant → LLM rank → in-process analyzer        │
 │      └─ TelegramBotService / TelegramNotifierService      │
 │                                                           │
@@ -219,7 +219,7 @@ src/
 ├── infra/                 # db, redis_client, exchange/binance_*
 ├── data_operations/       # positions, discovered_baskets, pnl
 ├── llm/ / news/ / utils/
-config/                    # simulation.yaml, simulation_basket.yaml, …
+config/                    # binance.yaml, ibkr.yaml, …
 alembic/versions/          # … includes 007_create_discovered_baskets_table
 docs/                      # scope.md, design.md, TRACKER.md, HANDOFF.md, todo.md, adrs/
 ```

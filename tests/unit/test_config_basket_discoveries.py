@@ -83,9 +83,9 @@ basket_discoveries:
 
 
 def test_default_yaml_parses_basket_instances():
-    """The in-repo ``config/default.yaml`` parses basket instances with
+    """The in-repo ``config/binance.yaml`` parses basket instances with
     matching discovery configs."""
-    s = Settings.from_yaml(REPO_ROOT / "config" / "default.yaml")
+    s = Settings.from_yaml(REPO_ROOT / "config" / "binance.yaml")
     for size in (2, 3, 5, 7, 10):
         name = f"basket_strategy_{size}"
         assert name in s.strategies, f"{name} missing from strategies"
@@ -95,8 +95,8 @@ def test_default_yaml_parses_basket_instances():
 
 
 def test_default_yaml_parses_agent_strategies():
-    """``config/default.yaml`` includes ADR-020 agent strategy instances."""
-    s = Settings.from_yaml(REPO_ROOT / "config" / "default.yaml")
+    """``config/binance.yaml`` includes ADR-020 agent strategy instances."""
+    s = Settings.from_yaml(REPO_ROOT / "config" / "binance.yaml")
     assert isinstance(s.strategies["agent_crypto"], AgentStrategyConfig)
     assert s.strategies["agent_crypto"].position_budget_size == 2000.0
     assert isinstance(s.strategies["agent_equity"], AgentStrategyConfig)

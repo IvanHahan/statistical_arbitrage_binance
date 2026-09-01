@@ -61,9 +61,14 @@ class BinanceWebSocketClient:
     @staticmethod
     def parse_book_ticker(symbol: str, ticker: dict) -> TickData:
         """Normalize Binance ``bookTicker`` payload to :class:`TickData`."""
+        ts_raw = ticker.get("E")
+        if ts_raw is not None:
+            timestamp = int(ts_raw)
+        else:
+            timestamp = int(datetime.now(timezone.utc).timestamp() * 1000)
         return TickData(
             symbol=ticker.get("s", symbol),
-            timestamp=int(ticker.get("E") or datetime.now(timezone.utc).timestamp()),
+            timestamp=timestamp,
             bid_volume=float(ticker.get("B", 0)),
             ask_volume=float(ticker.get("A", 0)),
             price=(float(ticker["b"]) + float(ticker["a"])) / 2,

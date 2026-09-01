@@ -28,6 +28,7 @@ from src.infra.exchange.ibkr_contracts import (
     build_contract,
     normalize_symbol,
 )
+from src.infra.exchange.ibkr_scanner import ScannedRoot, scan_futures_roots_from_ib
 from src.utils.logging import logger
 
 
@@ -363,6 +364,24 @@ class IBKRClient(BaseExchangeClient):
                 avg_price=float(trade.orderStatus.avgFillPrice or 0),
             )
         raise IBKRClientError(f"Order not found: {order_id or client_order_id}")
+
+    async def scan_futures_roots(
+        self,
+        *,
+        scan_code: str = "MOST_ACTIVE",
+        instrument: str = "FUT.US",
+        location_code: str = "",
+        max_rows: int = 300,
+    ) -> List[ScannedRoot]:
+        """Run IBKR Market Scanner and return deduped futures roots (ADR-024)."""
+        await self.ensure_connected()
+        return await scan_futures_roots_from_ib(
+            self._ib,
+            scan_code=scan_code,
+            instrument=instrument,
+            location_code=location_code,
+            max_rows=max_rows,
+        )
 
 
 def _map_order_status(status: str) -> str:

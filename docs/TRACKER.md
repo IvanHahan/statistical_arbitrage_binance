@@ -1,6 +1,6 @@
 # tracker.md
 
-**Version:** 1.56
+**Version:** 1.57
 **Last updated:** 2026-09-01
 **Status:** Active task tracking — single source of truth for work items
 
@@ -45,7 +45,7 @@ files (`docs/adrs/`) and git history.
 - Owner: Dev
 - Branch: `feature/ibkr-integration`
 - Scope: IBKR futures basket-only via `EXCHANGE=ibkr`; shared Redis DB 2/3; dedicated IBKR TimescaleDB; IB Gateway sidecars.
-- Evidence: `src/infra/exchange/ibkr_*.py`, `src/services/exchange_factory.py`, `config/simulation_ibkr.yaml`, compose profile `ibkr`, unit tests `test_ibkr_*`, `test_config_exchange`, `test_no_runtime_exchange_switch`.
+- Evidence: `src/infra/exchange/ibkr_*.py`, `src/services/exchange_factory.py`, `config/ibkr.yaml`, compose profile `ibkr`, unit tests `test_ibkr_*`, `test_config_exchange`, `test_no_runtime_exchange_switch`.
 - Notes: Agent strategies remain Binance-only (ADR-020). Integration tests gated `IBKR_INTEGRATION=1`.
 
 ## T-039 — [feature] Dry-run mode (ADR-015)
@@ -62,7 +62,7 @@ files (`docs/adrs/`) and git history.
 - Branch: `feature/ibkr-integration` (bundled with T-045)
 - Scope: `basket_discovery/universe/` (pool builders, samplers, correlation grouper);
   job delegates `_resolve_universe()`; engine cluster-scoped greedy seeds; IBKR
-  `auto_liquid` + stratified sample in `simulation_ibkr.yaml`. Binding:
+  `auto_liquid` + stratified sample in `ibkr.yaml`. Binding:
   [ADR-022](docs/adrs/adr-022-basket-universe-funnel.md).
 - Acceptance criteria:
   - ADR-022 Accepted; `AGENTS.md` anti-pattern for venue-specific discovery jobs
@@ -85,11 +85,11 @@ files (`docs/adrs/`) and git history.
 - Status: ⚪ 0% | Dates: filed 2026-09-01
 - Scope: Turn on funnel knobs in production YAML after T-049 merge — e.g.
   `cluster_mode: correlation`, `seed_sample_method: weighted_corr` on Binance
-  `default.yaml`; tune `liquid_pool_size` / `universe_sample_size` per strategy.
+  `binance.yaml`; tune `liquid_pool_size` / `universe_sample_size` per strategy.
   Optional: log Jaccard overlap of sampled universe vs previous run (ADR-022 Phase C
   metric; not implemented in T-049).
 - Dependencies: T-049 merged
-- Notes: IBKR futures already use `auto_liquid` + stratified in `simulation_ibkr.yaml`.
+- Notes: IBKR futures already use `scanner_liquid` + stratified in `ibkr.yaml`.
 
 ### T-051 — [feature] IBKR equities universe + GICS grouping (ADR-022 Phase D)
 - Status: ⚪ 0% | Dates: filed 2026-09-01
@@ -102,13 +102,22 @@ files (`docs/adrs/`) and git history.
 
 ### T-054 — [feature] IBKR futures agent (`agent_ibkr`, ADR-023)
 - Status: ✅ Done (code-complete) | Dates: filed 2026-09-01
-- Scope: Single `agent_ibkr` in `simulation_ibkr.yaml`; profile `futures_ibkr`;
+- Scope: Single `agent_ibkr` in `ibkr.yaml`; profile `futures_ibkr`;
   IBKR futures pool screener; `{ROOT}=F` Yahoo LLM tickers; `execution_symbol`
   on schema; IBKR `quote_qty` → contract sizing.
 - Dependencies: ADR-019 IBKR backend, ADR-020 agent pipeline, ADR-022 pool reuse
 - Evidence: `docs/adrs/adr-023-ibkr-futures-agent.md`; `tests/unit/test_ibkr_futures_map.py`,
   `test_screener_ibkr_futures.py`, `test_agent_strategy_ibkr.py`,
   `test_ibkr_execution_sizing.py`.
+
+### T-055 — [feature] IBKR scanner universe + agent quant screener (ADR-024)
+- Status: ✅ Done (code-complete) | Dates: filed 2026-09-01
+- Scope: IBKR `reqScannerSubscription` universe; basket `scanner_liquid` funnel;
+  agent `quant_style: anomaly` (volume/gap/momentum composite); no fixed root lists.
+- Dependencies: ADR-023 agent_ibkr, ADR-022 funnel
+- Evidence: `docs/adrs/adr-024-ibkr-scanner-universe.md`; `test_ibkr_scanner.py`,
+  `test_basket_universe_ibkr_scanner.py`, `test_screener_ibkr_quant.py`,
+  `test_ibkr_quant_features.py`.
 
 ### T-052 — [chore] Merge `feature/ibkr-integration` (T-045 + T-049)
 - Status: ⚪ 0% | Dates: filed 2026-09-01
@@ -124,7 +133,7 @@ files (`docs/adrs/`) and git history.
 - Scope: `src/sampling/` (`SamplePolicy`, `ScoredItem`, `sample_from_scored_pool`);
   basket `universe/sampler.py` thin adapter; agent stage-1b via
   `agent_pipeline/sampling_adapter.py`; `rotate` + `shortlist_pool_size` in
-  `default.yaml`.
+  `binance.yaml`.
 - Dependencies: ADR-022 sampling semantics, ADR-020 agent screener
 - Evidence: `tests/unit/test_sampling_engine.py`, `test_agent_shortlist_sampling.py`,
   `test_basket_universe_sampler.py` regression green.
@@ -179,7 +188,7 @@ files (`docs/adrs/`) and git history.
 
 ## Task Numbering
 
-**Current highest number:** T-054
+**Current highest number:** T-055
 **Next task:** T-050 (basket prod tuning) or T-052 (merge ibkr-integration)
 
 > **Collision note:** Two independent workstreams briefly shared **T-045** (IBKR vs ADR-018 D7).
@@ -192,6 +201,7 @@ files (`docs/adrs/`) and git history.
 
 | Date | Version | Changes | Author |
 |------|---------|---------|--------|
+| 2026-09-01 | 1.57 | T-055 ✅ IBKR scanner universe + agent quant anomaly screener (ADR-024). | Dev |
 | 2026-09-01 | 1.56 | T-054 ✅ IBKR futures agent (ADR-023): `agent_ibkr`, `futures_ibkr` profile, `{ROOT}=F` LLM tickers. | Dev |
 | 2026-09-01 | 1.55 | T-053 ✅ agent shortlist sampling via shared `src/sampling/`. | Dev |
 | 2026-09-01 | 1.54 | T-049 filed (ADR-022 basket funnel, code-complete on branch). Backlog: T-050 prod tuning, T-051 equities/GICS Phase D, T-052 merge ibkr-integration. | Dev |

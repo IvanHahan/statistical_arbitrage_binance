@@ -14,7 +14,7 @@ from src.services.registry import (
 from src.utils.config import Settings
 from src.utils.logging import configure_logging, logger
 
-settings = Settings.from_yaml(os.getenv("CONFIG_PATH", "config/default.yaml"))
+settings = Settings.from_yaml(os.getenv("CONFIG_PATH", "config/binance.yaml"))
 configure_logging(**settings.logging.model_dump())
 
 app = FastAPI(

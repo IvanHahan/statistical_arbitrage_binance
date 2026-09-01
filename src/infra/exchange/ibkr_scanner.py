@@ -1,0 +1,202 @@
+"""IBKR Market Scanner universe source (ADR-024)."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Optional, Sequence
+
+import yaml
+from ib_async import IB, ScannerSubscription
+
+from src.infra.exchange.base import BaseExchangeClient
+from src.infra.exchange.ibkr_contracts import normalize_symbol, register_root_from_scan
+from src.utils.logging import logger
+
+_DEFAULT_INSTRUMENT = "FUT.US"
+_DEFAULT_SCAN_CODE = "MOST_ACTIVE"
+_CATALOG_PATH = (
+    Path(__file__).resolve().parents[3] / "config" / "ibkr_futures_catalog.yaml"
+)
+
+
+@dataclass(frozen=True)
+class ScannedRoot:
+    """One futures root from IBKR scanner, deduped per product."""
+
+    symbol: str
+    exchange: str
+    currency: str
+    rank: int
+    scanner_weight: float = 1.0
+
+
+_cache: dict[str, tuple[float, list[ScannedRoot]]] = {}
+_cache_lock = asyncio.Lock()
+
+
+def _cache_key(scan_code: str, instrument: str, max_rows: int) -> str:
+    return f"{instrument}|{scan_code}|{max_rows}"
+
+
+def dedupe_scan_hits_to_roots(hits: Sequence[ScannedRoot]) -> list[ScannedRoot]:
+    """Keep best (lowest) scanner rank per root symbol."""
+    best: dict[str, ScannedRoot] = {}
+    for hit in hits:
+        key = hit.symbol.upper()
+        prev = best.get(key)
+        if prev is None or hit.rank < prev.rank:
+            best[key] = hit
+    out = sorted(best.values(), key=lambda h: h.rank)
+    for hit in out:
+        register_root_from_scan(hit.symbol, hit.exchange, hit.currency)
+    return out
+
+
+def _parse_scan_data(raw: Any) -> Optional[ScannedRoot]:
+    contract_details = getattr(raw, "contractDetails", None)
+    if contract_details is None:
+        return None
+    contract = getattr(contract_details, "contract", None)
+    if contract is None:
+        return None
+    sec_type = (getattr(contract, "secType", "") or "").upper()
+    if sec_type not in {"FUT", "CONTFUT"}:
+        return None
+    symbol = normalize_symbol(getattr(contract, "symbol", "") or "")
+    if not symbol:
+        return None
+    exchange = (getattr(contract, "exchange", "") or "").strip()
+    currency = (getattr(contract, "currency", "") or "USD").strip()
+    rank = int(getattr(raw, "rank", 0) or 0)
+    # Lower rank index = higher scanner priority; invert for weight.
+    weight = max(1.0, float(1000 - rank))
+    return ScannedRoot(
+        symbol=symbol,
+        exchange=exchange,
+        currency=currency,
+        rank=rank,
+        scanner_weight=weight,
+    )
+
+
+async def scan_futures_roots_from_ib(
+    ib: IB,
+    *,
+    scan_code: str,
+    instrument: str,
+    location_code: str,
+    max_rows: int,
+) -> list[ScannedRoot]:
+    sub = ScannerSubscription(
+        instrument=instrument,
+        locationCode=location_code,
+        scanCode=scan_code,
+        numberOfRows=max(1, max_rows),
+    )
+    raw_rows = await ib.reqScannerDataAsync(sub)
+    hits: list[ScannedRoot] = []
+    for row in raw_rows or []:
+        parsed = _parse_scan_data(row)
+        if parsed is not None:
+            hits.append(parsed)
+    return dedupe_scan_hits_to_roots(hits)
+
+
+def load_catalog_fallback() -> list[ScannedRoot]:
+    """Load catalog YAML when ``IBKR_SCANNER_FALLBACK=catalog`` (dev only)."""
+    if not _CATALOG_PATH.is_file():
+        logger.warning("IBKR catalog fallback missing: {}", _CATALOG_PATH)
+        return []
+    data = yaml.safe_load(_CATALOG_PATH.read_text()) or {}
+    roots_raw = data.get("roots") or []
+    out: list[ScannedRoot] = []
+    for i, item in enumerate(roots_raw):
+        if isinstance(item, str):
+            sym = normalize_symbol(item)
+            exchange, currency = "CME", "USD"
+        elif isinstance(item, dict):
+            sym = normalize_symbol(str(item.get("symbol", "")))
+            exchange = str(item.get("exchange", "CME"))
+            currency = str(item.get("currency", "USD"))
+        else:
+            continue
+        if not sym:
+            continue
+        out.append(
+            ScannedRoot(
+                symbol=sym,
+                exchange=exchange,
+                currency=currency,
+                rank=i,
+                scanner_weight=max(1.0, float(len(roots_raw) - i)),
+            )
+        )
+    return dedupe_scan_hits_to_roots(out)
+
+
+async def resolve_ibkr_futures_roots(
+    client: BaseExchangeClient,
+    *,
+    scan_code: str = _DEFAULT_SCAN_CODE,
+    instrument: str = _DEFAULT_INSTRUMENT,
+    location_code: str = "",
+    max_rows: int = 300,
+    cache_ttl_sec: float = 3600.0,
+) -> list[ScannedRoot]:
+    """Return deduped futures roots from scanner (cached) with catalog fallback."""
+    key = _cache_key(scan_code, instrument, max_rows)
+    now = time.time()
+    async with _cache_lock:
+        cached = _cache.get(key)
+        if cached and now - cached[0] < cache_ttl_sec:
+            return list(cached[1])
+
+    scan_fn = getattr(client, "scan_futures_roots", None)
+    roots: list[ScannedRoot] = []
+    if callable(scan_fn):
+        try:
+            roots = await scan_fn(
+                scan_code=scan_code,
+                instrument=instrument,
+                location_code=location_code,
+                max_rows=max_rows,
+            )
+        except Exception as exc:
+            logger.error("IBKR scanner failed: {}", exc)
+
+    if not roots and os.environ.get("IBKR_SCANNER_FALLBACK", "").lower() == "catalog":
+        logger.warning(
+            "IBKR scanner empty/failed; using catalog fallback ({})",
+            _CATALOG_PATH.name,
+        )
+        roots = load_catalog_fallback()
+
+    if not roots:
+        logger.error(
+            "IBKR scanner returned no futures roots (scan_code={}, instrument={})",
+            scan_code,
+            instrument,
+        )
+
+    async with _cache_lock:
+        _cache[key] = (now, roots)
+    return list(roots)
+
+
+def clear_scanner_cache_for_tests() -> None:
+    """Clear in-memory scanner cache (unit tests only)."""
+    _cache.clear()
+
+
+__all__ = [
+    "ScannedRoot",
+    "clear_scanner_cache_for_tests",
+    "dedupe_scan_hits_to_roots",
+    "load_catalog_fallback",
+    "resolve_ibkr_futures_roots",
+    "scan_futures_roots_from_ib",
+]

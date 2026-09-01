@@ -48,10 +48,50 @@ class AgentStrategyConfig(BaseModel):
     quant_shortlist: int = 30
     min_quote_volume_usd: float = 5_000_000.0
     max_abs_change_pct: float = 25.0
-    # Equity stage-1 sort: volume-only or liquidity+Yahoo value hybrid.
-    quant_style: Literal["volume", "hybrid"] = "volume"
+    # Equity stage-1 sort: volume / hybrid (Binance); anomaly (IBKR futures).
+    quant_style: Literal["volume", "hybrid", "anomaly"] = "volume"
     hybrid_liquidity_weight: float = 0.5
     hybrid_value_weight: float = 0.5
+    quant_pool_size: int = Field(
+        default=100,
+        ge=1,
+        description="IBKR anomaly: top-K roots after composite quant score.",
+    )
+    quant_lookback_days: int = Field(
+        default=60,
+        ge=20,
+        description="Daily OHLCV lookback for IBKR quant anomaly features.",
+    )
+    quant_weights: Dict[str, float] = Field(
+        default_factory=lambda: {
+            "volume_z": 0.3,
+            "gap_atr": 0.25,
+            "momentum": 0.35,
+            "news": 0.1,
+        },
+        description="Weights for IBKR quant anomaly composite score.",
+    )
+    quant_news_enabled: bool = Field(
+        default=False,
+        description="Optional DuckDuckGo headline spike (rate-limited subset).",
+    )
+    scanner_scan_code: str = Field(
+        default="MOST_ACTIVE",
+        description="IBKR Market Scanner scanCode (futures_ibkr).",
+    )
+    scanner_instrument: str = Field(
+        default="FUT.US",
+        description="IBKR scanner instrument filter.",
+    )
+    scanner_location_code: str = Field(
+        default="",
+        description="Optional IBKR scanner locationCode.",
+    )
+    scanner_max_rows: int = Field(
+        default=300,
+        ge=1,
+        description="Max scanner rows for IBKR agent/basket universe.",
+    )
     # Drop these Binance base assets before ranking (leveraged / junk ETFs).
     exclude_bases: List[str] = Field(default_factory=list)
     screen_mode: Literal["volume", "llm_rank"] = "llm_rank"

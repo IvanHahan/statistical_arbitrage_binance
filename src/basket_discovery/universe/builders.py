@@ -1,15 +1,15 @@
-"""Exchange-specific liquid pool builders (ADR-022 Stage 0)."""
+"""IBKR futures liquid pool builders (ADR-022 / ADR-024)."""
 
 from __future__ import annotations
 
 import re
 from typing import List, Literal
 
-from src.basket_discovery.universe.binance_volume import get_top_symbols_by_volume
 from src.basket_discovery.models import BasketDiscoveryConfig
+from src.basket_discovery.universe.binance_volume import get_top_symbols_by_volume
+from src.basket_discovery.universe.ibkr_roots import resolve_ibkr_roots_for_config
 from src.basket_discovery.universe.types import LiquidSymbol
 from src.infra.exchange.base import BaseExchangeClient
-from src.infra.exchange.ibkr_contracts import FUTURES_ROOTS, normalize_symbol
 from src.infra.exchange.ibkr_futures_pool import (
     IBKR_FUTURES_STRATA,
     build_ibkr_futures_pool,
@@ -79,16 +79,16 @@ async def build_ibkr_futures_liquid_pool(
     client: BaseExchangeClient,
     config: BasketDiscoveryConfig,
 ) -> List[LiquidSymbol]:
-    if isinstance(config.universe, list):
-        roots = [normalize_symbol(s) for s in config.universe]
-    else:
-        roots = list(FUTURES_ROOTS)
+    roots, scanner_weights = await resolve_ibkr_roots_for_config(client, config)
+    if not roots:
+        return []
 
     entries = await build_ibkr_futures_pool(
         client,
         roots=roots,
         pool_size=_effective_pool_size(config),
         semaphore_limit=config.semaphore_limit,
+        scanner_weights=scanner_weights,
     )
     return [
         LiquidSymbol(symbol=e.symbol, weight=e.weight, stratum=e.stratum)

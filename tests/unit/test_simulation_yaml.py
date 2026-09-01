@@ -1,6 +1,6 @@
 """Static regression tests for the simulation YAMLs (T-035).
 
-The default YAML (``config/default.yaml``) carries STRATEGY + EXECUTION +
+The exchange YAMLs (``config/binance.yaml``, ``config/ibkr.yaml``) carry STRATEGY + EXECUTION +
 RISK knobs only. The exchange mode (testnet / live) and the
 connection targets (DB / Redis / Telegram / Binance) come from the
 per-image env file (``.env.binance-testnet`` / ``.env.binance-live``); the simulation
@@ -27,7 +27,8 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SIMULATION_YAMLS = [
-    REPO_ROOT / "config" / "default.yaml",
+    REPO_ROOT / "config" / "binance.yaml",
+    REPO_ROOT / "config" / "ibkr.yaml",
 ]
 
 

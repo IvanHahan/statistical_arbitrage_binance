@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from src.strategies.agent_strategy import AgentStrategyConfig
 
 # Keep in sync with AgentStrategyConfig.rank_nooa_max_iterations default /
-# config/default.yaml — CodeAct binds this at decorate-time.
+# config/binance.yaml — CodeAct binds this at decorate-time.
 _NOOA_MAX_ITERATIONS = 20
 
 

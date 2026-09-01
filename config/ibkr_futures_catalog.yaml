@@ -1,0 +1,33 @@
+# Dev-only catalog when IBKR_SCANNER_FALLBACK=catalog and Gateway scanner fails.
+# NOT used in production hot path (ADR-024).
+roots:
+  - {symbol: ES, exchange: CME, currency: USD}
+  - {symbol: NQ, exchange: CME, currency: USD}
+  - {symbol: RTY, exchange: CME, currency: USD}
+  - {symbol: YM, exchange: CBOT, currency: USD}
+  - {symbol: CL, exchange: NYMEX, currency: USD}
+  - {symbol: NG, exchange: NYMEX, currency: USD}
+  - {symbol: GC, exchange: COMEX, currency: USD}
+  - {symbol: SI, exchange: COMEX, currency: USD}
+  - {symbol: HG, exchange: COMEX, currency: USD}
+  - {symbol: ZB, exchange: CBOT, currency: USD}
+  - {symbol: ZN, exchange: CBOT, currency: USD}
+  - {symbol: ZF, exchange: CBOT, currency: USD}
+  - {symbol: ZT, exchange: CBOT, currency: USD}
+  - {symbol: MES, exchange: CME, currency: USD}
+  - {symbol: MNQ, exchange: CME, currency: USD}
+  - {symbol: M2K, exchange: CME, currency: USD}
+  - {symbol: MYM, exchange: CBOT, currency: USD}
+  - {symbol: RB, exchange: NYMEX, currency: USD}
+  - {symbol: HO, exchange: NYMEX, currency: USD}
+  - {symbol: PL, exchange: NYMEX, currency: USD}
+  - {symbol: PA, exchange: NYMEX, currency: USD}
+  - {symbol: HE, exchange: CME, currency: USD}
+  - {symbol: LE, exchange: CME, currency: USD}
+  - {symbol: ZC, exchange: CBOT, currency: USD}
+  - {symbol: ZS, exchange: CBOT, currency: USD}
+  - {symbol: ZW, exchange: CBOT, currency: USD}
+  - {symbol: KC, exchange: NYBOT, currency: USD}
+  - {symbol: SB, exchange: NYBOT, currency: USD}
+  - {symbol: CC, exchange: NYBOT, currency: USD}
+  - {symbol: CT, exchange: NYBOT, currency: USD}

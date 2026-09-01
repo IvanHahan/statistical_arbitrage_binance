@@ -1,0 +1,84 @@
+"""Unit tests for IBKR Market Scanner (ADR-024)."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from src.infra.exchange.ibkr_contracts import clear_scan_root_map_for_tests
+from src.infra.exchange.ibkr_scanner import (
+    ScannedRoot,
+    clear_scanner_cache_for_tests,
+    dedupe_scan_hits_to_roots,
+    resolve_ibkr_futures_roots,
+    scan_futures_roots_from_ib,
+)
+
+
+@pytest.fixture(autouse=True)
+def _reset_scan_state():
+    clear_scanner_cache_for_tests()
+    clear_scan_root_map_for_tests()
+    yield
+    clear_scanner_cache_for_tests()
+    clear_scan_root_map_for_tests()
+
+
+def _scan_row(symbol: str, rank: int, exchange: str = "CME") -> SimpleNamespace:
+    contract = SimpleNamespace(
+        secType="FUT",
+        symbol=symbol,
+        exchange=exchange,
+        currency="USD",
+    )
+    details = SimpleNamespace(contract=contract)
+    return SimpleNamespace(rank=rank, contractDetails=details)
+
+
+def test_dedupe_scan_hits_keeps_best_rank_per_root():
+    hits = [
+        ScannedRoot("ES", "CME", "USD", rank=5),
+        ScannedRoot("ES", "CME", "USD", rank=1),
+        ScannedRoot("NQ", "CME", "USD", rank=2),
+    ]
+    out = dedupe_scan_hits_to_roots(hits)
+    assert [h.symbol for h in out] == ["ES", "NQ"]
+    assert out[0].rank == 1
+
+
+@pytest.mark.asyncio
+async def test_scan_futures_roots_from_ib_parses_rows():
+    ib = MagicMock()
+    ib.reqScannerDataAsync = AsyncMock(
+        return_value=[
+            _scan_row("ES", 0),
+            _scan_row("ES", 3),
+            _scan_row("NQ", 2),
+        ]
+    )
+    roots = await scan_futures_roots_from_ib(
+        ib,
+        scan_code="MOST_ACTIVE",
+        instrument="FUT.US",
+        location_code="",
+        max_rows=50,
+    )
+    symbols = {r.symbol for r in roots}
+    assert "ES" in symbols
+    assert "NQ" in symbols
+    assert len(roots) == 2
+
+
+@pytest.mark.asyncio
+async def test_resolve_ibkr_futures_roots_uses_client_scan():
+    client = MagicMock()
+    client.scan_futures_roots = AsyncMock(
+        return_value=[
+            ScannedRoot("CL", "NYMEX", "USD", rank=0, scanner_weight=999.0),
+        ]
+    )
+    roots = await resolve_ibkr_futures_roots(client, max_rows=100)
+    assert len(roots) == 1
+    assert roots[0].symbol == "CL"

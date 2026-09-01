@@ -285,7 +285,7 @@ Telegram bot, `EXECUTION__DRY_RUN=false`. Binance templates are
 `-ibkr-live`, `dev-start-ibkr-*`, plus a help-block update. Mirrored in
 `docker-compose.prod.yml`.
 
-**3.5 — IBKR strategy YAML.** `config/simulation_ibkr.yaml` (or a
+**3.5 — IBKR strategy YAML.** `config/ibkr.yaml` (or a
 per-strategy YAML) defines only `basket_strategy_<k>` instances + per-name
 `basket_discoveries` (the IBKR futures universe — a configurable contract
 list, e.g. index/energy/metals futures). `pairs_strategy` is omitted,
