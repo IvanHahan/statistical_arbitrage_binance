@@ -114,6 +114,7 @@ def analyze_candidate_sync(
         strategy_name=strategy_name,
         yahoo_ticker=yahoo,
         binance_symbol=candidate.binance_symbol,
+        execution_symbol=candidate.execution_symbol,
         analysis_date=date_str,
         rating=rating,
         action=action_lit,

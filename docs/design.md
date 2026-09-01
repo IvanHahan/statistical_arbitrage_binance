@@ -88,7 +88,7 @@ Operator (Telegram)
 │      ├─ PositionMonitorService                            │
 │      ├─ BasketStrategyService × N (ADR-017)               │
 │      ├─ TrendStrategy / LLMStrategy (optional)            │
-│      ├─ AgentStrategy + AgentScreenerJob (ADR-020; optional)│
+│      ├─ AgentStrategy + AgentScreenerJob (ADR-020 Binance; ADR-023 optional IBKR futures)│
 │      │     ↳ quant → LLM rank → in-process analyzer        │
 │      └─ TelegramBotService / TelegramNotifierService      │
 │                                                           │

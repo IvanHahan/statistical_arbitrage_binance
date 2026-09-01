@@ -69,7 +69,7 @@ src/
 │   └── event_bus/               Redis Streams bus
 ├── jobs/                    BaseJob + BasketDiscoveryJob + AgentScreenerJob + PositionReconcilerJob
 ├── strategies/              BaseStrategy + trend / llm / agent (basket under services/)
-├── agent_pipeline/          ADR-020 symbol map, decision schemas, in-process analyzer
+├── agent_pipeline/          ADR-020/023 symbol map, screener, analyzer, IBKR futures map
 ├── sampling/                Shared scored-pool sampler (ADR-022 basket + ADR-020 agent)
 ├── execution/               Atomic multi-leg orders (exchange + paper)
 ├── basket_discovery/        Engine + models + universe/ funnel (job lives in src/jobs/)
@@ -144,6 +144,7 @@ active work see `docs/TRACKER.md`; for session continuity see `docs/HANDOFF.md`.
 - Re-introducing a per-exchange image / `Dockerfile.ibkr`, a runtime `EXCHANGE` switch (`switch_exchange`, `set_exchange`, Telegram `/exchange` toggle), or any `self.exchange =` assignment outside `Settings` — binding under [ADR-019](docs/adrs/adr-19-multi-exchange-engine.md). `EXCHANGE=binance|ibkr` is a sibling of `MODE`, startup-only, env-var-bound. Static-guard: `tests/unit/test_no_runtime_exchange_switch.py`.
 - Adding a venue-specific discovery job (`IBKRBasketDiscoveryJob`, `BinanceBasketDiscoveryJob`, etc.) — binding under [ADR-017](docs/adrs/adr-017-multi-instance-basket-strategy.md) + [ADR-022](docs/adrs/adr-022-basket-universe-funnel.md). One `BasketDiscoveryJob` per strategy; venue differences are `universe/` builders + YAML config.
 - Calling `TradingAgentsGraph.propagate` (or importing LangGraph) on strategy tick paths, collectors, or `TradingService`. Analysis belongs in `src/agent_pipeline/analyzer.py`, invoked only from `AgentScreenerJob` via `asyncio.to_thread` (ADR-020). Do not make `BaseStrategy` a mandatory `TickListener` again — tick-driven strategies opt in via the mixin; event-driven strategies (AgentStrategy) must not fake ticks.
+- Running Binance quant screener (`crypto_binance` / `equity_yahoo`) when `EXCHANGE=ibkr` — IBKR agent uses profile `futures_ibkr` + `screener_ibkr_futures` only ([ADR-023](docs/adrs/adr-023-ibkr-futures-agent.md)).
 
 ## Skills that auto-load
 - `methodology` — process SSOT (DoD, handoff, PR checklist, branching, coverage) + templates

@@ -99,13 +99,14 @@ After decisions arrive, `AgentStrategy` applies: running mode
 sizing metadata, `strategy_name` on `Signal`, Telegram notification.
 It does not call TradingAgents and does not schedule analysis.
 
-### D6 — Instances: `agent_crypto` and `agent_equity`
+### D6 — Instances: `agent_crypto`, `agent_equity`, optional `agent_ibkr`
 
 One `ScreenerJob` / `AgentStrategy` implementation; YAML instances with
-profiles `crypto_binance` and `equity_yahoo`. Venue for this slice is
-**Binance only** (no IBKR). Equity candidates come from TradFi
-`EQUITY` perpetuals (`binance_symbol` set at screen time); `symbol_map`
-is unused for discovery.
+profiles `crypto_binance`, `equity_yahoo`, and (IBKR only) `futures_ibkr`.
+Binance agents use Binance screener paths; IBKR agent uses futures roots
+only — see [ADR-023](adr-023-ibkr-futures-agent.md). Equity candidates on
+Binance come from TradFi `EQUITY` perpetuals (`binance_symbol` set at screen
+time); `symbol_map` is unused for discovery on Binance equity.
 
 ### D7 — Keep `LLMStrategy`
 

@@ -12,8 +12,11 @@ from typing import TYPE_CHECKING, List, Optional
 from src.agent_pipeline.analyzer import AssetType, analyze_candidate
 from src.agent_pipeline.ranker import rank_candidates_llm
 from src.agent_pipeline.schemas import AgentCandidate
-from src.agent_pipeline.screener import build_quant_shortlist, held_binance_symbols
-from src.infra.exchange import BinanceClient
+from src.agent_pipeline.screener import (
+    build_quant_shortlist,
+    held_execution_symbols,
+)
+from src.infra.exchange.base import BaseExchangeClient
 from src.jobs.base import BaseJob, JobState
 from src.services.event_bus import EventType, get_bus
 from src.utils.logging import logger
@@ -30,7 +33,7 @@ class AgentScreenerJob(BaseJob):
         strategy: "AgentStrategy",
         config: "AgentStrategyConfig",
         *,
-        exchange_client: Optional[BinanceClient] = None,
+        exchange_client: Optional[BaseExchangeClient] = None,
     ) -> None:
         super().__init__()
         self.strategy = strategy
@@ -90,7 +93,7 @@ class AgentScreenerJob(BaseJob):
         active = await self.strategy.position_crud.get_active_positions(
             strategy_type=self.strategy_name
         )
-        held = held_binance_symbols(active)
+        held = held_execution_symbols(active)
         shortlist = await build_quant_shortlist(
             self.config,
             exchange_client=self.exchange_client,

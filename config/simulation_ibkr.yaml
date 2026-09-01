@@ -34,6 +34,22 @@ strategies:
     max_positions: 2
     zscore_entry: 2.2
 
+  agent_ibkr:
+    profile: futures_ibkr
+    top_k: 5
+    screener_interval_sec: 86400
+    max_positions: 2
+    position_budget_size: 2000.0
+    trade_actions: [Buy, Sell]
+    quant_shortlist: 8
+    shortlist_pool_size: 11
+    sample_method: rotate
+    sample_seed: daily
+    core_tickers: [ES, NQ]
+    screen_mode: llm_rank
+    stop_loss_pct: 0.02
+    exclude_open_symbols: true
+
 basket_discoveries:
   basket_strategy_3:
     basket_size: 3

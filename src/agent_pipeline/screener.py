@@ -9,8 +9,10 @@ from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Set, Tuple
 from src.agent_pipeline.sampling_adapter import sample_agent_candidates
 from src.agent_pipeline.schemas import AgentCandidate
 from src.agent_pipeline.symbol_map import binance_to_yahoo
+from src.agent_pipeline.screener_ibkr_futures import build_quant_shortlist_ibkr_futures
 from src.domain import ExchangeSymbol, Position, Ticker24h
 from src.infra.exchange import BinanceClient
+from src.infra.exchange.base import BaseExchangeClient
 from src.utils.logging import logger
 
 if TYPE_CHECKING:
@@ -27,6 +29,11 @@ def held_binance_symbols(positions: List[Position]) -> Set[str]:
         for leg in pos.legs:
             held.add(leg.symbol.upper())
     return held
+
+
+def held_execution_symbols(positions: List[Position]) -> Set[str]:
+    """Execution symbols (Binance pair or IBKR root) from open position legs."""
+    return held_binance_symbols(positions)
 
 
 def _crypto_composite_score(ticker: Ticker24h) -> float:
@@ -403,7 +410,7 @@ async def build_quant_shortlist_equity(
 async def build_quant_shortlist(
     config: "AgentStrategyConfig",
     *,
-    exchange_client: BinanceClient | None,
+    exchange_client: BaseExchangeClient | None,
     held_symbols: Set[str],
     strategy_name: str = "agent_strategy",
 ) -> List[AgentCandidate]:
@@ -413,16 +420,23 @@ async def build_quant_shortlist(
             f"Quant screener {config.profile} requires exchange_client"
         )
         return []
-    if config.profile == "crypto_binance":
-        return await build_quant_shortlist_crypto(
+    if config.profile == "futures_ibkr":
+        return await build_quant_shortlist_ibkr_futures(
             config,
             exchange_client=exchange_client,
             held_symbols=held_symbols,
             strategy_name=strategy_name,
         )
+    if config.profile == "crypto_binance":
+        return await build_quant_shortlist_crypto(
+            config,
+            exchange_client=exchange_client,  # type: ignore[arg-type]
+            held_symbols=held_symbols,
+            strategy_name=strategy_name,
+        )
     return await build_quant_shortlist_equity(
         config,
-        exchange_client=exchange_client,
+        exchange_client=exchange_client,  # type: ignore[arg-type]
         held_symbols=held_symbols,
         strategy_name=strategy_name,
     )
@@ -433,4 +447,5 @@ __all__ = [
     "build_quant_shortlist_crypto",
     "build_quant_shortlist_equity",
     "held_binance_symbols",
+    "held_execution_symbols",
 ]

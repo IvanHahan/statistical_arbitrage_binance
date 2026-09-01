@@ -21,11 +21,16 @@ def _normalize_core_ids(
         for c in pool
         if c.binance_symbol
     }
+    by_exec = {
+        (c.execution_symbol or "").upper(): c.yahoo_ticker
+        for c in pool
+        if c.execution_symbol
+    }
     out: List[str] = []
     seen: set[str] = set()
     for raw in core_tickers:
         key = raw.strip().upper()
-        yahoo = by_yahoo.get(key) or by_binance.get(key)
+        yahoo = by_yahoo.get(key) or by_binance.get(key) or by_exec.get(key)
         if yahoo is None or yahoo.upper() in seen:
             continue
         out.append(yahoo)

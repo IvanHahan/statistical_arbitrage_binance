@@ -26,7 +26,9 @@ from src.utils.logging import logger
 class AgentStrategyConfig(BaseModel):
     """Configuration for an AgentStrategy instance."""
 
-    profile: Literal["crypto_binance", "equity_yahoo"] = "crypto_binance"
+    profile: Literal[
+        "crypto_binance", "equity_yahoo", "futures_ibkr"
+    ] = "crypto_binance"
     top_k: int = 5
     screener_interval_sec: float = 86400.0
     quote_asset: str = "USDT"
@@ -161,18 +163,30 @@ class AgentStrategy(BaseStrategy):
             )
             return
 
-        binance_symbol = decision.binance_symbol or resolve_binance_symbol(
-            decision.yahoo_ticker,
-            symbol_map=self.config.symbol_map,
-            default_quote=self.config.quote_asset,
-        )
-        if not binance_symbol:
-            await publish_alert(
-                f"Agent {self.strategy_name}: skip {decision.yahoo_ticker} "
-                f"— no Binance symbol map (action={decision.action})",
-                level="warning",
+        if self.config.profile == "futures_ibkr":
+            execution_symbol = (decision.execution_symbol or "").strip().upper()
+            if not execution_symbol:
+                await publish_alert(
+                    f"Agent {self.strategy_name}: skip {decision.yahoo_ticker} "
+                    f"— no execution_symbol (action={decision.action})",
+                    level="warning",
+                )
+                return
+            trade_symbol = execution_symbol
+        else:
+            binance_symbol = decision.binance_symbol or resolve_binance_symbol(
+                decision.yahoo_ticker,
+                symbol_map=self.config.symbol_map,
+                default_quote=self.config.quote_asset,
             )
-            return
+            if not binance_symbol:
+                await publish_alert(
+                    f"Agent {self.strategy_name}: skip {decision.yahoo_ticker} "
+                    f"— no Binance symbol map (action={decision.action})",
+                    level="warning",
+                )
+                return
+            trade_symbol = binance_symbol
 
         action = decision.action
         if action == "Hold" or action not in self.config.trade_actions:
@@ -186,7 +200,7 @@ class AgentStrategy(BaseStrategy):
         if not self.can_open_positions:
             await publish_alert(
                 f"Agent {self.strategy_name}: exit-only/stopped — "
-                f"ignored {action} on {binance_symbol}",
+                f"ignored {action} on {trade_symbol}",
                 level="info",
             )
             return
@@ -197,17 +211,17 @@ class AgentStrategy(BaseStrategy):
         if len(active) >= self.config.max_positions:
             await publish_alert(
                 f"Agent {self.strategy_name}: max_positions="
-                f"{self.config.max_positions} — skip {binance_symbol}",
+                f"{self.config.max_positions} — skip {trade_symbol}",
                 level="warning",
             )
             return
 
         # Same-symbol guard
         if any(
-            any(leg.symbol == binance_symbol for leg in pos.legs) for pos in active
+            any(leg.symbol == trade_symbol for leg in pos.legs) for pos in active
         ):
             await publish_alert(
-                f"Agent {self.strategy_name}: already in {binance_symbol} — skip",
+                f"Agent {self.strategy_name}: already in {trade_symbol} — skip",
                 level="info",
             )
             return
@@ -226,6 +240,8 @@ class AgentStrategy(BaseStrategy):
             "analysis_date": decision.analysis_date,
             "source": "tradingagents",
         }
+        if decision.execution_symbol:
+            metadata["execution_symbol"] = decision.execution_symbol
         if self.config.stop_loss_pct is not None:
             metadata["stop_loss_pct"] = self.config.stop_loss_pct
         if self.config.max_holding_period is not None:
@@ -233,7 +249,7 @@ class AgentStrategy(BaseStrategy):
         if self.config.position_budget_size is not None:
             metadata["position_budget_usd"] = self.config.position_budget_size
 
-        leg = TradeLeg(symbol=binance_symbol, side=side)
+        leg = TradeLeg(symbol=trade_symbol, side=side)
         signal = Signal(
             id=str(uuid4()),
             strategy=self.strategy_name,
@@ -247,13 +263,13 @@ class AgentStrategy(BaseStrategy):
             {"data": signal.model_dump_json()},
         )
         await publish_alert(
-            f"Agent {self.strategy_name}: {action} {binance_symbol} "
+            f"Agent {self.strategy_name}: {action} {trade_symbol} "
             f"(yahoo={decision.yahoo_ticker}, conf={confidence:.2f})\n"
             f"{decision.summary[:400]}",
             level="info",
         )
         logger.info(
-            f"{self.strategy_name} emitted OPEN {side} {binance_symbol}"
+            f"{self.strategy_name} emitted OPEN {side} {trade_symbol}"
         )
 
 

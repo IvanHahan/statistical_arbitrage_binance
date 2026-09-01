@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import re
 from typing import List, Literal
 
@@ -11,22 +10,11 @@ from src.basket_discovery.models import BasketDiscoveryConfig
 from src.basket_discovery.universe.types import LiquidSymbol
 from src.infra.exchange.base import BaseExchangeClient
 from src.infra.exchange.ibkr_contracts import FUTURES_ROOTS, normalize_symbol
+from src.infra.exchange.ibkr_futures_pool import (
+    IBKR_FUTURES_STRATA,
+    build_ibkr_futures_pool,
+)
 from src.utils.logging import logger
-
-# IBKR futures asset-class strata for stratified sampling (ADR-022).
-_IBKR_FUTURES_STRATA: dict[str, str] = {
-    "ES": "index",
-    "NQ": "index",
-    "RTY": "index",
-    "YM": "index",
-    "CL": "energy",
-    "NG": "energy",
-    "GC": "metals",
-    "SI": "metals",
-    "HG": "metals",
-    "ZB": "rates",
-    "ZN": "rates",
-}
 
 
 def _parse_top_n(universe: str, default_k: int) -> int:
@@ -81,7 +69,7 @@ async def build_explicit_liquid_pool(
         LiquidSymbol(
             symbol=s.strip().upper(),
             weight=1.0,
-            stratum=_IBKR_FUTURES_STRATA.get(s.strip().upper(), "other"),
+            stratum=IBKR_FUTURES_STRATA.get(s.strip().upper(), "other"),
         )
         for s in universe
     ]
@@ -94,36 +82,18 @@ async def build_ibkr_futures_liquid_pool(
     if isinstance(config.universe, list):
         roots = [normalize_symbol(s) for s in config.universe]
     else:
-        roots = sorted(FUTURES_ROOTS)
+        roots = list(FUTURES_ROOTS)
 
-    async def _weight_for(root: str) -> LiquidSymbol:
-        weight = 1.0
-        try:
-            ticker = await client.fetch_book_ticker(root)
-            bid = float(ticker.get("bid_price") or 0)
-            ask = float(ticker.get("ask_price") or 0)
-            bid_q = float(ticker.get("bid_qty") or 0)
-            ask_q = float(ticker.get("ask_qty") or 0)
-            mid = (bid + ask) / 2 if bid and ask else max(bid, ask)
-            weight = max(mid * (bid_q + ask_q), 1.0)
-        except Exception as exc:
-            logger.debug("IBKR liquidity proxy failed for {}: {}", root, exc)
-        return LiquidSymbol(
-            symbol=root,
-            weight=weight,
-            stratum=_IBKR_FUTURES_STRATA.get(root, "other"),
-        )
-
-    sem = asyncio.Semaphore(max(1, config.semaphore_limit))
-
-    async def _bounded(root: str) -> LiquidSymbol:
-        async with sem:
-            return await _weight_for(root)
-
-    pool = await asyncio.gather(*[_bounded(r) for r in roots])
-    pool_sorted = sorted(pool, key=lambda p: p.weight, reverse=True)
-    cap = _effective_pool_size(config)
-    return list(pool_sorted[:cap])
+    entries = await build_ibkr_futures_pool(
+        client,
+        roots=roots,
+        pool_size=_effective_pool_size(config),
+        semaphore_limit=config.semaphore_limit,
+    )
+    return [
+        LiquidSymbol(symbol=e.symbol, weight=e.weight, stratum=e.stratum)
+        for e in entries
+    ]
 
 
 async def build_liquid_pool(

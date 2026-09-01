@@ -1,6 +1,6 @@
 # tracker.md
 
-**Version:** 1.55
+**Version:** 1.56
 **Last updated:** 2026-09-01
 **Status:** Active task tracking — single source of truth for work items
 
@@ -100,6 +100,16 @@ files (`docs/adrs/`) and git history.
 - Notes: Do not add `IBKRBasketDiscoveryJob`. Futures asset-class strata in
   `builders.py` are the interim analogue, not GICS.
 
+### T-054 — [feature] IBKR futures agent (`agent_ibkr`, ADR-023)
+- Status: ✅ Done (code-complete) | Dates: filed 2026-09-01
+- Scope: Single `agent_ibkr` in `simulation_ibkr.yaml`; profile `futures_ibkr`;
+  IBKR futures pool screener; `{ROOT}=F` Yahoo LLM tickers; `execution_symbol`
+  on schema; IBKR `quote_qty` → contract sizing.
+- Dependencies: ADR-019 IBKR backend, ADR-020 agent pipeline, ADR-022 pool reuse
+- Evidence: `docs/adrs/adr-023-ibkr-futures-agent.md`; `tests/unit/test_ibkr_futures_map.py`,
+  `test_screener_ibkr_futures.py`, `test_agent_strategy_ibkr.py`,
+  `test_ibkr_execution_sizing.py`.
+
 ### T-052 — [chore] Merge `feature/ibkr-integration` (T-045 + T-049)
 - Status: ⚪ 0% | Dates: filed 2026-09-01
 - Scope: Commit uncommitted T-045/T-049 work; PR; CI green; force-push lease if
@@ -169,7 +179,7 @@ files (`docs/adrs/`) and git history.
 
 ## Task Numbering
 
-**Current highest number:** T-053
+**Current highest number:** T-054
 **Next task:** T-050 (basket prod tuning) or T-052 (merge ibkr-integration)
 
 > **Collision note:** Two independent workstreams briefly shared **T-045** (IBKR vs ADR-018 D7).
@@ -182,6 +192,7 @@ files (`docs/adrs/`) and git history.
 
 | Date | Version | Changes | Author |
 |------|---------|---------|--------|
+| 2026-09-01 | 1.56 | T-054 ✅ IBKR futures agent (ADR-023): `agent_ibkr`, `futures_ibkr` profile, `{ROOT}=F` LLM tickers. | Dev |
 | 2026-09-01 | 1.55 | T-053 ✅ agent shortlist sampling via shared `src/sampling/`. | Dev |
 | 2026-09-01 | 1.54 | T-049 filed (ADR-022 basket funnel, code-complete on branch). Backlog: T-050 prod tuning, T-051 equities/GICS Phase D, T-052 merge ibkr-integration. | Dev |
 | 2026-08-26 | 1.53 | T-047 filed — TradingAgents agent pipeline (ADR-020). | Dev |
