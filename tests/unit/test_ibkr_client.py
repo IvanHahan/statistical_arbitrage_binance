@@ -1,11 +1,17 @@
 """Unit tests for IBKRClient (mocked ib_async)."""
 
+from datetime import date, datetime, timezone
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from src.domain import Order
-from src.infra.exchange.ibkr_client import IBKRClient, IBKRClientError, _bars_to_candlesticks
+from src.infra.exchange.ibkr_client import (
+    IBKRClient,
+    IBKRClientError,
+    _bar_date_to_ms,
+    _bars_to_candlesticks,
+)
 from src.infra.exchange.ibkr_config import IBKRClientConfig
 
 
@@ -90,6 +96,31 @@ async def test_place_order_market(ibkr_config, mock_ib):
 @pytest.mark.unit
 def test_bars_to_candlesticks_empty():
     assert _bars_to_candlesticks([]) == []
+
+
+@pytest.mark.unit
+def test_bar_date_to_ms_accepts_datetime_date_and_epoch():
+    dt = datetime(2024, 1, 15, 12, 0, tzinfo=timezone.utc)
+    assert _bar_date_to_ms(dt) == int(dt.timestamp() * 1000)
+    d = date(2024, 1, 15)
+    assert _bar_date_to_ms(d) == int(
+        datetime(2024, 1, 15, tzinfo=timezone.utc).timestamp() * 1000
+    )
+    assert _bar_date_to_ms(1_700_000_000) == 1_700_000_000_000
+
+
+@pytest.mark.unit
+def test_bars_to_candlesticks_daily_bar_date():
+    bar = MagicMock()
+    bar.date = date(2024, 6, 1)
+    bar.open = 100.0
+    bar.high = 101.0
+    bar.low = 99.0
+    bar.close = 100.5
+    bar.volume = 1000.0
+    candles = _bars_to_candlesticks([bar])
+    assert len(candles) == 1
+    assert candles[0].close == 100.5
 
 
 @pytest.mark.unit

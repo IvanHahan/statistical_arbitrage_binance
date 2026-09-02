@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import math
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from ib_async import IB, Future, LimitOrder, MarketOrder, Order as IBOrder, Trade
@@ -64,10 +64,29 @@ def _duration_str(start_ms: Optional[int], end_ms: Optional[int], limit: int) ->
     return f"{max(limit, 1)} D"
 
 
+def _bar_date_to_ms(bar_date: Any) -> int:
+    """Convert IB bar.date to epoch ms (supports datetime, date, epoch)."""
+    if isinstance(bar_date, datetime):
+        dt = bar_date
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return int(dt.timestamp() * 1000)
+    if isinstance(bar_date, date):
+        # Daily bars with formatDate=1 return datetime.date (no .timestamp()).
+        dt = datetime.combine(bar_date, datetime.min.time(), tzinfo=timezone.utc)
+        return int(dt.timestamp() * 1000)
+    if isinstance(bar_date, (int, float)):
+        return int(float(bar_date) * 1000)
+    ts_fn = getattr(bar_date, "timestamp", None)
+    if callable(ts_fn):
+        return int(ts_fn() * 1000)
+    raise IBKRClientError(f"Unsupported IB bar date type: {type(bar_date)!r}")
+
+
 def _bars_to_candlesticks(bars: Any) -> List[Candlestick]:
     out: List[Candlestick] = []
     for bar in bars or []:
-        open_ms = int(bar.date.timestamp() * 1000)
+        open_ms = _bar_date_to_ms(bar.date)
         close_ms = open_ms
         out.append(
             Candlestick(
