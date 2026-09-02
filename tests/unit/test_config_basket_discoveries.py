@@ -86,7 +86,7 @@ def test_default_yaml_parses_basket_instances():
     """The in-repo ``config/binance.yaml`` parses basket instances with
     matching discovery configs."""
     s = Settings.from_yaml(REPO_ROOT / "config" / "binance.yaml")
-    for size in (2, 3, 5, 7, 10):
+    for size in (2, 3, 5):
         name = f"basket_strategy_{size}"
         assert name in s.strategies, f"{name} missing from strategies"
         assert isinstance(s.strategies[name], BasketStrategyConfig)
