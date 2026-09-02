@@ -30,8 +30,8 @@ def mock_ib():
     ib.qualifyContractsAsync = AsyncMock(
         side_effect=lambda c: [c]
     )
-    ib.accountSummary.return_value = []
-    ib.positions.return_value = []
+    ib.accountSummaryAsync = AsyncMock(return_value=[])
+    ib.reqPositionsAsync = AsyncMock(return_value=[])
     ib.trades.return_value = []
     ib.reqMarketDataType = MagicMock()
     return ib
@@ -90,6 +90,16 @@ async def test_place_order_market(ibkr_config, mock_ib):
 @pytest.mark.unit
 def test_bars_to_candlesticks_empty():
     assert _bars_to_candlesticks([]) == []
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_account_info_uses_async_ib_calls(ibkr_config, mock_ib):
+    client = IBKRClient(ibkr_config, ib=mock_ib)
+    info = await client.account_info()
+    mock_ib.accountSummaryAsync.assert_awaited_once()
+    mock_ib.reqPositionsAsync.assert_awaited_once()
+    assert info.positions == []
 
 
 @pytest.mark.unit

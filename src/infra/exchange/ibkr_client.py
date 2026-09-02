@@ -336,9 +336,9 @@ class IBKRClient(BaseExchangeClient):
 
     async def account_info(self) -> AccountInfo:
         await self.ensure_connected()
-        summary = self._ib.accountSummary()
+        summary = await self._ib.accountSummaryAsync()
         values = {row.tag: float(row.value) for row in summary if row.value}
-        positions_raw = self._ib.positions()
+        positions_raw = await self._ib.reqPositionsAsync()
         positions = [_position_from_ib(p) for p in positions_raw]
         return AccountInfo(
             total_initial_margin=values.get("InitMarginReq", 0.0),
@@ -359,7 +359,7 @@ class IBKRClient(BaseExchangeClient):
         self, symbol: Optional[str] = None
     ) -> List[PositionInfo]:
         await self.ensure_connected()
-        positions = self._ib.positions()
+        positions = await self._ib.reqPositionsAsync()
         out = [_position_from_ib(p) for p in positions]
         if symbol is not None:
             root = normalize_symbol(symbol)

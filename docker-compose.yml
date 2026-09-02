@@ -366,6 +366,7 @@ services:
       - IBKR_HOST=ib-gateway-testnet
       - IBKR_PORT=4004
       - IBKR_SCANNER_FALLBACK=catalog
+      - IBKR_MARKET_DATA_TYPE=3
     depends_on:
       migration-ibkr-testnet:
         condition: service_completed_successfully
