@@ -40,6 +40,42 @@ def test_normalize_action(raw, expected_action):
 
 
 @pytest.mark.unit
+def test_get_graph_excludes_social_analyst(monkeypatch):
+    reset_graph_for_tests()
+    mock_cls = MagicMock(return_value=MagicMock())
+    mock_config = MagicMock(
+        DEFAULT_CONFIG={"data_cache_dir": "/tmp/ta-cache", "results_dir": "/tmp/ta-results"}
+    )
+    monkeypatch.setitem(
+        __import__("sys").modules,
+        "tradingagents.default_config",
+        mock_config,
+    )
+    fake_tg = MagicMock()
+    fake_tg.TradingAgentsGraph = mock_cls
+    monkeypatch.setitem(
+        __import__("sys").modules,
+        "tradingagents.graph.trading_graph",
+        fake_tg,
+    )
+    monkeypatch.setitem(
+        __import__("sys").modules,
+        "tradingagents.graph",
+        MagicMock(trading_graph=fake_tg),
+    )
+
+    from src.agent_pipeline.analyzer import _get_graph
+
+    _get_graph()
+    mock_cls.assert_called_once()
+    assert mock_cls.call_args.kwargs["selected_analysts"] == (
+        "market",
+        "news",
+        "fundamentals",
+    )
+
+
+@pytest.mark.unit
 def test_analyze_candidate_calls_propagate(monkeypatch):
     fake_graph = MagicMock()
     fake_graph.propagate.return_value = ({}, "BUY strongly")

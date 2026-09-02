@@ -15,6 +15,9 @@ from src.utils.logging import logger
 
 AssetType = Literal["crypto", "stock"]
 
+# StockTwits/Reddit fetches fail from datacenter VPS IPs (403/429); skip social.
+_SELECTED_ANALYSTS = ("market", "news", "fundamentals")
+
 _graph: Any | None = None
 
 
@@ -37,8 +40,16 @@ def _get_graph() -> Any:
         TradingAgentsGraph = _tg.TradingAgentsGraph
 
         config = DEFAULT_CONFIG.copy()
-        _graph = TradingAgentsGraph(debug=False, config=config)
-        logger.info("TradingAgentsGraph initialized for agent analyzer")
+        _graph = TradingAgentsGraph(
+            debug=False,
+            config=config,
+            selected_analysts=_SELECTED_ANALYSTS,
+        )
+        logger.info(
+            "TradingAgentsGraph initialized for agent analyzer "
+            "(analysts={})",
+            ",".join(_SELECTED_ANALYSTS),
+        )
     return _graph
 
 
