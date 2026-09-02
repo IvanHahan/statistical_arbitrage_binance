@@ -147,6 +147,12 @@ class IBKRClient(BaseExchangeClient):
                     fetchFields=StartupFetchNONE,
                 )
                 self._connected = True
+                self._ib.reqMarketDataType(self.config.market_data_type)
+                if self.config.market_data_type != 1:
+                    logger.info(
+                        "IBKR market data type={} (3=delayed; live subs need 1)",
+                        self.config.market_data_type,
+                    )
                 logger.info(
                     "IBKRClient connected to gateway (attempt {}/{})",
                     attempt,

@@ -46,6 +46,15 @@ class IBKRClientConfig(BaseSettings):
         ge=1,
         description="Connection attempts before giving up on IB Gateway.",
     )
+    market_data_type: int = Field(
+        default=3,
+        ge=1,
+        le=4,
+        description=(
+            "IB market data mode: 1=live, 2=frozen, 3=delayed, 4=delayed frozen. "
+            "Use 3 without CME/CBOT live subscriptions."
+        ),
+    )
 
     class Config:
         env_prefix = "IBKR_"

@@ -413,6 +413,7 @@ services:
       - REDIS_DB=3
       - IBKR_HOST=ib-gateway-live
       - IBKR_PORT=4003
+      - IBKR_MARKET_DATA_TYPE=3
     depends_on:
       migration-ibkr-live:
         condition: service_completed_successfully

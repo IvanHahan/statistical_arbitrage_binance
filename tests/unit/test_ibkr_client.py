@@ -33,6 +33,7 @@ def mock_ib():
     ib.accountSummary.return_value = []
     ib.positions.return_value = []
     ib.trades.return_value = []
+    ib.reqMarketDataType = MagicMock()
     return ib
 
 
@@ -42,6 +43,7 @@ async def test_ensure_connected(ibkr_config, mock_ib):
     client = IBKRClient(ibkr_config, ib=mock_ib)
     await client.ensure_connected()
     mock_ib.connectAsync.assert_awaited_once()
+    mock_ib.reqMarketDataType.assert_called_once_with(3)
 
 
 @pytest.mark.unit
