@@ -101,32 +101,16 @@ def _service_env(svc: dict[str, Any], compose_path: Path) -> dict[str, str]:
 
 
 def _app_services(compose: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
-    """Find the application service(s) in any compose file.
+    """Find application services (`app-{exchange}-{mode}`) in any compose file.
 
-    Per ADR-012 (T-034d; one image, two env files):
-
-    - `docker-compose.yml` defines two app services — `app-testnet`
-      and `app-live` — both using the same `trading-engine` image
-      but pointing at different env files (`.env.binance-testnet` /
-      `.env.binance-live`).
-    - `docker-compose.prod.yml` defines `trading-engine-testnet`
-      and `trading-engine-live` (replacing the pre-T-034d
-      `trading-engine-blue` + `trading-engine-green`); both must
-      satisfy the same env-var contract since they run the same
-      image under different per-service env files.
+    Per ADR-012 + ADR-019: one `trading-engine` image; exchange × mode
+    identity is the service name + env file (``.env.binance-*`` / ``.env.ibkr-*``).
     """
     services: dict[str, Any] = compose.get("services", {})
-    app_testnet_live = [
-        (name, svc)
-        for name, svc in services.items()
-        if name in ("app-testnet", "app-live")
-    ]
-    if app_testnet_live:
-        return app_testnet_live
     return [
         (name, svc)
         for name, svc in services.items()
-        if name.startswith("trading-engine-")
+        if name.startswith("app-")
     ]
 
 
@@ -170,7 +154,7 @@ class TestAppServiceEnvironment:
     for user "postgres"` on every strategy tick.
 
     The same check is applied to `docker-compose.prod.yml`, which
-    defines trading-engine-testnet / trading-engine-live — both must
+    defines app-binance-testnet / app-binance-live — both must
     carry DATABASE_USER / DATABASE_PASSWORD, and the password must
     bind to ${DATABASE_PASSWORD} (no hardcoded prod secret).
     """
@@ -238,8 +222,8 @@ class TestAppServiceEnvironment:
         `DATABASE_HOST` + `DATABASE_PORT` (single set per service,
         per ADR-012 § D1 + ADR-011 § D4).
 
-        The per-service binding (testnet service -> timescaledb-testnet,
-        live service -> timescaledb-live) is enforced by the env
+        The per-service binding (testnet service -> timescaledb-binance-testnet,
+        live service -> timescaledb-binance-live) is enforced by the env
         file; this test asserts that DATABASE_HOST / DATABASE_PORT
         are present in the effective env (compose `environment:`
         block merged with `env_file:` entries).

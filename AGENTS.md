@@ -32,9 +32,9 @@
 - format:         `make format`         (black + isort src tests)
 - type-check:     `make type-check`     (mypy src)
 - run:            `make run`            (uvicorn src.main:app --reload, port 8000)
-- docker-up:      `make docker-up`      (testnet stack + app-testnet, the safe local default)
-- docker-up-testnet: `make docker-up-testnet`  (testnet stack + app-testnet)
-- docker-up-live:    `make docker-up-live`     (live stack + app-live)
+- docker-up:      `make docker-up`      (testnet stack + app-binance-testnet, the safe local default)
+- docker-up-testnet: `make docker-up-testnet`  (testnet stack + app-binance-testnet)
+- docker-up-live:    `make docker-up-live`     (live stack + app-binance-live)
 - docker-up-both:    `make docker-up-both`     (testnet + live, full isolation)
 - docker-down:    `make docker-down`
 - build:          `make build`          (build the single `trading-engine:<sha>` image; see ADR-012)
@@ -47,7 +47,7 @@ Run `make test-integration` if you touched `src/services/event_bus/`, `src/execu
 
 ## Repo layout
 ```
-docker-compose.yml          One-image compose: Binance app-testnet/live + IBKR app-ibkr-* (profile ibkr); shared Redis DB 0–3 (ADR-021); four TimescaleDB volumes. See ADR-012 + ADR-019.
+docker-compose.yml          One-image compose: Binance + IBKR app stacks; shared Redis DB 0–3 (ADR-021); four TimescaleDB volumes. See ADR-012 + ADR-019.
 docker-compose.prod.yml     Production compose: same one-image two-service split. See ADR-012.
 Dockerfile                  Single shared build target → `trading-engine:<sha>`. Mode is in the env file, not the image (ADR-012).
 

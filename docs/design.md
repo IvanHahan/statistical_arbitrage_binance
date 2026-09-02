@@ -170,7 +170,7 @@ Detail: [ADR-016](adrs/adr-016-basket-strategy-johansen.md), [ADR-017](adrs/adr-
 Binding: [ADR-012](adrs/adr-012-one-image-two-env-files.md).
 
 - One `trading-engine:<sha>` image.
-- `app-testnet` (`.env.binance-testnet`, port 8000) and `app-live` (`.env.binance-live`, port 8001).
+- `app-binance-testnet` (`.env.binance-testnet`, port 8000) and `app-binance-live` (`.env.binance-live`, port 8001).
 - `app-ibkr-testnet` (`.env.ibkr-testnet`, port 8002) and `app-ibkr-live` (`.env.ibkr-live`, port 8003).
 - Dedicated TimescaleDB + Redis per mode.
 - `MODE` and credentials live in the env file — **no runtime mode switch**

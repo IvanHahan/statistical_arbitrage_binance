@@ -8,7 +8,7 @@ services:
   #
   # T-036: `scripts/migrate.py` retries transient connection errors
   # (e.g. `FATAL: the database system is starting up`) with exponential
-  # backoff — the parallel `migration-testnet` + `migration-live` services
+  # backoff — the parallel `migration-binance-testnet` + `migration-binance-live` services
   # both hit their DBs at the same instant, which exposes a race that the
   # old sequential single `migration` service accidentally avoided. The
   # retry is the only place that can tell transient errors from
@@ -17,34 +17,34 @@ services:
   # `start_period: 0s` so `service_healthy` is not gated on the WAL-replay
   # grace window.
   # ============================================================================
-  migration-testnet:
+  migration-binance-testnet:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: trading_migration_testnet
+    container_name: trading_migration_binance_testnet
     environment:
-      ALEMBIC_TESTNET_URL: postgresql+asyncpg://postgres:postgres@timescaledb-testnet:5432/trading_db
+      ALEMBIC_TESTNET_URL: postgresql+asyncpg://postgres:postgres@timescaledb-binance-testnet:5432/trading_db
     env_file:
       - .env.binance-testnet
     depends_on:
-      timescaledb-testnet:
+      timescaledb-binance-testnet:
         condition: service_healthy
     command: ["python", "scripts/migrate.py"]
     networks:
       - trading_network
     restart: "no"
 
-  migration-live:
+  migration-binance-live:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: trading_migration_live
+    container_name: trading_migration_binance_live
     environment:
-      ALEMBIC_LIVE_URL: postgresql+asyncpg://postgres:postgres@timescaledb-live:5432/trading_db
+      ALEMBIC_LIVE_URL: postgresql+asyncpg://postgres:postgres@timescaledb-binance-live:5432/trading_db
     env_file:
       - .env.binance-live
     depends_on:
-      timescaledb-live:
+      timescaledb-binance-live:
         condition: service_healthy
     command: ["python", "scripts/migrate.py"]
     networks:
@@ -54,7 +54,7 @@ services:
   # ============================================================================
   # FastAPI Application — two services, one image, two env files.
   # Per ADR-012: the single `trading-engine` image is used by both
-  # `app-testnet` and `app-live`. The per-service env file carries
+  # `app-binance-testnet` and `app-binance-live`. The per-service env file carries
   # `MODE=testnet|live` + the service's Binance / DB / Redis / Telegram
   # creds. The `MODE` env var is the single switch; read once at process
   # start; never mutated. No runtime mode switch (ADR-011 § D2).
@@ -69,11 +69,11 @@ services:
   # BINANCE_API_KEY / BINANCE_API_SECRET / TELEGRAM_* / the password
   # fields (which intentionally have no compose default for prod).
   # ============================================================================
-  app-testnet:
+  app-binance-testnet:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: trading_app_testnet
+    container_name: trading_app_binance_testnet
     image: trading-engine:latest
     ports:
       - "8000:8000"
@@ -81,7 +81,7 @@ services:
       - .env.binance-testnet
     environment:
       - MODE=testnet
-      - DATABASE_HOST=timescaledb-testnet
+      - DATABASE_HOST=timescaledb-binance-testnet
       - DATABASE_PORT=5432
       - DATABASE_NAME=trading_db
       - DATABASE_USER=postgres
@@ -91,9 +91,9 @@ services:
       - REDIS_DB=0
       - BINANCE_SDK=futures
     depends_on:
-      migration-testnet:
+      migration-binance-testnet:
         condition: service_completed_successfully
-      timescaledb-testnet:
+      timescaledb-binance-testnet:
         condition: service_healthy
       redis:
         condition: service_healthy
@@ -116,11 +116,11 @@ services:
       retries: 3
       start_period: 10s
 
-  app-live:
+  app-binance-live:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: trading_app_live
+    container_name: trading_app_binance_live
     image: trading-engine:latest
     ports:
       - "8001:8000"
@@ -128,7 +128,7 @@ services:
       - .env.binance-live
     environment:
       - MODE=live
-      - DATABASE_HOST=timescaledb-live
+      - DATABASE_HOST=timescaledb-binance-live
       - DATABASE_PORT=5432
       - DATABASE_NAME=trading_db
       - DATABASE_USER=postgres
@@ -138,9 +138,9 @@ services:
       - REDIS_DB=1
       - BINANCE_SDK=futures
     depends_on:
-      migration-live:
+      migration-binance-live:
         condition: service_completed_successfully
-      timescaledb-live:
+      timescaledb-binance-live:
         condition: service_healthy
       redis:
         condition: service_healthy
@@ -170,9 +170,9 @@ services:
   # port is the operator-facing identity. No `_testnet` / `_live` suffix
   # on the DB name — the topology IS the identity.
   # ============================================================================
-  timescaledb-testnet:
+  timescaledb-binance-testnet:
     image: timescale/timescaledb:2.11.2-pg15
-    container_name: trading_timescaledb_testnet
+    container_name: trading_timescaledb_binance_testnet
     ports:
       - "5432:5432"
     environment:
@@ -195,9 +195,9 @@ services:
   # ============================================================================
   # TimescaleDB — LIVE stack (host port 5433).
   # ============================================================================
-  timescaledb-live:
+  timescaledb-binance-live:
     image: timescale/timescaledb:2.11.2-pg15
-    container_name: trading_timescaledb_live
+    container_name: trading_timescaledb_binance_live
     ports:
       - "5433:5432"
     environment:
@@ -241,12 +241,11 @@ services:
       start_period: 5s
 
   # ============================================================================
-  # IBKR stack (profile: ibkr) — ADR-019 / T-045
+  # IBKR stack — ADR-019 / T-045 (starts with default `docker compose up`)
   # ============================================================================
   ib-gateway-testnet:
     image: ghcr.io/gnz-ftw/ib-gateway-docker:stable
     container_name: trading_ib_gateway_testnet
-    profiles: [ibkr]
     ports:
       - "4001:4002"
     env_file:
@@ -260,7 +259,6 @@ services:
   ib-gateway-live:
     image: ghcr.io/gnz-ftw/ib-gateway-docker:stable
     container_name: trading_ib_gateway_live
-    profiles: [ibkr]
     ports:
       - "4003:4002"
     env_file:
@@ -276,7 +274,6 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: trading_migration_ibkr_testnet
-    profiles: [ibkr]
     environment:
       ALEMBIC_TESTNET_URL: postgresql+asyncpg://postgres:postgres@timescaledb-ibkr-testnet:5432/trading_db
     env_file:
@@ -294,7 +291,6 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: trading_migration_ibkr_live
-    profiles: [ibkr]
     environment:
       ALEMBIC_LIVE_URL: postgresql+asyncpg://postgres:postgres@timescaledb-ibkr-live:5432/trading_db
     env_file:
@@ -312,7 +308,6 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: trading_app_ibkr_testnet
-    profiles: [ibkr]
     image: trading-engine:latest
     ports:
       - "8002:8000"
@@ -360,7 +355,6 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: trading_app_ibkr_live
-    profiles: [ibkr]
     image: trading-engine:latest
     ports:
       - "8003:8000"
@@ -406,7 +400,6 @@ services:
   timescaledb-ibkr-testnet:
     image: timescale/timescaledb:2.11.2-pg15
     container_name: trading_timescaledb_ibkr_testnet
-    profiles: [ibkr]
     ports:
       - "5434:5432"
     environment:
@@ -429,7 +422,6 @@ services:
   timescaledb-ibkr-live:
     image: timescale/timescaledb:2.11.2-pg15
     container_name: trading_timescaledb_ibkr_live
-    profiles: [ibkr]
     ports:
       - "5435:5432"
     environment:

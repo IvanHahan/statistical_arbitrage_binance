@@ -144,7 +144,7 @@ a second exchange backend (IBKR futures) under ADR-019 — same harness, startup
 
 ## Per-mode deployment (binding — ADR-012)
 
-One image, two services (`app-testnet` / `app-live`), separate env files, separate DB/Redis.
+One image, two services (`app-binance-testnet` / `app-binance-live`), separate env files, separate DB/Redis.
 No runtime `switch_mode`. See `docs/design.md` §4 and ADR-012.
 
 ---
