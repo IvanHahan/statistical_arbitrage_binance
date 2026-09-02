@@ -137,7 +137,7 @@ a second exchange backend (IBKR futures) under ADR-019 — same harness, startup
 |------------|--------|
 | Binance Futures API | Stable |
 | TimescaleDB + Redis per mode | Stable (compose) |
-| IB Gateway image (ADR-019) | Planned (`ghcr.io/gnz-ftw/ib-gateway-docker:stable`) |
+| IB Gateway image (ADR-019) | `ghcr.io/gnzsnz/ib-gateway:stable` |
 | Telegram bots (testnet + live) | Operator-provisioned |
 
 ---

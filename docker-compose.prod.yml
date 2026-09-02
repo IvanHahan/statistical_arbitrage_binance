@@ -254,30 +254,29 @@ services:
   # IBKR stack — ADR-019 / T-045 (starts with default `docker compose up`)
   # ============================================================================
   ib-gateway-testnet:
-    image: ghcr.io/gnz-ftw/ib-gateway-docker:stable
+    image: ghcr.io/gnzsnz/ib-gateway:stable
     container_name: trading_ib_gateway_testnet_prod
     ports:
-      - "4001:4002"
+      - "4001:4004"
     env_file:
       - .env.ibkr-testnet
     environment:
       TRADING_MODE: paper
+      TWS_ACCEPT_INCOMING: accept
     networks:
       - trading-net
     restart: always
 
   ib-gateway-live:
-    image: ghcr.io/gnz-ftw/ib-gateway-docker:stable
+    image: ghcr.io/gnzsnz/ib-gateway:stable
     container_name: trading_ib_gateway_live_prod
     ports:
-      - "4003:4002"
+      - "4003:4003"
     env_file:
       - .env.ibkr-live
     environment:
       TRADING_MODE: live
-    networks:
-      - trading-net
-    restart: always
+      TWS_ACCEPT_INCOMING: accept
 
   migration-ibkr-testnet:
     image: ${DOCKER_REGISTRY}/trading-engine:${APP_VERSION}
@@ -329,7 +328,7 @@ services:
       REDIS_PORT: "6379"
       REDIS_DB: "2"
       IBKR_HOST: ib-gateway-testnet
-      IBKR_PORT: "4002"
+      IBKR_PORT: "4004"
     ports:
       - "8002:8000"
     networks:
@@ -378,7 +377,7 @@ services:
       REDIS_PORT: "6379"
       REDIS_DB: "3"
       IBKR_HOST: ib-gateway-live
-      IBKR_PORT: "4002"
+      IBKR_PORT: "4003"
     ports:
       - "8003:8000"
     networks:
