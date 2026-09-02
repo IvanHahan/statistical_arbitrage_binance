@@ -17,7 +17,18 @@ from src.infra.exchange.ibkr_contracts import normalize_symbol, register_root_fr
 from src.utils.logging import logger
 
 _DEFAULT_INSTRUMENT = "FUT.US"
-_DEFAULT_SCAN_CODE = "MOST_ACTIVE"
+_DEFAULT_SCAN_CODE = "HIGH_OPEN_INTEREST"
+# IB API returns at most 50 rows per scanner subscription.
+_IB_MAX_SCANNER_ROWS = 50
+# When locationCode is empty, scan traditional US venues (not COINDERIV crypto).
+_DEFAULT_US_FUTURES_LOCATION_CODES: tuple[str, ...] = (
+    "FUT.US.CME",
+    "FUT.US.CBOT",
+    "FUT.US.NYMEX",
+    "FUT.US.COMEX",
+    "FUT.US.NYBOT",
+    "FUT.US.ICE",
+)
 # Traditional US futures venues (exclude COINDERIV crypto micros).
 _ALLOWED_FUTURES_SCAN_EXCHANGES = frozenset(
     {
@@ -32,6 +43,10 @@ _ALLOWED_FUTURES_SCAN_EXCHANGES = frozenset(
     }
 )
 _BLOCKED_FUTURES_SCAN_EXCHANGES = frozenset({"COINDERIV"})
+_EXCHANGE_ALIASES: dict[str, str] = {
+    "GLOBEX": "CME",
+    "ECBOT": "CBOT",
+}
 _CATALOG_PATH = (
     Path(__file__).resolve().parents[3] / "config" / "ibkr_futures_catalog.yaml"
 )
@@ -52,8 +67,14 @@ _cache: dict[str, tuple[float, list[ScannedRoot]]] = {}
 _cache_lock = asyncio.Lock()
 
 
-def _cache_key(scan_code: str, instrument: str, max_rows: int) -> str:
-    return f"{instrument}|{scan_code}|{max_rows}"
+def _cache_key(
+    scan_code: str,
+    instrument: str,
+    location_code: str,
+    max_rows: int,
+) -> str:
+    loc = location_code or "MULTI_US_VENUES"
+    return f"{instrument}|{loc}|{scan_code}|{max_rows}"
 
 
 def dedupe_scan_hits_to_roots(hits: Sequence[ScannedRoot]) -> list[ScannedRoot]:
@@ -70,6 +91,15 @@ def dedupe_scan_hits_to_roots(hits: Sequence[ScannedRoot]) -> list[ScannedRoot]:
     return out
 
 
+def _normalize_scan_exchange(contract: Any) -> str:
+    raw = (
+        getattr(contract, "exchange", "")
+        or getattr(contract, "primaryExchange", "")
+        or ""
+    ).strip().upper()
+    return _EXCHANGE_ALIASES.get(raw, raw)
+
+
 def _is_allowed_scan_exchange(exchange: str) -> bool:
     ex = (exchange or "").strip().upper()
     if not ex or ex in _BLOCKED_FUTURES_SCAN_EXCHANGES:
@@ -77,7 +107,10 @@ def _is_allowed_scan_exchange(exchange: str) -> bool:
     return ex in _ALLOWED_FUTURES_SCAN_EXCHANGES
 
 
-def _parse_scan_data(raw: Any) -> Optional[ScannedRoot]:
+def _parse_scan_data(
+    raw: Any,
+    rejected_by_exchange: Optional[dict[str, int]] = None,
+) -> Optional[ScannedRoot]:
     contract_details = getattr(raw, "contractDetails", None)
     if contract_details is None:
         return None
@@ -90,8 +123,11 @@ def _parse_scan_data(raw: Any) -> Optional[ScannedRoot]:
     symbol = normalize_symbol(getattr(contract, "symbol", "") or "")
     if not symbol:
         return None
-    exchange = (getattr(contract, "exchange", "") or "").strip()
+    exchange = _normalize_scan_exchange(contract)
     if not _is_allowed_scan_exchange(exchange):
+        if rejected_by_exchange is not None:
+            key = exchange or "UNKNOWN"
+            rejected_by_exchange[key] = rejected_by_exchange.get(key, 0) + 1
         return None
     currency = (getattr(contract, "currency", "") or "USD").strip()
     rank = int(getattr(raw, "rank", 0) or 0)
@@ -106,6 +142,23 @@ def _parse_scan_data(raw: Any) -> Optional[ScannedRoot]:
     )
 
 
+async def _fetch_scanner_rows(
+    ib: IB,
+    *,
+    scan_code: str,
+    instrument: str,
+    location_code: str,
+    max_rows: int,
+) -> list[Any]:
+    sub = ScannerSubscription(
+        instrument=instrument,
+        locationCode=location_code,
+        scanCode=scan_code,
+        numberOfRows=max(1, min(_IB_MAX_SCANNER_ROWS, max_rows)),
+    )
+    return list(await ib.reqScannerDataAsync(sub) or [])
+
+
 async def scan_futures_roots_from_ib(
     ib: IB,
     *,
@@ -114,19 +167,50 @@ async def scan_futures_roots_from_ib(
     location_code: str,
     max_rows: int,
 ) -> list[ScannedRoot]:
-    sub = ScannerSubscription(
-        instrument=instrument,
-        locationCode=location_code,
-        scanCode=scan_code,
-        numberOfRows=max(1, max_rows),
+    locations = [location_code] if location_code else list(
+        _DEFAULT_US_FUTURES_LOCATION_CODES
     )
-    raw_rows = await ib.reqScannerDataAsync(sub)
     hits: list[ScannedRoot] = []
-    for row in raw_rows or []:
-        parsed = _parse_scan_data(row)
-        if parsed is not None:
-            hits.append(parsed)
-    return dedupe_scan_hits_to_roots(hits)
+    rejected_by_exchange: dict[str, int] = {}
+    raw_total = 0
+
+    for loc in locations:
+        try:
+            raw_rows = await _fetch_scanner_rows(
+                ib,
+                scan_code=scan_code,
+                instrument=instrument,
+                location_code=loc,
+                max_rows=max_rows,
+            )
+            raw_total += len(raw_rows)
+            for row in raw_rows:
+                parsed = _parse_scan_data(row, rejected_by_exchange)
+                if parsed is not None:
+                    hits.append(parsed)
+        except Exception as exc:
+            logger.warning(
+                "IBKR scanner location {} failed (scan_code={}): {}",
+                loc,
+                scan_code,
+                exc,
+            )
+
+    roots = dedupe_scan_hits_to_roots(hits)
+    if not roots:
+        if rejected_by_exchange:
+            logger.warning(
+                "IBKR scanner filtered all {} row(s); rejected exchanges: {}",
+                raw_total,
+                rejected_by_exchange,
+            )
+        elif raw_total == 0:
+            logger.warning(
+                "IBKR scanner returned no rows (locations={}, scan_code={})",
+                locations,
+                scan_code,
+            )
+    return roots
 
 
 def load_catalog_fallback() -> list[ScannedRoot]:
@@ -171,7 +255,7 @@ async def resolve_ibkr_futures_roots(
     cache_ttl_sec: float = 3600.0,
 ) -> list[ScannedRoot]:
     """Return deduped futures roots from scanner (cached) with catalog fallback."""
-    key = _cache_key(scan_code, instrument, max_rows)
+    key = _cache_key(scan_code, instrument, location_code, max_rows)
     now = time.time()
     async with _cache_lock:
         cached = _cache.get(key)
@@ -200,9 +284,11 @@ async def resolve_ibkr_futures_roots(
 
     if not roots:
         logger.error(
-            "IBKR scanner returned no futures roots (scan_code={}, instrument={})",
+            "IBKR scanner returned no futures roots "
+            "(scan_code={}, instrument={}, location_code={})",
             scan_code,
             instrument,
+            location_code or "MULTI_US_VENUES",
         )
 
     async with _cache_lock:

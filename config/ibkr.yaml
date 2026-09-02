@@ -45,7 +45,7 @@ strategies:
     quant_shortlist: 20
     quant_lookback_days: 60
     quant_news_enabled: false
-    scanner_scan_code: MOST_ACTIVE
+    scanner_scan_code: HIGH_OPEN_INTEREST
     scanner_max_rows: 300
     shortlist_pool_size: 100
     sample_method: rotate
@@ -70,7 +70,7 @@ basket_discoveries:
     check_interval_sec: 3600
     lookback_days: 90
     universe: scanner_liquid
-    scanner_scan_code: MOST_ACTIVE
+    scanner_scan_code: HIGH_OPEN_INTEREST
     scanner_max_rows: 300
     liquid_pool_size: 100
     universe_sample_size: 80
@@ -91,7 +91,7 @@ basket_discoveries:
     check_interval_sec: 3600
     lookback_days: 90
     universe: scanner_liquid
-    scanner_scan_code: MOST_ACTIVE
+    scanner_scan_code: HIGH_OPEN_INTEREST
     scanner_max_rows: 300
     liquid_pool_size: 100
     universe_sample_size: 80

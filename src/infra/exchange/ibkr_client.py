@@ -378,7 +378,7 @@ class IBKRClient(BaseExchangeClient):
     async def scan_futures_roots(
         self,
         *,
-        scan_code: str = "MOST_ACTIVE",
+        scan_code: str = "HIGH_OPEN_INTEREST",
         instrument: str = "FUT.US",
         location_code: str = "",
         max_rows: int = 300,
