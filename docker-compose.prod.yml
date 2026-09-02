@@ -263,6 +263,18 @@ services:
     environment:
       TRADING_MODE: paper
       TWS_ACCEPT_INCOMING: accept
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        export TWS_USERID="$${TWS_USERID:-$$IB_ACCOUNT}"
+        export TWS_PASSWORD="$${TWS_PASSWORD:-$$IB_PASSWORD}"
+        exec /home/ibgateway/scripts/run.sh
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/4004' || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 180s
     networks:
       - trading-net
     restart: always
@@ -277,6 +289,21 @@ services:
     environment:
       TRADING_MODE: live
       TWS_ACCEPT_INCOMING: accept
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        export TWS_USERID="$${TWS_USERID:-$$IB_ACCOUNT}"
+        export TWS_PASSWORD="$${TWS_PASSWORD:-$$IB_PASSWORD}"
+        exec /home/ibgateway/scripts/run.sh
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/4003' || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 180s
+    networks:
+      - trading-net
+    restart: always
 
   migration-ibkr-testnet:
     image: ${DOCKER_REGISTRY}/trading-engine:${APP_VERSION}
@@ -350,7 +377,7 @@ services:
       redis:
         condition: service_healthy
       ib-gateway-testnet:
-        condition: service_started
+        condition: service_healthy
     logging:
       driver: json-file
       options:
@@ -399,7 +426,7 @@ services:
       redis:
         condition: service_healthy
       ib-gateway-live:
-        condition: service_started
+        condition: service_healthy
     logging:
       driver: json-file
       options:

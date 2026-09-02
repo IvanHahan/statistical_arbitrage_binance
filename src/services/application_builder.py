@@ -47,6 +47,13 @@ _BASKET_DISCOVERY_FALLBACK_SYMBOLS = [
 ]
 
 
+def _basket_discovery_fallback_symbols(settings: Settings) -> list[str]:
+    """Binance-only emergency pool; IBKR must not fall back to crypto perps."""
+    if settings.exchange == "ibkr":
+        return []
+    return _BASKET_DISCOVERY_FALLBACK_SYMBOLS
+
+
 def _basket_discovery_config(settings: Settings, name: str) -> Any:
     configs = getattr(settings, "basket_discoveries", None) or {}
     cfg = configs.get(name)
@@ -116,7 +123,7 @@ def build_service_registry(settings: Settings) -> ServiceRegistry:
             exchange=settings.exchange,
             db_pool=db,
             scheduler=scheduler,
-            fallback_symbols=_BASKET_DISCOVERY_FALLBACK_SYMBOLS,
+            fallback_symbols=_basket_discovery_fallback_symbols(settings),
             discovery_config=discovery_config,
             position_crud=position_crud,
         )
