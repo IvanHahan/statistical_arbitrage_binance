@@ -3,7 +3,6 @@
 execution:
   execution_mode: exchange
   client_type: futures
-  dry_run: false
   leverage_ratio: null
   margin_mode: null
   order_timeout_seconds: 60

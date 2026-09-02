@@ -1,6 +1,5 @@
 """FastAPI application entry point with health check endpoint."""
 
-import os
 from datetime import datetime
 
 from fastapi import FastAPI
@@ -11,10 +10,10 @@ from src.services.registry import (
     init_service_registry,
     reset_service_registry,
 )
-from src.utils.config import Settings
+from src.utils.config import load_settings
 from src.utils.logging import configure_logging, logger
 
-settings = Settings.from_yaml(os.getenv("CONFIG_PATH", "config/binance.yaml"))
+settings = load_settings()
 configure_logging(**settings.logging.model_dump())
 
 app = FastAPI(

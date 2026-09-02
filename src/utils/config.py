@@ -4,6 +4,7 @@ Handles loading and validation of configuration from environment variables,
 YAML files, and default values.
 """
 
+import os
 from pathlib import Path
 from typing import Any, Dict, Literal
 
@@ -25,6 +26,7 @@ from src.strategies.llm_strategy import LLMStrategyConfig
 from src.strategies.trend_strategy import TrendStrategyConfig
 from src.strategies.agent_strategy import AgentStrategyConfig, is_agent_strategy
 from src.services.trading_service import TradeManagerConfig
+from src.utils.logging import logger
 
 
 class TelegramConfig(PydanticBaseSettings):
@@ -199,7 +201,10 @@ class Settings(PydanticBaseSettings):
     def from_yaml(cls, path: Path | str) -> "Settings":
         path = Path(path)
         if not path.exists():
-            return cls()  # just load from env / defaults
+            raise FileNotFoundError(
+                f"Config file not found: {path}. "
+                "Set CONFIG_PATH to a valid YAML (e.g. config/ibkr.yaml for IBKR)."
+            )
         data = yaml.safe_load(path.read_text()) or {}
 
         # Convert strategy dicts to proper config objects
@@ -234,4 +239,41 @@ class Settings(PydanticBaseSettings):
 
         obj = cls(**data)
         obj.propagate_global_config()
+        # ADR-015 D1: ``EXECUTION__DRY_RUN`` in the per-service env file
+        # must win over ``execution.dry_run`` in YAML (operator sets via
+        # env + container restart; YAML stays a dev default).
+        if "EXECUTION__DRY_RUN" in os.environ:
+            obj.execution.dry_run = cls().execution.dry_run
         return obj
+
+
+def validate_exchange_config(exchange: str, config_path: Path | str) -> None:
+    """Fail fast when ``EXCHANGE`` and ``CONFIG_PATH`` disagree (ADR-019)."""
+    name = Path(config_path).name.lower()
+    if exchange == "ibkr" and "ibkr" not in name:
+        raise ValueError(
+            f"EXCHANGE=ibkr but CONFIG_PATH={config_path!r} is not an IBKR "
+            "config (expected config/ibkr.yaml). IBKR stacks would otherwise "
+            "load Binance strategies from the wrong YAML."
+        )
+    if exchange == "binance" and "ibkr" in name:
+        raise ValueError(
+            f"EXCHANGE=binance but CONFIG_PATH={config_path!r} is an IBKR "
+            "config (expected config/binance.yaml)."
+        )
+
+
+def load_settings() -> Settings:
+    """Load settings from ``CONFIG_PATH`` with exchange/config guardrails."""
+    config_path = os.getenv("CONFIG_PATH", "config/binance.yaml")
+    settings = Settings.from_yaml(config_path)
+    validate_exchange_config(settings.exchange, config_path)
+    strategy_names = sorted(settings.strategies.keys())
+    logger.info(
+        "Config loaded: path={} exchange={} mode={} strategies={}",
+        config_path,
+        settings.exchange,
+        settings.mode,
+        strategy_names,
+    )
+    return settings

@@ -136,6 +136,14 @@ class TestExecutionConfigDryRun:
         settings = Settings.from_yaml(yaml_path)
         assert settings.execution.dry_run is True
 
+    def test_dry_run_env_overrides_yaml_false(self, tmp_path, monkeypatch):
+        """``EXECUTION__DRY_RUN=true`` wins over ``execution.dry_run: false`` in YAML."""
+        monkeypatch.setenv("EXECUTION__DRY_RUN", "true")
+        yaml_path = tmp_path / "settings.yaml"
+        yaml_path.write_text(yaml.safe_dump({"execution": {"dry_run": False}}))
+        settings = Settings.from_yaml(yaml_path)
+        assert settings.execution.dry_run is True
+
 
 # ---------------------------------------------------------------------------
 # ExchangeExecutionEngine dry-run wiring

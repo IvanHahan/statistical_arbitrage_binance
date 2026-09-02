@@ -847,8 +847,21 @@ async def _render_baskets_status(callback_query: CallbackQuery) -> None:
 
 
 async def handle_ping(client: Client, message: Message) -> None:
-    """Handle ping command to check bot responsiveness."""
-    await message.reply_text("Pong")
+    """Handle ping command to check bot responsiveness and stack identity."""
+    import os
+
+    config_path = os.getenv("CONFIG_PATH", "config/binance.yaml")
+    exchange = os.getenv("EXCHANGE", "binance")
+    mode = os.getenv("MODE", "testnet")
+    strategies = sorted(_iter_registry_strategies().keys())
+    dry_run = _is_dry_run_active()
+    await message.reply_text(
+        "Pong\n"
+        f"exchange={exchange} mode={mode}\n"
+        f"config={config_path}\n"
+        f"dry_run={dry_run}\n"
+        f"strategies={', '.join(strategies) if strategies else '(none)'}"
+    )
 
 
 async def handle_open(client: Client, message: Message) -> None:
