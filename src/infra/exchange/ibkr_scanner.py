@@ -26,15 +26,8 @@ _FALLBACK_SCAN_CODES: tuple[str, ...] = (
 )
 # IB API returns at most 50 rows per scanner subscription.
 _IB_MAX_SCANNER_ROWS = 50
-# When locationCode is empty, scan traditional US venues (not COINDERIV crypto).
-_DEFAULT_US_FUTURES_LOCATION_CODES: tuple[str, ...] = (
-    "FUT.US.CME",
-    "FUT.US.CBOT",
-    "FUT.US.NYMEX",
-    "FUT.US.COMEX",
-    "FUT.US.NYBOT",
-    "FUT.US.ICE",
-)
+# Paper/live gateways often reject FUT.US.CME sub-venues; use broad FUT.US scans.
+_BROAD_FUTURES_LOCATION_CODES: tuple[str, ...] = ("", "FUT.US")
 # Traditional US futures venues (exclude COINDERIV crypto micros).
 _ALLOWED_FUTURES_SCAN_EXCHANGES = frozenset(
     {
@@ -79,7 +72,7 @@ def _cache_key(
     location_code: str,
     max_rows: int,
 ) -> str:
-    loc = location_code or "MULTI_US_VENUES"
+    loc = location_code or "BROAD_FUT_US"
     return f"{instrument}|{loc}|{scan_code}|{max_rows}"
 
 
@@ -173,9 +166,10 @@ async def scan_futures_roots_from_ib(
     location_code: str,
     max_rows: int,
 ) -> list[ScannedRoot]:
-    locations = [location_code] if location_code else list(
-        _DEFAULT_US_FUTURES_LOCATION_CODES
-    )
+    if location_code:
+        locations = [location_code]
+    else:
+        locations = list(_BROAD_FUTURES_LOCATION_CODES)
     hits: list[ScannedRoot] = []
     rejected_by_exchange: dict[str, int] = {}
     raw_total = 0
@@ -219,8 +213,14 @@ async def scan_futures_roots_from_ib(
     return roots
 
 
+def _catalog_fallback_enabled() -> bool:
+    """True when static catalog may substitute for an empty scanner."""
+    fb = os.environ.get("IBKR_SCANNER_FALLBACK", "").lower()
+    return fb in ("catalog", "auto", "true", "1", "yes")
+
+
 def load_catalog_fallback() -> list[ScannedRoot]:
-    """Load catalog YAML when ``IBKR_SCANNER_FALLBACK=catalog`` (dev only)."""
+    """Load catalog YAML when ``IBKR_SCANNER_FALLBACK`` is enabled (ADR-024)."""
     if not _CATALOG_PATH.is_file():
         logger.warning("IBKR catalog fallback missing: {}", _CATALOG_PATH)
         return []
@@ -300,7 +300,7 @@ async def resolve_ibkr_futures_roots(
                     )
                 break
 
-    if not roots and os.environ.get("IBKR_SCANNER_FALLBACK", "").lower() == "catalog":
+    if not roots and _catalog_fallback_enabled():
         logger.warning(
             "IBKR scanner empty/failed; using catalog fallback ({})",
             _CATALOG_PATH.name,
@@ -310,10 +310,12 @@ async def resolve_ibkr_futures_roots(
     if not roots:
         logger.error(
             "IBKR scanner returned no futures roots "
-            "(scan_code={}, instrument={}, location_code={})",
+            "(scan_code={}, instrument={}, location_code={}). "
+            "Paper gateways often return COINDERIV-only hits; set "
+            "IBKR_SCANNER_FALLBACK=catalog in the env file.",
             scan_code,
             instrument,
-            location_code or "MULTI_US_VENUES",
+            location_code or "BROAD_FUT_US",
         )
 
     async with _cache_lock:

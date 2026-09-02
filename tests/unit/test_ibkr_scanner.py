@@ -61,9 +61,6 @@ async def test_scan_futures_roots_from_ib_parses_rows():
             ],
             [],
             [],
-            [],
-            [],
-            [],
         ]
     )
     roots = await scan_futures_roots_from_ib(
@@ -77,7 +74,7 @@ async def test_scan_futures_roots_from_ib_parses_rows():
     assert "ES" in symbols
     assert "NQ" in symbols
     assert len(roots) == 2
-    assert ib.reqScannerDataAsync.await_count == 6
+    assert ib.reqScannerDataAsync.await_count == 2
 
 
 @pytest.mark.asyncio
@@ -130,6 +127,16 @@ async def test_scan_futures_roots_excludes_coinderiv():
         max_rows=50,
     )
     assert [r.symbol for r in roots] == ["ES"]
+
+
+@pytest.mark.asyncio
+async def test_resolve_ibkr_futures_roots_catalog_fallback(monkeypatch):
+    monkeypatch.setenv("IBKR_SCANNER_FALLBACK", "catalog")
+    client = MagicMock()
+    client.scan_futures_roots = AsyncMock(return_value=[])
+    roots = await resolve_ibkr_futures_roots(client, max_rows=100)
+    assert len(roots) >= 10
+    assert any(r.symbol == "ES" for r in roots)
 
 
 @pytest.mark.asyncio
