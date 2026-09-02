@@ -53,13 +53,22 @@ async def resolve_discovery_universe(
     else:
         pool = await build_liquid_pool(client, cfg, exchange=exchange)
 
-    if not pool and fallback_symbols:
-        logger.warning(
-            "Universe pool empty for '{}'; using {} fallback symbol(s)",
+    if not pool:
+        if fallback_symbols:
+            logger.warning(
+                "Universe pool empty for '{}' (exchange={}); using {} "
+                "emergency fallback symbol(s)",
+                strategy_name,
+                exchange,
+                len(fallback_symbols),
+            )
+            return list(fallback_symbols)
+        logger.error(
+            "Universe pool empty for '{}' (exchange={}); discovery cannot proceed",
             strategy_name,
-            len(fallback_symbols),
+            exchange,
         )
-        return list(fallback_symbols)
+        return []
 
     if isinstance(cfg.universe, list) and cfg.universe_sample_size is None:
         symbols = [p.symbol for p in pool]
