@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Callable, List, Union
 
 from src.domain import TickData
@@ -12,6 +13,8 @@ from src.infra.exchange.ibkr_ticker import ib_ticker_quote, ib_ticker_timestamp_
 from src.services.market_data_feed import TickCallback
 from src.utils.logging import logger
 
+_POLL_INTERVAL_SEC = 2.0
+
 
 class IBKRMarketDataFeed:
     """Streams normalized :class:`TickData` via ``reqMktData``."""
@@ -20,6 +23,8 @@ class IBKRMarketDataFeed:
         self._client = client
         self._stop = asyncio.Event()
         self._subscriptions: list[tuple[str, object, object]] = []
+        self._seeded_symbols: set[str] = set()
+        self._logged_first_tick: set[str] = set()
 
     async def close(self) -> None:
         self._stop.set()
@@ -30,6 +35,8 @@ class IBKRMarketDataFeed:
             except Exception as exc:
                 logger.debug("cancelMktData failed: {}", exc)
         self._subscriptions.clear()
+        self._seeded_symbols.clear()
+        self._logged_first_tick.clear()
         self._stop.clear()
         logger.info("IBKRMarketDataFeed closed")
 
@@ -38,15 +45,24 @@ class IBKRMarketDataFeed:
         symbol: str,
         ticker: object,
         callback: TickCallback | None,
-    ) -> None:
+    ) -> bool:
         if callback is None or self._stop.is_set():
-            return
+            return False
         tick = _ticker_to_tickdata(symbol, ticker)
         if tick is None:
-            return
+            return False
+        if symbol not in self._logged_first_tick:
+            self._logged_first_tick.add(symbol)
+            logger.info(
+                "IBKRMarketDataFeed first tick for {} price={} ts={}",
+                symbol,
+                tick.price,
+                tick.timestamp,
+            )
         result = callback(symbol, tick)
         if asyncio.iscoroutine(result):
             await result
+        return True
 
     async def _seed_symbol(
         self,
@@ -55,14 +71,17 @@ class IBKRMarketDataFeed:
         callback: TickCallback | None,
     ) -> None:
         """Snapshot seed — delayed CME data often has ``last`` but not bid/ask."""
+        root = normalize_symbol(sym)
         try:
             tickers = await self._client.ib.reqTickersAsync(contract)
         except Exception as exc:
-            logger.debug("IBKR seed reqTickers failed for {}: {}", sym, exc)
+            logger.warning("IBKR seed reqTickers failed for {}: {}", root, exc)
             return
         if not tickers:
+            logger.warning("IBKR seed reqTickers returned no rows for {}", root)
             return
-        await self._dispatch_tick(normalize_symbol(sym), tickers[0], callback)
+        if await self._dispatch_tick(root, tickers[0], callback):
+            self._seeded_symbols.add(root)
 
     async def watch_ticker(
         self,
@@ -76,9 +95,20 @@ class IBKRMarketDataFeed:
         await self._client.ensure_connected()
         ib = self._client.ib
 
+        subscribed = 0
         for sym in symbol_list:
-            contract = await self._client._resolve_contract(sym, purpose="execution")
             root = normalize_symbol(sym)
+            try:
+                contract = await self._client._resolve_contract(
+                    sym, purpose="execution"
+                )
+            except Exception as exc:
+                logger.error(
+                    "IBKRMarketDataFeed failed to resolve contract for {}: {}",
+                    root,
+                    exc,
+                )
+                continue
 
             def _make_handler(symbol: str) -> Callable[[object], None]:
                 def _on_update(ticker: object) -> None:
@@ -93,11 +123,31 @@ class IBKRMarketDataFeed:
             ticker.updateEvent += _make_handler(root)
             self._subscriptions.append((root, contract, ticker))
             asyncio.create_task(self._seed_symbol(sym, contract, callback))
+            subscribed += 1
 
-        logger.info("IBKRMarketDataFeed subscribed to {} symbol(s)", len(symbol_list))
+        if subscribed == 0:
+            logger.error(
+                "IBKRMarketDataFeed subscribed to 0/{} symbol(s); "
+                "check root map / contract resolution",
+                len(symbol_list),
+            )
+            return
 
+        logger.info(
+            "IBKRMarketDataFeed subscribed to {}/{} symbol(s)",
+            subscribed,
+            len(symbol_list),
+        )
+
+        last_poll = time.monotonic()
         while not self._stop.is_set():
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(0.25)
+            now = time.monotonic()
+            if now - last_poll < _POLL_INTERVAL_SEC:
+                continue
+            last_poll = now
+            for root, _contract, ticker in list(self._subscriptions):
+                await self._dispatch_tick(root, ticker, callback)
 
 
 def _ticker_to_tickdata(symbol: str, ticker: object) -> TickData | None:

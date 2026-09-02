@@ -14,6 +14,8 @@ roots:
   - {symbol: ZN, exchange: CBOT, currency: USD}
   - {symbol: ZF, exchange: CBOT, currency: USD}
   - {symbol: ZT, exchange: CBOT, currency: USD}
+  - {symbol: TN, exchange: CBOT, currency: USD}
+  - {symbol: UB, exchange: CBOT, currency: USD}
   - {symbol: MES, exchange: CME, currency: USD}
   - {symbol: MNQ, exchange: CME, currency: USD}
   - {symbol: M2K, exchange: CME, currency: USD}

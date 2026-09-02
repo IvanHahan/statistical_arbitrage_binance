@@ -346,8 +346,33 @@ class MarketCollectorService(Service):
             entries = await self._exchange_client.fetch_book_tickers()
         except Exception as exc:  # noqa: BLE001
             logger.warning(f"prefetch_last_tickers: fetch failed: {exc}")
+            entries = []
+
+        cached = self._cache_prefetch_entries(entries)
+        if cached == 0 and entries == [] and self.symbols:
+            cached = await self._prefetch_book_tickers_per_symbol()
+        return cached
+
+    async def _prefetch_book_tickers_per_symbol(self) -> int:
+        """IBKR has no bulk bookTicker REST — snapshot each subscribed root."""
+        fetch_one = getattr(self._exchange_client, "fetch_book_ticker", None)
+        if not callable(fetch_one):
             return 0
 
+        cached = 0
+        for symbol in self.symbols:
+            try:
+                entry = await fetch_one(symbol)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug(
+                    f"prefetch_last_tickers: snapshot failed for {symbol}: {exc}"
+                )
+                continue
+            if self._cache_prefetch_entry(symbol, entry):
+                cached += 1
+        return cached
+
+    def _cache_prefetch_entries(self, entries: list[dict]) -> int:
         if not entries:
             return 0
 
@@ -362,36 +387,39 @@ class MarketCollectorService(Service):
             entry = by_symbol.get(symbol.upper())
             if entry is None:
                 continue
-            try:
-                bid = float(entry.get("bid_price", 0))
-                ask = float(entry.get("ask_price", 0))
-                bid_qty = float(entry.get("bid_qty", 0))
-                ask_qty = float(entry.get("ask_qty", 0))
-                timestamp_ms = int(entry.get("time", 0))
-            except (TypeError, ValueError) as exc:
-                logger.warning(
-                    f"prefetch_last_tickers: bad payload for {symbol}: {exc}"
-                )
-                continue
-
-            if bid <= 0 and ask <= 0:
-                continue
-
-            tick = TickData(
-                symbol=symbol,
-                timestamp=timestamp_ms
-                or int(datetime.now(timezone.utc).timestamp() * 1000),
-                price=(bid + ask) / 2 if bid and ask else max(bid, ask),
-                volume=bid_qty + ask_qty,
-                bid=bid,
-                ask=ask,
-                bid_volume=bid_qty,
-                ask_volume=ask_qty,
-            )
-            self._last_known_tick[symbol] = tick
-            cached += 1
-
+            if self._cache_prefetch_entry(symbol, entry):
+                cached += 1
         return cached
+
+    def _cache_prefetch_entry(self, symbol: str, entry: dict) -> bool:
+        try:
+            bid = float(entry.get("bid_price", 0))
+            ask = float(entry.get("ask_price", 0))
+            bid_qty = float(entry.get("bid_qty", 0))
+            ask_qty = float(entry.get("ask_qty", 0))
+            timestamp_ms = int(entry.get("time", 0))
+        except (TypeError, ValueError) as exc:
+            logger.warning(
+                f"prefetch_last_tickers: bad payload for {symbol}: {exc}"
+            )
+            return False
+
+        if bid <= 0 and ask <= 0:
+            return False
+
+        tick = TickData(
+            symbol=symbol,
+            timestamp=timestamp_ms
+            or int(datetime.now(timezone.utc).timestamp() * 1000),
+            price=(bid + ask) / 2 if bid and ask else max(bid, ask),
+            volume=bid_qty + ask_qty,
+            bid=bid,
+            ask=ask,
+            bid_volume=bid_qty,
+            ask_volume=ask_qty,
+        )
+        self._last_known_tick[symbol] = tick
+        return True
 
     def get_metrics(self) -> dict:
         if self.metrics.last_update_timestamp:

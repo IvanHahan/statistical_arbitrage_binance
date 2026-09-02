@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from datetime import date, datetime, timezone
 from typing import Any, Optional
 
@@ -10,6 +11,8 @@ def _positive_float(value: Any) -> float:
     try:
         parsed = float(value or 0)
     except (TypeError, ValueError):
+        return 0.0
+    if math.isnan(parsed) or math.isinf(parsed):
         return 0.0
     return parsed if parsed > 0 else 0.0
 

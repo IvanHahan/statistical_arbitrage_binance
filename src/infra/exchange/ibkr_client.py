@@ -27,6 +27,7 @@ from src.infra.exchange.ibkr_contract_resolve import pick_front_month_contract
 from src.infra.exchange.ibkr_config import IBKRClientConfig
 from src.infra.exchange.ibkr_contracts import (
     ContractPurpose,
+    bootstrap_ibkr_root_map,
     lookup_exchange_currency,
     normalize_symbol,
 )
@@ -203,6 +204,12 @@ class IBKRClient(BaseExchangeClient):
                     fetchFields=StartupFetchNONE,
                 )
                 self._connected = True
+                bootstrapped = bootstrap_ibkr_root_map()
+                if bootstrapped:
+                    logger.info(
+                        "IBKR root map bootstrapped with {} catalog/default root(s)",
+                        bootstrapped,
+                    )
                 self._ib.reqMarketDataType(self.config.market_data_type)
                 if self.config.market_data_type != 1:
                     logger.info(

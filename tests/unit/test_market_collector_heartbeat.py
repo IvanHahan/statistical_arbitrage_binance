@@ -82,6 +82,23 @@ class TestCollectorCache:
 
 class TestPrefetchLastTickers:
     @pytest.mark.asyncio
+    async def test_prefetch_per_symbol_when_bulk_empty(self, collector):
+        collector._exchange_client.fetch_book_tickers = AsyncMock(return_value=[])
+        collector._exchange_client.fetch_book_ticker = AsyncMock(
+            return_value={
+                "symbol": "ZN",
+                "bid_price": 110.25,
+                "ask_price": 110.25,
+                "bid_qty": 1.0,
+                "ask_qty": 1.0,
+                "time": 1700000000000,
+            }
+        )
+        collector.symbols = ["ZN"]
+        assert await collector.prefetch_last_tickers() == 1
+        assert collector.get_last_known_tick("ZN") is not None
+
+    @pytest.mark.asyncio
     async def test_populates_cache_from_rest_response(self, collector):
         collector._exchange_client.fetch_book_tickers = AsyncMock(
             return_value=[

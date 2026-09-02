@@ -7,8 +7,11 @@ historical data and execution (ContFuture rejects ``endDateTime``).
 
 from __future__ import annotations
 
+from functools import lru_cache
+from pathlib import Path
 from typing import Literal, Tuple
 
+import yaml
 from ib_async import ContFuture, Contract, Future
 
 ContractPurpose = Literal["discovery", "execution"]
@@ -24,6 +27,10 @@ _DEFAULT_FUTURES_MAP: dict[str, Tuple[str, str]] = {
     "NG": ("NYMEX", "USD"),
     "ZB": ("CBOT", "USD"),
     "ZN": ("CBOT", "USD"),
+    "ZF": ("CBOT", "USD"),
+    "ZT": ("CBOT", "USD"),
+    "TN": ("CBOT", "USD"),
+    "UB": ("CBOT", "USD"),
     "SI": ("COMEX", "USD"),
     "HG": ("COMEX", "USD"),
 }
@@ -48,6 +55,48 @@ def register_root_from_scan(root: str, exchange: str, currency: str) -> None:
 def clear_scan_root_map_for_tests() -> None:
     """Clear runtime scan map (unit tests only)."""
     _SCAN_ROOT_MAP.clear()
+    _catalog_futures_map.cache_clear()
+
+
+_CATALOG_PATH = (
+    Path(__file__).resolve().parents[3] / "config" / "ibkr_futures_catalog.yaml"
+)
+
+
+@lru_cache(maxsize=1)
+def _catalog_futures_map() -> dict[str, Tuple[str, str]]:
+    """YAML catalog roots for lookup when the in-memory scan map is cold."""
+    if not _CATALOG_PATH.is_file():
+        return {}
+    data = yaml.safe_load(_CATALOG_PATH.read_text()) or {}
+    out: dict[str, Tuple[str, str]] = {}
+    for item in data.get("roots") or []:
+        if isinstance(item, str):
+            sym = normalize_symbol(item)
+            exchange, currency = "CME", "USD"
+        elif isinstance(item, dict):
+            sym = normalize_symbol(str(item.get("symbol", "")))
+            exchange = str(item.get("exchange", "CME"))
+            currency = str(item.get("currency", "USD"))
+        else:
+            continue
+        if sym:
+            out[sym] = (exchange, currency)
+    return out
+
+
+def bootstrap_ibkr_root_map() -> int:
+    """Register catalog roots so contract lookup works before the scanner runs."""
+    count = 0
+    for root, (exchange, currency) in _catalog_futures_map().items():
+        if root not in _SCAN_ROOT_MAP:
+            register_root_from_scan(root, exchange, currency)
+            count += 1
+    for root, pair in _DEFAULT_FUTURES_MAP.items():
+        if root not in _SCAN_ROOT_MAP:
+            register_root_from_scan(root, pair[0], pair[1])
+            count += 1
+    return count
 
 
 def lookup_exchange_currency(symbol: str) -> Tuple[str, str]:
@@ -57,6 +106,9 @@ def lookup_exchange_currency(symbol: str) -> Tuple[str, str]:
         return _SCAN_ROOT_MAP[root]
     if root in _DEFAULT_FUTURES_MAP:
         return _DEFAULT_FUTURES_MAP[root]
+    catalog = _catalog_futures_map()
+    if root in catalog:
+        return catalog[root]
     raise ValueError(
         f"Unknown IBKR futures symbol {root!r}; "
         f"scanner must register root before use"
@@ -78,6 +130,7 @@ def build_contract(
 __all__ = [
     "ContractPurpose",
     "FUTURES_ROOTS",
+    "bootstrap_ibkr_root_map",
     "build_contract",
     "clear_scan_root_map_for_tests",
     "lookup_exchange_currency",
