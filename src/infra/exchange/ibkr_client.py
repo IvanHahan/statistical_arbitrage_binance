@@ -31,6 +31,7 @@ from src.infra.exchange.ibkr_contracts import (
     normalize_symbol,
 )
 from src.infra.exchange.ibkr_scanner import ScannedRoot, scan_futures_roots_from_ib
+from src.infra.exchange.ibkr_ticker import ib_ticker_quote
 from src.utils.logging import logger
 
 
@@ -358,14 +359,16 @@ class IBKRClient(BaseExchangeClient):
         if not tickers:
             raise IBKRClientError(f"No ticker for {symbol}")
         t = tickers[0]
-        bid = float(t.bid or 0)
-        ask = float(t.ask or 0)
+        quote = ib_ticker_quote(t)
+        if quote is None:
+            raise IBKRClientError(f"No usable price for {symbol}")
+        price, bid, ask, bid_qty, ask_qty = quote
         return {
             "symbol": normalize_symbol(symbol),
             "bid_price": bid,
             "ask_price": ask,
-            "bid_qty": float(t.bidSize or 0),
-            "ask_qty": float(t.askSize or 0),
+            "bid_qty": bid_qty,
+            "ask_qty": ask_qty,
             "time": int(time.time() * 1000),
         }
 
