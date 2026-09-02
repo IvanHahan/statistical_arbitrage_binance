@@ -291,6 +291,9 @@ services:
       timeout: 5s
       retries: 20
       start_period: 180s
+    networks:
+      - trading_network
+    restart: unless-stopped
 
   migration-ibkr-testnet:
     build:

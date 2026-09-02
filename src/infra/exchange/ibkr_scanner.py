@@ -278,6 +278,7 @@ async def resolve_ibkr_futures_roots(
 
     scan_fn = getattr(client, "scan_futures_roots", None)
     roots: list[ScannedRoot] = []
+    gateway_unreachable = False
     if callable(scan_fn):
         for code in _scan_codes_to_try(scan_code):
             try:
@@ -288,6 +289,9 @@ async def resolve_ibkr_futures_roots(
                     max_rows=max_rows,
                 )
             except Exception as exc:
+                msg = str(exc).lower()
+                if "connect failed" in msg or "name resolution" in msg:
+                    gateway_unreachable = True
                 logger.warning("IBKR scanner failed (scan_code={}): {}", code, exc)
                 continue
             if attempt:
@@ -308,15 +312,23 @@ async def resolve_ibkr_futures_roots(
         roots = load_catalog_fallback()
 
     if not roots:
-        logger.error(
-            "IBKR scanner returned no futures roots "
-            "(scan_code={}, instrument={}, location_code={}). "
-            "Paper gateways often return COINDERIV-only hits; set "
-            "IBKR_SCANNER_FALLBACK=catalog in the env file.",
-            scan_code,
-            instrument,
-            location_code or "BROAD_FUT_US",
-        )
+        if gateway_unreachable:
+            logger.error(
+                "IBKR gateway unreachable; scanner skipped. "
+                "Ensure ib-gateway-live is running on trading_network and "
+                "IBKR_HOST resolves inside the app container "
+                "(docker compose: IBKR_HOST=ib-gateway-live, IBKR_PORT=4003)."
+            )
+        else:
+            logger.error(
+                "IBKR scanner returned no futures roots "
+                "(scan_code={}, instrument={}, location_code={}). "
+                "Paper gateways often return COINDERIV-only hits; set "
+                "IBKR_SCANNER_FALLBACK=catalog in the env file.",
+                scan_code,
+                instrument,
+                location_code or "BROAD_FUT_US",
+            )
 
     async with _cache_lock:
         _cache[key] = (now, roots)
