@@ -36,6 +36,16 @@ class IBKRClientConfig(BaseSettings):
         default="USD",
         description="Default contract currency",
     )
+    connect_timeout: float = Field(
+        default=30.0,
+        ge=1.0,
+        description="Seconds to wait for IB Gateway TCP/API handshake.",
+    )
+    connect_max_retries: int = Field(
+        default=5,
+        ge=1,
+        description="Connection attempts before giving up on IB Gateway.",
+    )
 
     class Config:
         env_prefix = "IBKR_"

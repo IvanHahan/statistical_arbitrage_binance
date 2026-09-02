@@ -263,6 +263,10 @@ services:
     environment:
       TRADING_MODE: paper
       TWS_ACCEPT_INCOMING: accept
+      READ_ONLY_API: "no"
+      BYPASS_WARNING: "yes"
+      TWOFA_TIMEOUT_ACTION: restart
+      RELOGIN_AFTER_TWOFA_TIMEOUT: "yes"
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
@@ -270,11 +274,11 @@ services:
         export TWS_PASSWORD="$${TWS_PASSWORD:-$$IB_PASSWORD}"
         exec /home/ibgateway/scripts/run.sh
     healthcheck:
-      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/4004' || exit 1"]
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/4002' || exit 1"]
       interval: 15s
       timeout: 5s
-      retries: 20
-      start_period: 180s
+      retries: 30
+      start_period: 300s
     networks:
       - trading-net
     restart: always
@@ -289,6 +293,10 @@ services:
     environment:
       TRADING_MODE: live
       TWS_ACCEPT_INCOMING: accept
+      READ_ONLY_API: "no"
+      BYPASS_WARNING: "yes"
+      TWOFA_TIMEOUT_ACTION: restart
+      RELOGIN_AFTER_TWOFA_TIMEOUT: "yes"
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
@@ -296,11 +304,11 @@ services:
         export TWS_PASSWORD="$${TWS_PASSWORD:-$$IB_PASSWORD}"
         exec /home/ibgateway/scripts/run.sh
     healthcheck:
-      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/4003' || exit 1"]
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/4001' || exit 1"]
       interval: 15s
       timeout: 5s
-      retries: 20
-      start_period: 180s
+      retries: 30
+      start_period: 300s
     networks:
       - trading-net
     restart: always

@@ -94,6 +94,18 @@ def test_bars_to_candlesticks_empty():
 @pytest.mark.asyncio
 async def test_connect_failure_raises(ibkr_config, mock_ib):
     mock_ib.connectAsync = AsyncMock(side_effect=RuntimeError("refused"))
+    ibkr_config.connect_max_retries = 2
     client = IBKRClient(ibkr_config, ib=mock_ib)
-    with pytest.raises(IBKRClientError, match="connect failed"):
+    with pytest.raises(IBKRClientError, match="connect failed after 2"):
         await client.ensure_connected()
+    assert mock_ib.connectAsync.await_count == 2
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_ensure_connected_passes_timeout(ibkr_config, mock_ib):
+    ibkr_config.connect_timeout = 45.0
+    client = IBKRClient(ibkr_config, ib=mock_ib)
+    await client.ensure_connected()
+    mock_ib.connectAsync.assert_awaited_once()
+    assert mock_ib.connectAsync.await_args.kwargs["timeout"] == 45.0

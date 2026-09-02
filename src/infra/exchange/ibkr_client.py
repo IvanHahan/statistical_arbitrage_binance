@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from ib_async import IB, Future, LimitOrder, MarketOrder, Order as IBOrder, Trade
+from ib_async.ib import StartupFetchNONE
 
 from src.domain import (
     AccountInfo,
@@ -110,17 +111,40 @@ class IBKRClient(BaseExchangeClient):
     async def ensure_connected(self) -> None:
         if self._connected and self._ib.isConnected():
             return
-        try:
-            await self._ib.connectAsync(
-                self.config.host,
-                self.config.port,
-                clientId=self.config.client_id,
-                readonly=False,
-            )
-        except Exception as exc:
-            raise IBKRClientError(f"IB Gateway connect failed: {exc}") from exc
-        self._connected = True
-        logger.info("IBKRClient connected to gateway")
+        last_error: Optional[Exception] = None
+        for attempt in range(1, self.config.connect_max_retries + 1):
+            try:
+                await self._ib.connectAsync(
+                    self.config.host,
+                    self.config.port,
+                    clientId=self.config.client_id,
+                    readonly=False,
+                    timeout=self.config.connect_timeout,
+                    fetchFields=StartupFetchNONE,
+                )
+                self._connected = True
+                logger.info(
+                    "IBKRClient connected to gateway (attempt {}/{})",
+                    attempt,
+                    self.config.connect_max_retries,
+                )
+                return
+            except Exception as exc:
+                last_error = exc
+                logger.warning(
+                    "IBKR connect attempt {}/{} to {}:{} failed: {}",
+                    attempt,
+                    self.config.connect_max_retries,
+                    self.config.host,
+                    self.config.port,
+                    exc,
+                )
+                if attempt < self.config.connect_max_retries:
+                    await asyncio.sleep(min(2.0 * attempt, 10.0))
+        raise IBKRClientError(
+            f"IB Gateway connect failed after {self.config.connect_max_retries} "
+            f"attempt(s): {last_error}"
+        ) from last_error
 
     async def close(self) -> None:
         if self._ib.isConnected():
