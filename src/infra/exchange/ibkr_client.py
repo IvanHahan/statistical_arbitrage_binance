@@ -104,6 +104,42 @@ def _bars_to_candlesticks(bars: Any) -> List[Candlestick]:
     return out
 
 
+# Account summary tags mapped to AccountInfo numerics (IB sends strings too).
+_ACCOUNT_SUMMARY_NUMERIC_TAGS = frozenset(
+    {
+        "InitMarginReq",
+        "MaintMarginReq",
+        "NetLiquidation",
+        "UnrealizedPnL",
+        "FullInitMarginReq",
+        "TotalCashValue",
+        "AvailableFunds",
+    }
+)
+
+
+def _parse_account_summary_row(tag: str, value: Any) -> Optional[float]:
+    """Parse IB account summary value; skip non-numeric tags (e.g. AccountType)."""
+    if value is None or value == "":
+        return None
+    if tag not in _ACCOUNT_SUMMARY_NUMERIC_TAGS:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        logger.debug("Skipping non-numeric account summary {}={!r}", tag, value)
+        return None
+
+
+def _account_summary_values(summary: Any) -> dict[str, float]:
+    values: dict[str, float] = {}
+    for row in summary or []:
+        parsed = _parse_account_summary_row(getattr(row, "tag", ""), row.value)
+        if parsed is not None:
+            values[row.tag] = parsed
+    return values
+
+
 class IBKRClient(BaseExchangeClient):
     """Async IBKR client wrapping ``ib_async.Ib``."""
 
@@ -356,7 +392,7 @@ class IBKRClient(BaseExchangeClient):
     async def account_info(self) -> AccountInfo:
         await self.ensure_connected()
         summary = await self._ib.accountSummaryAsync()
-        values = {row.tag: float(row.value) for row in summary if row.value}
+        values = _account_summary_values(summary)
         positions_raw = await self._ib.reqPositionsAsync()
         positions = [_position_from_ib(p) for p in positions_raw]
         return AccountInfo(

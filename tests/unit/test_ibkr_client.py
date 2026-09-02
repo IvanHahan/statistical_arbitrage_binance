@@ -135,6 +135,21 @@ async def test_account_info_uses_async_ib_calls(ibkr_config, mock_ib):
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+async def test_account_info_skips_non_numeric_summary_tags(ibkr_config, mock_ib):
+    rows = [
+        MagicMock(tag="AccountType", value="INDIVIDUAL"),
+        MagicMock(tag="NetLiquidation", value="100000.50"),
+        MagicMock(tag="AvailableFunds", value="95000.25"),
+    ]
+    mock_ib.accountSummaryAsync = AsyncMock(return_value=rows)
+    client = IBKRClient(ibkr_config, ib=mock_ib)
+    info = await client.account_info()
+    assert info.total_wallet_balance == 100000.50
+    assert info.available_balance == 95000.25
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_connect_failure_raises(ibkr_config, mock_ib):
     mock_ib.connectAsync = AsyncMock(side_effect=RuntimeError("refused"))
     ibkr_config.connect_max_retries = 2
