@@ -42,7 +42,7 @@ class IBKRClientConfig(BaseSettings):
         description="Seconds to wait for IB Gateway TCP/API handshake.",
     )
     connect_max_retries: int = Field(
-        default=5,
+        default=10,
         ge=1,
         description="Connection attempts before giving up on IB Gateway.",
     )
