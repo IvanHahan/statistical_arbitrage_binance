@@ -17,7 +17,13 @@ from src.infra.exchange.ibkr_contracts import normalize_symbol, register_root_fr
 from src.utils.logging import logger
 
 _DEFAULT_INSTRUMENT = "FUT.US"
-_DEFAULT_SCAN_CODE = "HIGH_OPEN_INTEREST"
+_DEFAULT_SCAN_CODE = "MOST_ACTIVE"
+# Gateways often disable HIGH_OPEN_INTEREST for FUT.US; try these in order.
+_FALLBACK_SCAN_CODES: tuple[str, ...] = (
+    "MOST_ACTIVE",
+    "HOT_BY_VOLUME",
+    "TOP_PERC_GAIN",
+)
 # IB API returns at most 50 rows per scanner subscription.
 _IB_MAX_SCANNER_ROWS = 50
 # When locationCode is empty, scan traditional US venues (not COINDERIV crypto).
@@ -245,6 +251,14 @@ def load_catalog_fallback() -> list[ScannedRoot]:
     return dedupe_scan_hits_to_roots(out)
 
 
+def _scan_codes_to_try(primary: str) -> list[str]:
+    ordered = [primary.strip().upper() or _DEFAULT_SCAN_CODE]
+    for code in _FALLBACK_SCAN_CODES:
+        if code not in ordered:
+            ordered.append(code)
+    return ordered
+
+
 async def resolve_ibkr_futures_roots(
     client: BaseExchangeClient,
     *,
@@ -265,15 +279,26 @@ async def resolve_ibkr_futures_roots(
     scan_fn = getattr(client, "scan_futures_roots", None)
     roots: list[ScannedRoot] = []
     if callable(scan_fn):
-        try:
-            roots = await scan_fn(
-                scan_code=scan_code,
-                instrument=instrument,
-                location_code=location_code,
-                max_rows=max_rows,
-            )
-        except Exception as exc:
-            logger.error("IBKR scanner failed: {}", exc)
+        for code in _scan_codes_to_try(scan_code):
+            try:
+                attempt = await scan_fn(
+                    scan_code=code,
+                    instrument=instrument,
+                    location_code=location_code,
+                    max_rows=max_rows,
+                )
+            except Exception as exc:
+                logger.warning("IBKR scanner failed (scan_code={}): {}", code, exc)
+                continue
+            if attempt:
+                roots = attempt
+                if code != scan_code:
+                    logger.warning(
+                        "IBKR scanner scan_code={} unavailable/empty; using {}",
+                        scan_code,
+                        code,
+                    )
+                break
 
     if not roots and os.environ.get("IBKR_SCANNER_FALLBACK", "").lower() == "catalog":
         logger.warning(

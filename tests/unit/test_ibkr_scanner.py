@@ -68,7 +68,7 @@ async def test_scan_futures_roots_from_ib_parses_rows():
     )
     roots = await scan_futures_roots_from_ib(
         ib,
-        scan_code="HIGH_OPEN_INTEREST",
+        scan_code="MOST_ACTIVE",
         instrument="FUT.US",
         location_code="",
         max_rows=50,
@@ -88,7 +88,7 @@ async def test_scan_futures_roots_single_location_skips_multi_venue():
     )
     roots = await scan_futures_roots_from_ib(
         ib,
-        scan_code="HIGH_OPEN_INTEREST",
+        scan_code="MOST_ACTIVE",
         instrument="FUT.US",
         location_code="FUT.US.NYMEX",
         max_rows=50,
@@ -124,12 +124,31 @@ async def test_scan_futures_roots_excludes_coinderiv():
     )
     roots = await scan_futures_roots_from_ib(
         ib,
-        scan_code="HIGH_OPEN_INTEREST",
+        scan_code="MOST_ACTIVE",
         instrument="FUT.US",
         location_code="FUT.US.CME",
         max_rows=50,
     )
     assert [r.symbol for r in roots] == ["ES"]
+
+
+@pytest.mark.asyncio
+async def test_resolve_ibkr_futures_roots_falls_back_scan_code():
+    client = MagicMock()
+    client.scan_futures_roots = AsyncMock(
+        side_effect=[
+            [],
+            [ScannedRoot("ES", "CME", "USD", rank=0, scanner_weight=999.0)],
+        ]
+    )
+    roots = await resolve_ibkr_futures_roots(
+        client,
+        scan_code="HIGH_OPEN_INTEREST",
+        max_rows=100,
+    )
+    assert len(roots) == 1
+    assert roots[0].symbol == "ES"
+    assert client.scan_futures_roots.await_count == 2
 
 
 @pytest.mark.asyncio

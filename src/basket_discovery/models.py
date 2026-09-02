@@ -238,7 +238,7 @@ class BasketDiscoveryConfig(BaseModel):
     )
     # IBKR Market Scanner (ADR-024)
     scanner_scan_code: str = Field(
-        default="HIGH_OPEN_INTEREST",
+        default="MOST_ACTIVE",
         description="IBKR scanner scanCode when universe=scanner_liquid.",
     )
     scanner_instrument: str = Field(

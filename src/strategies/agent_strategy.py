@@ -76,7 +76,7 @@ class AgentStrategyConfig(BaseModel):
         description="Optional DuckDuckGo headline spike (rate-limited subset).",
     )
     scanner_scan_code: str = Field(
-        default="HIGH_OPEN_INTEREST",
+        default="MOST_ACTIVE",
         description="IBKR Market Scanner scanCode (futures_ibkr).",
     )
     scanner_instrument: str = Field(
