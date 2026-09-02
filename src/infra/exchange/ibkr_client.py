@@ -8,7 +8,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from ib_async import IB, LimitOrder, MarketOrder, Order as IBOrder, Trade
+from ib_async import IB, Future, LimitOrder, MarketOrder, Order as IBOrder, Trade
 
 from src.domain import (
     AccountInfo,
@@ -22,10 +22,11 @@ from src.domain import (
     PriceFilter,
 )
 from src.infra.exchange.base import BaseExchangeClient, ExchangeClientError
+from src.infra.exchange.ibkr_contract_resolve import pick_front_month_contract
 from src.infra.exchange.ibkr_config import IBKRClientConfig
 from src.infra.exchange.ibkr_contracts import (
     ContractPurpose,
-    build_contract,
+    lookup_exchange_currency,
     normalize_symbol,
 )
 from src.infra.exchange.ibkr_scanner import ScannedRoot, scan_futures_roots_from_ib
@@ -153,11 +154,20 @@ class IBKRClient(BaseExchangeClient):
         if purpose == "execution" and root in self._execution_contract_cache:
             return self._execution_contract_cache[root]
 
-        contract = build_contract(root, purpose=purpose)
-        qualified = await self._ib.qualifyContractsAsync(contract)
-        if not qualified:
-            raise IBKRClientError(f"Could not qualify IBKR contract for {root}")
-        resolved = qualified[0]
+        exchange, currency = lookup_exchange_currency(root)
+        template = Future(symbol=root, exchange=exchange, currency=currency)
+
+        # Front-month FUT supports endDateTime on historical requests; ContFuture
+        # does not (IB error 10339). Discovery and execution both use front month.
+        details = await self._ib.reqContractDetailsAsync(template)
+        if not details:
+            qualified = await self._ib.qualifyContractsAsync(template)
+            if not qualified:
+                raise IBKRClientError(f"Could not qualify IBKR contract for {root}")
+            resolved = pick_front_month_contract(qualified)
+        else:
+            resolved = pick_front_month_contract([d.contract for d in details])
+
         if purpose == "execution":
             self._execution_contract_cache[root] = resolved
         return resolved

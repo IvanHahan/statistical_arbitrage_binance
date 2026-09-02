@@ -19,6 +19,14 @@ def mock_ib():
     ib = MagicMock()
     ib.isConnected.return_value = True
     ib.connectAsync = AsyncMock()
+    es_contract = MagicMock(
+        secType="FUT",
+        symbol="ES",
+        lastTradeDateOrContractMonth="20260919",
+    )
+    ib.reqContractDetailsAsync = AsyncMock(
+        return_value=[MagicMock(contract=es_contract)]
+    )
     ib.qualifyContractsAsync = AsyncMock(
         side_effect=lambda c: [c]
     )

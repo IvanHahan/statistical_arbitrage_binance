@@ -18,6 +18,20 @@ from src.utils.logging import logger
 
 _DEFAULT_INSTRUMENT = "FUT.US"
 _DEFAULT_SCAN_CODE = "MOST_ACTIVE"
+# Traditional US futures venues (exclude COINDERIV crypto micros).
+_ALLOWED_FUTURES_SCAN_EXCHANGES = frozenset(
+    {
+        "CME",
+        "CBOT",
+        "NYMEX",
+        "COMEX",
+        "NYBOT",
+        "ICE",
+        "ICEUS",
+        "ECBOT",
+    }
+)
+_BLOCKED_FUTURES_SCAN_EXCHANGES = frozenset({"COINDERIV"})
 _CATALOG_PATH = (
     Path(__file__).resolve().parents[3] / "config" / "ibkr_futures_catalog.yaml"
 )
@@ -56,6 +70,13 @@ def dedupe_scan_hits_to_roots(hits: Sequence[ScannedRoot]) -> list[ScannedRoot]:
     return out
 
 
+def _is_allowed_scan_exchange(exchange: str) -> bool:
+    ex = (exchange or "").strip().upper()
+    if not ex or ex in _BLOCKED_FUTURES_SCAN_EXCHANGES:
+        return False
+    return ex in _ALLOWED_FUTURES_SCAN_EXCHANGES
+
+
 def _parse_scan_data(raw: Any) -> Optional[ScannedRoot]:
     contract_details = getattr(raw, "contractDetails", None)
     if contract_details is None:
@@ -70,6 +91,8 @@ def _parse_scan_data(raw: Any) -> Optional[ScannedRoot]:
     if not symbol:
         return None
     exchange = (getattr(contract, "exchange", "") or "").strip()
+    if not _is_allowed_scan_exchange(exchange):
+        return None
     currency = (getattr(contract, "currency", "") or "USD").strip()
     rank = int(getattr(raw, "rank", 0) or 0)
     # Lower rank index = higher scanner priority; invert for weight.

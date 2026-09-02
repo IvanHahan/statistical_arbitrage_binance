@@ -72,6 +72,25 @@ async def test_scan_futures_roots_from_ib_parses_rows():
 
 
 @pytest.mark.asyncio
+async def test_scan_futures_roots_excludes_coinderiv():
+    ib = MagicMock()
+    ib.reqScannerDataAsync = AsyncMock(
+        return_value=[
+            _scan_row("ES", 0, exchange="CME"),
+            _scan_row("BIT", 1, exchange="COINDERIV"),
+        ]
+    )
+    roots = await scan_futures_roots_from_ib(
+        ib,
+        scan_code="MOST_ACTIVE",
+        instrument="FUT.US",
+        location_code="",
+        max_rows=50,
+    )
+    assert [r.symbol for r in roots] == ["ES"]
+
+
+@pytest.mark.asyncio
 async def test_resolve_ibkr_futures_roots_uses_client_scan():
     client = MagicMock()
     client.scan_futures_roots = AsyncMock(

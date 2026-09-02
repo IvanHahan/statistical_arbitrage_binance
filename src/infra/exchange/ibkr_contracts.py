@@ -1,7 +1,8 @@
 """IBKR futures contract mapping (ADR-019 Phase 2).
 
-Discovery uses continuous contracts; execution uses tradable front-month
-futures resolved via ``qualifyContractsAsync``.
+Runtime scan hits populate exchange/currency per root (ADR-024).
+``IBKRClient`` resolves front-month ``Future`` contracts for both
+historical data and execution (ContFuture rejects ``endDateTime``).
 """
 
 from __future__ import annotations
