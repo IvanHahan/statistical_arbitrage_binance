@@ -26,6 +26,7 @@ from src.strategies.llm_strategy import LLMStrategyConfig
 from src.strategies.trend_strategy import TrendStrategyConfig
 from src.strategies.agent_strategy import AgentStrategyConfig, is_agent_strategy
 from src.services.trading_service import TradeManagerConfig
+from src.agent_pipeline.pipeline import TradingAgentsPipelineConfig
 from src.utils.logging import logger
 
 
@@ -115,6 +116,9 @@ class Settings(PydanticBaseSettings):
     basket_discoveries: Dict[str, Any] = {}
     position_reconciler: PositionReconcilerConfig = Field(
         default_factory=PositionReconcilerConfig
+    )
+    agent: TradingAgentsPipelineConfig = Field(
+        default_factory=TradingAgentsPipelineConfig
     )
 
     class Config:

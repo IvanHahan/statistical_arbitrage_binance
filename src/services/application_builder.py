@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from src.agent_pipeline.analyzer import configure_trading_agents_pipeline
+from src.agent_pipeline.pipeline import TradingAgentsPipeline
 from src.basket_discovery.models import BasketDiscoveryConfig
 from src.data_operations.positions import PositionCRUD
 from src.infra.db import init_db
@@ -106,6 +108,8 @@ def build_service_registry(settings: Settings) -> ServiceRegistry:
     registry.register(market_collector)
 
     position_crud = PositionCRUD(postgres, redis_service)
+    trading_agents_pipeline = TradingAgentsPipeline(settings.agent)
+    configure_trading_agents_pipeline(trading_agents_pipeline)
 
     for name, str_cfg in iter_basket_strategy_entries(settings.strategies):
         discovery_config = _basket_discovery_config(settings, name)
@@ -149,16 +153,19 @@ def build_service_registry(settings: Settings) -> ServiceRegistry:
             strategy_name=name,
         )
         registry.register(agent_strategy)
+        analysts = trading_agents_pipeline.resolve_analysts(agent_cfg)
         screener = AgentScreenerJob(
             strategy=agent_strategy,
             config=agent_cfg,
             exchange_client=exchange_client,
+            trading_agents_pipeline=trading_agents_pipeline,
         )
         scheduler.register(screener)
         logger.info(
-            "Agent registered: {} (profile={}, job_id={})",
+            "Agent registered: {} (profile={}, analysts={}, job_id={})",
             name,
             agent_cfg.profile,
+            ",".join(analysts),
             screener.job_id,
         )
 

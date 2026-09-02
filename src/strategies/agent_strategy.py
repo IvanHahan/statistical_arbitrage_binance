@@ -9,7 +9,9 @@ from __future__ import annotations
 from typing import Any, Dict, Iterator, List, Literal, Optional
 from uuid import uuid4
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+from src.agent_pipeline.pipeline import TradingAgentsPipelineConfig
 
 from src.agent_pipeline.schemas import AgentDecisionPayload
 from src.agent_pipeline.symbol_map import resolve_binance_symbol
@@ -114,6 +116,20 @@ class AgentStrategyConfig(BaseModel):
         default_factory=list,
         description="Yahoo or Binance symbols always included when present in pool.",
     )
+    analysts: Optional[List[str]] = Field(
+        default=None,
+        description=(
+            "Override ``TradingAgentsPipelineConfig.analysts`` / "
+            "``TRADING_AGENTS_ANALYSTS`` for this instance only."
+        ),
+    )
+
+    @field_validator("analysts", mode="before")
+    @classmethod
+    def _parse_analysts(cls, value: object) -> Optional[list[str]]:
+        if value is None:
+            return None
+        return TradingAgentsPipelineConfig.parse_analysts(value)
 
 
 def is_agent_strategy(name: str) -> bool:

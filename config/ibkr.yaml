@@ -1,5 +1,14 @@
 # IBKR basket + agent config (ADR-019, ADR-023, ADR-024). Use with EXCHANGE=ibkr env.
 
+# TradingAgents analysts for all agent instances unless overridden per strategy.
+# Default (omit block): market, news, fundamentals — no social (VPS-safe).
+# Env override: TRADING_AGENTS_ANALYSTS=market,news,fundamentals
+agent:
+  analysts:
+    - market
+    - news
+    - fundamentals
+
 execution:
   execution_mode: exchange
   client_type: futures

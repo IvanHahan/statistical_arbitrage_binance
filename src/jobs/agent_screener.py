@@ -10,6 +10,7 @@ import asyncio
 from typing import TYPE_CHECKING, List, Optional
 
 from src.agent_pipeline.analyzer import AssetType, analyze_candidate
+from src.agent_pipeline.pipeline import TradingAgentsPipeline
 from src.agent_pipeline.ranker import rank_candidates_llm
 from src.agent_pipeline.schemas import AgentCandidate
 from src.agent_pipeline.screener import (
@@ -34,12 +35,14 @@ class AgentScreenerJob(BaseJob):
         config: "AgentStrategyConfig",
         *,
         exchange_client: Optional[BaseExchangeClient] = None,
+        trading_agents_pipeline: TradingAgentsPipeline | None = None,
     ) -> None:
         super().__init__()
         self.strategy = strategy
         self.config = config
         self.strategy_name = strategy.strategy_name
         self.exchange_client = exchange_client
+        self._trading_agents_pipeline = trading_agents_pipeline
         self._interval_sec = float(config.screener_interval_sec)
         self._lock = asyncio.Lock()
 
@@ -146,6 +149,8 @@ class AgentScreenerJob(BaseJob):
                     strategy_name=self.strategy_name,
                     candidate=cand,
                     asset_type=asset_type,
+                    pipeline=self._trading_agents_pipeline,
+                    strategy_config=self.config,
                 )
                 await get_bus().publish(
                     EventType.AGENT_DECISIONS,
