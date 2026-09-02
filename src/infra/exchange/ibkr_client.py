@@ -108,11 +108,35 @@ class IBKRClient(BaseExchangeClient):
     def ib(self) -> IB:
         return self._ib
 
+    async def _tcp_port_open(self, timeout: float = 5.0) -> bool:
+        """True when gateway socat accepts TCP (API may still be logging in)."""
+        try:
+            _reader, writer = await asyncio.wait_for(
+                asyncio.open_connection(self.config.host, self.config.port),
+                timeout=timeout,
+            )
+            writer.close()
+            await writer.wait_closed()
+            return True
+        except Exception:
+            return False
+
     async def ensure_connected(self) -> None:
         if self._connected and self._ib.isConnected():
             return
         last_error: Optional[Exception] = None
         for attempt in range(1, self.config.connect_max_retries + 1):
+            if self._ib.isConnected():
+                self._ib.disconnect()
+            tcp_up = await self._tcp_port_open()
+            if not tcp_up:
+                logger.warning(
+                    "IBKR gateway socat {}:{} not reachable yet (attempt {}/{})",
+                    self.config.host,
+                    self.config.port,
+                    attempt,
+                    self.config.connect_max_retries,
+                )
             try:
                 await self._ib.connectAsync(
                     self.config.host,
@@ -131,19 +155,36 @@ class IBKRClient(BaseExchangeClient):
                 return
             except Exception as exc:
                 last_error = exc
+                hint = ""
+                if isinstance(exc, TimeoutError) or "TimeoutError" in type(
+                    exc
+                ).__name__:
+                    if tcp_up:
+                        hint = (
+                            " Socat port is open but IB API login is not complete — "
+                            "approve IB Key 2FA on your phone and check "
+                            "'docker compose logs ib-gateway-live'."
+                        )
+                    else:
+                        hint = (
+                            " Gateway container may still be starting — "
+                            "check 'docker compose ps ib-gateway-live'."
+                        )
                 logger.warning(
-                    "IBKR connect attempt {}/{} to {}:{} failed: {}",
+                    "IBKR connect attempt {}/{} to {}:{} failed: {}{}",
                     attempt,
                     self.config.connect_max_retries,
                     self.config.host,
                     self.config.port,
-                    exc,
+                    exc or type(exc).__name__,
+                    hint,
                 )
                 if attempt < self.config.connect_max_retries:
                     await asyncio.sleep(min(2.0 * attempt, 10.0))
         raise IBKRClientError(
             f"IB Gateway connect failed after {self.config.connect_max_retries} "
-            f"attempt(s): {last_error}"
+            f"attempt(s): {last_error}. If TimeoutError, complete IB Key 2FA and "
+            f"verify login in 'docker compose logs ib-gateway-live'."
         ) from last_error
 
     async def close(self) -> None:

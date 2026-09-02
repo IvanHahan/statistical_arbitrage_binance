@@ -257,6 +257,7 @@ services:
       BYPASS_WARNING: "yes"
       TWOFA_TIMEOUT_ACTION: restart
       RELOGIN_AFTER_TWOFA_TIMEOUT: "yes"
+      TWOFA_EXIT_INTERVAL: "180"
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
@@ -288,6 +289,7 @@ services:
       BYPASS_WARNING: "yes"
       TWOFA_TIMEOUT_ACTION: restart
       RELOGIN_AFTER_TWOFA_TIMEOUT: "yes"
+      TWOFA_EXIT_INTERVAL: "180"
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
