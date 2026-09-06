@@ -28,10 +28,16 @@ from src.infra.exchange.ibkr_config import IBKRClientConfig
 from src.infra.exchange.ibkr_contracts import (
     ContractPurpose,
     bootstrap_ibkr_root_map,
+    build_stock_contract,
+    is_registered_stock,
     lookup_exchange_currency,
     normalize_symbol,
 )
-from src.infra.exchange.ibkr_scanner import ScannedRoot, scan_futures_roots_from_ib
+from src.infra.exchange.ibkr_scanner import (
+    ScannedRoot,
+    scan_futures_roots_from_ib,
+    scan_stock_symbols_from_ib,
+)
 from src.infra.exchange.ibkr_ticker import ib_ticker_quote
 from src.utils.logging import logger
 
@@ -288,6 +294,16 @@ class IBKRClient(BaseExchangeClient):
         if purpose == "execution" and root in self._execution_contract_cache:
             return self._execution_contract_cache[root]
 
+        if is_registered_stock(root):
+            template = build_stock_contract(root)
+            qualified = await self._ib.qualifyContractsAsync(template)
+            if not qualified:
+                raise IBKRClientError(f"Could not qualify IBKR STK for {root}")
+            resolved = qualified[0]
+            if purpose == "execution":
+                self._execution_contract_cache[root] = resolved
+            return resolved
+
         exchange, currency = lookup_exchange_currency(root)
         template = Future(symbol=root, exchange=exchange, currency=currency)
 
@@ -522,6 +538,24 @@ class IBKRClient(BaseExchangeClient):
         """Run IBKR Market Scanner and return deduped futures roots (ADR-024)."""
         await self.ensure_connected()
         return await scan_futures_roots_from_ib(
+            self._ib,
+            scan_code=scan_code,
+            instrument=instrument,
+            location_code=location_code,
+            max_rows=max_rows,
+        )
+
+    async def scan_stock_symbols(
+        self,
+        *,
+        scan_code: str = "MOST_ACTIVE",
+        instrument: str = "STK.US.MAJOR",
+        location_code: str = "",
+        max_rows: int = 200,
+    ) -> List[ScannedRoot]:
+        """Run IBKR STK Market Scanner and return deduped symbols (ADR-026)."""
+        await self.ensure_connected()
+        return await scan_stock_symbols_from_ib(
             self._ib,
             scan_code=scan_code,
             instrument=instrument,

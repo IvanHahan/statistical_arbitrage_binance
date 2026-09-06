@@ -2,35 +2,36 @@
 
 **Session Date:** 2026-09-06
 **Time Budget:** this session
-**Session Goal:** ADR-025 Strategy/JobStrategy + consolidate AgentStrategy.
+**Session Goal:** ADR-026 IBKR equity value agent (`equity_ibkr`).
 
 **Branch:** current working branch
-**Binding spec:** [ADR-025](docs/adrs/adr-025-strategy-job-runtime.md)
+**Binding spec:** [ADR-026](docs/adrs/adr-026-ibkr-equity-value-agent.md)
 
 ---
 
 ## Guardrails
-- `propagate` only from `AgentStrategy.run` via `asyncio.to_thread` / analyzer.
-- Scheduled strategies are one `JobStrategy` class (no paired Service + Job).
+- Do not reuse FUT scanner filters for STK.
+- Long-only; no equity baskets; Yahoo-only fundamentals for v1.
 - Confirm with user before commit / push / merge (`git-workflow`).
 
 ---
 
 ## Active Tasks for This Session
 
-### ADR-025 — Strategy protocol + Agent as JobStrategy
+### T-057 — IBKR equity value agent (ADR-026)
 
-1. ADR-025 on disk
-2. Strategy + StrategyRegistry + JobStrategy
-3. Merge AgentScreenerJob into AgentStrategy; drop AGENT_DECISIONS apply hop
-4. Telegram → StrategyRegistry; hide JobStrategy from Jobs UI
-5. Tests + AGENTS/design/TRACKER/HANDOFF
+1. ADR-026 on disk + ADR-023 note
+2. STK scanner + Stock contract resolve
+3. `screener_ibkr_equity` + `build_quant_shortlist` dispatch
+4. `AgentStrategyConfig` / `handle_decision` / `agent_ibkr_value` YAML
+5. IBKR share sizing for STK
+6. Unit tests + AGENTS/TRACKER/HANDOFF/todo
 
 **Done when:** `make lint && make type-check && make test-unit` green on touched paths.
 
 ---
 
 ## Out of Scope
-- IBKR STK / undervalued equity agent
-- Converting basket to JobStrategy
+- Short selling / locate
+- Equity baskets
 - Commit / push / PR unless requested

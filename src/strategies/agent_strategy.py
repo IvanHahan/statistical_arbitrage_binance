@@ -39,7 +39,7 @@ class AgentStrategyConfig(BaseModel):
     """Configuration for an AgentStrategy instance."""
 
     profile: Literal[
-        "crypto_binance", "equity_yahoo", "futures_ibkr"
+        "crypto_binance", "equity_yahoo", "futures_ibkr", "equity_ibkr"
     ] = "crypto_binance"
     top_k: int = 5
     screener_interval_sec: float = 86400.0
@@ -103,6 +103,19 @@ class AgentStrategyConfig(BaseModel):
         default=300,
         ge=1,
         description="Max scanner rows for IBKR agent/basket universe.",
+    )
+    # equity_ibkr Yahoo value hard gates (None = percentile-only, no hard cap).
+    max_trailing_pe: Optional[float] = Field(
+        default=None,
+        description="Drop names with missing/negative PE or PE above this.",
+    )
+    max_price_to_book: Optional[float] = Field(
+        default=None,
+        description="Drop names with missing/negative PB or PB above this.",
+    )
+    min_market_cap_usd: Optional[float] = Field(
+        default=None,
+        description="Drop names below this Yahoo marketCap when set.",
     )
     # Drop these Binance base assets before ranking (leveraged / junk ETFs).
     exclude_bases: List[str] = Field(default_factory=list)
@@ -297,7 +310,7 @@ class AgentStrategy(JobStrategy):
             )
             return
 
-        if self.config.profile == "futures_ibkr":
+        if self.config.profile in ("futures_ibkr", "equity_ibkr"):
             execution_symbol = (decision.execution_symbol or "").strip().upper()
             if not execution_symbol:
                 await publish_alert(

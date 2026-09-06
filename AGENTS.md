@@ -146,7 +146,8 @@ active work see `docs/TRACKER.md`; for session continuity see `docs/HANDOFF.md`.
 - Calling `TradingAgentsGraph.propagate` (or importing LangGraph) on strategy tick paths, collectors, or `TradingService`. Analysis belongs in `src/agent_pipeline/analyzer.py`, invoked only from `AgentStrategy` (JobStrategy) via `asyncio.to_thread` ([ADR-025](docs/adrs/adr-025-strategy-job-runtime.md)). Do not make `ContinuousStrategy` a mandatory `TickListener` again — tick-driven strategies opt in via the mixin.
 - Re-introducing a paired `AgentScreenerJob` + `AgentStrategy(Service)` or an `AGENT_DECISIONS` apply hop — superseded by ADR-025 (`AgentStrategy` is one `JobStrategy`).
 - Discovering strategies via `ServiceRegistry` + `isinstance(..., ContinuousStrategy)` / former `BaseStrategy` — use `StrategyRegistry` (ADR-025).
-- Running Binance quant screener (`crypto_binance` / `equity_yahoo`) when `EXCHANGE=ibkr` — IBKR agent uses profile `futures_ibkr` + `screener_ibkr_futures` only ([ADR-023](docs/adrs/adr-023-ibkr-futures-agent.md)).
+- Running Binance quant screener (`crypto_binance` / `equity_yahoo`) when `EXCHANGE=ibkr` — IBKR agent uses `futures_ibkr` (anomaly) or `equity_ibkr` (STK value hybrid) only ([ADR-023](docs/adrs/adr-023-ibkr-futures-agent.md), [ADR-026](docs/adrs/adr-026-ibkr-equity-value-agent.md)).
+- Using `FUT.US` / `futures_ibkr` screener for `equity_ibkr`, or `STK.US*` instrument on `futures_ibkr` — STK and FUT scanner paths are separate ([ADR-026](docs/adrs/adr-026-ibkr-equity-value-agent.md)).
 - Using hardcoded `FUTURES_ROOTS` or YAML symbol lists as the IBKR production universe — use IBKR Market Scanner ([ADR-024](docs/adrs/adr-024-ibkr-scanner-universe.md)); catalog fallback only via `IBKR_SCANNER_FALLBACK=catalog`.
 
 ## Skills that auto-load

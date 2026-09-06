@@ -13,10 +13,15 @@ import yaml
 from ib_async import IB, ScannerSubscription
 
 from src.infra.exchange.base import BaseExchangeClient
-from src.infra.exchange.ibkr_contracts import normalize_symbol, register_root_from_scan
+from src.infra.exchange.ibkr_contracts import (
+    normalize_symbol,
+    register_root_from_scan,
+    register_stock_from_scan,
+)
 from src.utils.logging import logger
 
 _DEFAULT_INSTRUMENT = "FUT.US"
+_DEFAULT_STK_INSTRUMENT = "STK.US.MAJOR"
 _DEFAULT_SCAN_CODE = "MOST_ACTIVE"
 # Gateways often disable HIGH_OPEN_INTEREST for FUT.US; try these in order.
 _FALLBACK_SCAN_CODES: tuple[str, ...] = (
@@ -90,6 +95,20 @@ def dedupe_scan_hits_to_roots(hits: Sequence[ScannedRoot]) -> list[ScannedRoot]:
     return out
 
 
+def dedupe_scan_hits_to_stocks(hits: Sequence[ScannedRoot]) -> list[ScannedRoot]:
+    """Keep best scanner rank per STK symbol and register for resolve (ADR-026)."""
+    best: dict[str, ScannedRoot] = {}
+    for hit in hits:
+        key = hit.symbol.upper()
+        prev = best.get(key)
+        if prev is None or hit.rank < prev.rank:
+            best[key] = hit
+    out = sorted(best.values(), key=lambda h: h.rank)
+    for hit in out:
+        register_stock_from_scan(hit.symbol, hit.exchange, hit.currency)
+    return out
+
+
 def _normalize_scan_exchange(contract: Any) -> str:
     raw = (
         getattr(contract, "exchange", "")
@@ -131,6 +150,37 @@ def _parse_scan_data(
     currency = (getattr(contract, "currency", "") or "USD").strip()
     rank = int(getattr(raw, "rank", 0) or 0)
     # Lower rank index = higher scanner priority; invert for weight.
+    weight = max(1.0, float(1000 - rank))
+    return ScannedRoot(
+        symbol=symbol,
+        exchange=exchange,
+        currency=currency,
+        rank=rank,
+        scanner_weight=weight,
+    )
+
+
+def _parse_stock_scan_data(raw: Any) -> Optional[ScannedRoot]:
+    """Parse STK scanner rows; drop FUT/CONTFUT and non-STK (ADR-026)."""
+    contract_details = getattr(raw, "contractDetails", None)
+    if contract_details is None:
+        return None
+    contract = getattr(contract_details, "contract", None)
+    if contract is None:
+        return None
+    sec_type = (getattr(contract, "secType", "") or "").upper()
+    if sec_type != "STK":
+        return None
+    symbol = normalize_symbol(getattr(contract, "symbol", "") or "")
+    if not symbol:
+        return None
+    exchange = (
+        getattr(contract, "primaryExchange", "")
+        or getattr(contract, "exchange", "")
+        or "SMART"
+    ).strip().upper() or "SMART"
+    currency = (getattr(contract, "currency", "") or "USD").strip()
+    rank = int(getattr(raw, "rank", 0) or 0)
     weight = max(1.0, float(1000 - rank))
     return ScannedRoot(
         symbol=symbol,
@@ -335,6 +385,106 @@ async def resolve_ibkr_futures_roots(
     return list(roots)
 
 
+async def scan_stock_symbols_from_ib(
+    ib: IB,
+    *,
+    scan_code: str,
+    instrument: str,
+    location_code: str,
+    max_rows: int,
+) -> list[ScannedRoot]:
+    """Run IBKR STK scanner and return deduped stock symbols (ADR-026)."""
+    loc = location_code or ""
+    hits: list[ScannedRoot] = []
+    try:
+        raw_rows = await _fetch_scanner_rows(
+            ib,
+            scan_code=scan_code,
+            instrument=instrument,
+            location_code=loc,
+            max_rows=max_rows,
+        )
+    except Exception as exc:
+        logger.warning(
+            "IBKR STK scanner failed (instrument={}, scan_code={}): {}",
+            instrument,
+            scan_code,
+            exc,
+        )
+        return []
+    for row in raw_rows:
+        parsed = _parse_stock_scan_data(row)
+        if parsed is not None:
+            hits.append(parsed)
+    stocks = dedupe_scan_hits_to_stocks(hits)
+    if not stocks:
+        logger.warning(
+            "IBKR STK scanner returned no STK rows "
+            "(instrument={}, scan_code={}, raw={})",
+            instrument,
+            scan_code,
+            len(raw_rows),
+        )
+    return stocks
+
+
+async def resolve_ibkr_stock_symbols(
+    client: BaseExchangeClient,
+    *,
+    scan_code: str = _DEFAULT_SCAN_CODE,
+    instrument: str = _DEFAULT_STK_INSTRUMENT,
+    location_code: str = "",
+    max_rows: int = 200,
+    cache_ttl_sec: float = 3600.0,
+) -> list[ScannedRoot]:
+    """Return deduped STK symbols from scanner (cached). No catalog fallback."""
+    key = _cache_key(f"STK|{scan_code}", instrument, location_code, max_rows)
+    now = time.time()
+    async with _cache_lock:
+        cached = _cache.get(key)
+        if cached and now - cached[0] < cache_ttl_sec:
+            return list(cached[1])
+
+    scan_fn = getattr(client, "scan_stock_symbols", None)
+    stocks: list[ScannedRoot] = []
+    if callable(scan_fn):
+        for code in _scan_codes_to_try(scan_code):
+            try:
+                attempt = await scan_fn(
+                    scan_code=code,
+                    instrument=instrument,
+                    location_code=location_code,
+                    max_rows=max_rows,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "IBKR STK scanner failed (scan_code={}): {}", code, exc
+                )
+                continue
+            if attempt:
+                stocks = attempt
+                if code != scan_code:
+                    logger.warning(
+                        "IBKR STK scan_code={} empty; using {}",
+                        scan_code,
+                        code,
+                    )
+                break
+
+    if not stocks:
+        logger.error(
+            "IBKR STK scanner returned no symbols "
+            "(scan_code={}, instrument={}, location_code={})",
+            scan_code,
+            instrument,
+            location_code or "(empty)",
+        )
+
+    async with _cache_lock:
+        _cache[key] = (now, stocks)
+    return list(stocks)
+
+
 def clear_scanner_cache_for_tests() -> None:
     """Clear in-memory scanner cache (unit tests only)."""
     _cache.clear()
@@ -344,7 +494,10 @@ __all__ = [
     "ScannedRoot",
     "clear_scanner_cache_for_tests",
     "dedupe_scan_hits_to_roots",
+    "dedupe_scan_hits_to_stocks",
     "load_catalog_fallback",
     "resolve_ibkr_futures_roots",
+    "resolve_ibkr_stock_symbols",
     "scan_futures_roots_from_ib",
+    "scan_stock_symbols_from_ib",
 ]

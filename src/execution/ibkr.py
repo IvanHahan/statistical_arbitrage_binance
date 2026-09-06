@@ -1,4 +1,4 @@
-"""IBKR execution engine (ADR-019 Phase 2, ADR-023 sizing)."""
+"""IBKR execution engine (ADR-019 Phase 2, ADR-023 sizing, ADR-026 STK)."""
 
 from __future__ import annotations
 
@@ -9,11 +9,12 @@ from src.domain import Order
 from src.execution.base import ConfigurationError, ExecutionConfig
 from src.execution.exchange import ExchangeExecutionEngine
 from src.infra.exchange.base import BaseExchangeClient
+from src.infra.exchange.ibkr_contracts import is_registered_stock
 from src.utils.logging import logger
 
 
 class IBKRExecutionEngine(ExchangeExecutionEngine):
-    """Execution engine for IBKR futures — no per-order leverage API."""
+    """Execution engine for IBKR futures/stocks — no per-order leverage API."""
 
     def __init__(
         self,
@@ -40,7 +41,7 @@ class IBKRExecutionEngine(ExchangeExecutionEngine):
         order: Order,
         expected_price: float | None = None,
     ) -> Order:
-        """Convert USD budget to contract qty; IBKR requires qty > 0."""
+        """Convert USD budget to contract qty (FUT) or share qty (STK)."""
         qty = float(order.qty or 0)
         if qty > 0:
             order.qty = max(1, int(qty))
@@ -61,11 +62,14 @@ class IBKRExecutionEngine(ExchangeExecutionEngine):
                 )
 
         if order.quote_qty and order.quote_qty > 0 and mid > 0:
-            notional = futures_notional_per_contract(order.symbol, mid)
-            if notional > 0:
-                order.qty = max(1, int(math.floor(order.quote_qty / notional)))
+            if is_registered_stock(order.symbol):
+                order.qty = max(1, int(math.floor(order.quote_qty / mid)))
             else:
-                order.qty = 1
+                notional = futures_notional_per_contract(order.symbol, mid)
+                if notional > 0:
+                    order.qty = max(1, int(math.floor(order.quote_qty / notional)))
+                else:
+                    order.qty = 1
         elif qty <= 0:
             order.qty = 1
 

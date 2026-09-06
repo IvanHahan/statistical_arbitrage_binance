@@ -84,7 +84,8 @@ contract) before `place_order`.
 
 ## Non-goals (v1)
 
-- IBKR stock / STK agent
-- IBKR `reqScannerSubscription`
-- Multiple IBKR agent instances
+- IBKR stock / STK **baskets** (agent STK: see [ADR-026](adr-026-ibkr-equity-value-agent.md))
 - Full IBKR→Yahoo symbology vendor integration
+
+> **Note:** ADR-023 originally listed “IBKR stock / STK agent” as a
+> non-goal; that agent path is now specified in ADR-026.

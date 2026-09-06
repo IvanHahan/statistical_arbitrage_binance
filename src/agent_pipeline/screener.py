@@ -135,17 +135,26 @@ def _fetch_yahoo_value_metrics(
     yahoo_ticker: str,
 ) -> Tuple[Optional[float], Optional[float]]:
     """Sync yfinance snapshot; returns (trailing_pe, price_to_book)."""
+    pe, pb, _ = _fetch_yahoo_equity_fundamentals(yahoo_ticker)
+    return pe, pb
+
+
+def _fetch_yahoo_equity_fundamentals(
+    yahoo_ticker: str,
+) -> Tuple[Optional[float], Optional[float], Optional[float]]:
+    """Sync yfinance snapshot: (trailing_pe, price_to_book, market_cap)."""
     try:
         import yfinance as yf  # type: ignore[import-untyped]
     except ImportError:
-        return None, None
+        return None, None, None
     try:
         info = yf.Ticker(yahoo_ticker).info or {}
     except Exception:
-        return None, None
+        return None, None, None
     pe = _positive_or_none(info.get("trailingPE") or info.get("forwardPE"))
     pb = _positive_or_none(info.get("priceToBook"))
-    return pe, pb
+    mcap = _positive_or_none(info.get("marketCap"))
+    return pe, pb, mcap
 
 
 async def build_quant_shortlist_crypto(
@@ -422,6 +431,17 @@ async def build_quant_shortlist(
         return []
     if config.profile == "futures_ibkr":
         return await build_quant_shortlist_ibkr_futures(
+            config,
+            exchange_client=exchange_client,
+            held_symbols=held_symbols,
+            strategy_name=strategy_name,
+        )
+    if config.profile == "equity_ibkr":
+        from src.agent_pipeline.screener_ibkr_equity import (
+            build_quant_shortlist_ibkr_equity,
+        )
+
+        return await build_quant_shortlist_ibkr_equity(
             config,
             exchange_client=exchange_client,
             held_symbols=held_symbols,

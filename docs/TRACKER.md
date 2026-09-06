@@ -1,7 +1,7 @@
 # tracker.md
 
-**Version:** 1.57
-**Last updated:** 2026-09-01
+**Version:** 1.58
+**Last updated:** 2026-09-06
 **Status:** Active task tracking — single source of truth for work items
 
 ---
@@ -21,6 +21,20 @@ files (`docs/adrs/`) and git history.
 ---
 
 ## Active Tasks
+
+## T-057 — [feature] IBKR equity value agent (`equity_ibkr`, ADR-026)
+- Status: ✅ Done (local; PR pending) | Dates: filed 2026-09-06
+- Owner: Dev
+- Scope: STK scanner → Yahoo PE/PB hybrid → long-only `AgentStrategy`
+  profile `equity_ibkr` + share sizing. Binding:
+  [ADR-026](docs/adrs/adr-026-ibkr-equity-value-agent.md).
+- Acceptance criteria:
+  - ADR-026 on disk; ADR-023 STK-agent non-goal superseded for agent
+  - `agent_ibkr_value` in `config/ibkr.yaml`; futures `agent_ibkr` unchanged
+  - STK scanner + Stock resolve; no FUT filter reuse
+  - Share sizing `floor(quote_qty/mid)`; unit tests without live IBKR
+- Evidence: `docs/adrs/adr-026-ibkr-equity-value-agent.md`;
+  `tests/unit/test_ibkr_equity_agent.py`.
 
 ## T-056 — [refactor] Strategy protocol + Agent as JobStrategy (ADR-025)
 - Status: ✅ Done (local; PR pending) | Dates: filed 2026-09-06
@@ -192,7 +206,7 @@ files (`docs/adrs/`) and git history.
 
 ## Task Numbering
 
-**Current highest number:** T-055
+**Current highest number:** T-057
 **Next task:** T-050 (basket prod tuning) or T-052 (merge ibkr-integration)
 
 > **Collision note:** Two independent workstreams briefly shared **T-045** (IBKR vs ADR-018 D7).
@@ -205,6 +219,8 @@ files (`docs/adrs/`) and git history.
 
 | Date | Version | Changes | Author |
 |------|---------|---------|--------|
+| 2026-09-06 | 1.58 | T-057 ✅ IBKR equity value agent (`equity_ibkr`, ADR-026). | Dev |
+| 2026-09-06 | 1.57b | T-056 ✅ Strategy protocol + Agent as JobStrategy (ADR-025). | Dev |
 | 2026-09-01 | 1.57 | T-055 ✅ IBKR scanner universe + agent quant anomaly screener (ADR-024). | Dev |
 | 2026-09-01 | 1.56 | T-054 ✅ IBKR futures agent (ADR-023): `agent_ibkr`, `futures_ibkr` profile, `{ROOT}=F` LLM tickers. | Dev |
 | 2026-09-01 | 1.55 | T-053 ✅ agent shortlist sampling via shared `src/sampling/`. | Dev |

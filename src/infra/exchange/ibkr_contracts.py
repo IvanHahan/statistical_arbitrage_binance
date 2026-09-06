@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Literal, Tuple
 
 import yaml
-from ib_async import ContFuture, Contract, Future
+from ib_async import ContFuture, Contract, Future, Stock
 
 ContractPurpose = Literal["discovery", "execution"]
 
@@ -37,6 +37,7 @@ _DEFAULT_FUTURES_MAP: dict[str, Tuple[str, str]] = {
 
 
 _SCAN_ROOT_MAP: dict[str, Tuple[str, str]] = {}
+_STK_SYMBOL_MAP: dict[str, Tuple[str, str]] = {}
 
 
 def normalize_symbol(symbol: str) -> str:
@@ -45,16 +46,31 @@ def normalize_symbol(symbol: str) -> str:
 
 
 def register_root_from_scan(root: str, exchange: str, currency: str) -> None:
-    """Register exchange/currency from IBKR scanner hit (ADR-024)."""
+    """Register exchange/currency from IBKR futures scanner hit (ADR-024)."""
     sym = normalize_symbol(root)
     if not sym or not exchange:
         return
     _SCAN_ROOT_MAP[sym] = (exchange.strip(), (currency or "USD").strip())
 
 
+def register_stock_from_scan(symbol: str, exchange: str, currency: str) -> None:
+    """Register a US stock from IBKR STK scanner (ADR-026)."""
+    sym = normalize_symbol(symbol)
+    if not sym:
+        return
+    ex = (exchange or "SMART").strip() or "SMART"
+    _STK_SYMBOL_MAP[sym] = (ex, (currency or "USD").strip())
+
+
+def is_registered_stock(symbol: str) -> bool:
+    """True when *symbol* was registered as STK (ADR-026)."""
+    return normalize_symbol(symbol) in _STK_SYMBOL_MAP
+
+
 def clear_scan_root_map_for_tests() -> None:
     """Clear runtime scan map (unit tests only)."""
     _SCAN_ROOT_MAP.clear()
+    _STK_SYMBOL_MAP.clear()
     _catalog_futures_map.cache_clear()
 
 
@@ -115,11 +131,35 @@ def lookup_exchange_currency(symbol: str) -> Tuple[str, str]:
     )
 
 
+def lookup_stock_exchange_currency(symbol: str) -> Tuple[str, str]:
+    """Return ``(exchange, currency)`` for a registered STK symbol."""
+    sym = normalize_symbol(symbol)
+    if sym in _STK_SYMBOL_MAP:
+        return _STK_SYMBOL_MAP[sym]
+    # Default SMART routing for US equities when not yet scanned.
+    return ("SMART", "USD")
+
+
+def build_stock_contract(symbol: str) -> Contract:
+    """Build an IBKR ``Stock`` contract (ADR-026)."""
+    sym = normalize_symbol(symbol)
+    exchange, currency = lookup_stock_exchange_currency(sym)
+    primary = exchange if exchange.upper() not in ("SMART", "") else ""
+    if primary:
+        return Stock(
+            symbol=sym,
+            exchange="SMART",
+            primaryExchange=primary,
+            currency=currency,
+        )
+    return Stock(symbol=sym, exchange="SMART", currency=currency)
+
+
 def build_contract(
     symbol: str,
     purpose: ContractPurpose = "discovery",
 ) -> Contract:
-    """Build an IBKR ``Contract`` for discovery or execution."""
+    """Build an IBKR futures ``Contract`` for discovery or execution."""
     root = normalize_symbol(symbol)
     exchange, currency = lookup_exchange_currency(root)
     if purpose == "discovery":
@@ -132,10 +172,14 @@ __all__ = [
     "FUTURES_ROOTS",
     "bootstrap_ibkr_root_map",
     "build_contract",
+    "build_stock_contract",
     "clear_scan_root_map_for_tests",
+    "is_registered_stock",
     "lookup_exchange_currency",
+    "lookup_stock_exchange_currency",
     "normalize_symbol",
     "register_root_from_scan",
+    "register_stock_from_scan",
 ]
 
 FUTURES_ROOTS: tuple[str, ...] = tuple(_DEFAULT_FUTURES_MAP.keys())
