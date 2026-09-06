@@ -30,7 +30,7 @@ from src.services.basket_strategy_service import (
     BasketStrategyConfig,
     BasketStrategyService,
 )
-from src.strategies.base_strategy import RUNNING_MODE_EXIT_ONLY, RUNNING_MODE_FULL
+from src.strategies.strategy import RUNNING_MODE_EXIT_ONLY, RUNNING_MODE_FULL
 from tests.unit.conftest import published_trade_signals, published_trading_unlocks
 from tests.unit.trading_service_helpers import make_mock_event_bus_service
 

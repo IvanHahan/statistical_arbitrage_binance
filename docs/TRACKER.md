@@ -22,23 +22,27 @@ files (`docs/adrs/`) and git history.
 
 ## Active Tasks
 
-## T-047 — [feature] TradingAgents agent strategy pipeline (ADR-020)
-- Status: 🔵 ~95% (in-process path on branch; PR/merge pending) | Dates: filed 2026-08-26
+## T-056 — [refactor] Strategy protocol + Agent as JobStrategy (ADR-025)
+- Status: ✅ Done (local; PR pending) | Dates: filed 2026-09-06
 - Owner: Dev
-- Branch: `feature/tradingagents-agent-strategy`
-- Scope: ScreenerJob → in-process analyzer (`to_thread` → `propagate`) →
-  AgentStrategy → Signals on Binance; `agent_crypto` + `agent_equity`;
-  BaseStrategy/TickListener split. Binding: [ADR-020](docs/adrs/adr-020-tradingagents-agent-strategy.md) (Proposed).
+- Scope: `Strategy` / `StrategyRegistry` / `JobStrategy`; consolidate
+  `AgentScreenerJob` + `AgentStrategy` into one scheduled strategy;
+  Telegram discovery via StrategyRegistry. Binding:
+  [ADR-025](docs/adrs/adr-025-strategy-job-runtime.md).
 - Acceptance criteria:
-  - ADR-020 on disk; `AGENT_DECISIONS` reliable delivery; no Redis sidecar
-  - `BaseStrategy` no longer subclasses `TickListener`; Trend/LLM/Basket still tick-driven
-  - `ScreenerJob` + `AgentStrategy` wired in builder; YAML + `analysis_dry_run`
-  - `tradingagents` pip dep; analyzer only from ScreenerJob via `asyncio.to_thread`
-  - Unit tests (analyzer + decision→signal); lint on changed files green
-  - AGENTS anti-pattern: no `propagate` on ticks / collectors / TradingService
-- Evidence: branch `feature/tradingagents-agent-strategy`; unit tests `test_agent_*`.
-- Dependencies: none (IBKR out of scope)
-- Notes: equity trades only when `symbol_map` yields Binance symbol.
+  - ADR-025 on disk; supersedes ADR-020 D1/D2/D3/D5
+  - No paired agent Service+Job; no `AGENT_DECISIONS` apply hop
+  - Start/Shut resumes/pauses `agent:{name}` job
+  - Unit tests green for agent + builder + strategy registry
+- Evidence: `docs/adrs/adr-025-strategy-job-runtime.md`; unit tests
+  `test_agent_*`, `test_strategy_registry`, `test_application_builder`.
+
+## T-047 — [feature] TradingAgents agent strategy pipeline (ADR-020)
+- Status: 🔵 ~95% (superseded runtime shape by T-056 / ADR-025) | Dates: filed 2026-08-26
+- Owner: Dev
+- Scope: TradingAgents funnel on Binance/IBKR; analyzer via `to_thread`.
+  Binding: [ADR-020](docs/adrs/adr-020-tradingagents-agent-strategy.md) + ADR-025.
+- Evidence: unit tests `test_agent_*`; ADR-025 merge in progress.
 
 ## T-045 — [feature] Multi-exchange support — IBKR backend (ADR-019)
 - Status: ✅ Done (Phases 0–4 on branch) | Dates: filed 2026-07-02, completed 2026-09-01

@@ -1,39 +1,34 @@
 # handoff.md (canonical schema v1.1)
 
 ## Context Snapshot
-- **T-045 / ADR-019 IBKR backend** implemented: `EXCHANGE=binance|ibkr`, `IBKRClient` + feed + execution, compose profile `ibkr`, `config/ibkr.yaml`.
-- Four-stack model: Binance testnet/live + IBKR testnet/live; one Redis (DB 0–3); four TimescaleDB containers; two IB Gateway sidecars.
-- Basket discovery/engine unchanged; IBKR uses explicit futures universe in YAML.
+- **ADR-025** Strategy protocol orthogonal to Service/Job; `AgentStrategy` is one `JobStrategy` (screen → analyze → `TRADE_SIGNAL`).
+- Continuous strategies remain `ContinuousStrategy(Service)` and register in `StrategyRegistry`.
+- Telegram discovers strategies via `get_strategy_registry()`; Jobs UI excludes `JobStrategy`.
 
 ## Active Task(s)
-- None blocking — T-045 code complete pending operator gateway credentials + CI run.
+- ADR-025 implementation locally; PR/commit pending user confirmation.
 
 ## Decisions Made
-- Shared Redis extended to four logical DBs (ADR-021 addendum) instead of per-IBKR Redis containers.
-- `build_exchange_resources()` in `services/exchange_factory.py` is the composition-root dispatch.
-- `IBKRExecutionEngine` subclasses `ExchangeExecutionEngine` with leverage/margin no-ops.
+- Drop `AGENT_DECISIONS` bus hop for apply (supersedes ADR-020 D3).
+- Agent `job_id = agent:{strategy_name}`; Start/Shut = resume/pause scheduler job.
+- Exit-only keeps job scheduled; `skip_state` → `BLOCKED_STRATEGY`.
 
 ## Changes Since Last Session
-- Phase 0: `Settings.exchange`, `IBKRClientConfig`, env templates, static guards.
-- Phase 1: `BaseExchangeClient`, `MarketDataFeed`, consumer retypes, Binance WS → `TickData`.
-- Phase 2: `IBKRClient`, `IBKRMarketDataFeed`, `IBKRExecutionEngine`, factory dispatch.
-- Phase 3: docker-compose `ibkr` profile, Makefile targets, `.env.{binance,ibkr}-*.template`.
-- Phase 4: integration test marker `ibkr`, docs/TRACKER/ADR updates.
+- New: `src/strategies/strategy.py`, `registry.py`, `job_strategy.py`, `docs/adrs/adr-025-strategy-job-runtime.md`
+- Merged screener into `AgentStrategy`; deleted `src/jobs/agent_screener.py`
+- Builder + Telegram + tests/docs updated
 
 ## Validation & Evidence
-- Run: `make lint && make type-check && make test-unit`
-- IBKR unit: `pytest tests/unit/test_ibkr_* tests/unit/test_exchange_factory.py tests/unit/test_config_exchange.py`
-- Integration (manual): `IBKR_INTEGRATION=1 pytest tests/integration/test_ibkr_integration.py -m "integration and ibkr"`
+- Run: `.venv/bin/python -m pytest tests/unit/test_agent_*.py tests/unit/test_strategy_registry.py tests/unit/test_application_builder.py -q`
+- Then: `make lint && make type-check && make test-unit` (via venv if needed)
 
 ## Risks & Unknowns
-- Continuous vs front-month roll policy — isolated in `IBKRClient`; needs live gateway validation.
-- IB Gateway Docker image credentials (`.env.ibkr-*`) operator-specific.
+- Telegram handlers that assumed agents were Services may need live smoke after deploy.
+- Basket still Service + DiscoveryJob (intentional; out of scope).
 
 ## Next Steps
-1. Copy `.env.binance-testnet.template` → `.env.binance-testnet` (or rename legacy `.env.testnet`).
-2. Copy `.env.ibkr-testnet.template` → `.env.ibkr-testnet` with IB + Telegram creds.
-3. `make docker-up-ibkr-testnet` smoke test with gateway running.
-4. Confirm with user before commit/push/PR.
+1. Confirm with user before commit/push/PR.
+2. Optional: IBKR equity/undervalued JobStrategy (separate ADR).
 
 ## Status Summary
-✅ — T-045 implementation complete locally; gateway smoke + PR pending.
+✅ — ADR-025 implemented locally; commit/PR pending user confirmation.

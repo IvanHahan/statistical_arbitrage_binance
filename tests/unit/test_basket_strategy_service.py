@@ -11,7 +11,7 @@ from src.services.basket_strategy_service import (
     BasketStrategyConfig,
     BasketStrategyService,
 )
-from src.strategies.base_strategy import StrategyState
+from src.strategies.continuous_strategy import StrategyState
 from tests.unit.trading_service_helpers import make_mock_event_bus_service
 
 

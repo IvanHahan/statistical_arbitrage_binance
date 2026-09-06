@@ -13,6 +13,7 @@ from src.services.registry import (
     init_service_registry,
     reset_service_registry,
 )
+from src.strategies.registry import reset_strategy_registry
 
 
 class CapturingEventBus(EventBus):
@@ -29,10 +30,12 @@ class CapturingEventBus(EventBus):
 
 @pytest.fixture(autouse=True)
 def reset_global_service_registry():
-    """Clear the process-global service registry between unit tests."""
+    """Clear process-global registries between unit tests."""
     reset_service_registry()
+    reset_strategy_registry()
     yield
     reset_service_registry()
+    reset_strategy_registry()
 
 
 def register_test_service(service_id: str, service: object) -> ServiceRegistry:

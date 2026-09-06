@@ -2,11 +2,11 @@
 
 | Field | Value |
 |---|---|
-| **Status** | Proposed |
+| **Status** | Accepted (partially superseded) |
 | **Date** | 2026-08-26 |
 | **Author** | Ivan Hahanov |
 | **Supersedes** | — (extends strategy surface; does not change ADR-016/017 basket model) |
-| **Superseded by** | — |
+| **Superseded by** | [ADR-025](adr-025-strategy-job-runtime.md) for D1/D2/D3/D5 (JobStrategy merge; no `AGENT_DECISIONS` apply hop) |
 
 ---
 

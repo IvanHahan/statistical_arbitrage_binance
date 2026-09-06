@@ -35,7 +35,7 @@ from src.utils.logging import logger
 
 if TYPE_CHECKING:
     from src.services.scheduler_service import SchedulerService
-    from src.strategies.base_strategy import BaseStrategy
+    from src.strategies.strategy import Strategy
 
 
 class BasketDiscoveryJob(BaseJob):
@@ -63,7 +63,7 @@ class BasketDiscoveryJob(BaseJob):
 
     def __init__(
         self,
-        strategy: Optional["BaseStrategy"] = None,
+        strategy: Optional["Strategy"] = None,
         strategy_name: str = "basket_strategy",
         exchange_client: Optional[BaseExchangeClient] = None,
         db_pool: Optional[DatabasePool] = None,

@@ -53,7 +53,7 @@ execution:
   margin_mode: CROSSED
 
 strategies:
-  # ADR-020: TradingAgents pipeline (AgentScreenerJob → in-process analyzer).
+  # ADR-020: TradingAgents pipeline (AgentStrategy JobStrategy → in-process analyzer).
   # Requires TradingAgents LLM provider keys on the app container.
   # position_budget_size overrides trade_manager for agent opens.
   agent_crypto:

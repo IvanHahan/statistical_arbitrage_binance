@@ -1,26 +1,36 @@
-"""Event-driven AgentStrategy — TradingAgents policy layer (ADR-020).
+"""AgentStrategy — scheduled TradingAgents funnel + policy (ADR-025).
 
-Listens to ``AGENT_DECISIONS`` only (no ``MARKET_TICK``). Protective exits
-remain on :class:`~src.services.position_monitor_service.PositionMonitorService`.
+One :class:`~src.strategies.job_strategy.JobStrategy`: quant → rank →
+analyze → ``handle_decision`` → ``TRADE_SIGNAL``. Protective exits remain
+on :class:`~src.services.position_monitor_service.PositionMonitorService`.
 """
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Dict, Iterator, List, Literal, Optional
 from uuid import uuid4
 
 from pydantic import BaseModel, Field, field_validator
 
-from src.agent_pipeline.pipeline import TradingAgentsPipelineConfig
-
-from src.agent_pipeline.schemas import AgentDecisionPayload
+from src.agent_pipeline.analyzer import AssetType, analyze_candidate
+from src.agent_pipeline.pipeline import (
+    TradingAgentsPipeline,
+    TradingAgentsPipelineConfig,
+)
+from src.agent_pipeline.ranker import rank_candidates_llm
+from src.agent_pipeline.schemas import AgentCandidate, AgentDecisionPayload
+from src.agent_pipeline.screener import (
+    build_quant_shortlist,
+    held_execution_symbols,
+)
 from src.agent_pipeline.symbol_map import resolve_binance_symbol
 from src.data_operations.positions import PositionCRUD
 from src.domain import Signal, TradeLeg
+from src.infra.exchange.base import BaseExchangeClient
+from src.jobs.base import JobState
 from src.services.event_bus import EventType, get_bus
-from src.services.event_bus.in_memory import Listener
-from src.services.event_bus.service import RedisEventBusService
-from src.strategies.base_strategy import BaseStrategy
+from src.strategies.job_strategy import JobStrategy
 from src.utils.alerts import publish_alert
 from src.utils.logging import logger
 
@@ -146,68 +156,136 @@ def iter_agent_strategy_entries(
             yield name, config
 
 
-class AgentStrategy(BaseStrategy):
-    """Policy layer: agent decisions → optional ``TRADE_SIGNAL``."""
-
-    strategy_name = "agent_strategy"
+class AgentStrategy(JobStrategy):
+    """Scheduled agent: screen / analyze / apply policy in one job."""
 
     def __init__(
         self,
         config: AgentStrategyConfig,
         position_crud: PositionCRUD,
         *,
-        event_bus_service: Optional[RedisEventBusService] = None,
+        exchange_client: Optional[BaseExchangeClient] = None,
+        trading_agents_pipeline: TradingAgentsPipeline | None = None,
         db_pool: Optional[Any] = None,
         strategy_name: Optional[str] = None,
     ) -> None:
-        super().__init__(strategy_name=strategy_name)
+        name = strategy_name or "agent_strategy"
+        super().__init__(strategy_name=name)
         self.config = config
         self.position_crud = position_crud
-        self._event_bus_service = event_bus_service
+        self.exchange_client = exchange_client
+        self._trading_agents_pipeline = trading_agents_pipeline
         self._db_pool = db_pool
-        self._listeners: list[Listener] = []
+        self._interval_sec = float(config.screener_interval_sec)
+        self._lock = asyncio.Lock()
 
-    async def on_start(self) -> None:
-        """Registry start path — same as operator start_listening."""
-        self.start_listening()
+    @property
+    def job_id(self) -> str:
+        return f"agent:{self.strategy_name}"
 
-    async def on_stop(self) -> None:
-        self.stop_listening()
+    @property
+    def interval_sec(self) -> float:
+        return self._interval_sec
 
-    def start_listening(self) -> None:
-        """Arm full mode and subscribe to agent decisions (Telegram path)."""
-        if self._event_bus_service and not self._listeners:
-            self._listeners.append(
-                self._event_bus_service.add_listener(
-                    self.name,
-                    EventType.AGENT_DECISIONS,
-                    self._on_agent_decision_event,
-                )
-            )
-        self._mark_running_full()
-        logger.info(f"{self.strategy_name} listening for agent decisions")
-
-    def stop_listening(self) -> None:
-        if self._event_bus_service:
-            for listener in self._listeners:
-                self._event_bus_service.remove_listener(listener)
-        self._listeners.clear()
-        self._mark_stopped()
-        logger.info(f"{self.strategy_name} stopped")
-
-    async def _on_agent_decision_event(self, payload: dict) -> None:
-        if not self.is_running:
-            return
+    async def skip_state(self) -> JobState | None:
+        blocked = await super().skip_state()
+        if blocked is not None:
+            return blocked
         try:
-            decision = AgentDecisionPayload.model_validate(payload)
-        except Exception:
-            logger.exception(
-                f"{self.strategy_name}: invalid AGENT_DECISIONS payload"
+            active = await self.position_crud.get_active_positions(
+                strategy_type=self.strategy_name
+            )
+        except Exception as exc:
+            logger.warning(
+                f"AgentStrategy '{self.strategy_name}': position gate failed: {exc}"
+            )
+            return JobState.BLOCKED
+        if len(active) >= self.config.max_positions:
+            logger.info(
+                f"AgentStrategy '{self.strategy_name}': "
+                f"{len(active)}/{self.config.max_positions} positions — skip"
+            )
+            return JobState.BLOCKED_ACTIVE
+        return None
+
+    async def _available_entry_slots(self) -> int:
+        active = await self.position_crud.get_active_positions(
+            strategy_type=self.strategy_name
+        )
+        return max(0, self.config.max_positions - len(active))
+
+    def _asset_type(self) -> AssetType:
+        if self.config.profile == "crypto_binance":
+            return "crypto"
+        return "stock"
+
+    async def _select_candidates(self) -> List[AgentCandidate]:
+        """Quant shortlist → ranker; always take ``top_k`` for analysis."""
+        active = await self.position_crud.get_active_positions(
+            strategy_type=self.strategy_name
+        )
+        held = held_execution_symbols(active)
+        shortlist = await build_quant_shortlist(
+            self.config,
+            exchange_client=self.exchange_client,
+            held_symbols=held,
+            strategy_name=self.strategy_name,
+        )
+        if not shortlist:
+            return []
+
+        pick_n = max(1, self.config.top_k)
+        if self.config.screen_mode == "llm_rank":
+            return await rank_candidates_llm(shortlist, pick_n, self.config)
+        return shortlist[:pick_n]
+
+    async def run(self) -> None:
+        if self._lock.locked():
+            logger.info(
+                f"AgentStrategy '{self.strategy_name}' already running; skip"
             )
             return
-        if decision.strategy_name != self.strategy_name:
-            return
-        await self.handle_decision(decision)
+        async with self._lock:
+            open_budget = await self._available_entry_slots()
+            if open_budget <= 0:
+                logger.info(
+                    f"AgentStrategy '{self.strategy_name}': no entry slots"
+                )
+                return
+            candidates = await self._select_candidates()
+            if not candidates:
+                logger.info(
+                    f"AgentStrategy '{self.strategy_name}': no candidates"
+                )
+                return
+            asset_type = self._asset_type()
+            trade_actions = {
+                a for a in self.config.trade_actions if a in ("Buy", "Sell")
+            }
+            handled = 0
+            for cand in candidates:
+                if open_budget <= 0:
+                    logger.info(
+                        f"AgentStrategy '{self.strategy_name}': "
+                        f"open slots exhausted after {handled} decision(s); "
+                        f"skipping remaining {len(candidates) - handled}"
+                    )
+                    break
+                decision = await analyze_candidate(
+                    strategy_name=self.strategy_name,
+                    candidate=cand,
+                    asset_type=asset_type,
+                    pipeline=self._trading_agents_pipeline,
+                    strategy_config=self.config,
+                )
+                await self.handle_decision(decision)
+                handled += 1
+                if decision.action in trade_actions:
+                    open_budget -= 1
+            logger.info(
+                f"AgentStrategy '{self.strategy_name}' handled "
+                f"{handled} decisions (mode={self.config.screen_mode})"
+            )
 
     async def handle_decision(self, decision: AgentDecisionPayload) -> None:
         """Apply policy gates and optionally emit a trade signal."""
@@ -272,7 +350,6 @@ class AgentStrategy(BaseStrategy):
             )
             return
 
-        # Same-symbol guard
         if any(
             any(leg.symbol == trade_symbol for leg in pos.legs) for pos in active
         ):

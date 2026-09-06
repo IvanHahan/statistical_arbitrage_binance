@@ -15,7 +15,7 @@ from src.data_operations.positions import PositionCRUD
 from src.infra.db import init_db
 from src.services.exchange_factory import build_exchange_resources
 from src.infra.redis_client import init_redis
-from src.jobs import AgentScreenerJob, BasketDiscoveryJob, PositionReconcilerJob
+from src.jobs import BasketDiscoveryJob, PositionReconcilerJob
 from src.services.basket_strategy_service import BasketStrategyService
 from src.services.event_bus.service import RedisEventBusService
 from src.services.market_collector_service import MarketCollectorService
@@ -34,6 +34,7 @@ from src.strategies import (
     iter_basket_strategy_entries,
 )
 from src.strategies.agent_strategy import AgentStrategy, AgentStrategyConfig
+from src.strategies.registry import StrategyRegistry, init_strategy_registry
 from src.utils.config import Settings, TelegramConfig
 from src.utils.logging import logger
 
@@ -86,6 +87,8 @@ def build_service_registry(settings: Settings) -> ServiceRegistry:
     exchange_feed = exchange.feed
 
     registry = ServiceRegistry()
+    strategy_registry = StrategyRegistry()
+    init_strategy_registry(strategy_registry)
 
     postgres = PostgresService(db)
     redis_service = RedisService(redis)
@@ -121,6 +124,7 @@ def build_service_registry(settings: Settings) -> ServiceRegistry:
             db_pool=db,
         )
         registry.register(strategy)
+        strategy_registry.register(strategy)
         job = BasketDiscoveryJob(
             strategy=strategy,
             exchange_client=exchange_client,
@@ -148,25 +152,21 @@ def build_service_registry(settings: Settings) -> ServiceRegistry:
         agent_strategy = AgentStrategy(
             config=agent_cfg,
             position_crud=position_crud,
-            event_bus_service=event_bus,
+            exchange_client=exchange_client,
+            trading_agents_pipeline=trading_agents_pipeline,
             db_pool=db,
             strategy_name=name,
         )
-        registry.register(agent_strategy)
+        strategy_registry.register(agent_strategy)
+        agent_strategy.bind_scheduler(scheduler)
+        scheduler.register(agent_strategy)
         analysts = trading_agents_pipeline.resolve_analysts(agent_cfg)
-        screener = AgentScreenerJob(
-            strategy=agent_strategy,
-            config=agent_cfg,
-            exchange_client=exchange_client,
-            trading_agents_pipeline=trading_agents_pipeline,
-        )
-        scheduler.register(screener)
         logger.info(
             "Agent registered: {} (profile={}, analysts={}, job_id={})",
             name,
             agent_cfg.profile,
             ",".join(analysts),
-            screener.job_id,
+            agent_strategy.job_id,
         )
 
     for name, str_cfg in settings.strategies.items():
@@ -175,15 +175,15 @@ def build_service_registry(settings: Settings) -> ServiceRegistry:
         cls = get_strategy_class(name)
         if cls is None:
             raise ValueError(f"Unknown strategy class for {name}")
-        registry.register(
-            cls(
-                config=str_cfg,
-                position_crud=position_crud,
-                event_bus_service=event_bus,
-                db_pool=db,
-                strategy_name=name,
-            )
+        continuous = cls(
+            config=str_cfg,
+            position_crud=position_crud,
+            event_bus_service=event_bus,
+            db_pool=db,
+            strategy_name=name,
         )
+        registry.register(continuous)
+        strategy_registry.register(continuous)
 
     position_monitor = PositionMonitorService(
         config=settings.position_monitor,

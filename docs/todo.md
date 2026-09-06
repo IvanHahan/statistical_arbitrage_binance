@@ -1,40 +1,36 @@
 # todo.md
 
-**Session Date:** 2026-08-26
+**Session Date:** 2026-09-06
 **Time Budget:** this session
-**Session Goal:** Switch T-047 to in-process TradingAgents (ADR-020 revised) on `feature/tradingagents-agent-strategy`.
+**Session Goal:** ADR-025 Strategy/JobStrategy + consolidate AgentStrategy.
 
-**Branch:** `feature/tradingagents-agent-strategy`
-**Binding spec:** [ADR-020](docs/adrs/adr-020-tradingagents-agent-strategy.md) + `docs/TRACKER.md` T-047.
+**Branch:** current working branch
+**Binding spec:** [ADR-025](docs/adrs/adr-025-strategy-job-runtime.md)
 
 ---
 
 ## Guardrails
-- `propagate` only from `AgentScreenerJob` via `asyncio.to_thread` / analyzer helper.
-- AgentStrategy is not a BaseJob and not a TickListener.
+- `propagate` only from `AgentStrategy.run` via `asyncio.to_thread` / analyzer.
+- Scheduled strategies are one `JobStrategy` class (no paired Service + Job).
 - Confirm with user before commit / push / merge (`git-workflow`).
-- Do not delete `LLMStrategy`.
-- No custom code in TradingAgents upstream clone.
 
 ---
 
 ## Active Tasks for This Session
 
-### T-047 — In-process TradingAgents
+### ADR-025 — Strategy protocol + Agent as JobStrategy
 
-Phases:
-1. Revise ADR-020 + AGENTS/docs
-2. `tradingagents` dep + `agent_pipeline.analyzer`
-3. ScreenerJob → decisions; drop candidates hop + compose worker
-4. Tests
-5. Delete TradingAgents `worker/`
+1. ADR-025 on disk
+2. Strategy + StrategyRegistry + JobStrategy
+3. Merge AgentScreenerJob into AgentStrategy; drop AGENT_DECISIONS apply hop
+4. Telegram → StrategyRegistry; hide JobStrategy from Jobs UI
+5. Tests + AGENTS/design/TRACKER/HANDOFF
 
-**Done when:** `make lint && make type-check && make test-unit` green; ADR + tracker updated.
+**Done when:** `make lint && make type-check && make test-unit` green on touched paths.
 
 ---
 
 ## Out of Scope
-- IBKR / ADR-019
-- Conversational advisor chat
-- Redis/FastAPI TradingAgents sidecar
-- Live LLM calls in CI
+- IBKR STK / undervalued equity agent
+- Converting basket to JobStrategy
+- Commit / push / PR unless requested

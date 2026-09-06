@@ -21,7 +21,7 @@ class AgentCandidate(BaseModel):
 
 
 class AgentDecisionPayload(BaseModel):
-    """Payload for ``EventType.AGENT_DECISIONS``."""
+    """In-process agent analysis result applied by :class:`AgentStrategy`."""
 
     schema_version: int = AGENT_SCHEMA_VERSION
     strategy_name: str

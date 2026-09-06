@@ -42,6 +42,10 @@ Accepted ADRs are immutable (methodology §14). Supersede with a new ADR to chan
 | [ADR-018](adrs/adr-018-spread-based-stop-loss.md) | Spread-based stop-loss + D7 invalidate | Accepted |
 | [ADR-019](adrs/adr-19-multi-exchange-engine.md) | Multi-exchange (IBKR) | Accepted |
 | [ADR-022](adrs/adr-022-basket-universe-funnel.md) | Basket universe funnel (pool → sample → cluster) | Accepted |
+| [ADR-023](adrs/adr-023-ibkr-futures-agent.md) | IBKR futures agent | Accepted |
+| [ADR-024](adrs/adr-024-ibkr-scanner-universe.md) | IBKR scanner universe | Accepted |
+| [ADR-025](adrs/adr-025-strategy-job-runtime.md) | Strategy vs Service/Job; JobStrategy; agent merge | Accepted |
+| [ADR-020](adrs/adr-020-tradingagents-agent-strategy.md) | TradingAgents agent pipeline | Accepted (D1/D2/D3/D5 superseded by ADR-025) |
 
 ---
 
@@ -55,7 +59,7 @@ execution engine → `PositionCRUD` (Postgres + Redis) → `PositionMonitorServi
 **Principles:**
 - Long-lived work is a `Service` under `ServiceRegistry` (T-046). No `Runner`.
 - Composition root: `build_service_registry(settings)` in `application_builder.py`.
-- Strategies subclass `BaseStrategy(Service)` and are `manually_started` (idle until Telegram/operator start).
+- Strategies implement `Strategy` (ADR-025): continuous = `ContinuousStrategy(Service)`; scheduled = `JobStrategy`. Telegram uses `StrategyRegistry`.
 - Event-driven via Redis Streams (audit, replay, decoupling).
 - Fail-safe: atomic multi-leg orders with rollback on partial failure.
 - Async-first: no sync I/O on the hot path.
@@ -65,7 +69,7 @@ execution engine → `PositionCRUD` (Postgres + Redis) → `PositionMonitorServi
 ```
 Settings.from_yaml(CONFIG_PATH)
     → build_service_registry(settings)
-    → init_service_registry(registry)
+    → init_service_registry(registry) + StrategyRegistry (in builder)
     → FastAPI startup: await registry.start_all()   # skips manually_started strategies
     → FastAPI shutdown: await registry.stop_all()
 ```
@@ -80,7 +84,7 @@ Operator (Telegram)
         ▼
 ┌──────────────────────────────────────────────────────────┐
 │  FastAPI (main.py)                                        │
-│    ServiceRegistry                                        │
+│    ServiceRegistry + StrategyRegistry                     │
 │      ├─ PostgresService / RedisService / RedisEventBus    │
 │      ├─ SchedulerService (+ ProcessPoolExecutor)          │
 │      ├─ MarketCollectorService                            │
@@ -88,13 +92,13 @@ Operator (Telegram)
 │      ├─ PositionMonitorService                            │
 │      ├─ BasketStrategyService × N (ADR-017)               │
 │      ├─ TrendStrategy / LLMStrategy (optional)            │
-│      ├─ AgentStrategy + AgentScreenerJob (ADR-020 Binance; ADR-023/024 IBKR scanner + quant)│
-│      │     ↳ quant → LLM rank → in-process analyzer        │
+│      ├─ AgentStrategy JobStrategy (ADR-025)               │
+│      │     ↳ quant → LLM rank → analyze → TRADE_SIGNAL    │
 │      └─ TelegramBotService / TelegramNotifierService      │
 │                                                           │
 │  Jobs (via SchedulerService):                             │
 │      BasketDiscoveryJob × N                               │
-│      AgentScreenerJob × N (when agent strategies enabled) │
+│      AgentStrategy × N (JobStrategy; when enabled)        │
 │      PositionReconcilerJob                                │
 └──────────────────────────────────────────────────────────┘
         │                    │
@@ -210,7 +214,7 @@ src/
 │   ├── telegram_bot_service.py / telegram_notifier_service.py
 │   └── event_bus/
 ├── jobs/                  # BaseJob, BasketDiscoveryJob, PositionReconcilerJob
-├── strategies/            # BaseStrategy, trend, llm, agent, price_tracker
+├── strategies/            # Strategy, ContinuousStrategy, JobStrategy, trend, llm, agent
 ├── agent_pipeline/        # ADR-020 symbol map, quant screener, LLM ranker, analyzer
 ├── jobs/                  # BasketDiscovery, AgentScreener, PositionReconciler
 ├── execution/

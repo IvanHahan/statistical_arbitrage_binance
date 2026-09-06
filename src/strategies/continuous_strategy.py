@@ -1,8 +1,8 @@
-"""Base strategy interface — a :class:`~src.services.service.Service` subclass.
+"""ContinuousStrategy — Service-hosted Strategy (ADR-025).
 
 ``TickListener`` is an **opt-in** mixin for market-driven strategies
-(Trend / LLM / Basket). Event-driven strategies (e.g. AgentStrategy)
-subclass :class:`BaseStrategy` only (ADR-020 D4).
+(Trend / LLM / Basket). Scheduled strategies subclass
+:class:`~src.strategies.job_strategy.JobStrategy` instead.
 """
 
 from __future__ import annotations
@@ -13,6 +13,12 @@ from typing import Any, Dict, Optional, Set
 
 from src.domain import Signal, TickData
 from src.services.service import Service, make_service_state
+from src.strategies.strategy import (
+    RUNNING_MODE_EXIT_ONLY,
+    RUNNING_MODE_FULL,
+    Strategy,
+    running_mode_label,
+)
 from src.utils.logging import logger
 
 StrategyState = make_service_state(
@@ -22,26 +28,13 @@ StrategyState = make_service_state(
     running=None,
 )
 
-RUNNING_MODE_FULL = "full"
-RUNNING_MODE_EXIT_ONLY = "exit_only"
-
-_RUNNING_MODE_LABELS: Dict[str, str] = {
-    RUNNING_MODE_FULL: "Full",
-    RUNNING_MODE_EXIT_ONLY: "Exit only",
-}
-
-
-def running_mode_label(mode: str) -> str:
-    """Human-readable label for a running-mode string."""
-    return _RUNNING_MODE_LABELS.get(mode, str(mode))
-
 
 class TickListener(ABC):
     """Mixin for components that consume parsed :class:`TickData`.
 
     Used by Trend / LLM / Basket strategies and by
     :class:`~src.services.position_monitor_service.PositionMonitorService`.
-    Not part of :class:`BaseStrategy` (ADR-020 D4).
+    Not part of :class:`ContinuousStrategy` (ADR-020 D4 / ADR-025).
     """
 
     @property
@@ -55,8 +48,8 @@ class TickListener(ABC):
         pass
 
 
-class BaseStrategy(Service):
-    """Common strategy contract with service lifecycle and running modes.
+class ContinuousStrategy(Service, Strategy):
+    """Service-hosted continuous Strategy (ticks / events while armed).
 
     While active, a strategy is in one of two running states:
 
@@ -67,6 +60,7 @@ class BaseStrategy(Service):
     :meth:`stop_listening` / disarm helpers.
 
     Tick-driven strategies also inherit :class:`TickListener`.
+    Scheduled strategies use :class:`~src.strategies.job_strategy.JobStrategy`.
     """
 
     strategy_name: str
@@ -176,7 +170,7 @@ class BaseStrategy(Service):
 __all__ = [
     "RUNNING_MODE_EXIT_ONLY",
     "RUNNING_MODE_FULL",
-    "BaseStrategy",
+    "ContinuousStrategy",
     "StrategyState",
     "TickListener",
     "running_mode_label",

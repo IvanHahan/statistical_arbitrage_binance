@@ -1,7 +1,7 @@
 """In-process TradingAgents analyzer (ADR-020).
 
 Call sites must run analysis off the asyncio event loop (``asyncio.to_thread``).
-Only :class:`~src.jobs.agent_screener.AgentScreenerJob` may invoke this module.
+Only :class:`~src.strategies.agent_strategy.AgentStrategy` may invoke this module.
 """
 
 from __future__ import annotations

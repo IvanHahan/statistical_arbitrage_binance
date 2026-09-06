@@ -6,8 +6,16 @@ from .agent_strategy import (
     is_agent_strategy,
     iter_agent_strategy_entries,
 )
-from .base_strategy import BaseStrategy
+from .continuous_strategy import ContinuousStrategy
+from .job_strategy import JobStrategy
 from .llm_strategy import LLMStrategy
+from .registry import (
+    StrategyRegistry,
+    get_strategy_registry,
+    init_strategy_registry,
+    reset_strategy_registry,
+)
+from .strategy import Strategy
 from .trend_strategy import TrendStrategy
 
 
@@ -25,13 +33,14 @@ def iter_basket_strategy_entries(
             yield name, config
 
 
-def get_strategy_class(name: str) -> Optional[Type[BaseStrategy]]:
+def get_strategy_class(name: str) -> Optional[Type[ContinuousStrategy]]:
     if is_basket_strategy(name):
         from src.services.basket_strategy_service import BasketStrategyService
 
         return BasketStrategyService
     if is_agent_strategy(name):
-        return AgentStrategy
+        # Agent is JobStrategy-hosted; builder constructs AgentStrategy directly.
+        return None
     if name == "trend_strategy":
         return TrendStrategy
     if name == "llm_strategy":
@@ -42,12 +51,18 @@ def get_strategy_class(name: str) -> Optional[Type[BaseStrategy]]:
 __all__ = [
     "AgentStrategy",
     "AgentStrategyConfig",
-    "BaseStrategy",
+    "ContinuousStrategy",
+    "JobStrategy",
     "LLMStrategy",
+    "Strategy",
+    "StrategyRegistry",
     "TrendStrategy",
     "get_strategy_class",
+    "get_strategy_registry",
+    "init_strategy_registry",
     "is_agent_strategy",
     "is_basket_strategy",
     "iter_agent_strategy_entries",
     "iter_basket_strategy_entries",
+    "reset_strategy_registry",
 ]

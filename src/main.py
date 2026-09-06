@@ -10,6 +10,7 @@ from src.services.registry import (
     init_service_registry,
     reset_service_registry,
 )
+from src.strategies.registry import reset_strategy_registry
 from src.utils.config import load_settings
 from src.utils.logging import configure_logging, logger
 
@@ -40,6 +41,7 @@ async def shutdown_event():
     """Stop registry services (scheduler shuts down the process pool)."""
     await registry.stop_all()
     reset_service_registry()
+    reset_strategy_registry()
 
 
 @app.get("/health")

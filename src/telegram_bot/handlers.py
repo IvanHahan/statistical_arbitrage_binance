@@ -19,7 +19,9 @@ from src.services.redis_service import RedisService
 from src.services.registry import get_service_registry, reset_service_registry
 from src.services.scheduler_service import SchedulerService
 from src.services.trading_service import TradingService
-from src.strategies.base_strategy import BaseStrategy
+from src.strategies.job_strategy import JobStrategy
+from src.strategies.registry import get_strategy_registry, reset_strategy_registry
+from src.strategies.strategy import Strategy
 from src.telegram_bot.utils import TELEGRAM_MAX_MESSAGE_LENGTH, split_message
 from src.utils.visualization import draw_bar_chart, draw_pie_chart
 
@@ -119,28 +121,39 @@ async def _safe_reply(message: Message, text: str, reply_markup: Any = None) -> 
         await message.reply_text(chunk, **kwargs)
 
 
-def _iter_registry_strategies() -> dict[str, BaseStrategy]:
-    """Return registered strategy services keyed by strategy name."""
-    registry = get_service_registry()
+def _iter_registry_strategies() -> dict[str, Strategy]:
+    """Return registered strategies keyed by strategy name (ADR-025)."""
+    registry = get_strategy_registry()
     if registry is None:
         return {}
-
-    strategies: dict[str, BaseStrategy] = {}
-    for snap in registry.get_status():
-        service = registry.get(snap.service_id)
-        if isinstance(service, BaseStrategy):
-            strategies[snap.service_id] = service
-    return strategies
+    return registry.all()
 
 
-def _strategy(name: str) -> BaseStrategy | None:
+def _strategy(name: str) -> Strategy | None:
     """Return a registered strategy by name, or ``None`` if missing."""
-    service = _registry_service(name)
-    return cast(BaseStrategy, service) if isinstance(service, BaseStrategy) else None
+    registry = get_strategy_registry()
+    if registry is None:
+        return None
+    return registry.get_optional(name)
+
+
+def _non_strategy_job_statuses(scheduler: Any) -> list[Any]:
+    """Job snapshots excluding JobStrategy (armed via Strategies UI)."""
+    jobs = getattr(scheduler, "jobs", None)
+    if not isinstance(jobs, (list, tuple)):
+        jobs = []
+    strategy_job_ids = {
+        j.job_id for j in jobs if isinstance(j, JobStrategy)
+    }
+    return [
+        snap
+        for snap in scheduler.get_job_status()
+        if snap.job_id not in strategy_job_ids
+    ]
 
 
 async def _start_strategy(name: str) -> bool:
-    """Start a strategy from the service registry. Returns False if missing."""
+    """Start a strategy from the strategy registry. Returns False if missing."""
     strategy = _strategy(name)
     if strategy is None:
         logger.error("Strategy '{}' not found.", name)
@@ -160,7 +173,7 @@ async def _start_strategy(name: str) -> bool:
 
 
 async def _pause_strategy(name: str) -> bool:
-    """Fully shut a strategy via the service registry. Returns False if missing."""
+    """Fully shut a strategy via the strategy registry. Returns False if missing."""
     strategy = _strategy(name)
     if strategy is None:
         logger.error("Strategy '{}' not found.", name)
@@ -174,7 +187,7 @@ async def _pause_strategy(name: str) -> bool:
 
 
 async def _pause_all_strategies() -> None:
-    """Fully shut every strategy registered in the service registry."""
+    """Fully shut every strategy registered in the strategy registry."""
     for name in list(_iter_registry_strategies()):
         await _pause_strategy(name)
 
@@ -209,6 +222,7 @@ async def _stop_trading_system() -> bool:
             await registry.stop(service_id)
 
     reset_service_registry()
+    reset_strategy_registry()
     return True
 
 
@@ -554,7 +568,7 @@ def _format_jobs_status_text(scheduler: Any) -> str:
         "",
     ]
 
-    statuses = scheduler.get_job_status()
+    statuses = _non_strategy_job_statuses(scheduler)
     if not statuses:
         lines.append("No jobs configured.")
         return "\n".join(lines)
@@ -605,7 +619,7 @@ async def _render_jobs_status(
     if scheduler is None:
         await callback_query.answer("Scheduler not available.", show_alert=True)
         return
-    jobs = scheduler.get_job_status()
+    jobs = _non_strategy_job_statuses(scheduler)
     await _safe_edit_or_send(
         client,
         callback_query,
@@ -1392,7 +1406,7 @@ async def handle_jobs_button(client: Client, message: Message) -> None:
     await _safe_reply(
         message,
         _format_jobs_status_text(scheduler),
-        reply_markup=get_jobs_status_keyboard(scheduler.get_job_status()),
+        reply_markup=get_jobs_status_keyboard(_non_strategy_job_statuses(scheduler)),
     )
 
 

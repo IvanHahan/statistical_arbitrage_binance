@@ -180,8 +180,8 @@ async def test_handle_status_jobs_button_renders_controls(message):
     callback_data = [
         btn.callback_data for row in markup.inline_keyboard for btn in row
     ]
-    assert "job_pause:position_reconciler" in callback_data
     assert "job_resume:position_reconciler" in callback_data
+    assert "job_pause:position_reconciler" not in callback_data
     assert "job_run:position_reconciler" in callback_data
 
 
