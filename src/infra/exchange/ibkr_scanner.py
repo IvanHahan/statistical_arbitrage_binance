@@ -205,6 +205,7 @@ async def _fetch_scanner_rows(
     instrument: str,
     location_code: str,
     max_rows: int,
+    timeout_sec: float = 45.0,
 ) -> list[Any]:
     sub = ScannerSubscription(
         instrument=instrument,
@@ -212,7 +213,24 @@ async def _fetch_scanner_rows(
         scanCode=scan_code,
         numberOfRows=max(1, min(_IB_MAX_SCANNER_ROWS, max_rows)),
     )
-    return list(await ib.reqScannerDataAsync(sub) or [])
+    # ib_async cancels the subscription after the snapshot; IB then emits
+    # Error 162 "API scanner subscription cancelled" — that is expected noise.
+    try:
+        rows = await asyncio.wait_for(
+            ib.reqScannerDataAsync(sub),
+            timeout=timeout_sec,
+        )
+    except asyncio.TimeoutError:
+        logger.warning(
+            "IBKR scanner timed out after {}s "
+            "(instrument={}, location={}, scan_code={})",
+            timeout_sec,
+            instrument,
+            location_code,
+            scan_code,
+        )
+        return []
+    return list(rows or [])
 
 
 async def scan_futures_roots_from_ib(
@@ -474,6 +492,16 @@ async def scan_stock_symbols_from_ib(
             last_loc,
             scan_code,
             raw_total,
+        )
+    else:
+        logger.info(
+            "IBKR STK scanner returned {} symbol(s) "
+            "(instrument={}, location={}, scan_code={}; "
+            "ignore Error 162 'scanner subscription cancelled' — normal cleanup)",
+            len(stocks),
+            inst,
+            last_loc,
+            scan_code,
         )
     return stocks
 
