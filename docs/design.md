@@ -45,7 +45,8 @@ Accepted ADRs are immutable (methodology §14). Supersede with a new ADR to chan
 | [ADR-023](adrs/adr-023-ibkr-futures-agent.md) | IBKR futures agent | Accepted |
 | [ADR-024](adrs/adr-024-ibkr-scanner-universe.md) | IBKR scanner universe | Accepted |
 | [ADR-025](adrs/adr-025-strategy-job-runtime.md) | Strategy vs Service/Job; JobStrategy; agent merge | Accepted |
-| [ADR-026](adrs/adr-026-ibkr-equity-value-agent.md) | IBKR equity value agent (`equity_ibkr`) | Accepted |
+| [ADR-026](adrs/adr-026-ibkr-equity-value-agent.md) | IBKR equity value agent (`equity_ibkr`) | Accepted (D2/D3 superseded by ADR-027) |
+| [ADR-027](adrs/adr-027-finviz-ibkr-equity-screen.md) | Finviz universe + IBKR qualify for equity_ibkr | Accepted |
 | [ADR-020](adrs/adr-020-tradingagents-agent-strategy.md) | TradingAgents agent pipeline | Accepted (D1/D2/D3/D5 superseded by ADR-025) |
 
 ---

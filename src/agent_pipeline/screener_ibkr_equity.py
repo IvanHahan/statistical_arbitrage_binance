@@ -1,13 +1,14 @@
-"""IBKR STK equity value screener (ADR-026).
-
-Scanner → Yahoo PE/PB hybrid rank → sample shortlist.
-"""
+"""IBKR equity value screener via Finviz → IBKR qualify (ADR-027)."""
 
 from __future__ import annotations
 
 import asyncio
 from typing import TYPE_CHECKING, Dict, List, Optional, Set, Tuple
 
+from src.agent_pipeline.finviz_screener import (
+    FinvizRow,
+    fetch_finviz_screener_rows,
+)
 from src.agent_pipeline.sampling_adapter import sample_agent_candidates
 from src.agent_pipeline.schemas import AgentCandidate
 from src.agent_pipeline.screener import (
@@ -16,39 +17,14 @@ from src.agent_pipeline.screener import (
     _percentile_ranks,
 )
 from src.infra.exchange.base import BaseExchangeClient
-from src.infra.exchange.ibkr_scanner import (
-    ScannedRoot,
-    resolve_ibkr_stock_symbols,
-)
 from src.utils.logging import logger
 
 if TYPE_CHECKING:
     from src.strategies.agent_strategy import AgentStrategyConfig
 
 
-def _passes_value_gates(
-    pe: Optional[float],
-    pb: Optional[float],
-    market_cap: Optional[float],
-    *,
-    max_trailing_pe: Optional[float],
-    max_price_to_book: Optional[float],
-    min_market_cap_usd: Optional[float],
-) -> bool:
-    if max_trailing_pe is not None:
-        if pe is None or pe <= 0 or pe > max_trailing_pe:
-            return False
-    if max_price_to_book is not None:
-        if pb is None or pb <= 0 or pb > max_price_to_book:
-            return False
-    if min_market_cap_usd is not None:
-        if market_cap is None or market_cap < min_market_cap_usd:
-            return False
-    return True
-
-
-async def _hybrid_rank_stocks(
-    scanned: List[ScannedRoot],
+async def _hybrid_rank_finviz_rows(
+    rows: List[FinvizRow],
     *,
     config: "AgentStrategyConfig",
     pool_cap: int,
@@ -56,59 +32,41 @@ async def _hybrid_rank_stocks(
     w_liq, w_val = _normalize_hybrid_weights(
         config.hybrid_liquidity_weight, config.hybrid_value_weight
     )
-    liq_scores = [float(s.scanner_weight) for s in scanned]
+
+    # Fill missing PE from Yahoo (optional fallback per ADR-027).
+    pe_vals: List[Optional[float]] = [r.pe for r in rows]
+    pb_vals: List[Optional[float]] = [r.pb for r in rows]
+    missing_pe_idx = [i for i, pe in enumerate(pe_vals) if pe is None]
+    if missing_pe_idx:
+        sem = asyncio.Semaphore(8)
+
+        async def _one(i: int) -> Tuple[int, Optional[float], Optional[float]]:
+            async with sem:
+                pe, pb, _ = await asyncio.to_thread(
+                    _fetch_yahoo_equity_fundamentals, rows[i].symbol
+                )
+                return i, pe, pb
+
+        filled = await asyncio.gather(*[_one(i) for i in missing_pe_idx])
+        for i, pe, pb in filled:
+            if pe is not None:
+                pe_vals[i] = pe
+            if pb is not None and pb_vals[i] is None:
+                pb_vals[i] = pb
+
+    liq_scores = [
+        float(r.volume) if r.volume is not None and r.volume > 0 else 0.0
+        for r in rows
+    ]
+    if all(s <= 0 for s in liq_scores):
+        liq_scores = [
+            float(r.market_cap) if r.market_cap and r.market_cap > 0 else 1.0
+            for r in rows
+        ]
     liq_pcts = _percentile_ranks(liq_scores, higher_is_better=True)
 
-    logger.info(
-        "Agent equity_ibkr: fetching Yahoo PE/PB for {} scanner symbol(s)",
-        len(scanned),
-    )
-    sem = asyncio.Semaphore(8)
-
-    async def _one(
-        sym: str,
-    ) -> Tuple[Optional[float], Optional[float], Optional[float]]:
-        async with sem:
-            return await asyncio.to_thread(_fetch_yahoo_equity_fundamentals, sym)
-
-    metrics = await asyncio.gather(*[_one(s.symbol) for s in scanned])
-
-    gated_idx: List[int] = []
-    pe_vals: List[Optional[float]] = []
-    pb_vals: List[Optional[float]] = []
-    mcap_vals: List[Optional[float]] = []
-    for i, (pe, pb, mcap) in enumerate(metrics):
-        pe_vals.append(pe)
-        pb_vals.append(pb)
-        mcap_vals.append(mcap)
-        if _passes_value_gates(
-            pe,
-            pb,
-            mcap,
-            max_trailing_pe=config.max_trailing_pe,
-            max_price_to_book=config.max_price_to_book,
-            min_market_cap_usd=config.min_market_cap_usd,
-        ):
-            gated_idx.append(i)
-
-    if not gated_idx:
-        logger.warning(
-            "Agent equity_ibkr: all {} scanner names failed value gates "
-            "(max_trailing_pe={!r}, max_price_to_book={!r})",
-            len(scanned),
-            config.max_trailing_pe,
-            config.max_price_to_book,
-        )
-        return []
-
-    logger.info(
-        "Agent equity_ibkr: {}/{} symbols passed value gates",
-        len(gated_idx),
-        len(scanned),
-    )
-
-    pe_idx = [i for i in gated_idx if pe_vals[i] is not None]
-    pb_idx = [i for i in gated_idx if pb_vals[i] is not None]
+    pe_idx = [i for i, v in enumerate(pe_vals) if v is not None and v > 0]
+    pb_idx = [i for i, v in enumerate(pb_vals) if v is not None and v > 0]
     pe_pct_by_i: Dict[int, float] = {}
     pb_pct_by_i: Dict[int, float] = {}
     if pe_idx:
@@ -126,7 +84,7 @@ async def _hybrid_rank_stocks(
 
     scored: List[Tuple[float, int]] = []
     value_pcts: Dict[int, float] = {}
-    for i in gated_idx:
+    for i in range(len(rows)):
         parts: List[float] = []
         if i in pe_pct_by_i:
             parts.append(pe_pct_by_i[i])
@@ -140,13 +98,12 @@ async def _hybrid_rank_stocks(
     scored.sort(key=lambda x: x[0], reverse=True)
     out: List[AgentCandidate] = []
     for final, i in scored[:pool_cap]:
-        hit = scanned[i]
-        sym = hit.symbol
-        pe, pb, mcap = pe_vals[i], pb_vals[i], mcap_vals[i]
+        row = rows[i]
+        pe, pb = pe_vals[i], pb_vals[i]
         out.append(
             AgentCandidate(
-                yahoo_ticker=sym,
-                execution_symbol=sym,
+                yahoo_ticker=row.symbol,
+                execution_symbol=row.symbol,
                 score=final,
                 reason=(
                     f"hybrid={final:.3f} liq_pct={liq_pcts[i]:.2f} "
@@ -155,13 +112,14 @@ async def _hybrid_rank_stocks(
                 extras={
                     "profile": "equity_ibkr",
                     "quant_style": "hybrid",
-                    "execution_symbol": sym,
+                    "universe": "finviz",
+                    "execution_symbol": row.symbol,
                     "liq_pct": liq_pcts[i],
                     "value_pct": value_pcts[i],
                     "pe": pe,
                     "pb": pb,
-                    "market_cap": mcap,
-                    "scanner_rank": hit.rank,
+                    "volume": row.volume,
+                    "market_cap": row.market_cap,
                 },
             )
         )
@@ -175,41 +133,65 @@ async def build_quant_shortlist_ibkr_equity(
     held_symbols: Set[str],
     strategy_name: str = "agent_ibkr_value",
 ) -> list[AgentCandidate]:
-    """STK scanner → Yahoo PE/PB hybrid → sample shortlist (ADR-026)."""
-    scanned = await resolve_ibkr_stock_symbols(
-        exchange_client,
-        scan_code=config.scanner_scan_code,
-        instrument=config.scanner_instrument,
-        location_code=config.scanner_location_code,
-        max_rows=config.scanner_max_rows,
-        cache_ttl_sec=float(config.screener_interval_sec),
+    """Finviz screen → IBKR SMART qualify → hybrid → sample (ADR-027)."""
+    max_rows = int(
+        getattr(config, "finviz_max_rows", None) or config.scanner_max_rows or 200
     )
-    if not scanned:
-        logger.warning("Agent equity_ibkr: scanner returned no STK symbols")
+    min_vol_label = getattr(config, "finviz_min_avg_volume", None) or "Over 100K"
+
+    rows = await asyncio.to_thread(
+        fetch_finviz_screener_rows,
+        max_trailing_pe=config.max_trailing_pe,
+        max_price_to_book=config.max_price_to_book,
+        min_market_cap_usd=config.min_market_cap_usd,
+        min_avg_volume_label=min_vol_label,
+        max_rows=max_rows,
+    )
+    if not rows:
+        logger.warning("Agent equity_ibkr: Finviz returned no rows")
         return []
 
     held = {s.upper() for s in held_symbols}
     exclude = {b.strip().upper() for b in (config.exclude_bases or []) if b.strip()}
-    pool_hits: List[ScannedRoot] = []
-    for s in scanned:
-        if s.symbol in exclude:
+    filtered: List[FinvizRow] = []
+    for row in rows:
+        if row.symbol in exclude:
             continue
-        if config.exclude_open_symbols and s.symbol in held:
+        if config.exclude_open_symbols and row.symbol in held:
             continue
-        pool_hits.append(s)
+        filtered.append(row)
 
-    if not pool_hits:
+    if not filtered:
+        return []
+
+    qualify_fn = getattr(exchange_client, "qualify_stock_symbols", None)
+    if not callable(qualify_fn):
+        logger.error(
+            "Agent equity_ibkr: exchange_client lacks qualify_stock_symbols"
+        )
+        return []
+
+    symbols = [r.symbol for r in filtered]
+    try:
+        qualified = await qualify_fn(symbols)
+    except Exception as exc:
+        logger.warning("Agent equity_ibkr: IBKR qualify failed: {}", exc)
+        return []
+
+    ok = {s.upper() for s in qualified}
+    matched = [r for r in filtered if r.symbol in ok]
+    logger.info(
+        "Agent equity_ibkr: {}/{} Finviz symbols qualified on IBKR",
+        len(matched),
+        len(filtered),
+    )
+    if not matched:
         return []
 
     pool_cap = max(config.shortlist_pool_size, config.quant_shortlist)
-    style = getattr(config, "quant_style", "hybrid") or "hybrid"
-    if style != "hybrid":
-        logger.warning(
-            "equity_ibkr prefers quant_style=hybrid; got {!r} — using hybrid",
-            style,
-        )
-
-    pool = await _hybrid_rank_stocks(pool_hits, config=config, pool_cap=pool_cap)
+    pool = await _hybrid_rank_finviz_rows(
+        matched, config=config, pool_cap=pool_cap
+    )
     if not pool:
         return []
     return sample_agent_candidates(pool, config, strategy_name=strategy_name)

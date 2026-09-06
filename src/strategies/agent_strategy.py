@@ -110,7 +110,7 @@ class AgentStrategyConfig(BaseModel):
         ge=1,
         description="Max scanner rows for IBKR agent/basket universe.",
     )
-    # equity_ibkr Yahoo value hard gates (None = percentile-only, no hard cap).
+    # equity_ibkr Yahoo/Finviz value hard gates (None = no Finviz PE/PB filter).
     max_trailing_pe: Optional[float] = Field(
         default=None,
         description="Drop names with missing/negative PE or PE above this.",
@@ -121,7 +121,19 @@ class AgentStrategyConfig(BaseModel):
     )
     min_market_cap_usd: Optional[float] = Field(
         default=None,
-        description="Drop names below this Yahoo marketCap when set.",
+        description="Drop names below this market cap when set.",
+    )
+    finviz_max_rows: Optional[int] = Field(
+        default=None,
+        ge=1,
+        description=(
+            "Max Finviz screener rows for equity_ibkr (ADR-027). "
+            "Falls back to scanner_max_rows when unset."
+        ),
+    )
+    finviz_min_avg_volume: str = Field(
+        default="Over 100K",
+        description="Finviz Average Volume filter label for equity_ibkr.",
     )
     # Drop these Binance base assets before ranking (leveraged / junk ETFs).
     exclude_bases: List[str] = Field(default_factory=list)

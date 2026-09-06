@@ -6,7 +6,7 @@ import asyncio
 import math
 import time
 from datetime import date, datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 from ib_async import IB, Future, LimitOrder, MarketOrder, Order as IBOrder, Trade
 from ib_async.ib import StartupFetchNONE
@@ -32,6 +32,7 @@ from src.infra.exchange.ibkr_contracts import (
     is_registered_stock,
     lookup_exchange_currency,
     normalize_symbol,
+    register_stock_from_scan,
 )
 from src.infra.exchange.ibkr_scanner import (
     ScannedRoot,
@@ -562,6 +563,44 @@ class IBKRClient(BaseExchangeClient):
             location_code=location_code,
             max_rows=max_rows,
         )
+
+    async def qualify_stock_symbols(
+        self,
+        symbols: Sequence[str],
+        *,
+        concurrency: int = 5,
+    ) -> List[str]:
+        """Qualify SMART STK contracts; register successes for sizing (ADR-027)."""
+        await self.ensure_connected()
+        sem = asyncio.Semaphore(max(1, concurrency))
+        ok: list[str] = []
+        lock = asyncio.Lock()
+
+        async def _one(raw: str) -> None:
+            sym = normalize_symbol(raw)
+            if not sym:
+                return
+            async with sem:
+                register_stock_from_scan(sym, "SMART", "USD")
+                try:
+                    template = build_stock_contract(sym)
+                    qualified = await self._ib.qualifyContractsAsync(template)
+                except Exception as exc:
+                    logger.debug("IBKR STK qualify failed for {}: {}", sym, exc)
+                    return
+                if not qualified:
+                    logger.debug("IBKR STK qualify empty for {}", sym)
+                    return
+                async with lock:
+                    ok.append(sym)
+
+        await asyncio.gather(*[_one(s) for s in symbols])
+        logger.info(
+            "IBKR STK qualify: {}/{} symbols tradable via SMART",
+            len(ok),
+            len(list(symbols)),
+        )
+        return ok
 
 
 def _map_order_status(status: str) -> str:

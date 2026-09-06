@@ -1,4 +1,4 @@
-"""Unit tests for IBKR equity_ibkr STK path (ADR-026)."""
+"""Unit tests for IBKR STK scanner + equity agent policy (ADR-026/027)."""
 
 from __future__ import annotations
 
@@ -8,11 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from src.agent_pipeline.schemas import AgentCandidate, AgentDecisionPayload
-from src.agent_pipeline.screener_ibkr_equity import (
-    _hybrid_rank_stocks,
-    _passes_value_gates,
-)
+from src.agent_pipeline.schemas import AgentDecisionPayload
 from src.domain import Order
 from src.execution.base import ExecutionConfig
 from src.execution.ibkr import IBKRExecutionEngine
@@ -112,89 +108,6 @@ async def test_scan_stock_symbols_from_ib_filters_sec_type():
     sub = ib.reqScannerDataAsync.await_args.args[0]
     assert sub.instrument == "STK"
     assert sub.locationCode == "STK.US.MAJOR"
-
-
-def test_passes_value_gates_pe_cap():
-    assert _passes_value_gates(
-        20.0,
-        2.0,
-        1e10,
-        max_trailing_pe=25.0,
-        max_price_to_book=4.0,
-        min_market_cap_usd=None,
-    )
-    assert not _passes_value_gates(
-        30.0,
-        2.0,
-        1e10,
-        max_trailing_pe=25.0,
-        max_price_to_book=4.0,
-        min_market_cap_usd=None,
-    )
-    assert not _passes_value_gates(
-        None,
-        2.0,
-        1e10,
-        max_trailing_pe=25.0,
-        max_price_to_book=None,
-        min_market_cap_usd=None,
-    )
-
-
-@pytest.mark.asyncio
-async def test_hybrid_rank_prefers_lower_pe_pb():
-    scanned = [
-        ScannedRoot("CHEAP", "NYSE", "USD", rank=1, scanner_weight=500.0),
-        ScannedRoot("EXPENSIVE", "NYSE", "USD", rank=0, scanner_weight=900.0),
-    ]
-    config = AgentStrategyConfig(
-        profile="equity_ibkr",
-        quant_style="hybrid",
-        hybrid_liquidity_weight=0.2,
-        hybrid_value_weight=0.8,
-        max_trailing_pe=None,
-        max_price_to_book=None,
-    )
-
-    def fake_fundamentals(ticker: str):
-        if ticker == "CHEAP":
-            return 8.0, 1.0, 5e9
-        return 40.0, 8.0, 5e9
-
-    with patch(
-        "src.agent_pipeline.screener_ibkr_equity._fetch_yahoo_equity_fundamentals",
-        side_effect=fake_fundamentals,
-    ):
-        out = await _hybrid_rank_stocks(scanned, config=config, pool_cap=10)
-    assert [c.yahoo_ticker for c in out] == ["CHEAP", "EXPENSIVE"]
-    assert out[0].score > out[1].score
-
-
-@pytest.mark.asyncio
-async def test_build_quant_shortlist_dispatches_equity_ibkr():
-    from src.agent_pipeline.screener import build_quant_shortlist
-
-    config = AgentStrategyConfig(profile="equity_ibkr")
-    client = MagicMock()
-    with patch(
-        "src.agent_pipeline.screener_ibkr_equity.build_quant_shortlist_ibkr_equity",
-        new_callable=AsyncMock,
-        return_value=[
-            AgentCandidate(
-                yahoo_ticker="AAPL",
-                execution_symbol="AAPL",
-                score=1.0,
-            )
-        ],
-    ) as mocked:
-        out = await build_quant_shortlist(
-            config,
-            exchange_client=client,
-            held_symbols=set(),
-            strategy_name="agent_ibkr_value",
-        )
-    mocked.assert_awaited_once()
-    assert out[0].execution_symbol == "AAPL"
 
 
 @pytest.mark.asyncio

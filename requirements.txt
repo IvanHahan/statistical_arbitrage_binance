@@ -78,6 +78,7 @@ langgraph-checkpoint-sqlite==3.1.1
 # nooa pulls litellm; pin so pip does not walk every litellm release.
 litellm==1.98.0
 yfinance==1.6.0
+finvizfinance==1.5.0
 stockstats==0.6.8
 # IBKR backend (ADR-019)
 ib-async==2.1.0

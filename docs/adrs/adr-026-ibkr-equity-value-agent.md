@@ -6,7 +6,7 @@
 | **Date** | 2026-09-06 |
 | **Author** | Ivan Hahanov |
 | **Supersedes** | ADR-023 non-goal “IBKR stock / STK agent” |
-| **Superseded by** | — |
+| **Superseded by** | [ADR-027](adr-027-finviz-ibkr-equity-screen.md) for D2/D3 (equity universe + primary fundamentals) |
 | **Extends** | ADR-024 (STK scanner parallel to futures); ADR-025 (JobStrategy agent) |
 
 ---
