@@ -15,6 +15,7 @@ from src.telegram_bot.handlers import (
     _format_service_detail_text,
     _format_services_status_text,
     _handle_job_pause_callback,
+    _handle_job_resume_callback,
     _handle_service_status_callback,
     _handle_service_stop_callback,
     _infra_service_snapshots,
@@ -247,9 +248,31 @@ def test_format_service_detail_text_missing_registry():
         assert _format_service_detail_text("redis") is None
 
 
+def test_format_jobs_status_text_includes_agent_jobstrategy():
+    """Agent JobStrategy jobs appear in the Jobs tab (ADR-025 amendment)."""
+    scheduler = MagicMock()
+    scheduler.started = True
+    scheduler.get_job_status.return_value = [
+        SchedulerJobStatus(
+            job_id="agent:agent_ibkr_value",
+            name="agent_ibkr_value",
+            interval_sec=86400.0,
+            enabled=True,
+            state=JobState.PAUSED,
+            is_paused=True,
+            registered=False,
+            next_run_time=None,
+            last_run_at=None,
+        )
+    ]
+    text = _format_jobs_status_text(scheduler)
+    assert "agent:agent_ibkr_value" in text
+
+
 @pytest.mark.asyncio
 async def test_job_pause_callback_pauses_and_refreshes(callback_query):
     scheduler = MagicMock()
+    scheduler.jobs = []
     scheduler.get_job_status.return_value = []
     register_test_service("scheduler", scheduler)
 
@@ -262,3 +285,49 @@ async def test_job_pause_callback_pauses_and_refreshes(callback_query):
 
     scheduler.pause_job.assert_called_once_with("basket_discovery:basket_strategy_3")
     render.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_job_pause_callback_jobstrategy_calls_stop_listening(callback_query):
+    from src.strategies.job_strategy import JobStrategy
+
+    agent = MagicMock(spec=JobStrategy)
+    agent.job_id = "agent:agent_ibkr"
+    agent.stop_listening = MagicMock()
+    scheduler = MagicMock()
+    scheduler.jobs = [agent]
+    scheduler.get_job_status.return_value = []
+    register_test_service("scheduler", scheduler)
+
+    with patch("src.telegram_bot.handlers._render_jobs_status", AsyncMock()):
+        await _handle_job_pause_callback(
+            MagicMock(),
+            callback_query,
+            "job_pause:agent:agent_ibkr",
+        )
+
+    agent.stop_listening.assert_called_once()
+    scheduler.pause_job.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_job_resume_callback_jobstrategy_calls_start_listening(callback_query):
+    from src.strategies.job_strategy import JobStrategy
+
+    agent = MagicMock(spec=JobStrategy)
+    agent.job_id = "agent:agent_ibkr_value"
+    agent.start_listening = MagicMock()
+    scheduler = MagicMock()
+    scheduler.jobs = [agent]
+    scheduler.get_job_status.return_value = []
+    register_test_service("scheduler", scheduler)
+
+    with patch("src.telegram_bot.handlers._render_jobs_status", AsyncMock()):
+        await _handle_job_resume_callback(
+            MagicMock(),
+            callback_query,
+            "job_resume:agent:agent_ibkr_value",
+        )
+
+    agent.start_listening.assert_called_once()
+    scheduler.resume_job.assert_not_called()

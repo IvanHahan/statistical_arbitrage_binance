@@ -53,8 +53,9 @@ for lifecycle.
 - `run_exit_only`: mark exit-only; job stays scheduled;
   `skip_state` returns `BLOCKED_STRATEGY` when `not can_open_positions`.
 
-Telegram Jobs keyboard **excludes** `JobStrategy` instances so arming
-is not duplicated.
+Telegram Jobs UI **includes** `JobStrategy` instances (pause / resume /
+run-now). Jobs pause/resume call `stop_listening` / `start_listening` so
+arming stays aligned with the Strategies Start/Shut controls.
 
 ### D4 — AgentStrategy is one JobStrategy
 
@@ -83,6 +84,8 @@ sampling, analyzer isolation from tick paths, and multi-instance
 
 - Delete `src/jobs/agent_screener.py`.
 - Telegram strategy list uses `get_strategy_registry()`.
+- Jobs tab lists JobStrategy agents with pause / resume / run-now;
+  pause/resume sync arming via `stop_listening` / `start_listening`.
 - `EventType.AGENT_DECISIONS` removed from the apply path (enum may be
   deleted if unused).
 - Future scheduled strategies subclass `JobStrategy` only — no dual

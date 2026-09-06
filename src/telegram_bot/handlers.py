@@ -137,19 +137,13 @@ def _strategy(name: str) -> Strategy | None:
     return registry.get_optional(name)
 
 
-def _non_strategy_job_statuses(scheduler: Any) -> list[Any]:
-    """Job snapshots excluding JobStrategy (armed via Strategies UI)."""
-    jobs = getattr(scheduler, "jobs", None)
-    if not isinstance(jobs, (list, tuple)):
-        jobs = []
-    strategy_job_ids = {
-        j.job_id for j in jobs if isinstance(j, JobStrategy)
-    }
-    return [
-        snap
-        for snap in scheduler.get_job_status()
-        if snap.job_id not in strategy_job_ids
-    ]
+def _job_statuses(scheduler: Any) -> list[Any]:
+    """All scheduler job snapshots (including JobStrategy agents)."""
+    return list(scheduler.get_job_status())
+
+
+def _job_by_id(scheduler: Any, job_id: str) -> Any | None:
+    return next((j for j in scheduler.jobs if j.job_id == job_id), None)
 
 
 async def _start_strategy(name: str) -> bool:
@@ -568,7 +562,7 @@ def _format_jobs_status_text(scheduler: Any) -> str:
         "",
     ]
 
-    statuses = _non_strategy_job_statuses(scheduler)
+    statuses = _job_statuses(scheduler)
     if not statuses:
         lines.append("No jobs configured.")
         return "\n".join(lines)
@@ -619,7 +613,7 @@ async def _render_jobs_status(
     if scheduler is None:
         await callback_query.answer("Scheduler not available.", show_alert=True)
         return
-    jobs = _non_strategy_job_statuses(scheduler)
+    jobs = _job_statuses(scheduler)
     await _safe_edit_or_send(
         client,
         callback_query,
@@ -1406,7 +1400,7 @@ async def handle_jobs_button(client: Client, message: Message) -> None:
     await _safe_reply(
         message,
         _format_jobs_status_text(scheduler),
-        reply_markup=get_jobs_status_keyboard(_non_strategy_job_statuses(scheduler)),
+        reply_markup=get_jobs_status_keyboard(_job_statuses(scheduler)),
     )
 
 
@@ -2760,7 +2754,12 @@ async def _handle_job_pause_callback(
     if scheduler is None:
         await callback_query.answer("Scheduler not available.", show_alert=True)
         return
-    scheduler.pause_job(job_id)
+    job = _job_by_id(scheduler, job_id)
+    if isinstance(job, JobStrategy):
+        # Keep arming + schedule in sync (Strategies Shut equivalent).
+        job.stop_listening()
+    else:
+        scheduler.pause_job(job_id)
     await callback_query.answer(f"Paused {job_id}.")
     try:
         await _render_jobs_status(client, callback_query)
@@ -2776,7 +2775,12 @@ async def _handle_job_resume_callback(
     if scheduler is None:
         await callback_query.answer("Scheduler not available.", show_alert=True)
         return
-    scheduler.resume_job(job_id)
+    job = _job_by_id(scheduler, job_id)
+    if isinstance(job, JobStrategy):
+        # Keep arming + schedule in sync (Strategies Start equivalent).
+        job.start_listening()
+    else:
+        scheduler.resume_job(job_id)
     await callback_query.answer(f"Resumed {job_id}.")
     try:
         await _render_jobs_status(client, callback_query)
