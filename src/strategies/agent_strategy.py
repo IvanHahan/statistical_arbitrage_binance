@@ -93,11 +93,17 @@ class AgentStrategyConfig(BaseModel):
     )
     scanner_instrument: str = Field(
         default="FUT.US",
-        description="IBKR scanner instrument filter.",
+        description=(
+            "IBKR scanner instrument filter "
+            "(FUT.US for futures; STK for equity_ibkr)."
+        ),
     )
     scanner_location_code: str = Field(
         default="",
-        description="Optional IBKR scanner locationCode.",
+        description=(
+            "Optional IBKR scanner locationCode "
+            "(equity_ibkr default via YAML: STK.US.MAJOR)."
+        ),
     )
     scanner_max_rows: int = Field(
         default=300,

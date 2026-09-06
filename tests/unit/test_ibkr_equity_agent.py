@@ -58,6 +58,17 @@ def _stk_row(
     return SimpleNamespace(rank=rank, contractDetails=details)
 
 
+def test_normalize_stk_scan_params_swaps_misplaced_location():
+    from src.infra.exchange.ibkr_scanner import _normalize_stk_scan_params
+
+    inst, loc = _normalize_stk_scan_params("STK.US.MAJOR", "")
+    assert inst == "STK"
+    assert loc == "STK.US.MAJOR"
+    inst2, loc2 = _normalize_stk_scan_params("STK", "STK.US.MAJOR")
+    assert inst2 == "STK"
+    assert loc2 == "STK.US.MAJOR"
+
+
 def test_parse_stock_scan_keeps_stk_drops_fut():
     stk = _parse_stock_scan_data(_stk_row("AAPL", 0))
     fut = _parse_stock_scan_data(_stk_row("ES", 1, sec_type="FUT", exchange="CME"))
@@ -91,13 +102,16 @@ async def test_scan_stock_symbols_from_ib_filters_sec_type():
     stocks = await scan_stock_symbols_from_ib(
         ib,
         scan_code="MOST_ACTIVE",
-        instrument="STK.US.MAJOR",
-        location_code="",
+        instrument="STK",
+        location_code="STK.US.MAJOR",
         max_rows=50,
     )
     symbols = {s.symbol for s in stocks}
     assert symbols == {"AAPL", "MSFT"}
     assert "ES" not in symbols
+    sub = ib.reqScannerDataAsync.await_args.args[0]
+    assert sub.instrument == "STK"
+    assert sub.locationCode == "STK.US.MAJOR"
 
 
 def test_passes_value_gates_pe_cap():

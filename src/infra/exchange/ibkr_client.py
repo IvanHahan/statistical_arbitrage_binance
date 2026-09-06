@@ -549,8 +549,8 @@ class IBKRClient(BaseExchangeClient):
         self,
         *,
         scan_code: str = "MOST_ACTIVE",
-        instrument: str = "STK.US.MAJOR",
-        location_code: str = "",
+        instrument: str = "STK",
+        location_code: str = "STK.US.MAJOR",
         max_rows: int = 200,
     ) -> List[ScannedRoot]:
         """Run IBKR STK Market Scanner and return deduped symbols (ADR-026)."""

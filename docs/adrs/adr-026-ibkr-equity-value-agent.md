@@ -33,8 +33,8 @@ No new strategy class. Symbols: `yahoo_ticker == execution_symbol`
 
 ### D2 — STK Market Scanner (extends ADR-024)
 
-Separate STK scan path (`instrument` e.g. `STK.US.MAJOR`); accept
-`secType=STK`. Do not overload FUT exchange filters. Register stock
+Separate STK scan path (`instrument=STK`, `locationCode=STK.US.MAJOR`);
+accept `secType=STK`. Do not overload FUT exchange filters. Register stock
 exchange/currency for contract resolve. Catalog fallback remains
 futures-only.
 

@@ -21,7 +21,8 @@ from src.infra.exchange.ibkr_contracts import (
 from src.utils.logging import logger
 
 _DEFAULT_INSTRUMENT = "FUT.US"
-_DEFAULT_STK_INSTRUMENT = "STK.US.MAJOR"
+_DEFAULT_STK_INSTRUMENT = "STK"
+_DEFAULT_STK_LOCATION = "STK.US.MAJOR"
 _DEFAULT_SCAN_CODE = "MOST_ACTIVE"
 # Gateways often disable HIGH_OPEN_INTEREST for FUT.US; try these in order.
 _FALLBACK_SCAN_CODES: tuple[str, ...] = (
@@ -33,6 +34,12 @@ _FALLBACK_SCAN_CODES: tuple[str, ...] = (
 _IB_MAX_SCANNER_ROWS = 50
 # Paper/live gateways often reject FUT.US.CME sub-venues; use broad FUT.US scans.
 _BROAD_FUTURES_LOCATION_CODES: tuple[str, ...] = ("", "FUT.US")
+# Traditional IB stock locations when location_code is empty / fails.
+_STK_LOCATION_FALLBACKS: tuple[str, ...] = (
+    "STK.US.MAJOR",
+    "STK.US",
+    "STK.NASDAQ",
+)
 # Traditional US futures venues (exclude COINDERIV crypto micros).
 _ALLOWED_FUTURES_SCAN_EXCHANGES = frozenset(
     {
@@ -385,6 +392,31 @@ async def resolve_ibkr_futures_roots(
     return list(roots)
 
 
+def _normalize_stk_scan_params(
+    instrument: str,
+    location_code: str,
+) -> tuple[str, str]:
+    """IB expects instrument=STK and locationCode=STK.US.MAJOR (not swapped)."""
+    inst = (instrument or "").strip() or _DEFAULT_STK_INSTRUMENT
+    loc = (location_code or "").strip()
+    # Common misconfig / plan shorthand: put location in instrument field.
+    if inst.upper().startswith("STK."):
+        if not loc:
+            loc = inst
+        inst = _DEFAULT_STK_INSTRUMENT
+    if not loc:
+        loc = _DEFAULT_STK_LOCATION
+    return inst, loc
+
+
+def _stk_locations_to_try(location_code: str) -> list[str]:
+    ordered = [location_code.strip()] if location_code.strip() else []
+    for loc in _STK_LOCATION_FALLBACKS:
+        if loc not in ordered:
+            ordered.append(loc)
+    return ordered or list(_STK_LOCATION_FALLBACKS)
+
+
 async def scan_stock_symbols_from_ib(
     ib: IB,
     *,
@@ -394,36 +426,54 @@ async def scan_stock_symbols_from_ib(
     max_rows: int,
 ) -> list[ScannedRoot]:
     """Run IBKR STK scanner and return deduped stock symbols (ADR-026)."""
-    loc = location_code or ""
+    inst, primary_loc = _normalize_stk_scan_params(instrument, location_code)
     hits: list[ScannedRoot] = []
-    try:
-        raw_rows = await _fetch_scanner_rows(
-            ib,
-            scan_code=scan_code,
-            instrument=instrument,
-            location_code=loc,
-            max_rows=max_rows,
-        )
-    except Exception as exc:
-        logger.warning(
-            "IBKR STK scanner failed (instrument={}, scan_code={}): {}",
-            instrument,
-            scan_code,
-            exc,
-        )
-        return []
-    for row in raw_rows:
-        parsed = _parse_stock_scan_data(row)
-        if parsed is not None:
-            hits.append(parsed)
+    raw_total = 0
+    last_loc = primary_loc
+
+    for loc in _stk_locations_to_try(primary_loc):
+        last_loc = loc
+        try:
+            raw_rows = await _fetch_scanner_rows(
+                ib,
+                scan_code=scan_code,
+                instrument=inst,
+                location_code=loc,
+                max_rows=max_rows,
+            )
+        except Exception as exc:
+            logger.warning(
+                "IBKR STK scanner failed (instrument={}, location={}, "
+                "scan_code={}): {}",
+                inst,
+                loc,
+                scan_code,
+                exc,
+            )
+            continue
+        raw_total += len(raw_rows)
+        for row in raw_rows:
+            parsed = _parse_stock_scan_data(row)
+            if parsed is not None:
+                hits.append(parsed)
+        if hits:
+            if loc != primary_loc:
+                logger.warning(
+                    "IBKR STK location {} empty/failed; using {}",
+                    primary_loc,
+                    loc,
+                )
+            break
+
     stocks = dedupe_scan_hits_to_stocks(hits)
     if not stocks:
         logger.warning(
             "IBKR STK scanner returned no STK rows "
-            "(instrument={}, scan_code={}, raw={})",
-            instrument,
+            "(instrument={}, location={}, scan_code={}, raw={})",
+            inst,
+            last_loc,
             scan_code,
-            len(raw_rows),
+            raw_total,
         )
     return stocks
 
@@ -433,12 +483,13 @@ async def resolve_ibkr_stock_symbols(
     *,
     scan_code: str = _DEFAULT_SCAN_CODE,
     instrument: str = _DEFAULT_STK_INSTRUMENT,
-    location_code: str = "",
+    location_code: str = _DEFAULT_STK_LOCATION,
     max_rows: int = 200,
     cache_ttl_sec: float = 3600.0,
 ) -> list[ScannedRoot]:
     """Return deduped STK symbols from scanner (cached). No catalog fallback."""
-    key = _cache_key(f"STK|{scan_code}", instrument, location_code, max_rows)
+    inst, loc = _normalize_stk_scan_params(instrument, location_code)
+    key = _cache_key(f"STK|{scan_code}", inst, loc, max_rows)
     now = time.time()
     async with _cache_lock:
         cached = _cache.get(key)
@@ -452,8 +503,8 @@ async def resolve_ibkr_stock_symbols(
             try:
                 attempt = await scan_fn(
                     scan_code=code,
-                    instrument=instrument,
-                    location_code=location_code,
+                    instrument=inst,
+                    location_code=loc,
                     max_rows=max_rows,
                 )
             except Exception as exc:
@@ -476,8 +527,8 @@ async def resolve_ibkr_stock_symbols(
             "IBKR STK scanner returned no symbols "
             "(scan_code={}, instrument={}, location_code={})",
             scan_code,
-            instrument,
-            location_code or "(empty)",
+            inst,
+            loc,
         )
 
     async with _cache_lock:

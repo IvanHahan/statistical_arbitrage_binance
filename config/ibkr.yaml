@@ -68,7 +68,8 @@ strategies:
     quant_style: hybrid
     hybrid_liquidity_weight: 0.4
     hybrid_value_weight: 0.6
-    scanner_instrument: STK.US.MAJOR
+    scanner_instrument: STK
+    scanner_location_code: STK.US.MAJOR
     scanner_scan_code: MOST_ACTIVE
     scanner_max_rows: 200
     max_trailing_pe: 25
