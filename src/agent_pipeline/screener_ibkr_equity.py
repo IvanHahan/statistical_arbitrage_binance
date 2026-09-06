@@ -59,10 +59,17 @@ async def _hybrid_rank_stocks(
     liq_scores = [float(s.scanner_weight) for s in scanned]
     liq_pcts = _percentile_ranks(liq_scores, higher_is_better=True)
 
+    logger.info(
+        "Agent equity_ibkr: fetching Yahoo PE/PB for {} scanner symbol(s)",
+        len(scanned),
+    )
+    sem = asyncio.Semaphore(8)
+
     async def _one(
         sym: str,
     ) -> Tuple[Optional[float], Optional[float], Optional[float]]:
-        return await asyncio.to_thread(_fetch_yahoo_equity_fundamentals, sym)
+        async with sem:
+            return await asyncio.to_thread(_fetch_yahoo_equity_fundamentals, sym)
 
     metrics = await asyncio.gather(*[_one(s.symbol) for s in scanned])
 
@@ -85,8 +92,20 @@ async def _hybrid_rank_stocks(
             gated_idx.append(i)
 
     if not gated_idx:
-        logger.warning("Agent equity_ibkr: all scanner names failed value gates")
+        logger.warning(
+            "Agent equity_ibkr: all {} scanner names failed value gates "
+            "(max_trailing_pe={!r}, max_price_to_book={!r})",
+            len(scanned),
+            config.max_trailing_pe,
+            config.max_price_to_book,
+        )
         return []
+
+    logger.info(
+        "Agent equity_ibkr: {}/{} symbols passed value gates",
+        len(gated_idx),
+        len(scanned),
+    )
 
     pe_idx = [i for i in gated_idx if pe_vals[i] is not None]
     pb_idx = [i for i in gated_idx if pb_vals[i] is not None]
