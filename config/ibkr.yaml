@@ -75,7 +75,8 @@ strategies:
     max_price_to_book: 4.0
     shortlist_pool_size: 120
     quant_shortlist: 30
-    sample_method: top_n
+    sample_method: rotate
+    sample_seed: daily
     top_k: 5
     screen_mode: volume
     trade_actions: [Buy]
