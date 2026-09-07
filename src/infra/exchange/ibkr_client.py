@@ -29,6 +29,7 @@ from src.infra.exchange.ibkr_contracts import (
     ContractPurpose,
     bootstrap_ibkr_root_map,
     build_stock_contract,
+    ibkr_stock_symbol_variants,
     is_registered_stock,
     lookup_exchange_currency,
     normalize_symbol,
@@ -569,30 +570,58 @@ class IBKRClient(BaseExchangeClient):
         symbols: Sequence[str],
         *,
         concurrency: int = 5,
-    ) -> List[str]:
-        """Qualify SMART STK contracts; register successes for sizing (ADR-027)."""
+    ) -> Dict[str, str]:
+        """Qualify SMART STK contracts; map input ticker → IB execution symbol.
+
+        Finviz share-class spellings (``BRK-B``) are tried as IBKR forms
+        (``BRK B``, ``BRK.B``). Only contracts with ``conId > 0`` count.
+        """
         await self.ensure_connected()
         sem = asyncio.Semaphore(max(1, concurrency))
-        ok: list[str] = []
+        ok: Dict[str, str] = {}
         lock = asyncio.Lock()
 
         async def _one(raw: str) -> None:
-            sym = normalize_symbol(raw)
-            if not sym:
+            source = (raw or "").strip().upper()
+            if not source:
                 return
             async with sem:
-                register_stock_from_scan(sym, "SMART", "USD")
-                try:
-                    template = build_stock_contract(sym)
-                    qualified = await self._ib.qualifyContractsAsync(template)
-                except Exception as exc:
-                    logger.debug("IBKR STK qualify failed for {}: {}", sym, exc)
+                for variant in ibkr_stock_symbol_variants(source):
+                    register_stock_from_scan(variant, "SMART", "USD")
+                    try:
+                        template = build_stock_contract(variant)
+                        qualified = await self._ib.qualifyContractsAsync(template)
+                    except Exception as exc:
+                        logger.debug(
+                            "IBKR STK qualify failed for {} (as {}): {}",
+                            source,
+                            variant,
+                            exc,
+                        )
+                        continue
+                    if not qualified:
+                        continue
+                    contract = qualified[0]
+                    con_id = int(getattr(contract, "conId", 0) or 0)
+                    if con_id <= 0:
+                        logger.debug(
+                            "IBKR STK qualify rejected {} (as {}): conId={}",
+                            source,
+                            variant,
+                            con_id,
+                        )
+                        continue
+                    ib_sym = normalize_symbol(
+                        getattr(contract, "symbol", "") or variant
+                    )
+                    register_stock_from_scan(ib_sym, "SMART", "USD")
+                    # Also register the Finviz key so sizing lookups work either way.
+                    if source != ib_sym:
+                        register_stock_from_scan(source, "SMART", "USD")
+                    async with lock:
+                        ok[source] = ib_sym
                     return
-                if not qualified:
-                    logger.debug("IBKR STK qualify empty for {}", sym)
-                    return
-                async with lock:
-                    ok.append(sym)
+                logger.debug("IBKR STK qualify: no variant worked for {}", source)
 
         await asyncio.gather(*[_one(s) for s in symbols])
         logger.info(

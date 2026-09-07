@@ -22,6 +22,8 @@ class FinvizRow:
     pb: Optional[float] = None
     volume: Optional[float] = None
     market_cap: Optional[float] = None
+    # IBKR execution ticker when different from Finviz (e.g. BRK-B → BRK B).
+    execution_symbol: Optional[str] = None
 
 
 def _nearest_under_label(value: float, buckets: Sequence[int], prefix: str) -> str:

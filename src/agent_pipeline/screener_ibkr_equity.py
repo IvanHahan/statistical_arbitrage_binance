@@ -100,10 +100,11 @@ async def _hybrid_rank_finviz_rows(
     for final, i in scored[:pool_cap]:
         row = rows[i]
         pe, pb = pe_vals[i], pb_vals[i]
+        exec_sym = (row.execution_symbol or row.symbol).strip().upper()
         out.append(
             AgentCandidate(
                 yahoo_ticker=row.symbol,
-                execution_symbol=row.symbol,
+                execution_symbol=exec_sym,
                 score=final,
                 reason=(
                     f"hybrid={final:.3f} liq_pct={liq_pcts[i]:.2f} "
@@ -113,7 +114,8 @@ async def _hybrid_rank_finviz_rows(
                     "profile": "equity_ibkr",
                     "quant_style": "hybrid",
                     "universe": "finviz",
-                    "execution_symbol": row.symbol,
+                    "execution_symbol": exec_sym,
+                    "finviz_symbol": row.symbol,
                     "liq_pct": liq_pcts[i],
                     "value_pct": value_pcts[i],
                     "pe": pe,
@@ -178,8 +180,27 @@ async def build_quant_shortlist_ibkr_equity(
         logger.warning("Agent equity_ibkr: IBKR qualify failed: {}", exc)
         return []
 
-    ok = {s.upper() for s in qualified}
-    matched = [r for r in filtered if r.symbol in ok]
+    # Prefer dict input→ib_symbol; accept legacy list of same symbols.
+    if isinstance(qualified, dict):
+        qmap = {str(k).upper(): str(v).upper() for k, v in qualified.items()}
+    else:
+        qmap = {str(s).upper(): str(s).upper() for s in qualified}
+
+    matched: List[FinvizRow] = []
+    for row in filtered:
+        ib_sym = qmap.get(row.symbol.upper())
+        if not ib_sym:
+            continue
+        matched.append(
+            FinvizRow(
+                symbol=row.symbol,
+                pe=row.pe,
+                pb=row.pb,
+                volume=row.volume,
+                market_cap=row.market_cap,
+                execution_symbol=ib_sym,
+            )
+        )
     logger.info(
         "Agent equity_ibkr: {}/{} Finviz symbols qualified on IBKR",
         len(matched),

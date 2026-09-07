@@ -93,6 +93,21 @@ async def test_hybrid_rank_prefers_lower_pe():
     assert out[0].score > out[1].score
 
 
+def test_normalize_ibkr_stock_symbol_share_class():
+    from src.infra.exchange.ibkr_contracts import (
+        ibkr_stock_symbol_variants,
+        normalize_ibkr_stock_symbol,
+    )
+
+    assert normalize_ibkr_stock_symbol("BRK-B") == "BRK B"
+    assert normalize_ibkr_stock_symbol("bf-b") == "BF B"
+    assert normalize_ibkr_stock_symbol("BRK.B") == "BRK B"
+    assert normalize_ibkr_stock_symbol("AAPL") == "AAPL"
+    variants = ibkr_stock_symbol_variants("BRK-B")
+    assert variants[0] == "BRK B"
+    assert "BRK.B" in variants
+
+
 @pytest.mark.asyncio
 async def test_build_quant_shortlist_finviz_then_qualify():
     config = AgentStrategyConfig(
@@ -103,11 +118,14 @@ async def test_build_quant_shortlist_finviz_then_qualify():
         sample_method="top_n",
     )
     client = MagicMock()
-    client.qualify_stock_symbols = AsyncMock(return_value=["AAPL", "MSFT"])
+    client.qualify_stock_symbols = AsyncMock(
+        return_value={"AAPL": "AAPL", "MSFT": "MSFT", "BRK-B": "BRK B"}
+    )
 
     finviz_rows = [
         FinvizRow("AAPL", pe=20.0, pb=3.0, volume=5e6),
         FinvizRow("MSFT", pe=22.0, pb=3.5, volume=4e6),
+        FinvizRow("BRK-B", pe=15.0, pb=1.5, volume=2e6),
         FinvizRow("BAD", pe=10.0, pb=1.0, volume=3e6),
     ]
 
@@ -123,9 +141,11 @@ async def test_build_quant_shortlist_finviz_then_qualify():
         )
 
     client.qualify_stock_symbols.assert_awaited_once()
-    symbols = {c.execution_symbol for c in out}
-    assert "BAD" not in symbols
-    assert symbols <= {"AAPL", "MSFT"}
+    exec_syms = {c.execution_symbol for c in out}
+    assert "BAD" not in exec_syms
+    assert exec_syms <= {"AAPL", "MSFT", "BRK B"}
+    brk = next(c for c in out if c.yahoo_ticker == "BRK-B")
+    assert brk.execution_symbol == "BRK B"
     assert all(c.extras.get("universe") == "finviz" for c in out)
 
 
@@ -169,10 +189,27 @@ async def test_qualify_stock_symbols_registers_successes():
     async def qualify(template):
         sym = getattr(template, "symbol", "")
         if sym == "AAPL":
-            return [template]
+            contract = MagicMock()
+            contract.symbol = "AAPL"
+            contract.conId = 265598
+            return [contract]
+        if sym == "BRK B":
+            contract = MagicMock()
+            contract.symbol = "BRK B"
+            contract.conId = 12345
+            return [contract]
+        # Unresolved / unknown — empty or conId 0
+        if sym in {"BRK-B", "ZZZZ"}:
+            bad = MagicMock()
+            bad.symbol = sym
+            bad.conId = 0
+            return [bad] if sym == "BRK-B" else []
         return []
 
     client._ib.qualifyContractsAsync = AsyncMock(side_effect=qualify)
-    ok = await client.qualify_stock_symbols(["AAPL", "ZZZZ"])
-    assert ok == ["AAPL"]
+    ok = await client.qualify_stock_symbols(["AAPL", "ZZZZ", "BRK-B"])
+    assert ok["AAPL"] == "AAPL"
+    assert ok["BRK-B"] == "BRK B"
+    assert "ZZZZ" not in ok
     assert is_registered_stock("AAPL")
+    assert is_registered_stock("BRK B")

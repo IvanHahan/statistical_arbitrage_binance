@@ -45,6 +45,42 @@ def normalize_symbol(symbol: str) -> str:
     return symbol.strip().upper()
 
 
+def normalize_ibkr_stock_symbol(symbol: str) -> str:
+    """Map Finviz-style share-class tickers to IBKR SMART STK form.
+
+    Finviz uses ``BRK-B``; IBKR typically wants ``BRK B`` (space).
+    Dots are normalized the same way (``BRK.B`` → ``BRK B``).
+    """
+    sym = symbol.strip().upper().replace("_", "-")
+    if "-" in sym:
+        base, _, cls = sym.partition("-")
+        if base and cls:
+            return f"{base} {cls}"
+    if "." in sym and not sym.endswith("."):
+        # Prefer space form for class shares; leave plain tickers alone.
+        base, _, cls = sym.partition(".")
+        if base and cls and len(cls) <= 3 and cls.isalpha():
+            return f"{base} {cls}"
+    return sym
+
+
+def ibkr_stock_symbol_variants(symbol: str) -> list[str]:
+    """Ordered unique IBKR STK symbol spellings to try for qualify."""
+    raw = symbol.strip().upper()
+    primary = normalize_ibkr_stock_symbol(raw)
+    variants: list[str] = []
+    for cand in (
+        primary,
+        raw.replace("-", " ").replace(".", " "),
+        raw.replace("-", "."),
+        raw,
+    ):
+        c = " ".join(cand.split())  # collapse whitespace
+        if c and c not in variants:
+            variants.append(c)
+    return variants
+
+
 def register_root_from_scan(root: str, exchange: str, currency: str) -> None:
     """Register exchange/currency from IBKR futures scanner hit (ADR-024)."""
     sym = normalize_symbol(root)
@@ -141,8 +177,8 @@ def lookup_stock_exchange_currency(symbol: str) -> Tuple[str, str]:
 
 
 def build_stock_contract(symbol: str) -> Contract:
-    """Build an IBKR ``Stock`` contract (ADR-026)."""
-    sym = normalize_symbol(symbol)
+    """Build an IBKR ``Stock`` contract (ADR-026 / ADR-027)."""
+    sym = normalize_ibkr_stock_symbol(symbol)
     exchange, currency = lookup_stock_exchange_currency(sym)
     primary = exchange if exchange.upper() not in ("SMART", "") else ""
     if primary:
@@ -174,9 +210,11 @@ __all__ = [
     "build_contract",
     "build_stock_contract",
     "clear_scan_root_map_for_tests",
+    "ibkr_stock_symbol_variants",
     "is_registered_stock",
     "lookup_exchange_currency",
     "lookup_stock_exchange_currency",
+    "normalize_ibkr_stock_symbol",
     "normalize_symbol",
     "register_root_from_scan",
     "register_stock_from_scan",
