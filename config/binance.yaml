@@ -109,6 +109,8 @@ strategies:
     zscore_entry: 2.2 # was 1.8 — marginal |z|≈1.8 entries lost -$153
     zscore_exit: 0.5
     zscore_stop: 3.0 # skip entry + hard cap when |z| already broken
+    # Refuse entry unless stop - |z| >= this (blocks z=3.497 / stop=3.5 knife-edges).
+    zscore_stop_min_headroom: 0.4
     zscore_adverse_expansion: 0.8 # exit if spread moves 0.8σ against entry z
     max_positions: 8
     max_positions_per_basket: 1

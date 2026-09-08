@@ -27,6 +27,7 @@ strategies:
     zscore_entry: 2.0
     zscore_exit: 0.5
     zscore_stop: 3.0
+    zscore_stop_min_headroom: 0.4
     zscore_adverse_expansion: 0.8
     max_positions: 3
     max_positions_per_basket: 1
