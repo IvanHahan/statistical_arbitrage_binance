@@ -170,3 +170,6 @@ Thumbs.db
 # Docker
 docker-compose.override.yml
 *.session
+
+# Offline backtest / local artifacts
+artifacts/

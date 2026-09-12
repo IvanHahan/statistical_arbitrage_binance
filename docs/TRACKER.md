@@ -1,7 +1,7 @@
 # tracker.md
 
-**Version:** 1.59
-**Last updated:** 2026-09-06
+**Version:** 1.60
+**Last updated:** 2026-09-12
 **Status:** Active task tracking — single source of truth for work items
 
 ---
@@ -21,6 +21,21 @@ files (`docs/adrs/`) and git history.
 ---
 
 ## Active Tasks
+
+## T-059 — [feature] Walk-forward basket discovery backtest (ADR-028)
+- Status: ✅ Done | Dates: filed 2026-09-12, closed 2026-09-12
+- Owner: Dev
+- Scope: Offline no-peek discovery at T + forward sim with live z gates.
+  Binding: [ADR-028](docs/adrs/adr-028-basket-walkforward-backtest.md).
+- Acceptance criteria:
+  - ADR-028 on disk
+  - `src/basket_backtest/` + CLI script; reuse `analyze_baskets_sync`
+  - Discovery window never peeks past T; unit tests for gates / no-peek
+  - Summary metrics: MR hit-rate, close reasons, symbol concentration
+- Evidence:
+  - `tests/unit/test_basket_backtest.py` (8 passed)
+  - Smoke CLI → `artifacts/basket_backtest/`
+  - Commit/PR pending user confirmation
 
 ## T-058 — [feature] Finviz universe for equity_ibkr (ADR-027)
 - Status: ✅ Done (local; PR pending) | Dates: filed 2026-09-06

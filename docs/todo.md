@@ -1,34 +1,34 @@
 # todo.md
 
-**Session Date:** 2026-09-06
+**Session Date:** 2026-09-12
 **Time Budget:** this session
-**Session Goal:** ADR-027 Finviz → IBKR qualify for `equity_ibkr`.
+**Session Goal:** ADR-028 walk-forward basket discovery backtest.
 
 **Branch:** current working branch
-**Binding spec:** [ADR-027](docs/adrs/adr-027-finviz-ibkr-equity-screen.md)
+**Binding spec:** [ADR-028](docs/adrs/adr-028-basket-walkforward-backtest.md)
 
 ---
 
 ## Guardrails
-- No IB Market Scanner for `equity_ibkr` universe.
+- Offline only — no live policy / denylist changes.
 - Confirm with user before commit / push / merge (`git-workflow`).
 
 ---
 
 ## Active Tasks for This Session
 
-### T-058 — Finviz screener → IBKR qualify
+### T-059 — Walk-forward basket backtest
 
-1. ADR-027 + ADR-026 superseded note
-2. `finvizfinance` + `finviz_screener.py`
-3. `IBKRClient.qualify_stock_symbols`
-4. Rewire `screener_ibkr_equity` + YAML
-5. Unit tests + AGENTS/TRACKER/HANDOFF/todo
+1. ADR-028 + TRACKER row
+2. `src/basket_backtest/` (data / discover_at / simulate / walkforward / metrics)
+3. CLI `scripts/backtest_basket_walkforward.py`
+4. Unit tests (no-peek, gates, MR vs stop)
+5. Local smoke + `--help` / ADR run docs
 
-**Done when:** unit tests for Finviz path green; lint/type-check on touched paths.
+**Done when:** unit tests green; smoke writes artifacts; ADR + TRACKER updated.
 
 ---
 
 ## Out of Scope
-- Finviz Elite
+- k=2/5 fan-out, tick sim, auto `exclude_symbols`
 - Commit / push / PR unless requested
