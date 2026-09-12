@@ -41,9 +41,12 @@ files (`docs/adrs/`) and git history.
     max |z| 19.6 vs ~3.2 stationary reference
   - Findings written up in [ADR-028](docs/adrs/adr-028-basket-walkforward-backtest.md)
 - Outcome: k=3 Johansen on 1h USDT-M perps is **not** cointegrated out of
-  sample. No exit/entry/stop/hold configuration is profitable. Follow-up
-  decision on disarming `basket_strategy_3` is pending (dry-run, so no
-  capital at risk).
+  sample. No exit/entry/stop/hold configuration is profitable. Root cause
+  is method (multiple testing + a composite score that divides by
+  half-life, so it ranks noise highest), not a broken estimator.
+- Decision: `basket_strategy_3` stays dry-run; basket-edge search closed.
+  Conditions for any future mean-reversion strategy are recorded in
+  [ADR-029](docs/adrs/adr-029-structural-mean-reversion.md).
 
 ## T-058 — [feature] Finviz universe for equity_ibkr (ADR-027)
 - Status: ✅ Done (local; PR pending) | Dates: filed 2026-09-06

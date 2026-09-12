@@ -50,6 +50,13 @@ Notional from `trade_manager.position_budget_usd`. No slippage in v1.
 v1 reports MR hit-rate, close-reason mix, PnL, and symbol concentration.
 It does **not** auto-write `exclude_symbols` or change live discovery.
 
+### D5 — v1 scope
+
+Binance USDT-M, `1h` bars, k=3, knobs from `config/binance.yaml`
+`basket_strategy_3` / `basket_discoveries.basket_strategy_3`. Default
+step 7d, horizon 7d. Artifacts under `artifacts/basket_backtest/`
+(gitignored).
+
 ### D6 — Out-of-sample validation gate
 
 Johansen fits on the early lookback; the frozen hedge must then survive a
@@ -67,13 +74,6 @@ discriminating statistic, not the single maximum.
 folds, universe, and gates. A filter must beat chance, not zero. The
 summary also reports gross PnL per trade against the round-trip cost
 bar, because v1 lost money on a breakeven gross.
-
-### D5 — v1 scope
-
-Binance USDT-M, `1h` bars, k=3, knobs from `config/binance.yaml`
-`basket_strategy_3` / `basket_discoveries.basket_strategy_3`. Default
-step 7d, horizon 7d. Artifacts under `artifacts/basket_backtest/`
-(gitignored).
 
 ---
 
@@ -118,7 +118,9 @@ discriminating power in this universe.
 
 **Verdict:** k=3 Johansen cointegration on hourly Binance USDT-M perps
 produces relationships that do not survive out of sample. The premise is
-false, so no knob fixes it.
+false, so no knob fixes it. The resulting policy decision — including the
+root cause and the conditions any future mean-reversion strategy must
+meet — is [ADR-029](adr-029-structural-mean-reversion.md).
 
 **7. `zscore_adverse_expansion` was structurally unreachable on every
 Binance basket size.** The guard fires at `|z_entry| + expansion`, and

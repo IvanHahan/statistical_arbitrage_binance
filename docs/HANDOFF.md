@@ -48,14 +48,24 @@
   are the raw evidence.
 
 ## Next Steps
-1. Decide on disarming `basket_strategy_3` (recommended given the
-   evidence) versus leaving it in dry-run.
-2. If continuing: test daily bars / longer horizons, or k=2 and k=5 under
-   the same OOS gate — do not retune exits, that space is exhausted.
-3. Optionally clean up the two inert config items
-   (`zscore_adverse_expansion`, `max_half_life_hours`).
+Decided this session: `basket_strategy_3` stays in **dry-run** (not
+disarmed) as a live sanity check, the basket-edge search is **closed**,
+and the verdict plus forward conditions are written up in
+[ADR-029](docs/adrs/adr-029-structural-mean-reversion.md).
+
+If mean reversion is revisited, ADR-029 D4/D5 are the entry point:
+Treasury curve butterflies first, and the engine work listed in D5
+(DV01-weighted spreads, back-adjusted futures, daily bars, an IBKR bar
+source) is required before the harness can test any of it. Do **not**
+retune exits — that space is exhausted (ADR-028 finding 4).
+
+Also on the branch: three **pre-existing** unit failures unrelated to
+this work (`test_basket_mean_reversion_bug.py` ×2,
+`test_config_exchange_guard.py` ×1), verified failing before these
+changes.
 
 ## Status Summary
-✅ — T-059 / ADR-028 delivered with a negative result. The harness works
-and the strategy premise does not hold out of sample; disarm decision is
-the operator's.
+✅ — T-059 / ADR-028 delivered with a negative result; ADR-029 records
+the decision. The harness works and the mined-basket premise does not
+hold out of sample. Binance basket stays dry-run; `zscore_adverse_expansion`
+disabled where it was structurally unreachable.
