@@ -8,11 +8,17 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from src.basket_backtest.control import run_random_control
 from src.basket_backtest.data import slice_closes_before, slice_forward_window
 from src.basket_backtest.discover_at import discover_baskets_at
 from src.basket_backtest.metrics import aggregate_metrics
 from src.basket_backtest.models import FrozenBasketSnapshot
 from src.basket_backtest.simulate import entry_allowed, simulate_frozen_basket
+from src.basket_backtest.validation import (
+    OOSValidationConfig,
+    discover_validated_at,
+    validate_snapshot,
+)
 from src.basket_discovery.models import BasketDiscoveryConfig
 from src.domain import PositionCloseReason
 from src.services.basket_strategy_service import BasketStrategyConfig
@@ -201,6 +207,254 @@ def test_simulate_never_reverted_at_horizon() -> None:
     trades = simulate_frozen_basket(prices, snap, cfg, budget_usd=300.0)
     assert len(trades) == 1
     assert trades[0].close_reason == "NEVER_REVERTED"
+
+
+def _oscillating_holdout(
+    *, n_bars: int = 400, target_std: float = 0.02, rho: float = 0.93, seed: int = 4
+) -> pd.DataFrame:
+    """Closes whose frozen log spread is a noisy OU process.
+
+    An AR(1) path (not a smooth sine) is what a genuinely cointegrated
+    spread looks like; ``rho=0.93`` puts the half-life near 9.5h.
+    """
+    rng = np.random.default_rng(seed)
+    sigma = target_std * np.sqrt(1 - rho**2)
+    x = np.zeros(n_bars)
+    for i in range(1, n_bars):
+        x[i] = rho * x[i - 1] + rng.normal(0, sigma)
+    idx = pd.date_range("2026-02-01", periods=n_bars, freq="1h", tz="UTC")
+    return pd.DataFrame(
+        {
+            "A": 100.0 * np.exp(x),
+            "B": np.full(n_bars, 100.0),
+            "C": np.full(n_bars, 100.0),
+        },
+        index=idx,
+    )
+
+
+def _snapshot(**overrides: object) -> FrozenBasketSnapshot:
+    base: dict = dict(
+        assets=("A", "B", "C"),
+        weights=(1.0, -0.5, -0.5),
+        spread_mean=0.0,
+        spread_std=0.02,
+        half_life_hours=10.0,
+        as_of=_utc(2026, 3, 1),
+        lookback_days=90,
+    )
+    base.update(overrides)
+    return FrozenBasketSnapshot(**base)  # type: ignore[arg-type]
+
+
+@pytest.mark.unit
+def test_oos_gate_passes_oscillating_spread() -> None:
+    report = validate_snapshot(
+        _snapshot(), _oscillating_holdout(), OOSValidationConfig()
+    )
+    assert report.passed is True
+    assert report.reason == "pass"
+    assert report.mean_crossings >= 4
+    assert report.half_life_ratio == pytest.approx(1.0, abs=0.5)
+
+
+@pytest.mark.unit
+def test_oos_gate_tolerates_normal_tail_excursion() -> None:
+    """A stationary spread that touches ~3.8 sigma once must still pass."""
+    report = validate_snapshot(
+        _snapshot(), _oscillating_holdout(), OOSValidationConfig()
+    )
+    assert report.max_abs_z > 3.0
+    assert report.breach_fraction <= 0.02
+    assert report.passed is True
+
+
+@pytest.mark.unit
+def test_oos_gate_rejects_blown_up_spread() -> None:
+    holdout = _oscillating_holdout().copy()
+    # Relationship breaks: spread leaves the band and stays out (v1 saw 7.6 sigma)
+    holdout.loc[holdout.index[-20:], "A"] = 100.0 * np.exp(8.0 * 0.02)
+    report = validate_snapshot(_snapshot(), holdout, OOSValidationConfig())
+    assert report.passed is False
+    assert report.reason == "broke_in_holdout"
+    assert report.max_abs_z > 5.0
+
+
+@pytest.mark.unit
+def test_oos_gate_rejects_persistent_breach() -> None:
+    """Spread parked just outside the band is a breakdown, not a tail draw."""
+    holdout = _oscillating_holdout().copy()
+    n = len(holdout)
+    holdout.loc[holdout.index[n // 2 :], "A"] = 100.0 * np.exp(3.5 * 0.02)
+    report = validate_snapshot(_snapshot(), holdout, OOSValidationConfig())
+    assert report.passed is False
+    assert report.reason == "persistent_breach"
+    assert report.breach_fraction > 0.02
+
+
+@pytest.mark.unit
+def test_oos_gate_rejects_drift_without_oscillation() -> None:
+    idx = pd.date_range("2026-02-01", periods=120, freq="1h", tz="UTC")
+    ramp = np.linspace(0.0, 2.0 * 0.02, 120)
+    holdout = pd.DataFrame(
+        {
+            "A": 100.0 * np.exp(ramp),
+            "B": np.full(120, 100.0),
+            "C": np.full(120, 100.0),
+        },
+        index=idx,
+    )
+    report = validate_snapshot(
+        _snapshot(),
+        holdout,
+        OOSValidationConfig(max_abs_z=99.0, max_breach_fraction=1.0),
+    )
+    assert report.passed is False
+    assert report.reason == "drift_not_oscillation"
+
+
+@pytest.mark.unit
+def test_oos_gate_rejects_missing_or_short_holdout() -> None:
+    cfg = OOSValidationConfig()
+    assert validate_snapshot(_snapshot(), pd.DataFrame(), cfg).reason == (
+        "insufficient_holdout"
+    )
+    assert (
+        validate_snapshot(
+            _snapshot(assets=("A", "B", "ZZZ")), _oscillating_holdout(), cfg
+        ).reason
+        == "insufficient_holdout"
+    )
+
+
+@pytest.mark.unit
+def test_discover_validated_never_peeks_past_as_of(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    idx = pd.date_range("2026-01-01", periods=24 * 70, freq="1h", tz="UTC")
+    rng = np.random.default_rng(3)
+    base = np.cumsum(rng.normal(0, 0.005, len(idx))) + 4.6
+    closes = pd.DataFrame(
+        {
+            "S1USDT": np.exp(base),
+            "S2USDT": np.exp(base + rng.normal(0, 0.002, len(idx))),
+            "S3USDT": np.exp(base + rng.normal(0, 0.002, len(idx))),
+        },
+        index=idx,
+    )
+    as_of = idx[-1].to_pydatetime() + timedelta(hours=1)
+    fit_cutoff = as_of - timedelta(days=20)
+
+    seen: list[int] = []
+
+    def _fake_analyze(prices_dict, available_symbols, lookback_days, config):
+        # The Johansen fit must not see the held-out tail either
+        seen.append(len(next(iter(prices_dict.values()))))
+        return []
+
+    monkeypatch.setattr(
+        "src.basket_backtest.discover_at.analyze_baskets_sync", _fake_analyze
+    )
+    survivors, discovery_end, reports = discover_validated_at(
+        closes,
+        as_of,
+        discovery_config=BasketDiscoveryConfig(basket_size=3),
+        validation_config=OOSValidationConfig(validation_days=20),
+        lookback_days=60,
+        universe=["S1USDT", "S2USDT", "S3USDT"],
+    )
+    assert survivors == []
+    assert reports == []
+    assert discovery_end < fit_cutoff
+    # Fit window is 40d of hourly bars, not the full 60d lookback
+    assert seen and seen[0] <= 24 * 41
+
+
+@pytest.mark.unit
+def test_discover_validated_requires_room_to_fit() -> None:
+    with pytest.raises(ValueError, match="widen the lookback"):
+        discover_validated_at(
+            pd.DataFrame(),
+            _utc(2026, 3, 1),
+            discovery_config=BasketDiscoveryConfig(basket_size=3),
+            validation_config=OOSValidationConfig(validation_days=40),
+            lookback_days=60,
+        )
+
+
+@pytest.mark.unit
+def test_random_control_produces_comparable_trades() -> None:
+    idx = pd.date_range("2026-01-01", periods=24 * 100, freq="1h", tz="UTC")
+    rng = np.random.default_rng(11)
+    cols = {}
+    base = np.cumsum(rng.normal(0, 0.004, len(idx))) + 4.6
+    for i in range(6):
+        cols[f"S{i}USDT"] = np.exp(base + np.cumsum(rng.normal(0, 0.003, len(idx))))
+    closes = pd.DataFrame(cols, index=idx)
+    as_ofs = [idx[24 * 70].to_pydatetime()]
+    cfg = BasketStrategyConfig(
+        zscore_entry=1.5,
+        zscore_exit=0.5,
+        zscore_stop=3.5,
+        zscore_stop_min_headroom=0.4,
+        commission_rate=0.0005,
+        min_profit_margin_pct=0.0,
+    )
+    trades = run_random_control(
+        closes,
+        as_ofs,
+        strategy_cfg=cfg,
+        lookback_days=60,
+        horizon_days=14,
+        baskets_per_fold=6,
+        budget_usd=300.0,
+        seed=5,
+    )
+    # Null must be reproducible and go through the same close-reason machinery
+    assert all(len(t.assets) == 3 for t in trades)
+    valid = {
+        PositionCloseReason.MEAN_REVERSION.value,
+        PositionCloseReason.ZSCORE_STOP.value,
+        PositionCloseReason.HOLDING_PERIOD_EXCEEDED.value,
+        "NEVER_REVERTED",
+    }
+    assert all(t.close_reason in valid for t in trades)
+    again = run_random_control(
+        closes,
+        as_ofs,
+        strategy_cfg=cfg,
+        lookback_days=60,
+        horizon_days=14,
+        baskets_per_fold=6,
+        budget_usd=300.0,
+        seed=5,
+    )
+    assert [t.pnl_usd for t in trades] == [t.pnl_usd for t in again]
+
+
+@pytest.mark.unit
+def test_metrics_reports_cost_bar() -> None:
+    from src.basket_backtest.models import SimTrade
+
+    trades = [
+        SimTrade(
+            assets=("A", "B", "C"),
+            as_of=_utc(2026, 1, 1),
+            entry_ts=_utc(2026, 1, 1, 1),
+            exit_ts=_utc(2026, 1, 1, 5),
+            entry_z=2.8,
+            exit_z=0.2,
+            close_reason=PositionCloseReason.MEAN_REVERSION.value,
+            pnl_usd=-0.30,
+            hold_hours=4.0,
+            half_life_hours=10.0,
+        )
+    ]
+    m = aggregate_metrics(trades, commission_rate=0.0005, budget_usd=300.0)
+    assert m["cost_per_trade_usd"] == pytest.approx(0.30)
+    # net -0.30 with 0.30 of fees means gross is flat -> cannot beat the bar
+    assert m["gross_pnl_usd"] == pytest.approx(0.0)
+    assert m["beats_cost_bar"] is False
 
 
 @pytest.mark.unit

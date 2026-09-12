@@ -34,6 +34,7 @@ from src.basket_backtest.data import (  # noqa: E402
     fetch_top_symbols_24h,
 )
 from src.basket_backtest.metrics import trades_to_rows  # noqa: E402
+from src.basket_backtest.validation import OOSValidationConfig  # noqa: E402
 from src.basket_backtest.walkforward import run_walkforward  # noqa: E402
 from src.basket_discovery.models import BasketDiscoveryConfig  # noqa: E402
 from src.services.basket_strategy_service import BasketStrategyConfig  # noqa: E402
@@ -116,6 +117,16 @@ async def _async_main(args: argparse.Namespace) -> int:
     if closes.empty:
         raise SystemExit("No OHLCV data fetched.")
 
+    oos = None
+    if args.oos_validation_days > 0:
+        oos = OOSValidationConfig(
+            validation_days=args.oos_validation_days,
+            max_abs_z=args.oos_max_abs_z,
+            min_mean_crossings=args.oos_min_crossings,
+            max_half_life_ratio=args.oos_max_hl_ratio,
+            max_std_ratio=args.oos_max_std_ratio,
+        )
+
     result = run_walkforward(
         closes,
         strategy_cfg=strategy_cfg,
@@ -131,6 +142,8 @@ async def _async_main(args: argparse.Namespace) -> int:
         budget_usd=budget,
         max_baskets_per_fold=args.max_baskets,
         to_now=args.to_now,
+        oos_validation=oos,
+        control_baskets_per_fold=args.control_baskets,
     )
 
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -164,6 +177,27 @@ async def _async_main(args: argparse.Namespace) -> int:
         f"never_reverted={m.get('never_reverted_rate')} "
         f"total_pnl={m.get('total_pnl_usd')}"
     )
+    gross_pt = m.get("gross_per_trade_usd")
+    cost_pt = m.get("cost_per_trade_usd")
+    if gross_pt is not None and cost_pt is not None:
+        verdict = "BEATS" if m.get("beats_cost_bar") else "BELOW"
+        print(
+            f"gross/trade=${gross_pt:.3f} vs cost/trade=${cost_pt:.3f} "
+            f"-> {verdict} the cost bar"
+        )
+    gate = m.get("oos_gate")
+    if gate:
+        print(
+            f"oos gate: {gate['survivors']}/{gate['candidates']} survived, "
+            f"rejects={gate['rejects']}"
+        )
+    ctrl = m.get("random_control")
+    if ctrl and ctrl.get("n_trades"):
+        print(
+            f"random control: n={ctrl['n_trades']} "
+            f"gross/trade=${ctrl.get('gross_per_trade_usd', 0.0):.3f} "
+            f"mr={ctrl.get('mr_hit_rate')}"
+        )
     print(f"wrote {trades_path}")
     print(f"wrote {summary_path}")
     return 0
@@ -220,6 +254,49 @@ def build_parser() -> argparse.ArgumentParser:
         "--to-now",
         action="store_true",
         help="Extend last fold horizon / as-of range to wall-clock now",
+    )
+    p.add_argument(
+        "--oos-validation-days",
+        type=int,
+        default=0,
+        help=(
+            "Hold out the last N days of each lookback: Johansen fits on the "
+            "earlier slice, then the frozen hedge must survive the unseen "
+            "tail. 0 disables the gate (v1 behavior)."
+        ),
+    )
+    p.add_argument(
+        "--oos-max-abs-z",
+        type=float,
+        default=3.0,
+        help="OOS gate: reject if |z| exceeds this in hold-out",
+    )
+    p.add_argument(
+        "--oos-min-crossings",
+        type=int,
+        default=4,
+        help="OOS gate: minimum hold-out crossings of the fit mean",
+    )
+    p.add_argument(
+        "--oos-max-hl-ratio",
+        type=float,
+        default=3.0,
+        help="OOS gate: max hold-out/fit half-life ratio",
+    )
+    p.add_argument(
+        "--oos-max-std-ratio",
+        type=float,
+        default=2.5,
+        help="OOS gate: max hold-out/fit spread-std ratio",
+    )
+    p.add_argument(
+        "--control-baskets",
+        type=int,
+        default=0,
+        help=(
+            "Random OLS triples per fold run through the same gates, as a "
+            "null. Any filter must beat this, not just zero."
+        ),
     )
     p.add_argument(
         "--out-dir",
