@@ -42,6 +42,42 @@ def test_normalize_action(raw, expected_action):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize(
+    "tier,expected_action",
+    [
+        ("Buy", "Buy"),
+        ("Overweight", "Buy"),
+        ("Hold", "Hold"),
+        ("Underweight", "Sell"),
+        ("Sell", "Sell"),
+    ],
+)
+def test_normalize_action_handles_all_five_tiers(tier, expected_action):
+    """``process_signal`` returns a bare 5-tier word, not prose.
+
+    Overweight/Underweight contain neither "buy" nor "sell", so a substring
+    scan reported them as Hold and discarded every graded call.
+    """
+    action, rating, _summary = normalize_action(tier)
+    assert action == expected_action
+    assert rating == tier
+
+
+@pytest.mark.unit
+def test_normalize_action_preserves_tier_for_conviction():
+    """Rating keeps the tier so Overweight stays distinguishable from Buy."""
+    assert normalize_action("Overweight")[1] == "Overweight"
+    assert normalize_action("Buy")[1] == "Buy"
+    assert normalize_action("Underweight")[1] == "Underweight"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("tier", ["**Underweight**", "Rating: Underweight", " sell "])
+def test_normalize_action_tolerates_markdown_and_labels(tier):
+    assert normalize_action(tier)[0] == "Sell"
+
+
+@pytest.mark.unit
 def test_pipeline_get_graph_uses_configured_analysts(monkeypatch):
     mock_cls = MagicMock(return_value=MagicMock())
     mock_config = MagicMock(
