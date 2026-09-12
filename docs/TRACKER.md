@@ -33,9 +33,17 @@ files (`docs/adrs/`) and git history.
   - Discovery window never peeks past T; unit tests for gates / no-peek
   - Summary metrics: MR hit-rate, close reasons, symbol concentration
 - Evidence:
-  - `tests/unit/test_basket_backtest.py` (8 passed)
-  - Smoke CLI → `artifacts/basket_backtest/`
-  - Commit/PR pending user confirmation
+  - `tests/unit/test_basket_backtest.py` (18 passed)
+  - Commits `8afcbef` (harness), `e6854d7` (OOS gate + random null)
+  - 26-fold run 2026-03-15→2026-09-12: 182 trades, net −$61.34 on gross
+    −$6.74 (commission −$54.60); MR 12.6%, z-stop 51.1%
+  - OOS gate: 0/36 baskets survive a 30d hold-out; median hold-out
+    max |z| 19.6 vs ~3.2 stationary reference
+  - Findings written up in [ADR-028](docs/adrs/adr-028-basket-walkforward-backtest.md)
+- Outcome: k=3 Johansen on 1h USDT-M perps is **not** cointegrated out of
+  sample. No exit/entry/stop/hold configuration is profitable. Follow-up
+  decision on disarming `basket_strategy_3` is pending (dry-run, so no
+  capital at risk).
 
 ## T-058 — [feature] Finviz universe for equity_ibkr (ADR-027)
 - Status: ✅ Done (local; PR pending) | Dates: filed 2026-09-06

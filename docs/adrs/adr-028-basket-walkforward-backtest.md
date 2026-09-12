@@ -50,6 +50,24 @@ Notional from `trade_manager.position_budget_usd`. No slippage in v1.
 v1 reports MR hit-rate, close-reason mix, PnL, and symbol concentration.
 It does **not** auto-write `exclude_symbols` or change live discovery.
 
+### D6 — Out-of-sample validation gate
+
+Johansen fits on the early lookback; the frozen hedge must then survive a
+held-out tail (default 30d) before it may trade. Gates: extreme excursion
+(`max_abs_z`), persistent breach (share of hold-out bars beyond
+`breach_z`), mean-crossing count, half-life stability, variance
+stability. `max_abs_z` is deliberately loose (5.0) because the max of N
+draws grows with N — a stationary spread touches ~3.2 sigma over a
+720-bar hold-out, so the *fraction* of time outside the band is the
+discriminating statistic, not the single maximum.
+
+### D7 — Every result is read against a null
+
+`control.py` runs random triples with a naive OLS hedge through the same
+folds, universe, and gates. A filter must beat chance, not zero. The
+summary also reports gross PnL per trade against the round-trip cost
+bar, because v1 lost money on a breakeven gross.
+
 ### D5 — v1 scope
 
 Binance USDT-M, `1h` bars, k=3, knobs from `config/binance.yaml`
@@ -58,6 +76,52 @@ step 7d, horizon 7d. Artifacts under `artifacts/basket_backtest/`
 (gitignored).
 
 ---
+
+## Findings (2026-09-12, 26 folds, 2026-03-15 → 2026-09-12)
+
+Run: 90d lookback, H=7d, step 7d, top-40 by lookback volume, k=3, knobs
+from `basket_strategy_3`. 182 trades.
+
+**1. No edge above cost.** Net −$61.34, gross −$6.74, commission
+−$54.60. Win rate 39%. Mean-reversion exits 12.6%; z-stop 51.1%;
+holding-period 30.2%.
+
+**2. In-sample half-life does not predict forward reversion** — the
+question this ADR was built to answer. MR hit rate is flat at 10–16%
+across every half-life bucket from 1h to 28h.
+
+**3. The z-stop is protective, not harmful.** Replaying the 93 stopped
+trades without a stop loses **$415 more**. After the stop those spreads
+run to a median 7.6 sigma (max 32). Removing the stop entirely: −$294.
+
+**4. No exit or entry configuration is profitable.** 28 exit
+combinations, four stop levels, five max-hold multipliers, five entry
+rules — all negative. An intentionally bad entry rule ("enter while
+divergence is still expanding", −$62) matched the live rule (−$61) and
+the "wait for the turn" rule; rankings flip with a nuisance parameter.
+The forward z path carries no exploitable signal.
+
+**5. Johansen beats random, but not fees.** Random OLS triples: gross
+−$139 versus Johansen's −$7. The hedge is worth roughly $0.70/trade —
+below the $0.30/trade fee once the rest of the edge is gone.
+
+**6. The relationships are spurious.** Under the D6 gate, **0 of 36
+baskets** survived a 30-day hold-out (60d fit). Median hold-out max |z|
+**19.6** (stationary reference ~3.2), 81% above 10 sigma, 50% above 20
+sigma, max 106. Hold-out spread std is a median **6.2x** the fit std, and
+a median **72% of hold-out bars sit beyond 3 sigma** — the spread does
+not visit its fit mean at all. Raising the half-life floor to 12h and
+tightening `max_trace_pvalue` to 0.001 improves the median to 8.9 sigma
+and 43% breach but still yields **zero survivors**. Tightening the
+p-value from 0.05 to 0.001 changed nothing: the Johansen p-value has no
+discriminating power in this universe.
+
+**Verdict:** k=3 Johansen cointegration on hourly Binance USDT-M perps
+produces relationships that do not survive out of sample. The premise is
+false, so no knob fixes it. Two config items are also inert and should be
+treated as such: `zscore_adverse_expansion: 1.0` is unreachable given
+`zscore_entry: 2.5` + `zscore_stop: 3.5` (all 93 stops were the absolute
+stop), and `max_half_life_hours` selects nothing.
 
 ## Consequences
 

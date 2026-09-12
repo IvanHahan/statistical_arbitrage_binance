@@ -1,37 +1,61 @@
 # handoff.md (canonical schema v1.1)
 
 ## Context Snapshot
-- **ADR-028** offline walk-forward basket discovery backtest is implemented.
-- Live basket path unchanged; denylist not applied in backtest (concentration
-  reported instead).
+- **ADR-028** walk-forward basket backtest is implemented **and has
+  returned a verdict**: k=3 Johansen on hourly Binance USDT-M perps is
+  not cointegrated out of sample.
+- Live `basket_strategy_3` is untouched and running in dry-run, so no
+  capital is at risk while this is decided.
 - Prior: ADR-027 Finviz equity universe still local / pending commit.
 
 ## Active Task(s)
-- T-059 / ADR-028 implemented; commit/PR pending user confirmation.
+- T-059 / ADR-028 complete through findings. Open decision: whether to
+  disarm `basket_strategy_3`.
 
 ## Decisions Made
 - Reuse `analyze_baskets_sync`; freeze `(w, mean, std)` at as-of `T`.
-- Pure bar sim mirrors `BasketStrategyConfig` gates; no ServiceRegistry.
-- OHLCV via public Binance futures REST; pickle cache if pyarrow missing.
+- OOS gate (ADR-028 D6) splits the lookback into fit + hold-out; gates on
+  the *fraction* of hold-out bars outside the band, not the single max,
+  because max-of-N grows with N.
+- Every result reads against a random-OLS-triple null (D7), and against
+  gross-per-trade vs the round-trip cost bar.
 
 ## Changes Since Last Session
-- `docs/adrs/adr-028-basket-walkforward-backtest.md`; TRACKER T-059.
-- `src/basket_backtest/` + `scripts/backtest_basket_walkforward.py`.
-- Unit tests `tests/unit/test_basket_backtest.py`; `artifacts/` gitignored.
+- `8afcbef` — `src/basket_backtest/` harness + CLI + ADR-028 + T-059.
+- `e6854d7` — `validation.py` (OOS gate), `control.py` (random null),
+  cost-bar metrics, CLI flags, 18 unit tests.
+- ADR-028 gained a Findings section; TRACKER T-059 carries the evidence.
 
 ## Validation & Evidence
-- `python -m pytest tests/unit/test_basket_backtest.py -q` → 8 passed
-- `flake8 src/basket_backtest scripts/backtest_basket_walkforward.py tests/unit/test_basket_backtest.py`
-- `mypy src/basket_backtest --follow-imports=skip`
-- Smoke: `python scripts/backtest_basket_walkforward.py --config config/binance.yaml --start 2026-08-01 --end 2026-08-15 --lookback-days 30 --horizon-days 7 --step-days 14 --top-k 15 --max-baskets 3 --out-dir artifacts/basket_backtest --no-cache`
+- `pytest tests/unit/test_basket_backtest.py -q` → 18 passed
+- `flake8` + `mypy src/basket_backtest --follow-imports=skip` clean
+- Server run (26 folds, 90d lookback, H=7d, top-40): 182 trades, net
+  −$61.34, gross −$6.74, commission −$54.60, MR 12.6%, z-stop 51.1%
+- Counterfactual: holding the 93 stopped trades loses $415 more; they run
+  to a median 7.6 sigma after the stop
+- OOS gate: 0/36 survive; median hold-out max |z| 19.6, std 6.2x fit,
+  72% of bars beyond 3 sigma. Zero survivors at min_half_life 8h/12h and
+  p<0.001 too
+- Null: random OLS triples gross −$139 vs Johansen −$7
 
 ## Risks & Unknowns
-- Strict YAML filters + small universes can yield 0 discoveries per fold.
-- Full 90–180d runs are CPU-heavy (Johansen × folds).
+- Findings are Binance USDT-M / 1h / k=3 specific; k=2 and k=5 were not
+  re-tested under the OOS gate.
+- Daily-bar or longer-horizon variants would cut fee drag per unit of
+  edge but were not tested.
+- Artifacts (`artifacts/`) are gitignored; the server copies under
+  `/root/projects/statistical_arbitrage_binance/artifacts/basket_backtest/`
+  are the raw evidence.
 
 ## Next Steps
-1. Confirm with user before commit/push/PR.
-2. Optional: longer walk-forward (90–180d) for MR hit-rate evidence.
+1. Decide on disarming `basket_strategy_3` (recommended given the
+   evidence) versus leaving it in dry-run.
+2. If continuing: test daily bars / longer horizons, or k=2 and k=5 under
+   the same OOS gate — do not retune exits, that space is exhausted.
+3. Optionally clean up the two inert config items
+   (`zscore_adverse_expansion`, `max_half_life_hours`).
 
 ## Status Summary
-✅ — ADR-028 / T-059 implemented locally; commit/PR pending user confirmation.
+✅ — T-059 / ADR-028 delivered with a negative result. The harness works
+and the strategy premise does not hold out of sample; disarm decision is
+the operator's.
