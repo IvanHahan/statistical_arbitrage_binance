@@ -32,8 +32,8 @@ async def test_on_start_registers_symbol_listener_and_marks_standby() -> None:
 async def test_on_start_marks_collecting_when_symbol_demand_exists() -> None:
     service = make_market_collector_service()
     service._symbol_demands = {"basket_strategy_3": {"BTCUSDT"}}
-    service._exchange_ws_client.watch_ticker = AsyncMock(return_value=None)
-    service._exchange_ws_client.close = AsyncMock()
+    service._exchange_feed.watch_ticker = AsyncMock(return_value=None)
+    service._exchange_feed.close = AsyncMock()
 
     await service.on_start()
 

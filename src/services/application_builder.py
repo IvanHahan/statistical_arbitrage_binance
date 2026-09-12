@@ -8,13 +8,14 @@ from __future__ import annotations
 
 from typing import Any
 
+from src.agent_pipeline.analyzer import configure_trading_agents_pipeline
+from src.agent_pipeline.pipeline import TradingAgentsPipeline
 from src.basket_discovery.models import BasketDiscoveryConfig
 from src.data_operations.positions import PositionCRUD
-from src.execution import create_execution_engine
 from src.infra.db import init_db
-from src.infra.exchange import BinanceClient, BinanceWebSocketClient
+from src.services.exchange_factory import build_exchange_resources
 from src.infra.redis_client import init_redis
-from src.jobs import AgentScreenerJob, BasketDiscoveryJob, PositionReconcilerJob
+from src.jobs import BasketDiscoveryJob, PositionReconcilerJob
 from src.services.basket_strategy_service import BasketStrategyService
 from src.services.event_bus.service import RedisEventBusService
 from src.services.market_collector_service import MarketCollectorService
@@ -33,6 +34,7 @@ from src.strategies import (
     iter_basket_strategy_entries,
 )
 from src.strategies.agent_strategy import AgentStrategy, AgentStrategyConfig
+from src.strategies.registry import StrategyRegistry, init_strategy_registry
 from src.utils.config import Settings, TelegramConfig
 from src.utils.logging import logger
 
@@ -46,6 +48,13 @@ _BASKET_DISCOVERY_FALLBACK_SYMBOLS = [
     "DOGEUSDT",
     "DOTUSDT",
 ]
+
+
+def _basket_discovery_fallback_symbols(settings: Settings) -> list[str]:
+    """Binance-only emergency pool; IBKR must not fall back to crypto perps."""
+    if settings.exchange == "ibkr":
+        return []
+    return _BASKET_DISCOVERY_FALLBACK_SYMBOLS
 
 
 def _basket_discovery_config(settings: Settings, name: str) -> Any:
@@ -73,10 +82,13 @@ def build_service_registry(settings: Settings) -> ServiceRegistry:
 
     db = init_db(settings.database)
     redis = init_redis(settings.redis)
-    exchange_client = BinanceClient(settings.binance)
-    exchange_ws_client = BinanceWebSocketClient(settings.binance)
+    exchange = build_exchange_resources(settings)
+    exchange_client = exchange.client
+    exchange_feed = exchange.feed
 
     registry = ServiceRegistry()
+    strategy_registry = StrategyRegistry()
+    init_strategy_registry(strategy_registry)
 
     postgres = PostgresService(db)
     redis_service = RedisService(redis)
@@ -86,7 +98,7 @@ def build_service_registry(settings: Settings) -> ServiceRegistry:
     market_collector = MarketCollectorService(
         settings.market_collector,
         event_bus_service=event_bus,
-        exchange_ws_client=exchange_ws_client,
+        exchange_feed=exchange_feed,
         exchange_client=exchange_client,
     )
 
@@ -99,6 +111,8 @@ def build_service_registry(settings: Settings) -> ServiceRegistry:
     registry.register(market_collector)
 
     position_crud = PositionCRUD(postgres, redis_service)
+    trading_agents_pipeline = TradingAgentsPipeline(settings.agent)
+    configure_trading_agents_pipeline(trading_agents_pipeline)
 
     for name, str_cfg in iter_basket_strategy_entries(settings.strategies):
         discovery_config = _basket_discovery_config(settings, name)
@@ -110,12 +124,14 @@ def build_service_registry(settings: Settings) -> ServiceRegistry:
             db_pool=db,
         )
         registry.register(strategy)
+        strategy_registry.register(strategy)
         job = BasketDiscoveryJob(
             strategy=strategy,
             exchange_client=exchange_client,
+            exchange=settings.exchange,
             db_pool=db,
             scheduler=scheduler,
-            fallback_symbols=_BASKET_DISCOVERY_FALLBACK_SYMBOLS,
+            fallback_symbols=_basket_discovery_fallback_symbols(settings),
             discovery_config=discovery_config,
             position_crud=position_crud,
         )
@@ -136,22 +152,21 @@ def build_service_registry(settings: Settings) -> ServiceRegistry:
         agent_strategy = AgentStrategy(
             config=agent_cfg,
             position_crud=position_crud,
-            event_bus_service=event_bus,
+            exchange_client=exchange_client,
+            trading_agents_pipeline=trading_agents_pipeline,
             db_pool=db,
             strategy_name=name,
         )
-        registry.register(agent_strategy)
-        screener = AgentScreenerJob(
-            strategy=agent_strategy,
-            config=agent_cfg,
-            exchange_client=exchange_client,
-        )
-        scheduler.register(screener)
+        strategy_registry.register(agent_strategy)
+        agent_strategy.bind_scheduler(scheduler)
+        scheduler.register(agent_strategy)
+        analysts = trading_agents_pipeline.resolve_analysts(agent_cfg)
         logger.info(
-            "Agent registered: {} (profile={}, job_id={})",
+            "Agent registered: {} (profile={}, analysts={}, job_id={})",
             name,
             agent_cfg.profile,
-            screener.job_id,
+            ",".join(analysts),
+            agent_strategy.job_id,
         )
 
     for name, str_cfg in settings.strategies.items():
@@ -160,15 +175,15 @@ def build_service_registry(settings: Settings) -> ServiceRegistry:
         cls = get_strategy_class(name)
         if cls is None:
             raise ValueError(f"Unknown strategy class for {name}")
-        registry.register(
-            cls(
-                config=str_cfg,
-                position_crud=position_crud,
-                event_bus_service=event_bus,
-                db_pool=db,
-                strategy_name=name,
-            )
+        continuous = cls(
+            config=str_cfg,
+            position_crud=position_crud,
+            event_bus_service=event_bus,
+            db_pool=db,
+            strategy_name=name,
         )
+        registry.register(continuous)
+        strategy_registry.register(continuous)
 
     position_monitor = PositionMonitorService(
         config=settings.position_monitor,
@@ -179,10 +194,7 @@ def build_service_registry(settings: Settings) -> ServiceRegistry:
         config=settings.trade_manager,
         event_bus_service=event_bus,
         position_crud=position_crud,
-        execution_engine=create_execution_engine(
-            config=settings.execution,
-            client=exchange_client,
-        ),
+        execution_engine=exchange.execution_engine,
     )
     registry.register(position_monitor)
     registry.register(trading)

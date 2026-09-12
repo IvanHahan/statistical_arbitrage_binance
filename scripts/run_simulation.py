@@ -6,8 +6,8 @@ This script provides a configurable simulation framework that supports:
 3. Configurable via YAML
 
 Usage:
-    python scripts/run_simulation.py --config config/default.yaml
-    python scripts/run_simulation.py --config config/default.yaml --log-level DEBUG
+    python scripts/run_simulation.py --config config/binance.yaml
+    python scripts/run_simulation.py --config config/binance.yaml --log-level DEBUG
 """
 
 import argparse
@@ -36,7 +36,7 @@ from src.services.postgres_service import PostgresService
 from src.data_operations.positions import PositionCRUD
 from src.services.position_monitor_service import PositionMonitorService
 from src.strategies import get_strategy_class
-from src.strategies.base_strategy import BaseStrategy
+from src.strategies.strategy import Strategy
 from src.utils.config import Settings
 from src.utils.logging import configure_logging, logger
 
@@ -60,7 +60,7 @@ class SimulationRunner:
         self.trading_service: Optional[TradingService] = None
         self.position_monitor: Optional[PositionMonitorService] = None
         self.event_bus_service: Optional[RedisEventBusService] = None
-        self.strategies: List[BaseStrategy] = []
+        self.strategies: List[Strategy] = []
         self.start_time: datetime = datetime.now(timezone.utc)
 
     async def start(self):
@@ -235,8 +235,8 @@ def parse_args():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  python scripts/run_simulation.py --config config/default.yaml
-  python scripts/run_simulation.py --config config/default.yaml --log-level DEBUG
+  python scripts/run_simulation.py --config config/binance.yaml
+  python scripts/run_simulation.py --config config/binance.yaml --log-level DEBUG
         """,
     )
 

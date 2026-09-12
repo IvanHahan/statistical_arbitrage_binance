@@ -1,9 +1,9 @@
 """Static regression tests for the simulation YAMLs (T-035).
 
-The default YAML (``config/default.yaml``) carries STRATEGY + EXECUTION +
+The exchange YAMLs (``config/binance.yaml``, ``config/ibkr.yaml``) carry STRATEGY + EXECUTION +
 RISK knobs only. The exchange mode (testnet / live) and the
 connection targets (DB / Redis / Telegram / Binance) come from the
-per-image env file (``.env.testnet`` / ``.env.live``); the simulation
+per-image env file (``.env.binance-testnet`` / ``.env.binance-live``); the simulation
 YAML must NOT override these.
 
 Specifically, the YAMLs must NOT contain a top-level ``binance:``
@@ -27,7 +27,8 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SIMULATION_YAMLS = [
-    REPO_ROOT / "config" / "default.yaml",
+    REPO_ROOT / "config" / "binance.yaml",
+    REPO_ROOT / "config" / "ibkr.yaml",
 ]
 
 
@@ -42,7 +43,7 @@ class TestSimulationYamlNoDeploymentOverrides:
     """
 
     def test_no_top_level_binance_block(self, yaml_path: Path) -> None:
-        """The per-image ``.env.testnet`` / ``.env.live`` carries the
+        """The per-image ``.env.binance-testnet`` / ``.env.binance-live`` carries the
         binance creds. A top-level ``binance:`` block in the YAML
         would silently override the env file (or be dead config that
         confuses readers). Either way, it must NOT be there.
@@ -51,14 +52,14 @@ class TestSimulationYamlNoDeploymentOverrides:
         assert "binance" not in data, (
             f"{yaml_path.name} has a top-level `binance:` block. The "
             "binance creds come from the per-image env file "
-            "(.env.testnet / .env.live); the simulation YAML carries "
+            "(.env.binance-testnet / .env.binance-live); the simulation YAML carries "
             "strategy / execution / risk knobs only. Re-introducing "
             "the block silently overrides the env file. See T-035 + "
             "ADR-012 § D1."
         )
 
     def test_no_top_level_redis_block(self, yaml_path: Path) -> None:
-        """The per-image ``.env.testnet`` / ``.env.live`` carries the
+        """The per-image ``.env.binance-testnet`` / ``.env.binance-live`` carries the
         redis host/port. A top-level ``redis:`` block in the YAML
         would silently override the env file. It must NOT be there.
         """

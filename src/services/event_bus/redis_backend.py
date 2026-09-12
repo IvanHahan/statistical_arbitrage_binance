@@ -31,11 +31,9 @@ _READ_COUNT = 1_000
 
 # Command streams: process every queued message. Drop-oldest is unsafe —
 # each payload is an independent action (e.g. FORCE_CLOSE for one position).
-# Agent decisions must not be collapsed (ADR-020 D3).
 _RELIABLE_DELIVERY_EVENT_TYPES = frozenset(
     {
         EventType.TRADE_ON_DEMAND,
-        EventType.AGENT_DECISIONS,
     }
 )
 

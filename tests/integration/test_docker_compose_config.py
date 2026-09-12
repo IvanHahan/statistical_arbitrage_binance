@@ -48,15 +48,15 @@ def _parse_env_file(env_file: str) -> dict[str, str]:
     """Parse a `.env`-style file (KEY=VALUE) and return the entries.
 
     Per ADR-012 (T-034d), the per-service config lives in the
-    per-service env file (`.env.testnet` / `.env.live`), not in the
+    per-service env file (`.env.binance-testnet` / `.env.binance-live`), not in the
     compose `environment:` block. This helper lets the test merge
     the env-file entries with the compose `environment:` block to
     build the full effective env for a service.
 
-    In CI / static validation the operator's local `.env.testnet`
+    In CI / static validation the operator's local `.env.binance-testnet`
     is absent (the file is gitignored); the test falls back to the
-    repo-tracked `.env.testnet.template` (which the operator copies
-    to `.env.testnet` at deploy time). This lets the static
+    repo-tracked `.env.binance-testnet.template` (which the operator copies
+    to `.env.binance-testnet` at deploy time). This lets the static
     validation verify that the per-service config IS defined
     (either in the operator's env file or in the template), even
     when the env file itself is not in the repo.
@@ -101,40 +101,40 @@ def _service_env(svc: dict[str, Any], compose_path: Path) -> dict[str, str]:
 
 
 def _app_services(compose: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
-    """Find the application service(s) in any compose file.
+    """Find application services (`app-{exchange}-{mode}`) in any compose file.
 
-    Per ADR-012 (T-034d; one image, two env files):
-
-    - `docker-compose.yml` defines two app services — `app-testnet`
-      and `app-live` — both using the same `trading-engine` image
-      but pointing at different env files (`.env.testnet` /
-      `.env.live`).
-    - `docker-compose.prod.yml` defines `trading-engine-testnet`
-      and `trading-engine-live` (replacing the pre-T-034d
-      `trading-engine-blue` + `trading-engine-green`); both must
-      satisfy the same env-var contract since they run the same
-      image under different per-service env files.
+    Per ADR-012 + ADR-019: one `trading-engine` image; exchange × mode
+    identity is the service name + env file (``.env.binance-*`` / ``.env.ibkr-*``).
     """
     services: dict[str, Any] = compose.get("services", {})
-    app_testnet_live = [
-        (name, svc)
-        for name, svc in services.items()
-        if name in ("app-testnet", "app-live")
-    ]
-    if app_testnet_live:
-        return app_testnet_live
     return [
         (name, svc)
         for name, svc in services.items()
-        if name.startswith("trading-engine-")
+        if name.startswith("app-")
     ]
+
+
+def _expected_redis_db(service_name: str) -> str:
+    """Redis logical DB per stack (ADR-021 four-DB map)."""
+    if "ibkr" in service_name:
+        return "3" if "live" in service_name else "2"
+    return "1" if "live" in service_name else "0"
+
+
+def _expected_env_file(service_name: str) -> str:
+    """Per-stack env file name (exchange × mode, ADR-019)."""
+    if "ibkr" in service_name:
+        mode = "live" if "live" in service_name else "testnet"
+        return f".env.ibkr-{mode}"
+    mode = "live" if "live" in service_name else "testnet"
+    return f".env.binance-{mode}"
 
 
 def _expected_infra_host(service_name: str) -> str:
     """The per-service TimescaleDB mode suffix (per ADR-012).
 
     Redis is shared (ADR-021); apps still use mode-specific env files
-    (``.env.testnet`` / ``.env.live``) and ``REDIS_DB`` 0 vs 1.
+    (``.env.binance-testnet`` / ``.env.binance-live``) and ``REDIS_DB`` 0 vs 1.
     """
     if "live" in service_name:
         return "live"
@@ -154,7 +154,7 @@ class TestAppServiceEnvironment:
     for user "postgres"` on every strategy tick.
 
     The same check is applied to `docker-compose.prod.yml`, which
-    defines trading-engine-testnet / trading-engine-live — both must
+    defines app-binance-testnet / app-binance-live — both must
     carry DATABASE_USER / DATABASE_PASSWORD, and the password must
     bind to ${DATABASE_PASSWORD} (no hardcoded prod secret).
     """
@@ -191,7 +191,7 @@ class TestAppServiceEnvironment:
 
         Env-file presence is required. Redis host/DB are asserted on the
         compose ``environment:`` block (repo SSOT) so a stale local
-        ``.env.live`` does not fail CI; templates document the same
+        ``.env.binance-live`` does not fail CI; templates document the same
         values for operators.
         """
         compose = _load_compose(compose_path)
@@ -199,7 +199,7 @@ class TestAppServiceEnvironment:
             env_files = svc.get("env_file", [])
             if isinstance(env_files, str):
                 env_files = [env_files]
-            expected_env_file = f".env.{_expected_infra_host(name)}"
+            expected_env_file = _expected_env_file(name)
             assert expected_env_file in env_files, (
                 f"{compose_path.name}::{name} must reference "
                 f"`env_file: {expected_env_file}` so the per-service "
@@ -211,7 +211,7 @@ class TestAppServiceEnvironment:
                 f"{compose_path.name}::{name} compose REDIS_HOST must be "
                 f"'redis' (ADR-021), got {compose_env.get('REDIS_HOST')!r}"
             )
-            expected_db = "1" if "live" in name else "0"
+            expected_db = _expected_redis_db(name)
             assert str(compose_env.get("REDIS_DB")) == expected_db, (
                 f"{compose_path.name}::{name} compose REDIS_DB must be "
                 f"{expected_db}, got {compose_env.get('REDIS_DB')!r}"
@@ -222,8 +222,8 @@ class TestAppServiceEnvironment:
         `DATABASE_HOST` + `DATABASE_PORT` (single set per service,
         per ADR-012 § D1 + ADR-011 § D4).
 
-        The per-service binding (testnet service -> timescaledb-testnet,
-        live service -> timescaledb-live) is enforced by the env
+        The per-service binding (testnet service -> timescaledb-binance-testnet,
+        live service -> timescaledb-binance-live) is enforced by the env
         file; this test asserts that DATABASE_HOST / DATABASE_PORT
         are present in the effective env (compose `environment:`
         block merged with `env_file:` entries).
@@ -246,9 +246,9 @@ class TestAppServiceEnvironment:
         """The prod compose must not contain a literal DATABASE_PASSWORD.
 
         Per ADR-012 (T-034d), the per-service DATABASE_PASSWORD lives
-        in the per-service env file (`.env.testnet` / `.env.live`).
-        For prod, the env file is the template (`.env.live.template`)
-        — the operator's local `.env.live` is gitignored and the
+        in the per-service env file (`.env.binance-testnet` / `.env.binance-live`).
+        For prod, the env file is the template (`.env.binance-live.template`)
+        — the operator's local `.env.binance-live` is gitignored and the
         deploy pipeline substitutes the real secret.
 
         The static validation here checks that the per-service

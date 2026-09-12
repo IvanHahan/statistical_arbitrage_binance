@@ -16,7 +16,8 @@ from math import comb
 
 from dotenv import load_dotenv
 
-load_dotenv(".env.live")
+for _env in (".env.binance-live", ".env.live", ".env"):
+    load_dotenv(_env)
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from src.basket_discovery import BasketDiscoveryConfig, BasketDiscoveryEngine

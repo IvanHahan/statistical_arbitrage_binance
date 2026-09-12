@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Tuple
+from typing import Literal, Tuple
 
 from pydantic import BaseModel, Field
 
@@ -142,10 +142,77 @@ class BasketDiscoveryConfig(BaseModel):
     )
     universe: list[str] | str = Field(
         default="top100",
-        description="Either a literal list of symbols or a 'top<N>' string.",
+        description=(
+            "Literal symbol list, 'top<N>' (Binance volume rank), "
+            "'auto_liquid' (liquid pool + sampler; ADR-022), or "
+            "'scanner_liquid' (IBKR scanner + rank + sampler; ADR-024)."
+        ),
     )
     universe_top_k: int = Field(default=100, ge=2)
     lookback_days: int = Field(default=30, gt=0)
+
+    # ------------------------------------------------------------------
+    # Universe funnel (ADR-022): liquidity pool → sample → optional cluster
+    # ------------------------------------------------------------------
+
+    liquid_pool_size: int = Field(
+        default=500,
+        ge=2,
+        description="Max symbols in the liquid pool before sampling.",
+    )
+    universe_sample_size: int | None = Field(
+        default=None,
+        ge=2,
+        description=(
+            "Symbols drawn from the pool per run. None = use top-N / full list."
+        ),
+    )
+    sample_method: Literal[
+        "top_n", "weighted", "stratified", "epsilon", "rotate"
+    ] = Field(
+        default="top_n",
+        description="How to draw universe_sample_size from the liquid pool.",
+    )
+    sample_epsilon: float = Field(
+        default=0.2,
+        ge=0.0,
+        le=1.0,
+        description="Exploration fraction when sample_method=epsilon.",
+    )
+    sample_seed: Literal["daily", "hourly", "random"] = Field(
+        default="daily",
+        description="RNG seed policy for sampling (logged each run).",
+    )
+    sample_weight_alpha: float = Field(
+        default=0.5,
+        ge=0.0,
+        le=1.0,
+        description="Volume exponent for weighted sampling (0=uniform).",
+    )
+    core_symbols: list[str] = Field(
+        default_factory=list,
+        description="Always included in the sampled universe when present in pool.",
+    )
+    cluster_mode: Literal["none", "correlation"] = Field(
+        default="none",
+        description="Optional correlation clustering before greedy Johansen seeds.",
+    )
+    max_cluster_size: int = Field(
+        default=50,
+        ge=2,
+        description="Cap cluster size when cluster_mode=correlation.",
+    )
+    seed_sample_method: Literal["top", "weighted_corr"] = Field(
+        default="top",
+        description="Select greedy seed pairs: global top or weighted sample.",
+    )
+    min_pair_correlation: float | None = Field(
+        default=None,
+        description=(
+            "Min pairwise corr for seed pool when seed_sample_method=weighted_corr. "
+            "Defaults to min_correlation."
+        ),
+    )
 
     # ------------------------------------------------------------------
     # Greedy construction (tames combinatorial explosion for large k)
@@ -168,6 +235,24 @@ class BasketDiscoveryConfig(BaseModel):
             "Use for names that dominate correlated losing clusters "
             "(e.g. STXUSDT / DASHUSDT hub baskets)."
         ),
+    )
+    # IBKR Market Scanner (ADR-024)
+    scanner_scan_code: str = Field(
+        default="MOST_ACTIVE",
+        description="IBKR scanner scanCode when universe=scanner_liquid.",
+    )
+    scanner_instrument: str = Field(
+        default="FUT.US",
+        description="IBKR scanner instrument filter (e.g. FUT.US).",
+    )
+    scanner_location_code: str = Field(
+        default="",
+        description="Optional IBKR scanner locationCode.",
+    )
+    scanner_max_rows: int = Field(
+        default=300,
+        ge=1,
+        description="Max rows requested from IBKR Market Scanner.",
     )
     max_symbol_appearances: int | None = Field(
         default=None,

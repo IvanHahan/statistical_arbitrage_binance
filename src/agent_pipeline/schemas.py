@@ -14,18 +14,20 @@ class AgentCandidate(BaseModel):
 
     yahoo_ticker: str
     binance_symbol: Optional[str] = None
+    execution_symbol: Optional[str] = None
     score: float = 0.0
     reason: str = ""
     extras: dict[str, Any] = Field(default_factory=dict)
 
 
 class AgentDecisionPayload(BaseModel):
-    """Payload for ``EventType.AGENT_DECISIONS``."""
+    """In-process agent analysis result applied by :class:`AgentStrategy`."""
 
     schema_version: int = AGENT_SCHEMA_VERSION
     strategy_name: str
     yahoo_ticker: str
     binance_symbol: Optional[str] = None
+    execution_symbol: Optional[str] = None
     analysis_date: str
     rating: str = "Hold"
     action: Literal["Buy", "Hold", "Sell"] = "Hold"

@@ -1,3 +1,5 @@
+# Binance basket + agent config. Use with EXCHANGE=binance env.
+
 environment: simulation
 
 global_config:
@@ -51,26 +53,7 @@ execution:
   margin_mode: CROSSED
 
 strategies:
-  trend_strategy:
-    symbols:
-      - BTCUSDT
-      - ETHUSDT
-      - SOLUSDT
-      - XRPUSDT # Minimum ADX for trend confirmation
-      - BNBUSDT
-    max_positions: 3 # Maximum concurrent positions
-
-  llm_strategy:
-    symbols:
-      - BTCUSDT
-      - SOLUSDT
-    price_tracker:
-      lookback_period: 100
-      tick_accumulation_sec: 1800
-    # Disabled by default — needs OPENAI_API_KEY; agent_* use TradingAgents keys.
-    max_positions: 0
-
-  # ADR-020: TradingAgents pipeline (AgentScreenerJob → in-process analyzer).
+  # ADR-020: TradingAgents pipeline (AgentStrategy JobStrategy → in-process analyzer).
   # Requires TradingAgents LLM provider keys on the app container.
   # position_budget_size overrides trade_manager for agent opens.
   agent_crypto:
@@ -82,6 +65,9 @@ strategies:
     position_budget_size: 2000.0
     trade_actions: [Buy, Sell]
     quant_shortlist: 30
+    shortlist_pool_size: 150
+    sample_method: rotate
+    sample_seed: daily
     min_quote_volume_usd: 5000000
     max_abs_change_pct: 25
     screen_mode: llm_rank
@@ -96,6 +82,9 @@ strategies:
     quote_asset: USDT
     # Discover Binance TradFi EQUITY perps; hybrid = liquidity + Yahoo PE/PB.
     quant_shortlist: 30
+    shortlist_pool_size: 150
+    sample_method: rotate
+    sample_seed: daily
     min_quote_volume_usd: 5000000
     max_abs_change_pct: 25
     quant_style: hybrid
@@ -110,7 +99,7 @@ strategies:
     trade_actions: [Buy, Sell]
     stop_loss_pct: 0.02
 
-  # ADR-017: one BasketStrategy instance per basket size (k = 2/3/5/7/10).
+  # ADR-017: one BasketStrategy instance per basket size (k = 2/3/5).
   # Each name follows the `basket_strategy_<size>` convention and must have a
   # matching entry under `basket_discoveries:` below (the size lives on the
   # discovery config, not the strategy config). The shared runtime knobs are
@@ -120,7 +109,13 @@ strategies:
     zscore_entry: 2.2 # was 1.8 — marginal |z|≈1.8 entries lost -$153
     zscore_exit: 0.5
     zscore_stop: 3.0 # skip entry + hard cap when |z| already broken
-    zscore_adverse_expansion: 0.8 # exit if spread moves 0.8σ against entry z
+    # Refuse entry unless stop - |z| >= this (blocks z=3.497 / stop=3.5 knife-edges).
+    zscore_stop_min_headroom: 0.4
+    # Disabled: to ever fire before the absolute stop this must be
+    # < zscore_stop - zscore_entry. Every prior value was >= that gap, so
+    # the trigger sat above zscore_stop and the absolute stop always won
+    # (ADR-028: all 93 stops in the walk-forward were the absolute stop).
+    zscore_adverse_expansion: null
     max_positions: 8
     max_positions_per_basket: 1
     commission_rate: 0.0005
@@ -135,7 +130,6 @@ strategies:
     # Quality over quantity: fewer slots, higher entry, room for MR before stop.
     zscore_entry: 2.5
     zscore_stop: 3.5
-    zscore_adverse_expansion: 1.0
     max_positions: 5
     max_stop_loss_pct: 0.018
     half_life_multiplier: 2.5
@@ -148,17 +142,10 @@ strategies:
     # Prior knobs set z_stop=2.8 with entry=2.5 (only 0.3σ room) — killed trades.
     zscore_entry: 2.6
     zscore_stop: 3.5
-    zscore_adverse_expansion: 0.9
     max_positions: 4
     max_stop_loss_pct: 0.015
     half_life_multiplier: 2.0
     exclude_symbols: *toxic_hubs
-  basket_strategy_7:
-    <<: *basket_base
-    max_positions: 0
-  basket_strategy_10:
-    <<: *basket_base
-    max_positions: 0
 
 basket_discoveries:
   # ADR-017 D4: per-name discovery config. Each size carries its own
@@ -208,16 +195,6 @@ basket_discoveries:
     exclude_symbols: *toxic_hubs
     universe: top50
     universe_top_k: 40
-  basket_strategy_7:
-    <<: *discovery_base
-    basket_size: 7
-    universe: top25 # C(25,7) = 480,700 — feasible
-    universe_top_k: 25
-  basket_strategy_10:
-    <<: *discovery_base
-    basket_size: 10
-    universe: top20 # C(20,10) = 184,756 — feasible
-    universe_top_k: 20
 
 trade_manager:
   max_positions: 17 # k=2(8) + k=3(5) + k=5(4)

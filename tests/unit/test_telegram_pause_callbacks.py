@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from src.services.basket_strategy_service import BasketStrategyService
-from src.strategies.base_strategy import RUNNING_MODE_EXIT_ONLY, RUNNING_MODE_FULL
+from src.strategies.strategy import RUNNING_MODE_EXIT_ONLY, RUNNING_MODE_FULL
 from src.telegram_bot.handlers import (
     _handle_start_level_callback,
     _parse_running_mode_callback,

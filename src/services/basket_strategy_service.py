@@ -39,7 +39,11 @@ from src.services.event_bus.payloads import (
     parse_tick_data,
 )
 from src.services.event_bus.service import RedisEventBusService
-from src.strategies.base_strategy import BaseStrategy, TickListener, running_mode_label
+from src.strategies.continuous_strategy import (
+    ContinuousStrategy,
+    TickListener,
+    running_mode_label,
+)
 from src.utils.logging import logger
 
 
@@ -50,6 +54,10 @@ class BasketStrategyConfig(BaseModel):
     zscore_exit: float = 0.5
     # Close (and refuse new entries) when |z| reaches this. ``None`` disables.
     zscore_stop: Optional[float] = None
+    # Refuse entry unless ``zscore_stop - |z|`` is at least this many sigma.
+    # Prevents knife-edge opens that stop out on the next tick (e.g. z=3.497
+    # with stop=3.5). Ignored when ``zscore_stop`` is ``None``.
+    zscore_stop_min_headroom: Optional[float] = 0.4
     # Exit when |z| moves this many sigma against the entry z (same sign).
     zscore_adverse_expansion: Optional[float] = None
     max_positions: int = 1
@@ -70,7 +78,7 @@ class BasketStrategyConfig(BaseModel):
     exclude_symbols: List[str] = Field(default_factory=list)
 
 
-class BasketStrategyService(BaseStrategy, TickListener):
+class BasketStrategyService(ContinuousStrategy, TickListener):
     """Statistical arbitrage strategy for cointegrated asset baskets.
 
     Basket state is loaded from PostgreSQL on start and whenever a
@@ -89,7 +97,7 @@ class BasketStrategyService(BaseStrategy, TickListener):
         event_bus_service: RedisEventBusService,
         db_pool: Any,
     ) -> None:
-        BaseStrategy.__init__(self, strategy_name=strategy_name)
+        ContinuousStrategy.__init__(self, strategy_name=strategy_name)
         self.depends_on(event_bus_service)
 
         self.config = config
@@ -111,6 +119,7 @@ class BasketStrategyService(BaseStrategy, TickListener):
             f"BasketStrategyService initialized: {strategy_name} "
             f"z_entry={self.config.zscore_entry}, z_exit={self.config.zscore_exit}, "
             f"z_stop={self.config.zscore_stop}, "
+            f"z_stop_headroom={self.config.zscore_stop_min_headroom}, "
             f"z_adverse={self.config.zscore_adverse_expansion}, "
             f"max_positions={self.config.max_positions}"
         )
@@ -705,6 +714,21 @@ class BasketStrategyService(BaseStrategy, TickListener):
                 "entry_eval",
                 f"Entry skip: z={z:.4f} already past zscore_stop="
                 f"{self.config.zscore_stop} — relationship likely broken",
+            )
+            return
+
+        min_headroom = self.config.zscore_stop_min_headroom
+        if (
+            self.config.zscore_stop is not None
+            and min_headroom is not None
+            and (self.config.zscore_stop - abs(z)) < min_headroom
+        ):
+            headroom = self.config.zscore_stop - abs(z)
+            self._log_throttled(
+                "entry_eval",
+                f"Entry skip: z={z:.4f} headroom={headroom:.4f} < "
+                f"zscore_stop_min_headroom={min_headroom} "
+                f"(stop={self.config.zscore_stop})",
             )
             return
 

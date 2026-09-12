@@ -17,6 +17,11 @@ from src.services.registry import (
     get_service_registry,
     init_service_registry,
 )
+from src.strategies.registry import (
+    StrategyRegistry,
+    init_strategy_registry,
+    reset_strategy_registry,
+)
 from src.services.service import ServiceSnapshot
 from src.telegram_bot.handlers import (
     _collect_active_baskets_by_strategy,
@@ -83,7 +88,7 @@ def _basket_strategy(name: str, assets_groups: list[tuple[str, ...]]) -> BasketS
 
 
 def _runner_with_baskets() -> MagicMock:
-    """Build a runner mock; strategies are registered on the service registry."""
+    """Build a runner mock; strategies are registered on both registries."""
     basket_3 = _basket_strategy(
         "basket_strategy_3",
         [("BTCUSDT", "ETHUSDT", "BNBUSDT")],
@@ -101,6 +106,9 @@ def _runner_with_baskets() -> MagicMock:
     runner.service_registry = ServiceRegistry()
     runner.service_registry.register(basket_3)
     runner.service_registry.register(basket_5)
+    strategy_registry = StrategyRegistry()
+    strategy_registry.register(basket_3)
+    strategy_registry.register(basket_5)
     # MagicMock (not AsyncMock): registry.get_status() calls snapshot()
     # synchronously and AsyncMock would return a coroutine.
     event_bus = MagicMock()
@@ -116,6 +124,7 @@ def _runner_with_baskets() -> MagicMock:
     )
     runner.service_registry.register(event_bus)
     init_service_registry(runner.service_registry)
+    init_strategy_registry(strategy_registry)
     return runner
 
 

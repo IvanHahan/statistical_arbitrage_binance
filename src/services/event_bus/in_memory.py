@@ -118,8 +118,6 @@ class EventType(enum.StrEnum):
     BASKETS_UPDATED = "baskets_updated"
     BASKETS_INVALIDATE = "baskets_invalidate"
     DISCOVERY_COMPLETED = "discovery_completed"
-    # TradingAgents agent pipeline (ADR-020)
-    AGENT_DECISIONS = "agent_decisions"
     # TradingService inputs
     TRADE_SIGNAL = "trade_signal"
     TRADE_ON_DEMAND = "trade_on_demand"

@@ -28,8 +28,8 @@ Usage: ./scripts/deploy.sh [options]
 Options:
   --keep-data   Rebuild/restart without deleting volumes (default)
   --wipe        docker compose down -v — deletes TimescaleDB + Redis data
-  --live        Target app-live stack (default)
-  --testnet     Target app-testnet stack
+  --live        Target app-binance-live stack (default)
+  --testnet     Target app-binance-testnet stack
   --both        Target both stacks
   --branch NAME Git branch to pull (default: main)
   -h, --help    Show this help
@@ -68,13 +68,13 @@ done
 services_for_stack() {
   case "$STACK" in
     live)
-      echo "timescaledb-live redis migration-live app-live"
+      echo "timescaledb-binance-live redis migration-binance-live app-binance-live"
       ;;
     testnet)
-      echo "timescaledb-testnet redis migration-testnet app-testnet"
+      echo "timescaledb-binance-testnet redis migration-binance-testnet app-binance-testnet"
       ;;
     both)
-      echo "timescaledb-testnet redis migration-testnet app-testnet timescaledb-live migration-live app-live"
+      echo "timescaledb-binance-testnet redis migration-binance-testnet app-binance-testnet timescaledb-binance-live migration-binance-live app-binance-live"
       ;;
   esac
 }
@@ -112,10 +112,10 @@ else
   echo "==> Stopping app containers (volumes kept)"
   # Keep DB/Redis running so volumes stay warm; only recreate the app image path.
   case "$STACK" in
-    live) docker compose stop app-live migration-live 2>/dev/null || true ;;
-    testnet) docker compose stop app-testnet migration-testnet 2>/dev/null || true ;;
+    live) docker compose stop app-binance-live migration-binance-live 2>/dev/null || true ;;
+    testnet) docker compose stop app-binance-testnet migration-binance-testnet 2>/dev/null || true ;;
     both)
-      docker compose stop app-live migration-live app-testnet migration-testnet 2>/dev/null || true
+      docker compose stop app-binance-live migration-binance-live app-binance-testnet migration-binance-testnet 2>/dev/null || true
       ;;
   esac
 fi

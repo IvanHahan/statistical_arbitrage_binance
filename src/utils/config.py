@@ -4,6 +4,7 @@ Handles loading and validation of configuration from environment variables,
 YAML files, and default values.
 """
 
+import os
 from pathlib import Path
 from typing import Any, Dict, Literal
 
@@ -15,6 +16,7 @@ from src.basket_discovery.models import BasketDiscoveryConfig
 from src.execution import ExecutionConfig
 from src.infra.db import DatabaseConfig
 from src.infra.exchange.binance_client import BinanceClientConfig
+from src.infra.exchange.ibkr_config import IBKRClientConfig
 from src.infra.redis_client import RedisConfig
 from src.services.market_collector_service import MarketCollectorConfig
 from src.jobs.position_reconciler import PositionReconcilerConfig
@@ -24,6 +26,8 @@ from src.strategies.llm_strategy import LLMStrategyConfig
 from src.strategies.trend_strategy import TrendStrategyConfig
 from src.strategies.agent_strategy import AgentStrategyConfig, is_agent_strategy
 from src.services.trading_service import TradeManagerConfig
+from src.agent_pipeline.pipeline import TradingAgentsPipelineConfig
+from src.utils.logging import logger
 
 
 class TelegramConfig(PydanticBaseSettings):
@@ -77,6 +81,10 @@ class GlobalConfig(BaseModel):
 class Settings(PydanticBaseSettings):
     """System-wide configuration settings."""
 
+    exchange: Literal["binance", "ibkr"] = Field(
+        default="binance",
+        description="Active exchange backend; startup-only (ADR-019).",
+    )
     mode: Literal["testnet", "live"] = Field(
         default="testnet",
         description="Active exchange mode (testnet/live); see ADR-011.",
@@ -91,6 +99,7 @@ class Settings(PydanticBaseSettings):
     redis: RedisConfig = RedisConfig()
     market_collector: MarketCollectorConfig = MarketCollectorConfig()
     binance: BinanceClientConfig = BinanceClientConfig()
+    ibkr: IBKRClientConfig = Field(default_factory=IBKRClientConfig)
     strategies: Dict[str, Any] = {
         "trend_strategy": TrendStrategyConfig(),
         "llm_strategy": LLMStrategyConfig(),
@@ -108,13 +117,16 @@ class Settings(PydanticBaseSettings):
     position_reconciler: PositionReconcilerConfig = Field(
         default_factory=PositionReconcilerConfig
     )
+    agent: TradingAgentsPipelineConfig = Field(
+        default_factory=TradingAgentsPipelineConfig
+    )
 
     class Config:
         env_nested_delimiter = "__"
 
     @model_validator(mode="after")
-    def _unify_binance_mode(self) -> "Settings":
-        """Unify ``Settings.binance.mode`` with ``Settings.mode`` (T-035).
+    def _unify_exchange_modes(self) -> "Settings":
+        """Unify per-backend mode fields with ``Settings.mode`` (T-035 / ADR-019).
 
         ``Settings.mode`` (top-level, bound from the ``MODE`` env var)
         is the source of truth for the per-image mode (testnet / live).
@@ -127,7 +139,7 @@ class Settings(PydanticBaseSettings):
         regardless of the per-image ``MODE`` env var.
 
         ADR-012 § D1 binds the image's mode to the env file
-        (``.env.testnet`` / ``.env.live``); the per-mode ``MODE`` env
+        (``.env.binance-testnet`` / ``.env.binance-live``); the per-mode ``MODE`` env
         var is the source of truth. This validator makes
         ``Settings.binance.mode`` follow ``Settings.mode`` so the
         two can never disagree, regardless of whether the
@@ -144,6 +156,8 @@ class Settings(PydanticBaseSettings):
         """
         if self.binance.mode != self.mode:
             self.binance.mode = self.mode
+        if self.ibkr.mode != self.mode:
+            self.ibkr.mode = self.mode
         return self
 
     def propagate_global_config(self) -> None:
@@ -191,7 +205,10 @@ class Settings(PydanticBaseSettings):
     def from_yaml(cls, path: Path | str) -> "Settings":
         path = Path(path)
         if not path.exists():
-            return cls()  # just load from env / defaults
+            raise FileNotFoundError(
+                f"Config file not found: {path}. "
+                "Set CONFIG_PATH to a valid YAML (e.g. config/ibkr.yaml for IBKR)."
+            )
         data = yaml.safe_load(path.read_text()) or {}
 
         # Convert strategy dicts to proper config objects
@@ -226,4 +243,41 @@ class Settings(PydanticBaseSettings):
 
         obj = cls(**data)
         obj.propagate_global_config()
+        # ADR-015 D1: ``EXECUTION__DRY_RUN`` in the per-service env file
+        # must win over ``execution.dry_run`` in YAML (operator sets via
+        # env + container restart; YAML stays a dev default).
+        if "EXECUTION__DRY_RUN" in os.environ:
+            obj.execution.dry_run = cls().execution.dry_run
         return obj
+
+
+def validate_exchange_config(exchange: str, config_path: Path | str) -> None:
+    """Fail fast when ``EXCHANGE`` and ``CONFIG_PATH`` disagree (ADR-019)."""
+    name = Path(config_path).name.lower()
+    if exchange == "ibkr" and "ibkr" not in name:
+        raise ValueError(
+            f"EXCHANGE=ibkr but CONFIG_PATH={config_path!r} is not an IBKR "
+            "config (expected config/ibkr.yaml). IBKR stacks would otherwise "
+            "load Binance strategies from the wrong YAML."
+        )
+    if exchange == "binance" and "ibkr" in name:
+        raise ValueError(
+            f"EXCHANGE=binance but CONFIG_PATH={config_path!r} is an IBKR "
+            "config (expected config/binance.yaml)."
+        )
+
+
+def load_settings() -> Settings:
+    """Load settings from ``CONFIG_PATH`` with exchange/config guardrails."""
+    config_path = os.getenv("CONFIG_PATH", "config/binance.yaml")
+    settings = Settings.from_yaml(config_path)
+    validate_exchange_config(settings.exchange, config_path)
+    strategy_names = sorted(settings.strategies.keys())
+    logger.info(
+        "Config loaded: path={} exchange={} mode={} strategies={}",
+        config_path,
+        settings.exchange,
+        settings.mode,
+        strategy_names,
+    )
+    return settings

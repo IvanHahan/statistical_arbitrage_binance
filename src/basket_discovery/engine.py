@@ -24,7 +24,14 @@ from statsmodels.tsa.vector_ar.vecm import (
     coint_johansen  # type: ignore[import-untyped]
 )
 
-from src.infra.exchange.binance_client import BinanceClient
+from src.basket_discovery.universe.grouper import (
+    correlation_clusters,
+    filter_pairs_by_cluster,
+)
+from src.sampling.policy import SamplePolicy
+from src.sampling.rng import rng_for_run
+from src.basket_discovery.universe.binance_volume import get_top_symbols_by_volume
+from src.infra.exchange.base import BaseExchangeClient
 from src.utils.logging import logger
 
 from .models import BasketDiscoveryConfig, DiscoveredBasket
@@ -93,53 +100,6 @@ def _compute_half_life(spread: np.ndarray, timeframe: str = "1h") -> float:
 
     timeframe_minutes = _timeframe_to_minutes(timeframe)
     return half_life * (timeframe_minutes / 60.0)
-
-
-async def get_top_symbols_by_volume(
-    client: BinanceClient,
-    k: int,
-    quote_asset: str = "USDT",
-) -> List[str]:
-    """Fetch top k symbols by 24h quote volume from Binance Futures.
-
-    Filters out symbols that are not in TRADING status to avoid
-    APIError(code=-1122) "Invalid symbol status" during OHLCV fetch.
-    """
-    if k < 2:
-        raise ValueError(f"k must be >= 2, got {k}")
-
-    try:
-        exchange_info = await client.get_exchange_info()
-        valid_symbols = {
-            s.symbol for s in exchange_info.symbols if s.status == "TRADING"
-        }
-    except Exception as e:
-        logger.warning(f"Failed to fetch exchange info: {e}")
-        valid_symbols = set()
-
-    try:
-        tickers = await client.fetch_all_tickers()
-    except Exception as e:
-        logger.warning(f"Failed to fetch all tickers: {e}")
-        return []
-
-    filtered = [
-        t
-        for t in tickers
-        if t.symbol.endswith(quote_asset)
-        and t.quote_volume > 0
-        and t.last_price > 0
-        and (not valid_symbols or t.symbol in valid_symbols)
-    ]
-
-    filtered.sort(key=lambda t: t.quote_volume, reverse=True)
-
-    top_k = [t.symbol for t in filtered[:k]]
-    logger.info(
-        f"Selected top {len(top_k)} {quote_asset} symbols by 24h volume "
-        f"(scanned {len(filtered)} total)"
-    )
-    return top_k
 
 
 def _pairwise_correlations(
@@ -427,6 +387,38 @@ def _basket_composite_score(stats: Dict[str, Any]) -> float:
     return float(stats["correlation"] * (1 - stats["trace_pvalue"]) / hl)
 
 
+def _select_seed_pairs(
+    all_pairs: List[Tuple[float, str, str]],
+    config: BasketDiscoveryConfig,
+) -> List[Tuple[str, str]]:
+    """Choose greedy seed pairs (top or weighted sample; ADR-022)."""
+    seed_count = config.greedy_seed_pairs
+    if config.seed_sample_method == "weighted_corr":
+        min_corr = config.min_pair_correlation
+        if min_corr is None:
+            min_corr = config.min_correlation
+        eligible = [(c, s1, s2) for c, s1, s2 in all_pairs if c >= min_corr]
+        if not eligible:
+            eligible = all_pairs[: seed_count * 2]
+        weights = [max(c, 0.01) for c, _, _ in eligible]
+        policy = SamplePolicy(sample_size=seed_count, seed=config.sample_seed)
+        rng = rng_for_run(policy, "greedy_seed_pairs")
+        seen: Set[Tuple[str, str]] = set()
+        out: List[Tuple[str, str]] = []
+        attempts = 0
+        max_attempts = max(seed_count * 20, len(eligible))
+        while len(out) < seed_count and attempts < max_attempts:
+            _, s1, s2 = rng.choices(eligible, weights=weights, k=1)[0]
+            attempts += 1
+            key = (s1, s2) if s1 <= s2 else (s2, s1)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append((s1, s2))
+        return out
+    return [(s1, s2) for _, s1, s2 in all_pairs[:seed_count]]
+
+
 def _greedy_basket_search(
     prices_df: pd.DataFrame,
     config: BasketDiscoveryConfig,
@@ -443,11 +435,12 @@ def _greedy_basket_search(
     """
     symbols = list(prices_df.columns)
     basket_size = config.basket_size
-    seed_count = config.greedy_seed_pairs
 
     # 1. Pairwise log-return correlation matrix (one-pass, cheap O(n²)).
     log_returns = np.diff(np.log(np.maximum(prices_df.to_numpy(), 1e-10)), axis=0)
     corr_matrix = np.corrcoef(log_returns.T)
+
+    cluster_map = correlation_clusters(symbols, log_returns, config)
 
     all_pairs: List[Tuple[float, str, str]] = []
     for i in range(len(symbols)):
@@ -458,8 +451,9 @@ def _greedy_basket_search(
             if not np.isnan(c):
                 all_pairs.append((c, si, symbols[j]))
     all_pairs.sort(key=lambda x: x[0], reverse=True)
+    all_pairs = filter_pairs_by_cluster(all_pairs, cluster_map)
 
-    seed_pairs = [(s1, s2) for _, s1, s2 in all_pairs[:seed_count]]
+    seed_pairs = _select_seed_pairs(all_pairs, config)
     if not seed_pairs:
         return []
 
@@ -506,7 +500,8 @@ def _greedy_basket_search(
 
     logger.info(
         f"Greedy search: {len(seed_pairs)} seeds → {len(results)} unique "
-        f"baskets (k={basket_size}, universe={len(symbols)} symbols)"
+        f"baskets (k={basket_size}, universe={len(symbols)} symbols, "
+        f"cluster_mode={config.cluster_mode})"
     )
     return results
 
@@ -540,7 +535,7 @@ class BasketDiscoveryEngine:
     Uses Johansen cointegration on triples (k=3) for basket discovery.
     """
 
-    def __init__(self, client: BinanceClient, config: BasketDiscoveryConfig):
+    def __init__(self, client: BaseExchangeClient, config: BasketDiscoveryConfig):
         self.client = client
         self.config = config
 

@@ -77,12 +77,12 @@ class TestIsTransientError:
         "message",
         [
             "psycopg2.OperationalError: connection to server at "
-            '"timescaledb-testnet" (172.18.0.4), port 5432 failed: '
+            '"timescaledb-binance-testnet" (172.18.0.4), port 5432 failed: '
             "FATAL: the database system is starting up",
             "the database system is shutting down",
             "Connection refused",
             "could not connect to server: Connection refused",
-            'could not translate host name "timescaledb-testnet" '
+            'could not translate host name "timescaledb-binance-testnet" '
             "to address: Name or service not known",
             "server closed the connection unexpectedly",
             "Connection reset by peer",

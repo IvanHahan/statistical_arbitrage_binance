@@ -13,14 +13,14 @@
 ## Stack
 - **Language / runtime:** Python 3.11+
 - **Concurrency:** asyncio (single event loop; no sync I/O on the hot path)
-- **Lifecycle:** `Service` ABC + `ServiceRegistry` (`src/services/`); composition root is `build_service_registry()` in `src/services/application_builder.py` (no `Runner`)
+- **Lifecycle:** `Service` ABC + `ServiceRegistry` (`src/services/`); composition root is `build_service_registry()` in `src/services/application_builder.py` (no `Runner`). Strategies use `Strategy` protocol + `StrategyRegistry` ([ADR-025](docs/adrs/adr-025-strategy-job-runtime.md)): continuous = `ContinuousStrategy(Service)`, scheduled = `JobStrategy(BaseJob)`.
 - **Event bus:** Redis Streams transport via `src/services/event_bus/` (in-process API + Redis backend)
 - **Storage:** PostgreSQL 15 / TimescaleDB via asyncpg (source of truth) + Redis (live PnL, ephemeral state)
-- **Exchange:** Binance Futures via `python-binance` `AsyncClient` + custom WS client (`src/infra/exchange/`). Multi-exchange (IBKR) is planned under ADR-019 — not landed.
-- **Scheduling:** APScheduler `AsyncIOScheduler` + shared `ProcessPoolExecutor` owned by `src/services/scheduler_service.py` (`SchedulerService`; builder registers jobs; new scheduled work subclasses `BaseJob` in `src/jobs/`)
+- **Exchange:** Binance Futures (`python-binance`) or IBKR Futures (`ib-async` + IB Gateway sidecar). Startup-only `EXCHANGE=binance|ibkr` per [ADR-019](docs/adrs/adr-19-multi-exchange-engine.md).
+- **Scheduling:** APScheduler `AsyncIOScheduler` + shared `ProcessPoolExecutor` owned by `src/services/scheduler_service.py` (`SchedulerService`; builder registers jobs; new scheduled work subclasses `BaseJob` in `src/jobs/` or `JobStrategy` in `src/strategies/`)
 - **Web:** FastAPI on `src/main.py` (port 8000; `/health`, `/health/live`)
 - **Migrations:** Alembic (`alembic/`)
-- **Telegram UI:** Pyrogram bot in `src/telegram_bot/` (wired as `TelegramBotService`; looks up peers via `get_service_registry()`)
+- **Telegram UI:** Pyrogram bot in `src/telegram_bot/` (wired as `TelegramBotService`; strategies via `get_strategy_registry()`, infra via `get_service_registry()`)
 - **Mypy / lint / format:** `flake8`, `black` (line length 88), `isort`, `mypy src`
 
 ## Commands
@@ -32,9 +32,9 @@
 - format:         `make format`         (black + isort src tests)
 - type-check:     `make type-check`     (mypy src)
 - run:            `make run`            (uvicorn src.main:app --reload, port 8000)
-- docker-up:      `make docker-up`      (testnet stack + app-testnet, the safe local default)
-- docker-up-testnet: `make docker-up-testnet`  (testnet stack + app-testnet)
-- docker-up-live:    `make docker-up-live`     (live stack + app-live)
+- docker-up:      `make docker-up`      (testnet stack + app-binance-testnet, the safe local default)
+- docker-up-testnet: `make docker-up-testnet`  (testnet stack + app-binance-testnet)
+- docker-up-live:    `make docker-up-live`     (live stack + app-binance-live)
 - docker-up-both:    `make docker-up-both`     (testnet + live, full isolation)
 - docker-down:    `make docker-down`
 - build:          `make build`          (build the single `trading-engine:<sha>` image; see ADR-012)
@@ -47,7 +47,7 @@ Run `make test-integration` if you touched `src/services/event_bus/`, `src/execu
 
 ## Repo layout
 ```
-docker-compose.yml          One-image, two-service dev compose: app-testnet (port 8000) + app-live (port 8001), same `trading-engine` image, each with its own `env_file:` (`.env.testnet` / `.env.live`); TimescaleDB per mode; **one shared Redis** with `REDIS_DB=0|1` (ADR-021); per-mode migrations. See ADR-012 + ADR-021.
+docker-compose.yml          One-image compose: Binance + IBKR app stacks; shared Redis DB 0–3 (ADR-021); four TimescaleDB volumes. See ADR-012 + ADR-019.
 docker-compose.prod.yml     Production compose: same one-image two-service split. See ADR-012.
 Dockerfile                  Single shared build target → `trading-engine:<sha>`. Mode is in the env file, not the image (ADR-012).
 
@@ -67,11 +67,12 @@ src/
 │   ├── postgres_service.py / redis_service.py
 │   ├── telegram_bot_service.py / telegram_notifier_service.py
 │   └── event_bus/               Redis Streams bus
-├── jobs/                    BaseJob + BasketDiscoveryJob + AgentScreenerJob + PositionReconcilerJob
-├── strategies/              BaseStrategy + trend / llm / agent (basket under services/)
-├── agent_pipeline/          ADR-020 symbol map, decision schemas, in-process analyzer
+├── jobs/                    BaseJob + BasketDiscoveryJob + PositionReconcilerJob
+├── strategies/              Strategy protocol + StrategyRegistry; ContinuousStrategy / JobStrategy; trend / llm / agent
+├── agent_pipeline/          ADR-020/023 symbol map, screener, analyzer, IBKR futures map
+├── sampling/                Shared scored-pool sampler (ADR-022 basket + ADR-020 agent)
 ├── execution/               Atomic multi-leg orders (exchange + paper)
-├── basket_discovery/        Engine + models (job lives in src/jobs/)
+├── basket_discovery/        Engine + models + universe/ funnel (job lives in src/jobs/)
 ├── telegram_bot/            Operator UI (commands, keyboards)
 ├── infra/                   exchange (binance), db (asyncpg), redis_client
 ├── data_operations/         PositionCRUD, discovered_baskets, pnl
@@ -79,7 +80,7 @@ src/
 tests/
 ├── unit/                    per-module unit tests
 └── integration/             full-flow integration tests (gated by `integration` marker)
-config/                      YAML config (`default.yaml` — strategies, execution, risk)
+config/                      YAML config (`binance.yaml` / `ibkr.yaml` — strategies, execution, risk)
 scripts/                     offline tools
 alembic/                     schema migrations
 docs/                        scope / design / TRACKER / HANDOFF / todo / adrs/
@@ -135,13 +136,21 @@ active work see `docs/TRACKER.md`; for session continuity see `docs/HANDOFF.md`.
 - **Note:** the **basket** discovery job is **multi-instance by design** under [ADR-017](docs/adrs/adr-017-multi-instance-basket-strategy.md) D3 — `build_service_registry` registers one `BasketDiscoveryJob` per basket strategy name, with `job_id = f"basket_discovery:{strategy_name}"`. Re-introducing a *single* basket strategy as the only model requires a new ADR that supersedes ADR-017.
 - Reaching into `BasketStrategyService` from `BasketDiscoveryJob` for keep/obsolete / discovery policy decisions — those live on the `baskets:updated` / `baskets:invalidate` event path (ADR-009 D1/D2, basket analogue). The job may hold a strategy reference **only** to gate on strategy running state before its DB demand checks.
 - Bypassing the one-image two-env-files model by re-introducing any runtime mode switch (`switch_mode`, `Mode.TESTNET` / `Mode.LIVE`, `RunnerBusy`, `_mode_lock`, `/mode` command, per-mode double env vars, or per-mode Dockerfiles). Binding under [ADR-012](docs/adrs/adr-012-one-image-two-env-files.md) (supersedes ADR-011 § D1; preserves ADR-011 § D2–D8). Static-guard: `tests/unit/test_runner_no_switch_mode.py`.
-- Reaching into strategy pause/running-mode state from non-strategy callers except via the Telegram → registry helpers (`run_full` / `run_exit_only` / `disarm_and_stop` / `stop_listening`). ADR-014's old `Runner.set_pause_level` dispatcher is gone with `Runner`; the semantic levels map to `BaseStrategy` `RUNNING_FULL` / `RUNNING_EXIT_ONLY` / full shut. Re-introducing direct attribute reach-in for pause state requires a new ADR that supersedes ADR-014 for the post-Runner world.
+- Reaching into strategy pause/running-mode state from non-strategy callers except via the Telegram → registry helpers (`run_full` / `run_exit_only` / `disarm_and_stop` / `stop_listening`). ADR-014's old `Runner.set_pause_level` dispatcher is gone with `Runner`; the semantic levels map to `Strategy` `RUNNING_FULL` / `RUNNING_EXIT_ONLY` / full shut. Re-introducing direct attribute reach-in for pause state requires a new ADR that supersedes ADR-014 for the post-Runner world.
 - Treating the Telegram "⏹ Shut" path as anything other than a full-stop (`disarm_and_stop` / `stop_listening`) — partial pause is `run_exit_only` / related UI, not Shut (ADR-014 D4 intent retained).
 - Mutating `dry_run` at runtime from any caller. The field is env-var-bound and **structurally immutable at runtime** per [ADR-015](docs/adrs/adr-015-dry-run.md) D1 + D5. Change only via `EXECUTION__DRY_RUN=true|false` in the env file + container restart.
 - Per-strategy dry-run — `dry_run` is global by design (ADR-015 D1).
 - Writing `stop_loss_pct` or `max_holding_period` into `Position.metadata` from outside the strategy — per [ADR-018](docs/adrs/adr-018-spread-based-stop-loss.md) D1 + D2 the strategy is the sole writer; `PositionMonitorService` is the sole reader (fallback to global config).
-- Re-introducing a per-exchange image / `Dockerfile.ibkr`, a runtime `EXCHANGE` switch (`switch_exchange`, `set_exchange`, Telegram `/exchange` toggle), or any `self.exchange =` assignment outside `Settings` — binding under [ADR-019](docs/adrs/adr-19-multi-exchange-engine.md) once Phase 0 lands. `EXCHANGE=binance|ibkr` is a sibling of `MODE`, startup-only, env-var-bound. (Phase 0 config axis not yet on `main`.)
-- Calling `TradingAgentsGraph.propagate` (or importing LangGraph) on strategy tick paths, collectors, or `TradingService`. Analysis belongs in `src/agent_pipeline/analyzer.py`, invoked only from `AgentScreenerJob` via `asyncio.to_thread` (ADR-020). Do not make `BaseStrategy` a mandatory `TickListener` again — tick-driven strategies opt in via the mixin; event-driven strategies (AgentStrategy) must not fake ticks.
+- Re-introducing a per-exchange image / `Dockerfile.ibkr`, a runtime `EXCHANGE` switch (`switch_exchange`, `set_exchange`, Telegram `/exchange` toggle), or any `self.exchange =` assignment outside `Settings` — binding under [ADR-019](docs/adrs/adr-19-multi-exchange-engine.md). `EXCHANGE=binance|ibkr` is a sibling of `MODE`, startup-only, env-var-bound. Static-guard: `tests/unit/test_no_runtime_exchange_switch.py`.
+- Allocating capital to a mean-reversion basket found by blind screener/greedy search, or re-enabling Binance `basket_strategy_*` beyond dry-run on the strength of a knob change — binding under [ADR-029](docs/adrs/adr-029-structural-mean-reversion.md) D1/D2. Candidates need a named structural mechanism and must pass the [ADR-028](docs/adrs/adr-028-basket-walkforward-backtest.md) D6 OOS gate + D7 random null first.
+- Setting `zscore_adverse_expansion` >= `zscore_stop - zscore_entry` — it can never fire before the absolute stop (ADR-029 D6).
+- Adding a venue-specific discovery job (`IBKRBasketDiscoveryJob`, `BinanceBasketDiscoveryJob`, etc.) — binding under [ADR-017](docs/adrs/adr-017-multi-instance-basket-strategy.md) + [ADR-022](docs/adrs/adr-022-basket-universe-funnel.md). One `BasketDiscoveryJob` per strategy; venue differences are `universe/` builders + YAML config.
+- Calling `TradingAgentsGraph.propagate` (or importing LangGraph) on strategy tick paths, collectors, or `TradingService`. Analysis belongs in `src/agent_pipeline/analyzer.py`, invoked only from `AgentStrategy` (JobStrategy) via `asyncio.to_thread` ([ADR-025](docs/adrs/adr-025-strategy-job-runtime.md)). Do not make `ContinuousStrategy` a mandatory `TickListener` again — tick-driven strategies opt in via the mixin.
+- Re-introducing a paired `AgentScreenerJob` + `AgentStrategy(Service)` or an `AGENT_DECISIONS` apply hop — superseded by ADR-025 (`AgentStrategy` is one `JobStrategy`).
+- Discovering strategies via `ServiceRegistry` + `isinstance(..., ContinuousStrategy)` / former `BaseStrategy` — use `StrategyRegistry` (ADR-025).
+- Running Binance quant screener (`crypto_binance` / `equity_yahoo`) when `EXCHANGE=ibkr` — IBKR agent uses `futures_ibkr` (anomaly) or `equity_ibkr` (Finviz→IBKR qualify) only ([ADR-023](docs/adrs/adr-023-ibkr-futures-agent.md), [ADR-026](docs/adrs/adr-026-ibkr-equity-value-agent.md), [ADR-027](docs/adrs/adr-027-finviz-ibkr-equity-screen.md)).
+- Using `FUT.US` / IB STK Market Scanner as the `equity_ibkr` universe — equity universe is Finviz then SMART STK qualify ([ADR-027](docs/adrs/adr-027-finviz-ibkr-equity-screen.md)).
+- Using hardcoded `FUTURES_ROOTS` or YAML symbol lists as the IBKR production universe — use IBKR Market Scanner ([ADR-024](docs/adrs/adr-024-ibkr-scanner-universe.md)); catalog fallback only via `IBKR_SCANNER_FALLBACK=catalog`.
 
 ## Skills that auto-load
 - `methodology` — process SSOT (DoD, handoff, PR checklist, branching, coverage) + templates

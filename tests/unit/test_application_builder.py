@@ -63,17 +63,20 @@ def patched_infra():
         manually_started=False,
     )
 
+    exchange_resources = MagicMock(name="ExchangeResources")
+    exchange_resources.client = MagicMock(name="exchange_client")
+    exchange_resources.feed = MagicMock(name="exchange_feed")
+    exchange_resources.execution_engine = MagicMock(name="execution_engine")
+
     with (
         patch("src.services.application_builder.init_db", return_value=MagicMock()),
         patch("src.services.application_builder.init_redis", return_value=MagicMock()),
-        patch("src.services.application_builder.BinanceClient", MagicMock()),
-        patch("src.services.application_builder.BinanceWebSocketClient", MagicMock()),
         patch(
-            "src.services.scheduler_service.ProcessPoolExecutor",
-            MagicMock(),
+            "src.services.application_builder.build_exchange_resources",
+            return_value=exchange_resources,
         ),
         patch(
-            "src.services.application_builder.create_execution_engine",
+            "src.services.scheduler_service.ProcessPoolExecutor",
             MagicMock(),
         ),
         patch("src.services.application_builder.configure_portfolio"),
@@ -116,3 +119,40 @@ def test_build_registers_one_discovery_job_per_basket(patched_infra):
     job_ids = {j.job_id for j in scheduler.jobs}
     assert "basket_discovery:basket_strategy_3" in job_ids
     assert "basket_discovery:basket_strategy_5" in job_ids
+
+
+AGENT_YAML = """
+strategies:
+  agent_crypto:
+    profile: crypto_binance
+    top_k: 2
+    quant_style: volume
+basket_discoveries: {}
+"""
+
+
+def _agent_settings() -> Settings:
+    import tempfile
+    from pathlib import Path
+
+    with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as f:
+        f.write(AGENT_YAML)
+        path = Path(f.name)
+    return Settings.from_yaml(path)
+
+
+def test_build_registers_agent_as_job_strategy_not_service(patched_infra):
+    from src.strategies.registry import get_strategy_registry
+
+    registry = build_service_registry(_agent_settings())
+    strategies = get_strategy_registry()
+    assert strategies is not None
+    assert "agent_crypto" in strategies
+    assert "agent_crypto" not in registry
+
+    scheduler = registry.get("scheduler")
+    job_ids = {j.job_id for j in scheduler.jobs}
+    assert "agent:agent_crypto" in job_ids
+    agent = strategies.get("agent_crypto")
+    assert agent.is_paused
+    assert not agent.is_running

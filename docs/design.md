@@ -40,7 +40,14 @@ Accepted ADRs are immutable (methodology §14). Supersede with a new ADR to chan
 | [ADR-016](adrs/adr-016-basket-strategy-johansen.md) | Basket strategy (Johansen) | Accepted |
 | [ADR-017](adrs/adr-017-multi-instance-basket-strategy.md) | Multi-instance basket strategy | Accepted |
 | [ADR-018](adrs/adr-018-spread-based-stop-loss.md) | Spread-based stop-loss + D7 invalidate | Accepted |
-| [ADR-019](adrs/adr-19-multi-exchange-engine.md) | Multi-exchange (IBKR) | Proposed |
+| [ADR-019](adrs/adr-19-multi-exchange-engine.md) | Multi-exchange (IBKR) | Accepted |
+| [ADR-022](adrs/adr-022-basket-universe-funnel.md) | Basket universe funnel (pool → sample → cluster) | Accepted |
+| [ADR-023](adrs/adr-023-ibkr-futures-agent.md) | IBKR futures agent | Accepted |
+| [ADR-024](adrs/adr-024-ibkr-scanner-universe.md) | IBKR scanner universe | Accepted |
+| [ADR-025](adrs/adr-025-strategy-job-runtime.md) | Strategy vs Service/Job; JobStrategy; agent merge | Accepted |
+| [ADR-026](adrs/adr-026-ibkr-equity-value-agent.md) | IBKR equity value agent (`equity_ibkr`) | Accepted (D2/D3 superseded by ADR-027) |
+| [ADR-027](adrs/adr-027-finviz-ibkr-equity-screen.md) | Finviz universe + IBKR qualify for equity_ibkr | Accepted |
+| [ADR-020](adrs/adr-020-tradingagents-agent-strategy.md) | TradingAgents agent pipeline | Accepted (D1/D2/D3/D5 superseded by ADR-025) |
 
 ---
 
@@ -54,7 +61,7 @@ execution engine → `PositionCRUD` (Postgres + Redis) → `PositionMonitorServi
 **Principles:**
 - Long-lived work is a `Service` under `ServiceRegistry` (T-046). No `Runner`.
 - Composition root: `build_service_registry(settings)` in `application_builder.py`.
-- Strategies subclass `BaseStrategy(Service)` and are `manually_started` (idle until Telegram/operator start).
+- Strategies implement `Strategy` (ADR-025): continuous = `ContinuousStrategy(Service)`; scheduled = `JobStrategy`. Telegram uses `StrategyRegistry`.
 - Event-driven via Redis Streams (audit, replay, decoupling).
 - Fail-safe: atomic multi-leg orders with rollback on partial failure.
 - Async-first: no sync I/O on the hot path.
@@ -64,7 +71,7 @@ execution engine → `PositionCRUD` (Postgres + Redis) → `PositionMonitorServi
 ```
 Settings.from_yaml(CONFIG_PATH)
     → build_service_registry(settings)
-    → init_service_registry(registry)
+    → init_service_registry(registry) + StrategyRegistry (in builder)
     → FastAPI startup: await registry.start_all()   # skips manually_started strategies
     → FastAPI shutdown: await registry.stop_all()
 ```
@@ -79,7 +86,7 @@ Operator (Telegram)
         ▼
 ┌──────────────────────────────────────────────────────────┐
 │  FastAPI (main.py)                                        │
-│    ServiceRegistry                                        │
+│    ServiceRegistry + StrategyRegistry                     │
 │      ├─ PostgresService / RedisService / RedisEventBus    │
 │      ├─ SchedulerService (+ ProcessPoolExecutor)          │
 │      ├─ MarketCollectorService                            │
@@ -87,13 +94,13 @@ Operator (Telegram)
 │      ├─ PositionMonitorService                            │
 │      ├─ BasketStrategyService × N (ADR-017)               │
 │      ├─ TrendStrategy / LLMStrategy (optional)            │
-│      ├─ AgentStrategy + AgentScreenerJob (ADR-020; optional)│
-│      │     ↳ quant → LLM rank → in-process analyzer        │
+│      ├─ AgentStrategy JobStrategy (ADR-025)               │
+│      │     ↳ quant → LLM rank → analyze → TRADE_SIGNAL    │
 │      └─ TelegramBotService / TelegramNotifierService      │
 │                                                           │
 │  Jobs (via SchedulerService):                             │
 │      BasketDiscoveryJob × N                               │
-│      AgentScreenerJob × N (when agent strategies enabled) │
+│      AgentStrategy × N (JobStrategy; when enabled)        │
 │      PositionReconcilerJob                                │
 └──────────────────────────────────────────────────────────┘
         │                    │
@@ -112,10 +119,10 @@ Operator (Telegram)
 | API | FastAPI / uvicorn | health endpoints |
 | Messaging | Redis Streams | `src/services/event_bus/` |
 | DB | PostgreSQL 15 / TimescaleDB | asyncpg |
-| Exchange | Binance Futures | `python-binance` + custom WS |
+| Exchange | Binance Futures / IBKR Futures | `EXCHANGE=binance|ibkr`; `ib-async` + gateway sidecar for IBKR |
 | Scheduling | APScheduler AsyncIOScheduler | `SchedulerService` |
-| Operator UI | Pyrogram Telegram bot | registry lookup, no Runner |
-| Deploy | Docker Compose | one image, two env files (ADR-012) |
+| Operator UI | Pyrogram Telegram bot | one bot per (exchange × mode) stack |
+| Deploy | Docker Compose | one image; Binance + IBKR env files (ADR-012/019); shared Redis DB 0–3 (ADR-021) |
 
 ---
 
@@ -136,7 +143,8 @@ Operator (Telegram)
 | Basket discovery | `jobs/basket_discovery.py` + `basket_discovery/` | Johansen offline search |
 | Reconciler | `jobs/position_reconciler.py` | DB ↔ exchange detect/alert |
 | Execution | `execution/` | atomic multi-leg exchange/paper |
-| Exchange clients | `infra/exchange/` | Binance REST + WS only (for now) |
+| Exchange clients | `infra/exchange/` | Binance + IBKR (`BaseExchangeClient`, gateway sidecar) |
+| Exchange factory | `services/exchange_factory.py` | `EXCHANGE` dispatch at startup |
 | Telegram | `telegram_bot/` + `TelegramBotService` | operator commands |
 
 **Removed from runtime (do not resurrect without ADR):** `src/runner.py`, pair strategy /
@@ -147,8 +155,9 @@ pair discovery / pair manager packages, `position_manager/` package, standalone
 
 ## 3. Data Flow (basket)
 
-1. `BasketDiscoveryJob` ranks volume, runs Johansen in the process pool, publishes
-   `baskets:updated`.
+1. `BasketDiscoveryJob` resolves universe via `basket_discovery/universe/` (liquid pool →
+   sampler; optional correlation clustering in engine), runs Johansen in the process pool,
+   publishes `baskets:updated`.
 2. `BasketStrategyService` persists/updates `discovered_baskets`, syncs market-symbol demand.
 3. `MarketCollectorService` streams ticks; strategy computes `w · log(prices)` z-score.
 4. Strategy publishes signals → `TradingService` → execution engine → `PositionCRUD.create`.
@@ -158,7 +167,7 @@ pair discovery / pair manager packages, `position_manager/` package, standalone
    (ADR-018 D7 / T-048).
 
 Detail: [ADR-016](adrs/adr-016-basket-strategy-johansen.md), [ADR-017](adrs/adr-017-multi-instance-basket-strategy.md),
-[ADR-018](adrs/adr-018-spread-based-stop-loss.md).
+[ADR-018](adrs/adr-018-spread-based-stop-loss.md), [ADR-022](adrs/adr-022-basket-universe-funnel.md).
 
 ---
 
@@ -167,7 +176,8 @@ Detail: [ADR-016](adrs/adr-016-basket-strategy-johansen.md), [ADR-017](adrs/adr-
 Binding: [ADR-012](adrs/adr-012-one-image-two-env-files.md).
 
 - One `trading-engine:<sha>` image.
-- `app-testnet` (`.env.testnet`, port 8000) and `app-live` (`.env.live`, port 8001).
+- `app-binance-testnet` (`.env.binance-testnet`, port 8000) and `app-binance-live` (`.env.binance-live`, port 8001).
+- `app-ibkr-testnet` (`.env.ibkr-testnet`, port 8002) and `app-ibkr-live` (`.env.ibkr-live`, port 8003).
 - Dedicated TimescaleDB + Redis per mode.
 - `MODE` and credentials live in the env file — **no runtime mode switch**
   (static-guard: `tests/unit/test_runner_no_switch_mode.py`).
@@ -206,16 +216,16 @@ src/
 │   ├── telegram_bot_service.py / telegram_notifier_service.py
 │   └── event_bus/
 ├── jobs/                  # BaseJob, BasketDiscoveryJob, PositionReconcilerJob
-├── strategies/            # BaseStrategy, trend, llm, agent, price_tracker
+├── strategies/            # Strategy, ContinuousStrategy, JobStrategy, trend, llm, agent
 ├── agent_pipeline/        # ADR-020 symbol map, quant screener, LLM ranker, analyzer
 ├── jobs/                  # BasketDiscovery, AgentScreener, PositionReconciler
 ├── execution/
-├── basket_discovery/      # engine + models (no job here)
+├── basket_discovery/      # engine + models + universe funnel (no job here)
 ├── telegram_bot/
 ├── infra/                 # db, redis_client, exchange/binance_*
 ├── data_operations/       # positions, discovered_baskets, pnl
 ├── llm/ / news/ / utils/
-config/                    # simulation.yaml, simulation_basket.yaml, …
+config/                    # binance.yaml, ibkr.yaml, …
 alembic/versions/          # … includes 007_create_discovered_baskets_table
 docs/                      # scope.md, design.md, TRACKER.md, HANDOFF.md, todo.md, adrs/
 ```

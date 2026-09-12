@@ -8,14 +8,16 @@ import pytest
 
 from src.agent_pipeline.analyzer import (
     analyze_candidate_sync,
+    configure_trading_agents_pipeline,
     normalize_action,
     reset_graph_for_tests,
 )
+from src.agent_pipeline.pipeline import TradingAgentsPipeline
 from src.agent_pipeline.schemas import AgentCandidate
 
 
 @pytest.fixture(autouse=True)
-def _reset_graph():
+def _reset_pipeline():
     reset_graph_for_tests()
     yield
     reset_graph_for_tests()
@@ -40,20 +42,87 @@ def test_normalize_action(raw, expected_action):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize(
+    "tier,expected_action",
+    [
+        ("Buy", "Buy"),
+        ("Overweight", "Buy"),
+        ("Hold", "Hold"),
+        ("Underweight", "Sell"),
+        ("Sell", "Sell"),
+    ],
+)
+def test_normalize_action_handles_all_five_tiers(tier, expected_action):
+    """``process_signal`` returns a bare 5-tier word, not prose.
+
+    Overweight/Underweight contain neither "buy" nor "sell", so a substring
+    scan reported them as Hold and discarded every graded call.
+    """
+    action, rating, _summary = normalize_action(tier)
+    assert action == expected_action
+    assert rating == tier
+
+
+@pytest.mark.unit
+def test_normalize_action_preserves_tier_for_conviction():
+    """Rating keeps the tier so Overweight stays distinguishable from Buy."""
+    assert normalize_action("Overweight")[1] == "Overweight"
+    assert normalize_action("Buy")[1] == "Buy"
+    assert normalize_action("Underweight")[1] == "Underweight"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("tier", ["**Underweight**", "Rating: Underweight", " sell "])
+def test_normalize_action_tolerates_markdown_and_labels(tier):
+    assert normalize_action(tier)[0] == "Sell"
+
+
+@pytest.mark.unit
+def test_pipeline_get_graph_uses_configured_analysts(monkeypatch):
+    mock_cls = MagicMock(return_value=MagicMock())
+    mock_config = MagicMock(
+        DEFAULT_CONFIG={"data_cache_dir": "/tmp/ta-cache", "results_dir": "/tmp/ta-results"}
+    )
+    monkeypatch.setitem(
+        __import__("sys").modules,
+        "tradingagents.default_config",
+        mock_config,
+    )
+    fake_tg = MagicMock()
+    fake_tg.TradingAgentsGraph = mock_cls
+    monkeypatch.setitem(
+        __import__("sys").modules,
+        "tradingagents.graph.trading_graph",
+        fake_tg,
+    )
+    monkeypatch.setitem(
+        __import__("sys").modules,
+        "tradingagents.graph",
+        MagicMock(trading_graph=fake_tg),
+    )
+
+    pipeline = TradingAgentsPipeline()
+    analysts = ("market", "news", "fundamentals")
+    pipeline._get_graph(analysts)
+    mock_cls.assert_called_once()
+    assert mock_cls.call_args.kwargs["selected_analysts"] == analysts
+
+
+@pytest.mark.unit
 def test_analyze_candidate_calls_propagate(monkeypatch):
     fake_graph = MagicMock()
     fake_graph.propagate.return_value = ({}, "BUY strongly")
+    pipeline = TradingAgentsPipeline()
+    pipeline._get_graph = MagicMock(return_value=fake_graph)  # type: ignore[method-assign]
+    configure_trading_agents_pipeline(pipeline)
 
-    monkeypatch.setattr(
-        "src.agent_pipeline.analyzer._get_graph",
-        lambda: fake_graph,
-    )
     cand = AgentCandidate(yahoo_ticker="SOL-USD", binance_symbol="SOLUSDT")
     decision = analyze_candidate_sync(
         strategy_name="agent_crypto",
         candidate=cand,
         asset_type="crypto",
         analysis_date="2026-08-26",
+        pipeline=pipeline,
     )
     fake_graph.propagate.assert_called_once_with(
         "SOL-USD", "2026-08-26", asset_type="crypto"
@@ -66,15 +135,16 @@ def test_analyze_candidate_calls_propagate(monkeypatch):
 def test_analyze_candidate_propagate_error_holds(monkeypatch):
     fake_graph = MagicMock()
     fake_graph.propagate.side_effect = RuntimeError("llm down")
-    monkeypatch.setattr(
-        "src.agent_pipeline.analyzer._get_graph",
-        lambda: fake_graph,
-    )
+    pipeline = TradingAgentsPipeline()
+    pipeline._get_graph = MagicMock(return_value=fake_graph)  # type: ignore[method-assign]
+    configure_trading_agents_pipeline(pipeline)
+
     cand = AgentCandidate(yahoo_ticker="ETH-USD", binance_symbol="ETHUSDT")
     decision = analyze_candidate_sync(
         strategy_name="agent_crypto",
         candidate=cand,
         asset_type="crypto",
+        pipeline=pipeline,
     )
     assert decision.action == "Hold"
     assert decision.extras.get("analysis_failed") is True

@@ -47,7 +47,7 @@ BTN_DRY_RUN_BADGE = "🧪 DRY-RUN"
 
 
 # Running-mode display strings (kept in sync with
-# ``src.strategies.base_strategy``; this module stays decoupled from
+# ``src.strategies.strategy``; this module stays decoupled from
 # strategy imports for the keyboard builder).
 RUNNING_MODE_FULL = "full"
 RUNNING_MODE_EXIT_ONLY = "exit_only"
@@ -510,7 +510,7 @@ def get_shutdown_confirm_keyboard(strategy_name: str) -> InlineKeyboardMarkup:
     :func:`get_strategy_pause_submenu` swaps the row in for this
     confirm keyboard; second tap (Confirm) fires
     :meth:`Runner.pause_strategy` which calls
-    :meth:`BaseStrategy.stop_listening` + pauses the basket-discovery
+    :meth:`Strategy.stop_listening` + pauses the basket-discovery
     job. Cancel restores the original pause submenu.
     """
     return InlineKeyboardMarkup(

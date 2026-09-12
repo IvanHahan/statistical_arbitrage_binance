@@ -14,20 +14,20 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import TYPE_CHECKING, List, Optional, Tuple
+from typing import TYPE_CHECKING, List, Literal, Optional, Tuple
 
 from src.basket_discovery.engine import (
     BasketDiscoveryConfig,
     BasketDiscoveryEngine,
     analyze_baskets_sync,
-    get_top_symbols_by_volume,
 )
 from src.basket_discovery.models import DiscoveredBasket
+from src.basket_discovery.universe.resolve import resolve_discovery_universe
 from src.data_operations.discovered_baskets import DiscoveredBasketCRUD, assets_match
 from src.data_operations.positions import PositionCRUD
 from src.domain import Position
 from src.infra.db import DatabasePool
-from src.infra.exchange import BinanceClient
+from src.infra.exchange.base import BaseExchangeClient
 from src.jobs.base import BaseJob, JobState
 from src.services.event_bus import EventType, get_bus
 from src.utils.alerts import publish_alert
@@ -35,7 +35,7 @@ from src.utils.logging import logger
 
 if TYPE_CHECKING:
     from src.services.scheduler_service import SchedulerService
-    from src.strategies.base_strategy import BaseStrategy
+    from src.strategies.strategy import Strategy
 
 
 class BasketDiscoveryJob(BaseJob):
@@ -63,15 +63,16 @@ class BasketDiscoveryJob(BaseJob):
 
     def __init__(
         self,
-        strategy: Optional["BaseStrategy"] = None,
+        strategy: Optional["Strategy"] = None,
         strategy_name: str = "basket_strategy",
-        exchange_client: Optional[BinanceClient] = None,
+        exchange_client: Optional[BaseExchangeClient] = None,
         db_pool: Optional[DatabasePool] = None,
         scheduler: Optional["SchedulerService"] = None,
         crud: Optional[DiscoveredBasketCRUD] = None,
         fallback_symbols: Optional[List[str]] = None,
         discovery_config: Optional[BasketDiscoveryConfig] = None,
         position_crud: Optional[PositionCRUD] = None,
+        exchange: Literal["binance", "ibkr"] = "binance",
     ):
         super().__init__()
         self.strategy = strategy
@@ -79,6 +80,7 @@ class BasketDiscoveryJob(BaseJob):
             strategy.strategy_name if strategy is not None else strategy_name
         )
         self.exchange_client = exchange_client
+        self.venue = exchange
         self.db_pool = db_pool
         self.scheduler = scheduler
         self.crud = crud
@@ -265,42 +267,21 @@ class BasketDiscoveryJob(BaseJob):
     # ------------------------------------------------------------------
 
     async def _resolve_universe(self) -> list[str]:
-        universe_config = self.discovery_config.universe
-
-        if isinstance(universe_config, list):
-            symbols = list(universe_config)
-        elif isinstance(universe_config, str) and universe_config.lower().startswith(
-            "top"
-        ):
-            import re
-
-            match = re.search(r"\d+", universe_config)
-            k = int(match.group()) if match else self.discovery_config.universe_top_k
-            assert self.exchange_client is not None
-            try:
-                symbols = await get_top_symbols_by_volume(self.exchange_client, k=k)
-                if not symbols:
-                    symbols = list(self.fallback_symbols)
-            except Exception as e:
-                logger.warning(f"Volume-based top-{k} failed: {e}; falling back")
-                symbols = list(self.fallback_symbols)
-        else:
-            symbols = list(self.fallback_symbols)
-
-        excluded = {
-            s.upper() for s in (self.discovery_config.exclude_symbols or [])
-        }
-        if not excluded:
-            return symbols
-
-        filtered = [s for s in symbols if s.upper() not in excluded]
-        dropped = len(symbols) - len(filtered)
-        if dropped:
-            logger.info(
-                f"Universe exclude for '{self.strategy_name}': "
-                f"dropped {dropped} symbol(s) {sorted(excluded)}"
+        assert self.exchange_client is not None
+        try:
+            return await resolve_discovery_universe(
+                self.exchange_client,
+                self.discovery_config,
+                exchange=self.venue,
+                strategy_name=self.strategy_name,
+                fallback_symbols=self.fallback_symbols,
             )
-        return filtered
+        except Exception as e:
+            logger.warning(
+                f"Universe resolution failed for '{self.strategy_name}': {e}; "
+                f"falling back"
+            )
+            return list(self.fallback_symbols)
 
     async def _delete_expired_without_positions(self) -> int:
         """Hard-delete expired baskets that have no open positions."""

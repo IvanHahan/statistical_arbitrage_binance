@@ -1,40 +1,71 @@
 # handoff.md (canonical schema v1.1)
 
 ## Context Snapshot
-- Branch `feature/tradingagents-agent-strategy` implements **T-047 / ADR-020**: TradingAgents agent pipeline (ScreenerJob → in-process analyzer → AgentStrategy → Signals).
-- `BaseStrategy` no longer subclasses `TickListener`; Trend/LLM/Basket opt in via mixin. AgentStrategy is event-only.
-- `main` still has ServiceRegistry / basket primary / T-045 IBKR Proposed (unchanged).
+- **ADR-028** walk-forward basket backtest is implemented **and has
+  returned a verdict**: k=3 Johansen on hourly Binance USDT-M perps is
+  not cointegrated out of sample.
+- Live `basket_strategy_3` is untouched and running in dry-run, so no
+  capital is at risk while this is decided.
+- Prior: ADR-027 Finviz equity universe still local / pending commit.
 
 ## Active Task(s)
-- **T-047 — TradingAgents agent strategy pipeline (ADR-020)** — Status: 🔵 implementation in progress on `feature/tradingagents-agent-strategy`.
-- **T-045 — Multi-exchange IBKR (ADR-019)** — still Phase 0 pending; not this branch.
+- T-059 / ADR-028 complete through findings. Open decision: whether to
+  disarm `basket_strategy_3`.
 
 ## Decisions Made
-- Analysis is in-process via `src/agent_pipeline/analyzer.py` + `asyncio.to_thread`; no Redis sidecar (ADR-020 D1–D2).
-- Screener publishes `agent_decisions` only (`strategy_name` isolation; reliable delivery) (ADR-020 D3).
-- `AgentStrategy` is policy/arming after decisions; risk exits stay on PositionMonitor (ADR-020 D4–D5).
-- Instances `agent_crypto` / `agent_equity`; Binance-only execution via symbol map (ADR-020 D6).
-- `analysis_dry_run` defaults True (stub Hold; no LLM) (ADR-020 D8).
+- Reuse `analyze_baskets_sync`; freeze `(w, mean, std)` at as-of `T`.
+- OOS gate (ADR-028 D6) splits the lookback into fit + hold-out; gates on
+  the *fraction* of hold-out bars outside the band, not the single max,
+  because max-of-N grows with N.
+- Every result reads against a random-OLS-triple null (D7), and against
+  gross-per-trade vs the round-trip cost bar.
 
 ## Changes Since Last Session
-- Revised ADR-020 for in-process analyzer; dropped tradingagents-worker compose service.
-- `tradingagents` pip dependency; analyzer helper; ScreenerJob runs propagate off the event loop.
-- TradingAgents repo: removed local `worker/` (upstream-only).
-- AGENTS / design / TRACKER / todo refreshed.
+- `8afcbef` — `src/basket_backtest/` harness + CLI + ADR-028 + T-059.
+- `e6854d7` — `validation.py` (OOS gate), `control.py` (random null),
+  cost-bar metrics, CLI flags, 18 unit tests.
+- ADR-028 gained a Findings section; TRACKER T-059 carries the evidence.
 
 ## Validation & Evidence
-- Unit tests: `test_agent_symbol_map`, `test_agent_strategy`, `test_agent_analyzer`, screener/decision→signal.
-- Run: `make lint && make type-check && make test-unit`.
+- `pytest tests/unit/test_basket_backtest.py -q` → 18 passed
+- `flake8` + `mypy src/basket_backtest --follow-imports=skip` clean
+- Server run (26 folds, 90d lookback, H=7d, top-40): 182 trades, net
+  −$61.34, gross −$6.74, commission −$54.60, MR 12.6%, z-stop 51.1%
+- Counterfactual: holding the 93 stopped trades loses $415 more; they run
+  to a median 7.6 sigma after the stop
+- OOS gate: 0/36 survive; median hold-out max |z| 19.6, std 6.2x fit,
+  72% of bars beyond 3 sigma. Zero survivors at min_half_life 8h/12h and
+  p<0.001 too
+- Null: random OLS triples gross −$139 vs Johansen −$7
 
 ## Risks & Unknowns
-- Larger `trading-engine` image (LangGraph / LLM deps).
-- Equity trades need explicit `symbol_map` until IBKR (ADR-019).
-- Real LLM needs `analysis_dry_run: false` + provider API keys in app env.
+- Findings are Binance USDT-M / 1h / k=3 specific; k=2 and k=5 were not
+  re-tested under the OOS gate.
+- Daily-bar or longer-horizon variants would cut fee drag per unit of
+  edge but were not tested.
+- Artifacts (`artifacts/`) are gitignored; the server copies under
+  `/root/projects/statistical_arbitrage_binance/artifacts/basket_backtest/`
+  are the raw evidence.
 
 ## Next Steps
-1. Finish green lint/type/unit on this branch; confirm with user before commit/push.
-2. Optional: enable `config/simulation_agent.yaml` on testnet with dry_run analysis.
-3. Resume T-045 separately on its branch.
+Decided this session: `basket_strategy_3` stays in **dry-run** (not
+disarmed) as a live sanity check, the basket-edge search is **closed**,
+and the verdict plus forward conditions are written up in
+[ADR-029](docs/adrs/adr-029-structural-mean-reversion.md).
+
+If mean reversion is revisited, ADR-029 D4/D5 are the entry point:
+Treasury curve butterflies first, and the engine work listed in D5
+(DV01-weighted spreads, back-adjusted futures, daily bars, an IBKR bar
+source) is required before the harness can test any of it. Do **not**
+retune exits — that space is exhausted (ADR-028 finding 4).
+
+Also on the branch: three **pre-existing** unit failures unrelated to
+this work (`test_basket_mean_reversion_bug.py` ×2,
+`test_config_exchange_guard.py` ×1), verified failing before these
+changes.
 
 ## Status Summary
-🔵 — 95% (T-047 in-process path on branch; confirm before commit/push)
+✅ — T-059 / ADR-028 delivered with a negative result; ADR-029 records
+the decision. The harness works and the mined-basket premise does not
+hold out of sample. Binance basket stays dry-run; `zscore_adverse_expansion`
+disabled where it was structurally unreachable.

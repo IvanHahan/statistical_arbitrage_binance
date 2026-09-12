@@ -30,7 +30,7 @@ from src.services.basket_strategy_service import (
     BasketStrategyConfig,
     BasketStrategyService,
 )
-from src.strategies.base_strategy import RUNNING_MODE_EXIT_ONLY, RUNNING_MODE_FULL
+from src.strategies.strategy import RUNNING_MODE_EXIT_ONLY, RUNNING_MODE_FULL
 from tests.unit.conftest import published_trade_signals, published_trading_unlocks
 from tests.unit.trading_service_helpers import make_mock_event_bus_service
 
@@ -149,6 +149,7 @@ def test_config_defaults():
     assert cfg.zscore_entry == 2.0
     assert cfg.zscore_exit == 0.5
     assert cfg.zscore_stop is None
+    assert cfg.zscore_stop_min_headroom == 0.4
     assert cfg.zscore_adverse_expansion is None
     assert cfg.max_stop_loss_pct is None
     assert cfg.commission_rate == 0.0005
@@ -412,6 +413,46 @@ async def test_entry_skipped_when_zscore_past_stop(strategy, basket):
     await strategy.process_basket(basket)
 
     assert not published_trade_signals()
+
+
+@pytest.mark.asyncio
+async def test_entry_skipped_when_insufficient_zscore_headroom(strategy, basket):
+    """Refuse entry when |z| is under stop but closer than min headroom.
+
+    Reproduces live 4c8396ac: z=3.497 with stop=3.5 → 0.003σ room → instant
+    ZSCORE_STOP.
+    """
+    strategy.config.zscore_entry = 2.5
+    strategy.config.zscore_stop = 3.5
+    strategy.config.zscore_stop_min_headroom = 0.4
+    strategy.config.backoff_entry_sec = 0
+    strategy.position_crud.get_active_positions.return_value = []
+
+    prices = np.array([100.0, 50.0, 30.0])
+    await strategy._manage_entries(3.497, basket, prices, 0)
+
+    assert not published_trade_signals()
+
+
+@pytest.mark.asyncio
+async def test_entry_allowed_when_zscore_headroom_sufficient(
+    strategy, basket, mocker
+):
+    """Entry proceeds when stop - |z| >= zscore_stop_min_headroom."""
+    strategy.config.zscore_entry = 2.5
+    strategy.config.zscore_stop = 3.5
+    strategy.config.zscore_stop_min_headroom = 0.4
+    strategy.config.backoff_entry_sec = 0
+    strategy.position_crud.get_active_positions.return_value = []
+    mocker.patch.object(strategy, "_is_profitable", return_value=True)
+
+    prices = np.array([100.0, 50.0, 30.0])
+    # headroom = 3.5 - 2.8 = 0.7 >= 0.4
+    await strategy._manage_entries(2.8, basket, prices, 0)
+
+    signals = published_trade_signals()
+    assert signals
+    assert signals[-1]["signal_type"] == "OPEN"
 
 
 @pytest.mark.asyncio

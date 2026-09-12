@@ -102,7 +102,7 @@ celerybeat.pid
 *.sage.py
 
 # Environments
-.env*
+
 .venv
 env/
 venv/
@@ -133,8 +133,10 @@ dmypy.json
 *.secret
 api_keys/
 secrets/
-.env.local
-.env.production
+.env.binance-live
+.env.binance-testnet
+.env.ibkr-live
+.env.ibkr-testnet
 
 # Trading data
 # data/
@@ -168,3 +170,6 @@ Thumbs.db
 # Docker
 docker-compose.override.yml
 *.session
+
+# Offline backtest / local artifacts
+artifacts/

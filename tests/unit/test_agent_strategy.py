@@ -9,7 +9,9 @@ import pytest
 from src.agent_pipeline.schemas import AgentDecisionPayload
 from src.domain import Signal
 from src.strategies.agent_strategy import AgentStrategy, AgentStrategyConfig
-from src.strategies.base_strategy import BaseStrategy, TickListener
+from src.strategies.continuous_strategy import TickListener
+from src.strategies.job_strategy import JobStrategy
+from src.strategies.strategy import Strategy
 
 
 @pytest.fixture
@@ -33,8 +35,9 @@ def strategy(position_crud):
     )
 
 
-def test_agent_strategy_is_not_tick_listener(strategy):
-    assert isinstance(strategy, BaseStrategy)
+def test_agent_strategy_is_job_strategy_not_tick_listener(strategy):
+    assert isinstance(strategy, JobStrategy)
+    assert isinstance(strategy, Strategy)
     assert not isinstance(strategy, TickListener)
 
 
@@ -286,7 +289,8 @@ async def test_no_position_budget_size_omits_metadata_key(position_crud, monkeyp
 
 def test_get_strategy_class_agent():
     from src.strategies import get_strategy_class
-    from src.strategies.agent_strategy import AgentStrategy as AS
 
-    assert get_strategy_class("agent_crypto") is AS
-    assert get_strategy_class("agent_equity") is AS
+    # Agent is JobStrategy-hosted; builder constructs it directly (ADR-025).
+    assert get_strategy_class("agent_crypto") is None
+    assert get_strategy_class("agent_equity") is None
+    assert get_strategy_class("agent_ibkr") is None

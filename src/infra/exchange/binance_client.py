@@ -49,9 +49,10 @@ from .utils import (
     RateLimiter,
     RetryConfig,
 )
+from .base import ExchangeClientError, FuturesExchangeClient
 
 
-class BinanceClientError(Exception):
+class BinanceClientError(ExchangeClientError):
     """Base exception for Binance API errors."""
 
     pass

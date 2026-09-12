@@ -1,6 +1,5 @@
 """FastAPI application entry point with health check endpoint."""
 
-import os
 from datetime import datetime
 
 from fastapi import FastAPI
@@ -11,10 +10,11 @@ from src.services.registry import (
     init_service_registry,
     reset_service_registry,
 )
-from src.utils.config import Settings
+from src.strategies.registry import reset_strategy_registry
+from src.utils.config import load_settings
 from src.utils.logging import configure_logging, logger
 
-settings = Settings.from_yaml(os.getenv("CONFIG_PATH", "config/default.yaml"))
+settings = load_settings()
 configure_logging(**settings.logging.model_dump())
 
 app = FastAPI(
@@ -41,6 +41,7 @@ async def shutdown_event():
     """Stop registry services (scheduler shuts down the process pool)."""
     await registry.stop_all()
     reset_service_registry()
+    reset_strategy_registry()
 
 
 @app.get("/health")
