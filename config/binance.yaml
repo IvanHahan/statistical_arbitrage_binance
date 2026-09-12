@@ -111,7 +111,11 @@ strategies:
     zscore_stop: 3.0 # skip entry + hard cap when |z| already broken
     # Refuse entry unless stop - |z| >= this (blocks z=3.497 / stop=3.5 knife-edges).
     zscore_stop_min_headroom: 0.4
-    zscore_adverse_expansion: 0.8 # exit if spread moves 0.8σ against entry z
+    # Disabled: to ever fire before the absolute stop this must be
+    # < zscore_stop - zscore_entry. Every prior value was >= that gap, so
+    # the trigger sat above zscore_stop and the absolute stop always won
+    # (ADR-028: all 93 stops in the walk-forward were the absolute stop).
+    zscore_adverse_expansion: null
     max_positions: 8
     max_positions_per_basket: 1
     commission_rate: 0.0005
@@ -126,7 +130,6 @@ strategies:
     # Quality over quantity: fewer slots, higher entry, room for MR before stop.
     zscore_entry: 2.5
     zscore_stop: 3.5
-    zscore_adverse_expansion: 1.0
     max_positions: 5
     max_stop_loss_pct: 0.018
     half_life_multiplier: 2.5
@@ -139,7 +142,6 @@ strategies:
     # Prior knobs set z_stop=2.8 with entry=2.5 (only 0.3σ room) — killed trades.
     zscore_entry: 2.6
     zscore_stop: 3.5
-    zscore_adverse_expansion: 0.9
     max_positions: 4
     max_stop_loss_pct: 0.015
     half_life_multiplier: 2.0

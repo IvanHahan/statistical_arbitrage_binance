@@ -118,10 +118,26 @@ discriminating power in this universe.
 
 **Verdict:** k=3 Johansen cointegration on hourly Binance USDT-M perps
 produces relationships that do not survive out of sample. The premise is
-false, so no knob fixes it. Two config items are also inert and should be
-treated as such: `zscore_adverse_expansion: 1.0` is unreachable given
-`zscore_entry: 2.5` + `zscore_stop: 3.5` (all 93 stops were the absolute
-stop), and `max_half_life_hours` selects nothing.
+false, so no knob fixes it.
+
+**7. `zscore_adverse_expansion` was structurally unreachable on every
+Binance basket size.** The guard fires at `|z_entry| + expansion`, and
+since entry requires `|z| > zscore_entry`, that trigger always exceeds
+`zscore_entry + expansion`. All three sizes had
+`zscore_entry + expansion == zscore_stop` exactly (2.2+0.8=3.0,
+2.5+1.0=3.5, 2.6+0.9=3.5), so the absolute stop always won — confirmed by
+all 93 stops being the absolute stop. Set to `null` rather than left as a
+guard that cannot fire. To re-enable, it must be strictly less than
+`zscore_stop - zscore_entry`. IBKR k=3 (entry 2.0 / stop 3.0 / 0.8) does
+have room and keeps its guard; IBKR k=5 raised entry to 2.2 and hit the
+same dead arithmetic, so it is disabled too.
+
+**Note on `max_half_life_hours`:** it does filter — the bounds reject a
+substantial share of candidates (e.g. 82 of 129 in one fold, and raising
+`min_half_life_hours` from 1h to 12h cut candidates from 36 to 12 across
+three folds). What the evidence shows is that half-life has no *forward
+predictive* value (finding 2), not that the filter is inert. It is left
+unchanged.
 
 ## Consequences
 

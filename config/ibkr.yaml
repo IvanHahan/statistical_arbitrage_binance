@@ -42,6 +42,11 @@ strategies:
     <<: *basket_base
     max_positions: 2
     zscore_entry: 2.2
+    # Raising entry to 2.2 against the inherited stop of 3.0 leaves exactly
+    # the anchor's 0.8 expansion, so the trigger never lands below the
+    # absolute stop. Disabled rather than left as a guard that cannot fire.
+    # (k=3 keeps 0.8: entry 2.0 vs stop 3.0 leaves real room.)
+    zscore_adverse_expansion: null
 
   agent_ibkr:
     profile: futures_ibkr
