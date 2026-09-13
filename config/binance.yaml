@@ -14,7 +14,9 @@ position_monitor:
   take_profit_usd: null
   trailing_stop_pct: 0.01
   trailing_stop_activation_pct: 0.03 # unused in fixed mode; keep high if re-enabled
-  max_position_loss_usd: 6.0 # hard dollar backstop on $300 budget
+  # Disabled: $6 was sized for $300 basket budget and clipped $2000 agent
+  # positions at ~0.3%. % stop (stop_loss_pct / per-strategy stamp) remains.
+  max_position_loss_usd: null
   price_tracker:
     tick_accumulation_sec: 60 # Align with pair strategy candle period
   max_holding_period: 86400 # 24h global cap (was ~115 days; stamped 5–10d always won)
