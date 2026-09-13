@@ -507,6 +507,119 @@ async def test_execute_sets_position_budget(
 
 
 @pytest.mark.asyncio
+async def test_execute_close_does_not_inject_default_budget(
+    trade_manager, sample_close_signal, mock_execution_engine
+):
+    """FORCE_CLOSE/CLOSE must not stamp trade_manager budget into metadata.
+
+    Regression: agent opens at $2000, stop-loss close injected $300 and
+    overwrote the open-time budget in persisted metadata / Telegram.
+    """
+    sample_close_signal.signal_type = "FORCE_CLOSE"
+    sample_close_signal.metadata = {
+        "reason": "STOP_LOSS_HIT",
+        "triggered_by": "position_monitor",
+    }
+    mock_execution_engine.execute = AsyncMock(
+        return_value=ExecutionResult(
+            id=str(uuid4()),
+            signal_id=sample_close_signal.id,
+            success=True,
+            orders=[],
+            total_latency_ms=0,
+        )
+    )
+
+    await trade_manager.execute(sample_close_signal)
+
+    assert "position_budget_usd" not in sample_close_signal.metadata
+
+
+@pytest.mark.asyncio
+async def test_close_preserves_open_time_budget_in_persisted_metadata(
+    trade_manager,
+    sample_close_signal,
+    mock_execution_engine,
+    mock_position_crud,
+):
+    """Close merge must keep open-time position_budget_usd."""
+    open_budget = 2000.0
+    existing = Position(
+        id=sample_close_signal.id,
+        strategy_type="agent_crypto",
+        status="OPEN",
+        legs=[
+            PositionLeg(
+                id="leg1",
+                symbol="ARBUSDT",
+                side="SHORT",
+                quantity=1000.0,
+                entry_price=0.5,
+                expected_entry_price=0.5,
+                current_price=0.5,
+            )
+        ],
+        metadata={"position_budget_usd": open_budget, "source": "tradingagents"},
+    )
+    mock_position_crud.get_all_active_positions = AsyncMock(return_value=[existing])
+
+    closed = existing.model_copy(deep=True)
+    closed.status = "CLOSED"
+    closed.metadata = {
+        "position_budget_usd": open_budget,
+        "source": "tradingagents",
+        "reason": "STOP_LOSS_HIT",
+    }
+
+    async def _close_position(**kwargs):
+        # Simulate PositionCRUD merge: open metadata + close patch
+        meta = dict(existing.metadata)
+        meta.update(kwargs.get("metadata") or {})
+        closed.metadata = meta
+        return closed
+
+    mock_position_crud.close_position = AsyncMock(side_effect=_close_position)
+    mock_position_crud.update_pnl = AsyncMock()
+    mock_position_crud.cleanup_pnl = AsyncMock()
+
+    sample_close_signal.signal_type = "FORCE_CLOSE"
+    # Poison the signal the way the old bug did: default budget on close
+    sample_close_signal.metadata = {
+        "reason": "STOP_LOSS_HIT",
+        "triggered_by": "position_monitor",
+        "position_budget_usd": 300.0,
+    }
+    mock_execution_engine.execute = AsyncMock(
+        return_value=ExecutionResult(
+            id=str(uuid4()),
+            signal_id=sample_close_signal.id,
+            success=True,
+            orders=[
+                Order(
+                    symbol="ARBUSDT",
+                    side="BUY",
+                    qty=1000.0,
+                    order_type="market",
+                    client_order_id="leg1",
+                    status="FILLED",
+                    filled_qty=1000.0,
+                    avg_price=0.503,
+                    market="futures",
+                )
+            ],
+            total_latency_ms=10,
+        )
+    )
+
+    await trade_manager.on_trade_signal(sample_close_signal)
+
+    call_kwargs = mock_position_crud.close_position.await_args.kwargs
+    assert "position_budget_usd" not in (call_kwargs.get("metadata") or {})
+    assert closed.metadata["position_budget_usd"] == open_budget
+    assert closed.metadata["reason"] == "STOP_LOSS_HIT"
+
+
+@pytest.mark.asyncio
 async def test_execute_sets_leg_quantities(
     trade_manager, sample_open_signal, mock_execution_engine
 ):

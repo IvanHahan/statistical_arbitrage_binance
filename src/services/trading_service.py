@@ -243,7 +243,18 @@ class TradingService(Service):
                 signal, result, existing_position=existing_position
             )
             if position:
-                position.metadata = signal.metadata
+                # OPEN: signal metadata is the source of truth (includes budget).
+                # CLOSE: keep persisted open-time metadata; only layer close flags
+                # (reason, partial_close) — never replace the whole dict.
+                if signal.signal_type == "OPEN":
+                    position.metadata = signal.metadata
+                else:
+                    merged = dict(position.metadata or {})
+                    for key, value in (signal.metadata or {}).items():
+                        if key == "position_budget_usd":
+                            continue
+                        merged[key] = value
+                    position.metadata = merged
                 await self._event_bus_service.publish(
                     EventType.EXECUTED_TRADE,
                     {"data": position.model_dump_json()},
@@ -329,6 +340,9 @@ class TradingService(Service):
                 }
 
                 close_metadata = dict(signal.metadata or {})
+                # Open-time budget must survive close; close signals must not
+                # rewrite it (even if a default was accidentally injected).
+                close_metadata.pop("position_budget_usd", None)
                 if execution_result.error:
                     close_metadata["partial_close"] = True
                 position = await self._persist_close_position(
@@ -520,22 +534,29 @@ class TradingService(Service):
 
     async def execute(self, signal: Signal) -> ExecutionResult:
         try:
-            if "position_budget_usd" not in signal.metadata:
-                signal.metadata["position_budget_usd"] = self.config.position_budget_usd
-            notional = signal.metadata["position_budget_usd"]
+            # Budget defaults apply to OPEN only. CLOSE/FORCE_CLOSE already
+            # carry filled quantities; injecting trade_manager.position_budget_usd
+            # here stamps the global default into signal.metadata and later
+            # overwrites the open-time budget on persist (e.g. agent $2000 → $300).
+            if signal.signal_type == "OPEN":
+                if "position_budget_usd" not in signal.metadata:
+                    signal.metadata["position_budget_usd"] = (
+                        self.config.position_budget_usd
+                    )
+                notional = signal.metadata["position_budget_usd"]
 
-            total_ratio = sum(leg.ratio for leg in signal.legs)
-            for leg in signal.legs:
-                if total_ratio > 0:
-                    leg_budget = (leg.ratio / total_ratio) * notional
-                else:
-                    leg_budget = notional / len(signal.legs)
+                total_ratio = sum(leg.ratio for leg in signal.legs)
+                for leg in signal.legs:
+                    if total_ratio > 0:
+                        leg_budget = (leg.ratio / total_ratio) * notional
+                    else:
+                        leg_budget = notional / len(signal.legs)
 
-                if leg.quantity or leg.price:
-                    quantity = leg.quantity or leg_budget / leg.price
-                    leg.quantity = quantity
-                else:
-                    leg.quote_qty = leg_budget
+                    if leg.quantity or leg.price:
+                        quantity = leg.quantity or leg_budget / leg.price
+                        leg.quantity = quantity
+                    else:
+                        leg.quote_qty = leg_budget
             return await self.execution_engine.execute(signal)
 
         except Exception as e:
