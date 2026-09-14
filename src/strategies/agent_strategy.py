@@ -55,6 +55,7 @@ class AgentStrategyConfig(BaseModel):
     # trade_manager.position_budget_usd for agent opens only.
     position_budget_size: Optional[float] = None
     stop_loss_pct: Optional[float] = None
+    # Seconds. Stamped on open; monitor takes min(stamped, global) per ADR-018.
     max_holding_period: Optional[float] = None
     # Screener funnel (quant → optional LLM rank → TradingAgents)
     quant_shortlist: int = 30

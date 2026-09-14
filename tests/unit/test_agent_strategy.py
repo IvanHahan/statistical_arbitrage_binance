@@ -287,6 +287,47 @@ async def test_no_position_budget_size_omits_metadata_key(position_crud, monkeyp
     assert "position_budget_usd" not in signal.metadata
 
 
+@pytest.mark.asyncio
+async def test_holding_period_knobs_stamped_on_signal(position_crud, monkeypatch):
+    published = []
+
+    async def fake_publish(event_type, payload):
+        published.append(payload)
+
+    monkeypatch.setattr(
+        "src.strategies.agent_strategy.get_bus",
+        lambda: MagicMock(publish=fake_publish),
+    )
+    monkeypatch.setattr(
+        "src.strategies.agent_strategy.publish_alert",
+        AsyncMock(),
+    )
+    cfg = AgentStrategyConfig(
+        profile="crypto_binance",
+        max_holding_period=604800.0,
+    )
+    strategy = AgentStrategy(
+        config=cfg,
+        position_crud=position_crud,
+        strategy_name="agent_crypto",
+    )
+    strategy.start_listening()
+    await strategy.handle_decision(
+        AgentDecisionPayload(
+            strategy_name="agent_crypto",
+            yahoo_ticker="SOL-USD",
+            binance_symbol="SOLUSDT",
+            analysis_date="2026-08-26",
+            action="Buy",
+            rating="Buy",
+            summary="bullish",
+        )
+    )
+    signal = Signal.model_validate_json(published[0]["data"])
+    assert signal.metadata["max_holding_period"] == 604800.0
+    assert "max_profitable_holding_period_enabled" not in signal.metadata
+
+
 def test_get_strategy_class_agent():
     from src.strategies import get_strategy_class
 

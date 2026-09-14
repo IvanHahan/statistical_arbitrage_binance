@@ -19,12 +19,10 @@ position_monitor:
   max_position_loss_usd: null
   price_tracker:
     tick_accumulation_sec: 60 # Align with pair strategy candle period
-  max_holding_period: 86400 # 24h global cap (was ~115 days; stamped 5–10d always won)
+  # No global hold cap — strategies that need one stamp max_holding_period
+  # (baskets from half-life; agents optionally via YAML).
+  max_holding_period: null
   max_holding_period_enabled: true
-  # Recycle stalled greens that never hit z-exit. 8h / $2 — not 4h / $0.50.
-  max_profitable_holding_period: 28800
-  max_profitable_holding_period_enabled: true
-  min_profitable_pnl_usd: 2.0
 
 logging:
   verbosity: INFO
@@ -76,6 +74,7 @@ strategies:
     rank_nooa_max_iterations: 20
     exclude_open_symbols: true
     stop_loss_pct: 0.02
+    max_holding_period: 604800 # 7d (global is null — stamp is the only cap)
 
   agent_equity:
     profile: equity_yahoo
@@ -100,6 +99,7 @@ strategies:
     position_budget_size: 2000.0
     trade_actions: [Buy, Sell]
     stop_loss_pct: 0.02
+    max_holding_period: 604800 # 7d
 
   # ADR-017: one BasketStrategy instance per basket size (k = 2/3/5).
   # Each name follows the `basket_strategy_<size>` convention and must have a
