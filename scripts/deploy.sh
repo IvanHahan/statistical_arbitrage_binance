@@ -18,6 +18,7 @@ cd "$ROOT"
 STACK="live"   # live | testnet | both
 WIPE=0
 BRANCH="main"
+ORIG_ARGS=("$@")
 
 usage() {
   cat <<'EOF'
@@ -96,9 +97,10 @@ git pull --ff-only origin "$BRANCH"
 echo "==> HEAD: $(git log -1 --oneline)"
 
 # Re-exec after pull so edits to this script (service names, etc.) apply.
+# Must replay original argv — the parse loop above shifts "$@" empty.
 if [[ "${DEPLOY_REEXECED:-}" != 1 ]]; then
   export DEPLOY_REEXECED=1
-  exec "$0" "$@"
+  exec "$0" "${ORIG_ARGS[@]}"
 fi
 
 SERVICES="$(services_for_stack)"
