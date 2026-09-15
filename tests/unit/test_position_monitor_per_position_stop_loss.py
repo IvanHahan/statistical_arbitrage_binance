@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from src.data_operations.positions import PositionCRUD
-from src.domain import Position, PositionLeg
+from src.domain import Position, PositionCloseReason, PositionLeg
 from src.services.position_monitor_service import (
     PositionMonitorConfig,
     PositionMonitorService,
@@ -388,18 +388,17 @@ async def test_both_fields_independent(
 
 
 # -----------------------------------------------------------------------
-# Trailing stop still uses global config only
+# Trailing stop / take-profit can be stamped per position (agents)
 # -----------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_trailing_stop_uses_global_not_metadata(
+async def test_trailing_stop_uses_stamped_thresholds(
     position_monitor: PositionMonitorService,
 ) -> None:
-    """Trailing-stop mode still uses global config, not per-position SL."""
-    position_monitor.config.stop_loss_mode = "trailing"
-    position_monitor.config.trailing_stop_activation_pct = 0.005
-    position_monitor.config.trailing_stop_pct = 0.02
+    """Stamped trailing_stop_pct enables trail even when global trail is null."""
+    position_monitor.config.trailing_stop_pct = None
+    position_monitor.config.trailing_stop_activation_pct = 0.10
 
     pos = make_position(
         "trail_pos",
@@ -408,15 +407,17 @@ async def test_trailing_stop_uses_global_not_metadata(
             {"symbol": "ETHUSDT", "side": "SHORT", "entry_price": 3000.0},
         ],
         metadata={
-            "stop_loss_pct": 0.10,  # high metadata value
+            "trailing_stop_activation_pct": 0.005,
+            "trailing_stop_pct": 0.02,
+            "stop_loss_pct": 0.10,
+            "position_budget_usd": 10000.0,
         },
     )
-    # +3% PnL current, +6% best -> drawdown 3% > trailing_stop_pct 2% -> trigger
+    # +3% PnL current, +6% best -> drawdown 3% > stamped trail 2% -> trigger
     pos.total_unrealized_pnl = 300.0
-    pos.metadata["position_budget_usd"] = 10000.0
     position_monitor._position_risk_state[pos.id] = {
         "is_closing": False,
-        "best_combined_pnl_pct": 0.06,  # +6% best -> drawdown = 3% > 2% trail
+        "best_combined_pnl_pct": 0.06,
     }
 
     position_monitor.position_crud.get_active_positions = AsyncMock(return_value=[pos])
@@ -424,3 +425,73 @@ async def test_trailing_stop_uses_global_not_metadata(
     with patch.object(position_monitor, "_trigger_close", AsyncMock()) as mock_close:
         await position_monitor._check_positions_for_symbol("BTCUSDT", 50000.0)
         mock_close.assert_awaited_once()
+        assert (
+            mock_close.await_args.kwargs["reason"]
+            == PositionCloseReason.TRAILING_STOP_HIT
+        )
+
+
+@pytest.mark.asyncio
+async def test_null_trailing_stop_pct_disables_trail(
+    position_monitor: PositionMonitorService,
+) -> None:
+    """Without trailing_stop_pct (global or stamped), trailing does not fire."""
+    position_monitor.config.trailing_stop_pct = None
+    position_monitor.config.trailing_stop_activation_pct = 0.005
+    position_monitor.config.stop_loss_pct = 0.20
+
+    pos = make_position(
+        "no_trail",
+        legs=[
+            {"symbol": "BTCUSDT", "side": "LONG", "entry_price": 50000.0},
+        ],
+        metadata={"stop_loss_pct": 0.20, "position_budget_usd": 10000.0},
+    )
+    pos.total_unrealized_pnl = 300.0
+    position_monitor._position_risk_state[pos.id] = {
+        "is_closing": False,
+        "best_combined_pnl_pct": 0.06,
+    }
+    position_monitor.position_crud.get_active_positions = AsyncMock(return_value=[pos])
+
+    with patch.object(position_monitor, "_trigger_close", AsyncMock()) as mock_close:
+        await position_monitor._check_positions_for_symbol("BTCUSDT", 50000.0)
+        mock_close.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_take_profit_uses_stamped_pct(
+    position_monitor: PositionMonitorService,
+) -> None:
+    """Stamped take_profit_pct closes even when global TP is null."""
+    position_monitor.config.take_profit_pct = None
+    position_monitor.config.take_profit_usd = None
+    position_monitor.config.trailing_stop_pct = None
+    position_monitor.config.stop_loss_pct = 0.20
+
+    pos = make_position(
+        "tp_pos",
+        legs=[
+            {"symbol": "BTCUSDT", "side": "LONG", "entry_price": 50000.0},
+        ],
+        metadata={
+            "take_profit_pct": 0.05,
+            "stop_loss_pct": 0.20,
+            "position_budget_usd": 10000.0,
+        },
+    )
+    # +6% = 600/10000 -> above stamped 5% TP
+    pos.total_unrealized_pnl = 600.0
+    position_monitor._position_risk_state[pos.id] = {
+        "is_closing": False,
+        "best_combined_pnl_pct": 0.06,
+    }
+    position_monitor.position_crud.get_active_positions = AsyncMock(return_value=[pos])
+
+    with patch.object(position_monitor, "_trigger_close", AsyncMock()) as mock_close:
+        await position_monitor._check_positions_for_symbol("BTCUSDT", 53000.0)
+        mock_close.assert_awaited_once()
+        assert (
+            mock_close.await_args.kwargs["reason"]
+            == PositionCloseReason.TAKE_PROFIT_HIT
+        )

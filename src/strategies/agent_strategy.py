@@ -57,6 +57,13 @@ class AgentStrategyConfig(BaseModel):
     stop_loss_pct: Optional[float] = None
     # Seconds. Stamped on open; monitor takes min(stamped, global) per ADR-018.
     max_holding_period: Optional[float] = None
+    # Optional per-position risk (ADR-018 extension). When set, stamped into
+    # Signal.metadata so PositionMonitorService can trail/TP agents without
+    # enabling a global trail (global trailing_stop_pct stays null for baskets).
+    trailing_stop_pct: Optional[float] = None
+    trailing_stop_activation_pct: Optional[float] = None
+    take_profit_pct: Optional[float] = None
+    take_profit_usd: Optional[float] = None
     # Screener funnel (quant → optional LLM rank → TradingAgents)
     quant_shortlist: int = 30
     min_quote_volume_usd: float = 5_000_000.0
@@ -411,6 +418,16 @@ class AgentStrategy(JobStrategy):
             metadata["stop_loss_pct"] = self.config.stop_loss_pct
         if self.config.max_holding_period is not None:
             metadata["max_holding_period"] = self.config.max_holding_period
+        if self.config.trailing_stop_pct is not None:
+            metadata["trailing_stop_pct"] = self.config.trailing_stop_pct
+        if self.config.trailing_stop_activation_pct is not None:
+            metadata["trailing_stop_activation_pct"] = (
+                self.config.trailing_stop_activation_pct
+            )
+        if self.config.take_profit_pct is not None:
+            metadata["take_profit_pct"] = self.config.take_profit_pct
+        if self.config.take_profit_usd is not None:
+            metadata["take_profit_usd"] = self.config.take_profit_usd
         if self.config.position_budget_size is not None:
             metadata["position_budget_usd"] = self.config.position_budget_size
 

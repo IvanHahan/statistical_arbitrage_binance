@@ -1235,7 +1235,7 @@ def _format_risk_status_text() -> str | None:
         "🛡 Position Monitor Status",
         f"{status_emoji} {'Listening' if is_running else 'Stopped'}",
         f"Enabled: {'yes' if enabled else 'no'}",
-        f"Stop-loss mode: {metrics.get('stop_loss_mode', 'unknown')}",
+        f"Trailing stop: {metrics.get('trailing_stop_pct') or 'off'}",
         f"Symbols: {metrics.get('total_symbols', 0)}",
     ]
 

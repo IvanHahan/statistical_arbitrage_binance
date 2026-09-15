@@ -328,6 +328,55 @@ async def test_holding_period_knobs_stamped_on_signal(position_crud, monkeypatch
     assert "max_profitable_holding_period_enabled" not in signal.metadata
 
 
+@pytest.mark.asyncio
+async def test_trailing_and_take_profit_knobs_stamped_on_signal(
+    position_crud, monkeypatch
+):
+    published = []
+
+    async def fake_publish(event_type, payload):
+        published.append(payload)
+
+    monkeypatch.setattr(
+        "src.strategies.agent_strategy.get_bus",
+        lambda: MagicMock(publish=fake_publish),
+    )
+    monkeypatch.setattr(
+        "src.strategies.agent_strategy.publish_alert",
+        AsyncMock(),
+    )
+    cfg = AgentStrategyConfig(
+        profile="crypto_binance",
+        stop_loss_pct=0.04,
+        trailing_stop_activation_pct=0.015,
+        trailing_stop_pct=0.01,
+        take_profit_pct=0.06,
+    )
+    strategy = AgentStrategy(
+        config=cfg,
+        position_crud=position_crud,
+        strategy_name="agent_crypto",
+    )
+    strategy.start_listening()
+    await strategy.handle_decision(
+        AgentDecisionPayload(
+            strategy_name="agent_crypto",
+            yahoo_ticker="SOL-USD",
+            binance_symbol="SOLUSDT",
+            analysis_date="2026-08-26",
+            action="Buy",
+            rating="Buy",
+            summary="bullish",
+        )
+    )
+    signal = Signal.model_validate_json(published[0]["data"])
+    assert signal.metadata["stop_loss_pct"] == 0.04
+    assert signal.metadata["trailing_stop_activation_pct"] == 0.015
+    assert signal.metadata["trailing_stop_pct"] == 0.01
+    assert signal.metadata["take_profit_pct"] == 0.06
+    assert "stop_loss_mode" not in signal.metadata
+
+
 def test_get_strategy_class_agent():
     from src.strategies import get_strategy_class
 

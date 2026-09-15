@@ -9,6 +9,16 @@ agent:
     - news
     - fundamentals
 
+position_monitor:
+  stop_loss_pct: 0.05 # cap for min(stamped, this); agents stamp 4–5%
+  take_profit_pct: null
+  take_profit_usd: null
+  trailing_stop_pct: null # agents stamp to enable trail; baskets stay off
+  trailing_stop_activation_pct: 0.015
+  max_position_loss_usd: null
+  max_holding_period: null
+  max_holding_period_enabled: true
+
 execution:
   execution_mode: exchange
   client_type: futures
@@ -66,7 +76,10 @@ strategies:
     sample_method: rotate
     sample_seed: daily
     screen_mode: llm_rank
-    stop_loss_pct: 0.02
+    stop_loss_pct: 0.04
+    trailing_stop_activation_pct: 0.015
+    trailing_stop_pct: 0.01
+    take_profit_pct: 0.06
     max_holding_period: 604800 # 7d
     exclude_open_symbols: true
 
@@ -90,6 +103,9 @@ strategies:
     max_positions: 3
     position_budget_size: 2000.0
     stop_loss_pct: 0.05
+    trailing_stop_activation_pct: 0.02
+    trailing_stop_pct: 0.015
+    take_profit_pct: 0.08
     max_holding_period: 604800 # 7d
     screener_interval_sec: 86400
     exclude_open_symbols: true

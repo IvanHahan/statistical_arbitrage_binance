@@ -8,12 +8,13 @@ global_config:
 
 position_monitor:
   commission_rate: 0.0005 # 0.05% — commission applied in PnL calculations
-  stop_loss_mode: fixed # dollar SL only; trailing clips mean-reversion wiggles
-  stop_loss_pct: 0.015 # 1.5% cap — min(stamped, this); was 3–7% stamped and never bound
-  take_profit_pct: null # let z-exit finish; 1.3% TP was clipping +$3.90 winners
+  # Cap for min(stamped, this). Agents stamp 4–5%; baskets stamp tighter.
+  stop_loss_pct: 0.05
+  take_profit_pct: null # agents stamp their own; keep baskets without global TP
   take_profit_usd: null
-  trailing_stop_pct: 0.01
-  trailing_stop_activation_pct: 0.03 # unused in fixed mode; keep high if re-enabled
+  # null = no global trail (baskets). Agents stamp trailing_stop_pct to enable.
+  trailing_stop_pct: null
+  trailing_stop_activation_pct: 0.015
   # Disabled: $6 was sized for $300 basket budget and clipped $2000 agent
   # positions at ~0.3%. % stop (stop_loss_pct / per-strategy stamp) remains.
   max_position_loss_usd: null
@@ -73,7 +74,11 @@ strategies:
     screen_mode: llm_rank
     rank_nooa_max_iterations: 20
     exclude_open_symbols: true
-    stop_loss_pct: 0.02
+    # Directional multi-day: wider floor SL + trail/TP (stamped; global trail null).
+    stop_loss_pct: 0.04 # $80 on $2k — was 2% clipped to 1.5% (~$30 noise exits)
+    trailing_stop_activation_pct: 0.015 # arm after ~$30 profit
+    trailing_stop_pct: 0.01 # give back 1% from peak (~$20); presence enables trail
+    take_profit_pct: 0.06 # ~$120
     max_holding_period: 604800 # 7d (global is null — stamp is the only cap)
 
   agent_equity:
@@ -98,7 +103,10 @@ strategies:
     max_positions: 2
     position_budget_size: 2000.0
     trade_actions: [Buy, Sell]
-    stop_loss_pct: 0.02
+    stop_loss_pct: 0.04
+    trailing_stop_activation_pct: 0.015
+    trailing_stop_pct: 0.01
+    take_profit_pct: 0.06
     max_holding_period: 604800 # 7d
 
   # ADR-017: one BasketStrategy instance per basket size (k = 2/3/5).

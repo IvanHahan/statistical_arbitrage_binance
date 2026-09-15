@@ -27,7 +27,6 @@ def position_monitor_config():
         sync_interval_ms=1000,
         max_holding_period=86400,
         enabled=True,
-        stop_loss_mode="trailing",
         symbols=["BTCUSDT", "ETHUSDT"],
         lookback_period=100,
         ema_period=1,
@@ -882,7 +881,6 @@ class TestGetMetrics:
         assert "enabled" in metrics
         assert "symbols" in metrics
         assert "total_symbols" in metrics
-        assert "stop_loss_mode" in metrics
         assert "stop_loss_pct" in metrics
         assert "trailing_stop_pct" in metrics
         assert "last_tick_per_symbol" in metrics

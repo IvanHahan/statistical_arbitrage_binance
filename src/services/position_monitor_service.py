@@ -49,7 +49,8 @@ def monitor_state_label(state: str) -> str:
 
 class PositionMonitorConfig(BaseModel):
     stop_loss_pct: float = 0.02
-    trailing_stop_pct: float = 0.01
+    # None = trailing disabled. Set (global or stamped) to enable trail.
+    trailing_stop_pct: Optional[float] = None
     trailing_stop_activation_pct: float = 0.005
     take_profit_pct: Optional[float] = None
     take_profit_usd: Optional[float] = None
@@ -58,7 +59,6 @@ class PositionMonitorConfig(BaseModel):
     max_holding_period: Optional[int] = None
     max_holding_period_enabled: bool = True
     enabled: bool = True
-    stop_loss_mode: Literal["fixed", "trailing"] = "trailing"
     stream_prefix: str = "market_data"
     symbols: List[str] = ["BTCUSDT"]
     lookback_period: int = 100
@@ -114,7 +114,7 @@ class PositionMonitorService(Service, TickListener):
 
         logger.info(
             f"PositionMonitorService initialized: stop_loss={config.stop_loss_pct}%, "
-            f"mode={config.stop_loss_mode}, enabled={config.enabled}"
+            f"trailing_stop={config.trailing_stop_pct}, enabled={config.enabled}"
         )
 
     @property
@@ -406,8 +406,9 @@ class PositionMonitorService(Service, TickListener):
                     f"Position {position.id} best PnL updated: {combined_pnl_pct:.2f}%"
                 )
 
+            trailing_stop_pct = self._resolve_trailing_stop_pct(position)
             if (
-                self.config.stop_loss_mode == "trailing"
+                trailing_stop_pct is not None
                 and self._is_trailing_stop_hit(position, combined_pnl_pct)
                 and combined_pnl_usd > 2
             ):
@@ -444,15 +445,14 @@ class PositionMonitorService(Service, TickListener):
                 )
                 continue
 
-            if (
-                self.config.take_profit_pct is not None
-                or self.config.take_profit_usd is not None
-            ):
+            take_profit_pct = self._resolve_take_profit_pct(position)
+            take_profit_usd = self._resolve_take_profit_usd(position)
+            if take_profit_pct is not None or take_profit_usd is not None:
                 take_profit_hit = self._is_combined_take_profit_hit(
                     combined_pnl_pct=combined_pnl_pct,
                     combined_pnl_usd=combined_pnl_usd,
-                    take_profit_pct=self.config.take_profit_pct,
-                    take_profit_usd=self.config.take_profit_usd,
+                    take_profit_pct=take_profit_pct,
+                    take_profit_usd=take_profit_usd,
                 )
                 if take_profit_hit:
                     await self._trigger_close(
@@ -472,6 +472,37 @@ class PositionMonitorService(Service, TickListener):
         if stamped is not None:
             return min(float(stamped), float(global_cap))
         return float(global_cap)
+
+    def _resolve_trailing_stop_pct(self, position: Position) -> Optional[float]:
+        """Return trail giveback fraction, or None to disable trailing.
+
+        Strategy stamp wins when the key is present (including explicit null).
+        Otherwise falls back to the global monitor value.
+        """
+        if "trailing_stop_pct" in position.metadata:
+            stamped = position.metadata.get("trailing_stop_pct")
+            return float(stamped) if stamped is not None else None
+        if self.config.trailing_stop_pct is not None:
+            return float(self.config.trailing_stop_pct)
+        return None
+
+    def _resolve_trailing_stop_activation_pct(self, position: Position) -> float:
+        stamped = position.metadata.get("trailing_stop_activation_pct")
+        if stamped is not None:
+            return float(stamped)
+        return float(self.config.trailing_stop_activation_pct)
+
+    def _resolve_take_profit_pct(self, position: Position) -> Optional[float]:
+        if "take_profit_pct" in position.metadata:
+            stamped = position.metadata.get("take_profit_pct")
+            return float(stamped) if stamped is not None else None
+        return self.config.take_profit_pct
+
+    def _resolve_take_profit_usd(self, position: Position) -> Optional[float]:
+        if "take_profit_usd" in position.metadata:
+            stamped = position.metadata.get("take_profit_usd")
+            return float(stamped) if stamped is not None else None
+        return self.config.take_profit_usd
 
     def _resolve_max_holding_period(self, position: Position) -> Optional[float]:
         """Return the effective holding-period cap in seconds.
@@ -497,16 +528,18 @@ class PositionMonitorService(Service, TickListener):
     ) -> bool:
         risk_state = self._position_risk_state[position.id]
         best_combined_pnl = risk_state["best_combined_pnl_pct"]
+        activation_pct = self._resolve_trailing_stop_activation_pct(position)
 
-        if best_combined_pnl < self.config.trailing_stop_activation_pct:
+        if best_combined_pnl < activation_pct:
             return False
 
         drawdown_pct = best_combined_pnl - current_combined_pnl_pct
         if drawdown_pct > 0:
-            effective_stop_loss_pct = (
-                self.config.trailing_stop_pct or self.config.stop_loss_pct
-            )
-            if drawdown_pct >= effective_stop_loss_pct:
+            effective_stop_loss_pct = self._resolve_trailing_stop_pct(position)
+            if (
+                effective_stop_loss_pct is not None
+                and drawdown_pct >= effective_stop_loss_pct
+            ):
                 logger.info(
                     f"Position {position.id} trailing stop hit: "
                     f"best_pnl={best_combined_pnl:.4f}%, "
@@ -613,7 +646,6 @@ class PositionMonitorService(Service, TickListener):
             "enabled": self.config.enabled,
             "symbols": tracked_symbols,
             "total_symbols": len(tracked_symbols),
-            "stop_loss_mode": self.config.stop_loss_mode,
             "stop_loss_pct": self.config.stop_loss_pct,
             "trailing_stop_pct": self.config.trailing_stop_pct,
             "last_tick_per_symbol": last_tick_per_symbol,
