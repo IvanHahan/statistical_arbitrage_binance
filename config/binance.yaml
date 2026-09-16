@@ -67,7 +67,7 @@ strategies:
     trade_actions: [Buy, Sell]
     quant_shortlist: 30
     shortlist_pool_size: 150
-    sample_method: rotate
+    sample_method: top_n # top 30 by liquidity/momentum; rotate skipped BTC/ETH/SOL
     sample_seed: daily
     min_quote_volume_usd: 5000000
     max_abs_change_pct: 25
@@ -89,7 +89,7 @@ strategies:
     # Discover Binance TradFi EQUITY perps; hybrid = liquidity + Yahoo PE/PB.
     quant_shortlist: 30
     shortlist_pool_size: 150
-    sample_method: rotate
+    sample_method: top_n
     sample_seed: daily
     min_quote_volume_usd: 5000000
     max_abs_change_pct: 25
