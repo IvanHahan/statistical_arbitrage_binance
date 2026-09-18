@@ -114,6 +114,8 @@ def build_service_registry(settings: Settings) -> ServiceRegistry:
     trading_agents_pipeline = TradingAgentsPipeline(settings.agent)
     configure_trading_agents_pipeline(trading_agents_pipeline)
 
+    trading_session = settings.trading_session
+
     for name, str_cfg in iter_basket_strategy_entries(settings.strategies):
         discovery_config = _basket_discovery_config(settings, name)
         strategy = BasketStrategyService(
@@ -122,6 +124,7 @@ def build_service_registry(settings: Settings) -> ServiceRegistry:
             position_crud=position_crud,
             event_bus_service=event_bus,
             db_pool=db,
+            trading_session=trading_session,
         )
         registry.register(strategy)
         strategy_registry.register(strategy)
@@ -134,7 +137,10 @@ def build_service_registry(settings: Settings) -> ServiceRegistry:
             fallback_symbols=_basket_discovery_fallback_symbols(settings),
             discovery_config=discovery_config,
             position_crud=position_crud,
+            trading_session=trading_session,
         )
+        if trading_session.enabled:
+            job.set_cron_trigger(trading_session.discovery_cron_kwargs())
         scheduler.register(job)
         logger.info(
             "Basket registered: {} (basket_size={}, job_id={})",
@@ -156,7 +162,10 @@ def build_service_registry(settings: Settings) -> ServiceRegistry:
             trading_agents_pipeline=trading_agents_pipeline,
             db_pool=db,
             strategy_name=name,
+            trading_session=trading_session,
         )
+        if trading_session.enabled:
+            agent_strategy.set_cron_trigger(trading_session.agent_cron_kwargs())
         strategy_registry.register(agent_strategy)
         agent_strategy.bind_scheduler(scheduler)
         scheduler.register(agent_strategy)

@@ -679,3 +679,110 @@ async def test_run_in_process_pool_happy_path(mocker):
     assert await sched.run_in_process_pool(lambda: 42) == 42
     reset.assert_not_called()
     loop.run_in_executor.assert_awaited_once()
+
+
+# ----------------------------------------------------------------------
+# Cron / trading-session scheduling
+# ----------------------------------------------------------------------
+
+
+def _make_cron_job(job_id: str = "agent:test") -> BaseJob:
+    class _CronJob(BaseJob):
+        def __init__(self) -> None:
+            super().__init__()
+            self._job_id = job_id
+            self._interval_sec = 86400.0
+            self.ran = False
+            self.set_cron_trigger(
+                {
+                    "day_of_week": "mon-fri",
+                    "hour": 10,
+                    "minute": 0,
+                    "timezone": "America/New_York",
+                }
+            )
+
+        @property
+        def job_id(self) -> str:
+            return self._job_id
+
+        @property
+        def interval_sec(self) -> float:
+            return self._interval_sec
+
+        async def run(self) -> None:
+            self.ran = True
+
+    return _CronJob()
+
+
+def test_start_registers_cron_job_with_cron_trigger():
+    """Session jobs register CronTrigger kwargs, not interval."""
+    job = _make_cron_job()
+    assert job.schedule_mode == "cron"
+    aps = MagicMock()
+    sched = Scheduler(jobs=[job], apscheduler=aps)
+    sched.start_engine()
+    aps.add_job.assert_called_once()
+    kwargs = aps.add_job.call_args[1]
+    assert kwargs["trigger"] == "cron"
+    assert kwargs["day_of_week"] == "mon-fri"
+    assert kwargs["hour"] == 10
+    assert kwargs["minute"] == 0
+    assert kwargs["timezone"] == "America/New_York"
+    assert "seconds" not in kwargs
+
+
+def test_resume_job_re_registers_cron_not_interval():
+    """Resume outside hours must re-add cron (not interval from now)."""
+    job = _make_cron_job()
+    job.pause()
+    aps = MagicMock()
+    sched = Scheduler(jobs=[job], apscheduler=aps)
+    sched.start_engine()
+    aps.reset_mock()
+    sched.resume_job(job.job_id)
+    aps.add_job.assert_called_once()
+    kwargs = aps.add_job.call_args[1]
+    assert kwargs["trigger"] == "cron"
+    assert kwargs["hour"] == 10
+
+
+@pytest.mark.asyncio
+async def test_run_job_now_does_not_interval_reset_cron_job():
+    """run_job_now must not rewrite cron next_run as now + interval."""
+    job = _make_cron_job()
+    aps = MagicMock()
+    aps_job = MagicMock()
+    aps_job.next_run_time = None
+    aps.get_job.return_value = aps_job
+    sched = Scheduler(jobs=[job], apscheduler=aps)
+    sched.start_engine()
+    aps.reset_mock()
+    aps.get_job.return_value = aps_job
+
+    task = sched.run_job_now(job.job_id)
+    await task
+
+    assert job.ran is True
+    aps.modify_job.assert_not_called()
+
+
+def test_cron_trigger_next_fire_monday_after_saturday():
+    """Calendar cron next fire after Saturday is Monday agent_run slot."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from apscheduler.triggers.cron import CronTrigger
+
+    from src.utils.market_hours import TradingSessionConfig
+
+    cfg = TradingSessionConfig(enabled=True)
+    trigger = CronTrigger(**cfg.agent_cron_kwargs())
+    saturday = datetime(2026, 9, 19, 20, 0, tzinfo=ZoneInfo("America/New_York"))
+    nxt = trigger.get_next_fire_time(previous_fire_time=None, now=saturday)
+    assert nxt is not None
+    local = nxt.astimezone(ZoneInfo("America/New_York"))
+    assert local.weekday() == 0
+    assert local.hour == 10
+    assert local.minute == 0

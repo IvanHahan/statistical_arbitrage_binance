@@ -34,7 +34,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any
+from typing import Any, Dict, Literal, Optional
 
 
 class JobState(Enum):
@@ -47,6 +47,7 @@ class JobState(Enum):
     # Demand-gate variants (BasketDiscoveryJob); keep BLOCKED for generic skips.
     BLOCKED_STRATEGY = "blocked_strategy"
     BLOCKED_ACTIVE = "blocked_active"
+    BLOCKED_MARKET_HOURS = "blocked_market_hours"
 
 
 class BaseJob(ABC):
@@ -74,6 +75,8 @@ class BaseJob(ABC):
         self._state = JobState.IDLE
         self._last_run_at: datetime | None = None
         self._next_run_at: datetime | None = None
+        # Optional cron schedule (IBKR RTH). None → interval via interval_sec.
+        self._cron_trigger_kwargs: Optional[Dict[str, Any]] = None
 
     # ------------------------------------------------------------------
     # Required properties (abstract; subclasses must override)
@@ -93,8 +96,28 @@ class BaseJob(ABC):
     @property
     @abstractmethod
     def interval_sec(self) -> float:
-        """The APScheduler ``seconds=`` value; must be ``> 0``."""
+        """The APScheduler ``seconds=`` value; must be ``> 0``.
+
+        Still required for status display when using cron; cron jobs
+        keep a nominal interval for JobSnapshot compatibility.
+        """
         raise NotImplementedError
+
+    @property
+    def schedule_mode(self) -> Literal["interval", "cron"]:
+        """How :class:`SchedulerService` should register this job."""
+        if self._cron_trigger_kwargs:
+            return "cron"
+        return "interval"
+
+    @property
+    def cron_trigger_kwargs(self) -> Optional[Dict[str, Any]]:
+        """APScheduler CronTrigger kwargs when :attr:`schedule_mode` is cron."""
+        return self._cron_trigger_kwargs
+
+    def set_cron_trigger(self, kwargs: Optional[Dict[str, Any]]) -> None:
+        """Attach or clear a calendar cron schedule (IBKR session jobs)."""
+        self._cron_trigger_kwargs = dict(kwargs) if kwargs else None
 
     @property
     def enabled(self) -> bool:

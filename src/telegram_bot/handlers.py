@@ -24,6 +24,7 @@ from src.strategies.registry import get_strategy_registry, reset_strategy_regist
 from src.strategies.strategy import Strategy
 from src.telegram_bot.utils import TELEGRAM_MAX_MESSAGE_LENGTH, split_message
 from src.utils.visualization import draw_bar_chart, draw_pie_chart
+from src.utils.market_hours import is_session_open, next_session_open
 
 from .keyboards import (
     RUNNING_MODE_EXIT_ONLY,
@@ -246,9 +247,17 @@ def _strategy_states() -> dict[str, StrategyState]:
             if is_listening
             else RUNNING_MODE_FULL
         )
+        session_cfg = getattr(strat, "trading_session", None)
+        session_blocked = bool(
+            is_listening
+            and session_cfg is not None
+            and getattr(session_cfg, "enabled", False)
+            and not is_session_open(cfg=session_cfg)
+        )
         result[name] = StrategyState(
             is_listening=is_listening,
             running_mode=running_mode,
+            session_blocked=session_blocked,
         )
     return result
 
@@ -702,7 +711,17 @@ async def _edit_message_with_strategy_status_keyboard(
 def _format_strategy_status(name: str, strategy: Any) -> str:
     """Format status text for a single strategy."""
     is_listening = bool(getattr(strategy, "is_running", False))
-    status_emoji = "🟢" if is_listening else "🔴"
+    session_cfg = getattr(strategy, "trading_session", None)
+    session_blocked = bool(
+        is_listening
+        and session_cfg is not None
+        and getattr(session_cfg, "enabled", False)
+        and not is_session_open(cfg=session_cfg)
+    )
+    if session_blocked:
+        status_emoji = "🟠"
+    else:
+        status_emoji = "🟢" if is_listening else "🔴"
     lines: list[str] = [f"{status_emoji} {name}"]
 
     if hasattr(strategy, "get_metrics"):
@@ -722,6 +741,17 @@ def _format_strategy_status(name: str, strategy: Any) -> str:
                 if exits_paused:
                     flags.append("exits blocked")
                 lines.append(f"  ({', '.join(flags)})")
+            if (
+                session_blocked
+                or metrics.get("entries_blocked_reason") == "market_hours"
+            ):
+                lines.append("  Entries: blocked (market hours)")
+                next_open = metrics.get("next_session_open")
+                if not next_open and session_cfg is not None:
+                    nxt = next_session_open(cfg=session_cfg)
+                    next_open = nxt.isoformat() if nxt is not None else None
+                if next_open:
+                    lines.append(f"  Next open: {next_open}")
 
         if is_basket:
             total = metrics.get("active_baskets", 0)
@@ -766,6 +796,11 @@ def _format_strategy_status(name: str, strategy: Any) -> str:
         if hasattr(strategy, "assets"):
             extra_info = f"assets={getattr(strategy, 'assets')}"
         lines.append(f"  Status: {'Active' if is_listening else 'Paused'}")
+        if session_blocked:
+            lines.append("  Entries: blocked (market hours)")
+            nxt = next_session_open(cfg=session_cfg) if session_cfg else None
+            if nxt is not None:
+                lines.append(f"  Next open: {nxt.isoformat()}")
         if extra_info:
             lines.append(f"  {extra_info}")
 

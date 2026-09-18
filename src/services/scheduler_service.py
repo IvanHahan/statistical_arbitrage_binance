@@ -278,7 +278,11 @@ class SchedulerService(Service):
         logger.info("Scheduler: job '{}' resumed", job_id)
 
     def run_job_now(self, job_id: str) -> asyncio.Task[None]:
-        """Run *job_id* immediately and reset its interval counter."""
+        """Run *job_id* immediately without rewriting cron next-run.
+
+        For interval jobs, resets the interval counter after the tick.
+        For cron jobs, leaves APScheduler's next fire unchanged.
+        """
         job = self._jobs.get(job_id)
         if job is None:
             raise KeyError(f"Scheduler: no job with id {job_id!r}")
@@ -294,6 +298,9 @@ class SchedulerService(Service):
             try:
                 await job.tick()
             finally:
+                if job.schedule_mode == "cron":
+                    self._update_next_run(job)
+                    return
                 if self._engine_started and self._aps.get_job(job_id) is not None:
                     next_run = datetime.now(timezone.utc) + timedelta(
                         seconds=float(job.interval_sec)
@@ -357,13 +364,30 @@ class SchedulerService(Service):
 
     def _schedule_job(self, job: BaseJob) -> None:
         """Register a single job with the inner APScheduler."""
+        job.setup()
+        if job.schedule_mode == "cron":
+            cron_kwargs = job.cron_trigger_kwargs or {}
+            self._aps.add_job(
+                job.tick,
+                trigger="cron",
+                id=job.job_id,
+                replace_existing=True,
+                **cron_kwargs,
+            )
+            self._update_next_run(job)
+            logger.info(
+                "Scheduler: registered job '%s' cron %s",
+                job.job_id,
+                cron_kwargs,
+            )
+            return
+
         interval = job.interval_sec
         if not isinstance(interval, (int, float)) or interval <= 0:
             raise ValueError(
                 f"Scheduler: job '{job.job_id}' has invalid "
                 f"interval_sec={interval!r}; must be > 0"
             )
-        job.setup()
         self._aps.add_job(
             job.tick,
             trigger="interval",

@@ -82,6 +82,7 @@ class StrategyState(NamedTuple):
 
     is_listening: bool
     running_mode: str = RUNNING_MODE_FULL
+    session_blocked: bool = False
 
 
 def _dry_run_header_row(dry_run: bool) -> list:
@@ -555,15 +556,20 @@ def get_strategy_status_keyboard(
     else:
         for name, state in sorted(strategy_states.items()):
             is_listening = bool(state.is_listening)
-            if is_listening and state.running_mode == RUNNING_MODE_EXIT_ONLY:
+            if is_listening and state.session_blocked:
+                emoji = "🟠"
+                label = f"{emoji} {name} (market hours)"
+            elif is_listening and state.running_mode == RUNNING_MODE_EXIT_ONLY:
                 emoji = "🟡"
+                label = f"{emoji} {name}"
             else:
                 emoji = "🟢" if is_listening else "🔴"
+                label = f"{emoji} {name}"
 
             rows.append(
                 [
                     InlineKeyboardButton(
-                        f"{emoji} {name}",
+                        label,
                         callback_data=f"stat_status:{name}",
                     )
                 ]
@@ -754,6 +760,7 @@ _JOB_STATE_EMOJI: Dict[JobState, str] = {
     JobState.BLOCKED: "🟠",
     JobState.BLOCKED_STRATEGY: "🟠",
     JobState.BLOCKED_ACTIVE: "🔵",
+    JobState.BLOCKED_MARKET_HOURS: "🟤",
 }
 
 

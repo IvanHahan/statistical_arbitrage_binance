@@ -32,6 +32,7 @@ from src.jobs.base import BaseJob, JobState
 from src.services.event_bus import EventType, get_bus
 from src.utils.alerts import publish_alert
 from src.utils.logging import logger
+from src.utils.market_hours import TradingSessionConfig, is_session_open
 
 if TYPE_CHECKING:
     from src.services.scheduler_service import SchedulerService
@@ -73,6 +74,7 @@ class BasketDiscoveryJob(BaseJob):
         discovery_config: Optional[BasketDiscoveryConfig] = None,
         position_crud: Optional[PositionCRUD] = None,
         exchange: Literal["binance", "ibkr"] = "binance",
+        trading_session: Optional[TradingSessionConfig] = None,
     ):
         super().__init__()
         self.strategy = strategy
@@ -87,6 +89,7 @@ class BasketDiscoveryJob(BaseJob):
         self.fallback_symbols = fallback_symbols or []
         self.discovery_config = discovery_config or BasketDiscoveryConfig()
         self.position_crud = position_crud
+        self._trading_session = trading_session
 
         self._interval_sec = float(self.discovery_config.check_interval_sec)
 
@@ -95,6 +98,10 @@ class BasketDiscoveryJob(BaseJob):
     @property
     def interval_sec(self) -> float:
         return self._interval_sec
+
+    @property
+    def trading_session(self) -> Optional[TradingSessionConfig]:
+        return self._trading_session
 
     # ------------------------------------------------------------------
     # Public entry point
@@ -214,6 +221,9 @@ class BasketDiscoveryJob(BaseJob):
         """Skip with a reason-specific state, or ``None`` to discover."""
         if self.strategy is None or not self.strategy.is_running:
             return JobState.BLOCKED_STRATEGY
+
+        if not is_session_open(cfg=self._trading_session):
+            return JobState.BLOCKED_MARKET_HOURS
 
         if not await self._ensure_crud():
             return JobState.BLOCKED

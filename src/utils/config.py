@@ -28,6 +28,7 @@ from src.strategies.agent_strategy import AgentStrategyConfig, is_agent_strategy
 from src.services.trading_service import TradeManagerConfig
 from src.agent_pipeline.pipeline import TradingAgentsPipelineConfig
 from src.utils.logging import logger
+from src.utils.market_hours import TradingSessionConfig
 
 
 class TelegramConfig(PydanticBaseSettings):
@@ -119,6 +120,13 @@ class Settings(PydanticBaseSettings):
     )
     agent: TradingAgentsPipelineConfig = Field(
         default_factory=TradingAgentsPipelineConfig
+    )
+    trading_session: TradingSessionConfig = Field(
+        default_factory=TradingSessionConfig,
+        description=(
+            "Optional US equity RTH gate for IBKR strategies / jobs. "
+            "Disabled by default; enable in config/ibkr.yaml."
+        ),
     )
 
     class Config:

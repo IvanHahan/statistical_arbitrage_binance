@@ -33,6 +33,7 @@ from src.services.event_bus import EventType, get_bus
 from src.strategies.job_strategy import JobStrategy
 from src.utils.alerts import publish_alert
 from src.utils.logging import logger
+from src.utils.market_hours import TradingSessionConfig, is_session_open
 
 
 class AgentStrategyConfig(BaseModel):
@@ -207,6 +208,7 @@ class AgentStrategy(JobStrategy):
         trading_agents_pipeline: TradingAgentsPipeline | None = None,
         db_pool: Optional[Any] = None,
         strategy_name: Optional[str] = None,
+        trading_session: Optional[TradingSessionConfig] = None,
     ) -> None:
         name = strategy_name or "agent_strategy"
         super().__init__(strategy_name=name)
@@ -215,6 +217,7 @@ class AgentStrategy(JobStrategy):
         self.exchange_client = exchange_client
         self._trading_agents_pipeline = trading_agents_pipeline
         self._db_pool = db_pool
+        self._trading_session = trading_session
         self._interval_sec = float(config.screener_interval_sec)
         self._lock = asyncio.Lock()
 
@@ -226,10 +229,20 @@ class AgentStrategy(JobStrategy):
     def interval_sec(self) -> float:
         return self._interval_sec
 
+    @property
+    def trading_session(self) -> Optional[TradingSessionConfig]:
+        return self._trading_session
+
     async def skip_state(self) -> JobState | None:
         blocked = await super().skip_state()
         if blocked is not None:
             return blocked
+        if not is_session_open(cfg=self._trading_session):
+            logger.info(
+                f"AgentStrategy '{self.strategy_name}': "
+                f"market session closed — skip"
+            )
+            return JobState.BLOCKED_MARKET_HOURS
         try:
             active = await self.position_crud.get_active_positions(
                 strategy_type=self.strategy_name

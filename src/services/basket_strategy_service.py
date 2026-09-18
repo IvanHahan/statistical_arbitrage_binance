@@ -45,6 +45,11 @@ from src.strategies.continuous_strategy import (
     running_mode_label,
 )
 from src.utils.logging import logger
+from src.utils.market_hours import (
+    TradingSessionConfig,
+    is_session_open,
+    next_session_open,
+)
 
 
 class BasketStrategyConfig(BaseModel):
@@ -96,6 +101,7 @@ class BasketStrategyService(ContinuousStrategy, TickListener):
         position_crud: PositionCRUD,
         event_bus_service: RedisEventBusService,
         db_pool: Any,
+        trading_session: Optional[TradingSessionConfig] = None,
     ) -> None:
         ContinuousStrategy.__init__(self, strategy_name=strategy_name)
         self.depends_on(event_bus_service)
@@ -107,6 +113,7 @@ class BasketStrategyService(ContinuousStrategy, TickListener):
         self._db_pool = db_pool
         self._crud: Optional[DiscoveredBasketCRUD] = None
         self._armed = False
+        self._trading_session = trading_session
 
         self._baskets: Dict[Tuple[str, ...], DiscoveredBasket] = {}
         self._last_entry_time: Dict[Tuple[str, ...], float] = {}
@@ -123,6 +130,10 @@ class BasketStrategyService(ContinuousStrategy, TickListener):
             f"z_adverse={self.config.zscore_adverse_expansion}, "
             f"max_positions={self.config.max_positions}"
         )
+
+    @property
+    def trading_session(self) -> Optional[TradingSessionConfig]:
+        return self._trading_session
 
     def validate_signal(self, signal: Signal) -> bool:
         return True
@@ -652,7 +663,12 @@ class BasketStrategyService(ContinuousStrategy, TickListener):
             if self.can_close_positions:
                 await self._manage_exits(z, basket, active_positions)
 
-            if self.can_open_positions and self.is_active(basket.assets):
+            session_open = is_session_open(cfg=self._trading_session)
+            if (
+                self.can_open_positions
+                and session_open
+                and self.is_active(basket.assets)
+            ):
                 if len(active_positions) >= self.config.max_positions:
                     self._log_throttled(
                         "entry_eval",
@@ -671,6 +687,11 @@ class BasketStrategyService(ContinuousStrategy, TickListener):
                     ]
                 )
                 await self._manage_entries(z, basket, prices, n_active)
+            elif self.can_open_positions and not session_open:
+                self._log_throttled(
+                    "entry_eval",
+                    f"Entry skip: market session closed for {basket.assets}",
+                )
 
         except Exception as e:
             logger.error(
@@ -945,12 +966,22 @@ class BasketStrategyService(ContinuousStrategy, TickListener):
         }
 
         now = datetime.now(timezone.utc)
+        session_open = is_session_open(now=now, cfg=self._trading_session)
+        next_open = next_session_open(now=now, cfg=self._trading_session)
+        entries_blocked_reason: Optional[str] = None
+        if self.can_open_positions and not session_open:
+            entries_blocked_reason = "market_hours"
         return {
             "strategy": self.strategy_name,
             "service_state": self.state.name,
             "running_mode": self.running_mode,
             "running_mode_label": running_mode_label(self.running_mode),
             "is_running": self.is_running,
+            "session_open": session_open,
+            "entries_blocked_reason": entries_blocked_reason,
+            "next_session_open": (
+                next_open.isoformat() if next_open is not None else None
+            ),
             "total_baskets": len(self._baskets),
             "basket_assets": [list(a) for a in self._baskets],
             "active_baskets": len(self._baskets),
