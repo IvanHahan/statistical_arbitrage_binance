@@ -132,3 +132,42 @@ def test_run_full_restores_full_mode() -> None:
     assert service.running_mode == "full"
     assert service.can_open_positions is True
     assert service.can_close_positions is True
+
+
+@pytest.mark.asyncio
+async def test_arm_and_start_resumes_bound_discovery_job() -> None:
+    service = _make_service()
+    service.reload_baskets = AsyncMock()
+    scheduler = MagicMock()
+    service.bind_discovery_job(scheduler, "basket_discovery:basket_strategy_3")
+
+    await service.arm_and_start()
+
+    scheduler.resume_job.assert_called_once_with(
+        "basket_discovery:basket_strategy_3"
+    )
+
+
+@pytest.mark.asyncio
+async def test_disarm_and_stop_pauses_bound_discovery_job() -> None:
+    service = _make_service()
+    service.reload_baskets = AsyncMock()
+    scheduler = MagicMock()
+    service.bind_discovery_job(scheduler, "basket_discovery:basket_strategy_3")
+
+    await service.arm_and_start()
+    scheduler.reset_mock()
+    await service.disarm_and_stop()
+
+    scheduler.pause_job.assert_called_once_with(
+        "basket_discovery:basket_strategy_3"
+    )
+
+
+@pytest.mark.asyncio
+async def test_arm_without_bound_discovery_does_not_touch_scheduler() -> None:
+    service = _make_service()
+    service.reload_baskets = AsyncMock()
+    await service.arm_and_start()
+    await service.disarm_and_stop()
+    assert service._scheduler is None

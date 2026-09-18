@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import time
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
 from uuid import uuid4
 
 import numpy as np
@@ -50,6 +50,9 @@ from src.utils.market_hours import (
     is_session_open,
     next_session_open,
 )
+
+if TYPE_CHECKING:
+    from src.services.scheduler_service import SchedulerService
 
 
 class BasketStrategyConfig(BaseModel):
@@ -114,6 +117,8 @@ class BasketStrategyService(ContinuousStrategy, TickListener):
         self._crud: Optional[DiscoveredBasketCRUD] = None
         self._armed = False
         self._trading_session = trading_session
+        self._scheduler: Optional["SchedulerService"] = None
+        self._discovery_job_id: Optional[str] = None
 
         self._baskets: Dict[Tuple[str, ...], DiscoveredBasket] = {}
         self._last_entry_time: Dict[Tuple[str, ...], float] = {}
@@ -134,6 +139,15 @@ class BasketStrategyService(ContinuousStrategy, TickListener):
     @property
     def trading_session(self) -> Optional[TradingSessionConfig]:
         return self._trading_session
+
+    def bind_discovery_job(
+        self,
+        scheduler: "SchedulerService",
+        job_id: str,
+    ) -> None:
+        """Attach the paired discovery job so arm/disarm pause/resume it."""
+        self._scheduler = scheduler
+        self._discovery_job_id = job_id
 
     def validate_signal(self, signal: Signal) -> bool:
         return True
@@ -227,12 +241,24 @@ class BasketStrategyService(ContinuousStrategy, TickListener):
         self._listeners.clear()
 
     async def arm_and_start(self) -> None:
-        """Arm the strategy and start event listeners."""
+        """Arm the strategy, start listeners, and resume paired discovery."""
         self._armed = True
         await self.start()
+        if self._scheduler is not None and self._discovery_job_id is not None:
+            self._scheduler.resume_job(self._discovery_job_id)
+            logger.info(
+                f"BasketStrategyService '{self.strategy_name}': "
+                f"resumed discovery job '{self._discovery_job_id}'"
+            )
 
     async def disarm_and_stop(self) -> None:
-        """Stop listeners and disarm the strategy."""
+        """Pause paired discovery, stop listeners, and disarm."""
+        if self._scheduler is not None and self._discovery_job_id is not None:
+            self._scheduler.pause_job(self._discovery_job_id)
+            logger.info(
+                f"BasketStrategyService '{self.strategy_name}': "
+                f"paused discovery job '{self._discovery_job_id}'"
+            )
         await self.stop()
         self._armed = False
 

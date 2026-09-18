@@ -121,6 +121,20 @@ def test_build_registers_one_discovery_job_per_basket(patched_infra):
     assert "basket_discovery:basket_strategy_5" in job_ids
 
 
+def test_build_binds_discovery_and_boots_paused(patched_infra):
+    registry = build_service_registry(_settings())
+    scheduler = registry.get("scheduler")
+    strategy = registry.get("basket_strategy_3")
+    assert strategy._discovery_job_id == "basket_discovery:basket_strategy_3"
+    assert strategy._scheduler is scheduler
+    discovery = next(
+        j
+        for j in scheduler.jobs
+        if j.job_id == "basket_discovery:basket_strategy_3"
+    )
+    assert discovery.is_paused is True
+
+
 AGENT_YAML = """
 strategies:
   agent_crypto:

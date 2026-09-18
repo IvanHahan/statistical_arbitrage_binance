@@ -142,6 +142,7 @@ def build_service_registry(settings: Settings) -> ServiceRegistry:
         if trading_session.enabled:
             job.set_cron_trigger(trading_session.discovery_cron_kwargs())
         scheduler.register(job)
+        strategy.bind_discovery_job(scheduler, job.job_id)
         logger.info(
             "Basket registered: {} (basket_size={}, job_id={})",
             name,

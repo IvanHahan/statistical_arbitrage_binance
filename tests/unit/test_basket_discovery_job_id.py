@@ -9,7 +9,6 @@ collapse all basket instances into one.
 
 from __future__ import annotations
 
-from tests.unit.conftest import published_trade_signals, published_trading_unlocks
 from src.jobs import BasketDiscoveryJob
 
 
@@ -42,3 +41,9 @@ def test_default_strategy_name_still_produces_valid_job_id():
     (backward compat with single-instance configs)."""
     job = BasketDiscoveryJob()  # default strategy_name="basket_strategy"
     assert job.job_id == "basket_discovery:basket_strategy"
+
+
+def test_discovery_job_boots_paused():
+    """Discovery stays paused until the paired strategy arms (JobStrategy parity)."""
+    job = BasketDiscoveryJob(strategy_name="basket_strategy_3")
+    assert job.is_paused is True

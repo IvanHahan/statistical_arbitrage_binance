@@ -94,6 +94,8 @@ class BasketDiscoveryJob(BaseJob):
         self._interval_sec = float(self.discovery_config.check_interval_sec)
 
         self._lock = asyncio.Lock()
+        # Boot paused until the paired strategy arms (mirrors JobStrategy).
+        self.pause()
 
     @property
     def interval_sec(self) -> float:
