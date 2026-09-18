@@ -74,10 +74,8 @@ strategies:
     screen_mode: llm_rank
     rank_nooa_max_iterations: 20
     exclude_open_symbols: true
-    # Directional multi-day: wider floor SL + trail/TP (stamped; global trail null).
-    stop_loss_pct: 0.04 # $80 on $2k — was 2% clipped to 1.5% (~$30 noise exits)
-    trailing_stop_activation_pct: 0.015 # arm after ~$30 profit
-    trailing_stop_pct: 0.01 # give back 1% from peak (~$20); presence enables trail
+    # Directional multi-day: floor SL + TP; no trail (was clipping winners under SL size).
+    stop_loss_pct: 0.04 # $80 on $2k
     take_profit_pct: 0.06 # ~$120
     max_holding_period: 604800 # 7d (global is null — stamp is the only cap)
 
@@ -104,8 +102,6 @@ strategies:
     position_budget_size: 2000.0
     trade_actions: [Buy, Sell]
     stop_loss_pct: 0.04
-    trailing_stop_activation_pct: 0.015
-    trailing_stop_pct: 0.01
     take_profit_pct: 0.06
     max_holding_period: 604800 # 7d
 
