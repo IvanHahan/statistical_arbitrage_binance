@@ -9,8 +9,10 @@ import pytest
 from src.agent_pipeline.analyzer import (
     analyze_candidate_sync,
     configure_trading_agents_pipeline,
+    has_explicit_short_thesis,
     normalize_action,
     reset_graph_for_tests,
+    resolve_futures_trade_action,
 )
 from src.agent_pipeline.pipeline import TradingAgentsPipeline
 from src.agent_pipeline.schemas import AgentCandidate
@@ -32,7 +34,8 @@ def _reset_pipeline():
         ("Sell recommendation", "Sell"),
         ("Hold for now", "Hold"),
         ({"action": "Overweight", "rating": "Overweight", "summary": "up"}, "Buy"),
-        ({"action": "Underweight", "rating": "Underweight"}, "Sell"),
+        # Underweight = trim/avoid, not a futures short entry.
+        ({"action": "Underweight", "rating": "Underweight"}, "Hold"),
         ({"action": "Hold", "rating": "Neutral", "rationale": "wait"}, "Hold"),
     ],
 )
@@ -48,7 +51,7 @@ def test_normalize_action(raw, expected_action):
         ("Buy", "Buy"),
         ("Overweight", "Buy"),
         ("Hold", "Hold"),
-        ("Underweight", "Sell"),
+        ("Underweight", "Hold"),
         ("Sell", "Sell"),
     ],
 )
@@ -72,16 +75,65 @@ def test_normalize_action_preserves_tier_for_conviction():
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("tier", ["**Underweight**", "Rating: Underweight", " sell "])
-def test_normalize_action_tolerates_markdown_and_labels(tier):
-    assert normalize_action(tier)[0] == "Sell"
+@pytest.mark.parametrize(
+    "tier,expected",
+    [
+        ("**Underweight**", "Hold"),
+        ("Rating: Underweight", "Hold"),
+        (" sell ", "Sell"),
+    ],
+)
+def test_normalize_action_tolerates_markdown_and_labels(tier, expected):
+    assert normalize_action(tier)[0] == expected
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "summary,expected",
+    [
+        ("Recommend exiting or avoiding the position", False),
+        ("Trim exposure; underweight vs peers", False),
+        ("Short-term volatility; do not buy", False),
+        ("Initiate a short position on weakness", True),
+        ("We are shorting the name into strength", True),
+        ("Consider sell-short if break fails", True),
+        ("Go short the perpetual", True),
+        ("", False),
+    ],
+)
+def test_has_explicit_short_thesis(summary, expected):
+    assert has_explicit_short_thesis(summary) is expected
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "action,rating,summary,expected",
+    [
+        ("Buy", "Buy", "bullish", "Buy"),
+        ("Buy", "Overweight", "constructive", "Buy"),
+        ("Hold", "Hold", "mixed", "Hold"),
+        ("Hold", "Underweight", "trim", "Hold"),
+        ("Sell", "Underweight", "initiate a short", "Hold"),
+        ("Sell", "Sell", "avoid / exit the name", "Hold"),
+        ("Sell", "Sell", "open a short on the break", "Sell"),
+        ("Sell", "Sell", "we are shorting here", "Sell"),
+    ],
+)
+def test_resolve_futures_trade_action(action, rating, summary, expected):
+    assert (
+        resolve_futures_trade_action(action, rating=rating, summary=summary)
+        == expected
+    )
 
 
 @pytest.mark.unit
 def test_pipeline_get_graph_uses_configured_analysts(monkeypatch):
     mock_cls = MagicMock(return_value=MagicMock())
     mock_config = MagicMock(
-        DEFAULT_CONFIG={"data_cache_dir": "/tmp/ta-cache", "results_dir": "/tmp/ta-results"}
+        DEFAULT_CONFIG={
+            "data_cache_dir": "/tmp/ta-cache",
+            "results_dir": "/tmp/ta-results",
+        }
     )
     monkeypatch.setitem(
         __import__("sys").modules,
@@ -113,7 +165,9 @@ def test_analyze_candidate_calls_propagate(monkeypatch):
     fake_graph = MagicMock()
     fake_graph.propagate.return_value = ({}, "BUY strongly")
     pipeline = TradingAgentsPipeline()
-    pipeline._get_graph = MagicMock(return_value=fake_graph)  # type: ignore[method-assign]
+    pipeline._get_graph = MagicMock(  # type: ignore[method-assign]
+        return_value=fake_graph
+    )
     configure_trading_agents_pipeline(pipeline)
 
     cand = AgentCandidate(yahoo_ticker="SOL-USD", binance_symbol="SOLUSDT")
@@ -136,7 +190,9 @@ def test_analyze_candidate_propagate_error_holds(monkeypatch):
     fake_graph = MagicMock()
     fake_graph.propagate.side_effect = RuntimeError("llm down")
     pipeline = TradingAgentsPipeline()
-    pipeline._get_graph = MagicMock(return_value=fake_graph)  # type: ignore[method-assign]
+    pipeline._get_graph = MagicMock(  # type: ignore[method-assign]
+        return_value=fake_graph
+    )
     configure_trading_agents_pipeline(pipeline)
 
     cand = AgentCandidate(yahoo_ticker="ETH-USD", binance_symbol="ETHUSDT")

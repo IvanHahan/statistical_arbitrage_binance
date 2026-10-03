@@ -144,6 +144,73 @@ async def test_buy_emits_trade_signal(strategy, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_sell_without_short_thesis_does_not_emit(strategy, monkeypatch):
+    """True short mode: portfolio Sell/avoid is not a futures short entry."""
+    published = []
+    alerts = AsyncMock()
+
+    async def fake_publish(event_type, payload):
+        published.append((event_type, payload))
+
+    monkeypatch.setattr(
+        "src.strategies.agent_strategy.get_bus",
+        lambda: MagicMock(publish=fake_publish),
+    )
+    monkeypatch.setattr(
+        "src.strategies.agent_strategy.publish_alert",
+        alerts,
+    )
+    strategy.start_listening()
+    await strategy.handle_decision(
+        AgentDecisionPayload(
+            strategy_name="agent_crypto",
+            yahoo_ticker="MSTR-USD",
+            binance_symbol="MSTRUSDT",
+            analysis_date="2026-10-03",
+            action="Sell",
+            rating="Sell",
+            summary="Recommend exiting or avoiding the position",
+        )
+    )
+    assert published == []
+    assert "short thesis" in alerts.await_args.args[0].lower()
+
+
+@pytest.mark.asyncio
+async def test_sell_with_short_thesis_emits_short(strategy, monkeypatch):
+    published = []
+
+    async def fake_publish(event_type, payload):
+        published.append(payload)
+
+    monkeypatch.setattr(
+        "src.strategies.agent_strategy.get_bus",
+        lambda: MagicMock(publish=fake_publish),
+    )
+    monkeypatch.setattr(
+        "src.strategies.agent_strategy.publish_alert",
+        AsyncMock(),
+    )
+    strategy.start_listening()
+    await strategy.handle_decision(
+        AgentDecisionPayload(
+            strategy_name="agent_crypto",
+            yahoo_ticker="NEAR-USD",
+            binance_symbol="NEARUSDT",
+            analysis_date="2026-10-03",
+            action="Sell",
+            rating="Sell",
+            summary="Initiate a short position into strength",
+        )
+    )
+    assert len(published) == 1
+    signal = Signal.model_validate_json(published[0]["data"])
+    assert signal.legs[0].side == "SELL"
+    assert signal.legs[0].symbol == "NEARUSDT"
+    assert signal.metadata["raw_action"] == "Sell"
+
+
+@pytest.mark.asyncio
 async def test_unmapped_equity_skips(position_crud, monkeypatch):
     cfg = AgentStrategyConfig(profile="equity_yahoo", symbol_map={})
     strategy = AgentStrategy(

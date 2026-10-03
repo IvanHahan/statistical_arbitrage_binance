@@ -28,6 +28,7 @@ from src.agent_pipeline.symbol_map import resolve_binance_symbol
 from src.data_operations.positions import PositionCRUD
 from src.domain import Signal, TradeLeg
 from src.infra.exchange.base import BaseExchangeClient
+from src.agent_pipeline.analyzer import resolve_futures_trade_action
 from src.jobs.base import JobState
 from src.services.event_bus import EventType, get_bus
 from src.strategies.job_strategy import JobStrategy
@@ -332,7 +333,14 @@ class AgentStrategy(JobStrategy):
                 )
                 await self.handle_decision(decision)
                 handled += 1
-                if decision.action in trade_actions:
+                # Count only futures-intent trades (Sell without short thesis
+                # must not consume entry slots).
+                trade_action = resolve_futures_trade_action(
+                    decision.action,
+                    rating=decision.rating,
+                    summary=decision.summary,
+                )
+                if trade_action in trade_actions:
                     open_budget -= 1
             logger.info(
                 f"AgentStrategy '{self.strategy_name}' handled "
@@ -374,11 +382,22 @@ class AgentStrategy(JobStrategy):
                 return
             trade_symbol = binance_symbol
 
-        action = decision.action
+        raw_action = decision.action
+        action = resolve_futures_trade_action(
+            raw_action,
+            rating=decision.rating,
+            summary=decision.summary,
+        )
         if action == "Hold" or action not in self.config.trade_actions:
+            if raw_action == "Sell" and action == "Hold":
+                reason = "Sell without explicit short thesis — no short"
+            elif (decision.rating or "").strip().lower() == "underweight":
+                reason = "Underweight → no short"
+            else:
+                reason = f"{raw_action} (no trade)"
             await publish_alert(
                 f"Agent {self.strategy_name}: {decision.yahoo_ticker} "
-                f"→ {action} (no trade)\n{decision.summary[:400]}",
+                f"→ {reason}\n{decision.summary[:400]}",
                 level="info",
             )
             return
@@ -421,9 +440,11 @@ class AgentStrategy(JobStrategy):
             "yahoo_ticker": decision.yahoo_ticker,
             "rating": decision.rating,
             "action": action,
+            "raw_action": raw_action,
             "summary": decision.summary[:2000],
             "analysis_date": decision.analysis_date,
             "source": "tradingagents",
+            "short_thesis_required": action == "Sell",
         }
         if decision.execution_symbol:
             metadata["execution_symbol"] = decision.execution_symbol

@@ -6,12 +6,15 @@ Only :class:`~src.strategies.agent_strategy.AgentStrategy` may invoke this modul
 
 from __future__ import annotations
 
-from typing import Any, Optional
+import re
+from typing import Any, Literal, Optional
 
 from src.agent_pipeline.pipeline import TradingAgentsPipeline, AssetType
 from src.agent_pipeline.schemas import AgentCandidate, AgentDecisionPayload
 
 _default_pipeline: TradingAgentsPipeline | None = None
+
+TradeAction = Literal["Buy", "Hold", "Sell"]
 
 
 def reset_graph_for_tests() -> None:
@@ -40,13 +43,66 @@ def get_trading_agents_pipeline() -> TradingAgentsPipeline:
 # bullish to most bearish (see tradingagents.agents.utils.rating
 # RATINGS_5_TIER). Mirrored here rather than imported because the library is
 # only installed in the runtime image, not in the local dev/test env.
+#
+# Underweight is Hold for futures entries: TA means "trim / avoid adding",
+# not "open a leveraged short".
 _TIER_TO_ACTION: dict[str, str] = {
     "buy": "Buy",
     "overweight": "Buy",
     "hold": "Hold",
-    "underweight": "Sell",
+    "underweight": "Hold",
     "sell": "Sell",
 }
+
+# Explicit short-entry language. Strips short-term / shortage noise first so
+# equity "Sell = avoid" prose does not become a futures short by accident.
+_SHORT_NOISE_RE = re.compile(
+    r"short[\s-]?term|shortly|shortage|shortfall|shortcut|shortcoming",
+    re.IGNORECASE,
+)
+_SHORT_THESIS_RE = re.compile(
+    r"(?:"
+    r"\bshort(?:ing|ed|s)?\b|"
+    r"\bshort[\s-]?sell(?:ing|s)?\b|"
+    r"\bsell(?:ing)?[\s-]?short\b|"
+    r"\bgo\s+short\b|"
+    r"\bopen(?:ing)?\s+(?:a\s+)?short\b|"
+    r"\bshort\s+position\b|"
+    r"\binitiate(?:d)?\s+(?:a\s+)?short\b"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def has_explicit_short_thesis(summary: str) -> bool:
+    """True when *summary* states an explicit short / short-sell intent."""
+    if not summary or not str(summary).strip():
+        return False
+    cleaned = _SHORT_NOISE_RE.sub(" ", str(summary))
+    return _SHORT_THESIS_RE.search(cleaned) is not None
+
+
+def resolve_futures_trade_action(
+    action: str,
+    rating: str = "",
+    summary: str = "",
+) -> TradeAction:
+    """Map portfolio-style Buy/Hold/Sell to a futures entry intent.
+
+    True short mode: ``Sell`` opens a short only when the summary contains an
+    explicit short thesis. ``Underweight`` never opens a short.
+    """
+    act = (action or "Hold").strip()
+    rate = (rating or "").strip().lower()
+    if act == "Buy":
+        return "Buy"
+    if rate == "underweight":
+        return "Hold"
+    if act == "Sell":
+        if has_explicit_short_thesis(summary):
+            return "Sell"
+        return "Hold"
+    return "Hold"
 
 
 def _tier_action(text: str) -> tuple[str, str] | None:
@@ -151,6 +207,8 @@ __all__ = [
     "analyze_candidate_sync",
     "configure_trading_agents_pipeline",
     "get_trading_agents_pipeline",
+    "has_explicit_short_thesis",
     "normalize_action",
     "reset_graph_for_tests",
+    "resolve_futures_trade_action",
 ]
