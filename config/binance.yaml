@@ -87,7 +87,8 @@ strategies:
     # Discover Binance TradFi EQUITY perps; hybrid = liquidity + Yahoo PE/PB.
     quant_shortlist: 30
     shortlist_pool_size: 150
-    sample_method: top_n
+    sample_method: epsilon # ~80% top-by-score + ~20% random explore
+    sample_epsilon: 0.2
     sample_seed: daily
     min_quote_volume_usd: 5000000
     max_abs_change_pct: 25
