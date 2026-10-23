@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, List
 
@@ -12,6 +11,7 @@ from nooa.decorators import strategy  # type: ignore[import-untyped]
 from nooa.strategies import CodeActStrategy  # type: ignore[import-untyped]
 from nooa.unifiedllm.registry import get_llm_client
 
+from src.agent_pipeline.llm_backend import resolve_ranker_llm
 from src.agent_pipeline.ranker_web import fetch_page_excerpt, search_web_summary
 from src.agent_pipeline.schemas import AgentCandidate
 
@@ -35,42 +35,20 @@ class RankerAgentTrace:
 
 
 def build_nooa_llm(config: "AgentStrategyConfig") -> Any:
-    """LiteLLM client for Zen / OpenAI-compatible ranker backend."""
-    base_url = os.environ.get("TRADINGAGENTS_LLM_BACKEND_URL", "").rstrip("/")
-    api_key = (
-        os.environ.get("OPENAI_COMPATIBLE_API_KEY")
-        or os.environ.get("OPENAI_API_KEY")
-        or ""
-    )
-    model = _resolve_nooa_model(config)
-    if base_url:
-        llm = get_llm_client(
-            f"openai/{model}",
-            api_base=base_url,
-            api_key=api_key,
-            temperature=0.2,
-            drop_params=True,
-        )
-    else:
-        llm = get_llm_client(
-            f"openai/{model}",
-            api_key=api_key,
-            temperature=0.2,
-            drop_params=True,
-        )
-    # Zen rejects Anthropic-style cache_control markers NOOA injects by default.
+    """LiteLLM client for the active TradingAgents backend (OpenRouter or OpenCode)."""
+    target = resolve_ranker_llm(rank_model=config.rank_model)
+    kwargs: dict[str, Any] = {
+        "api_key": target.api_key,
+        "temperature": 0.2,
+        "drop_params": True,
+    }
+    if target.base_url:
+        kwargs["api_base"] = target.base_url
+    llm = get_llm_client(target.litellm_model, **kwargs)
+    # OpenCode Zen and OpenRouter reject Anthropic cache_control markers
+    # that NOOA injects by default.
     llm.cache_control_injection_points = []
     return llm
-
-
-def _resolve_nooa_model(config: "AgentStrategyConfig") -> str:
-    if config.rank_model.strip():
-        return config.rank_model.strip()
-    return (
-        os.environ.get("TRADINGAGENTS_QUICK_THINK_LLM")
-        or os.environ.get("TRADINGAGENTS_DEEP_THINK_LLM")
-        or "deepseek-v4-flash"
-    )
 
 
 def _candidate_table(candidates: List[AgentCandidate]) -> str:

@@ -6,7 +6,13 @@ vars as ``src.agent_pipeline.analyzer``. Does not touch Redis or the bot.
 
 Examples::
 
-    # OpenCode Zen (chat/completions models only)
+    # OpenRouter (active default). Leave BACKEND_URL unset.
+    export TRADINGAGENTS_LLM_PROVIDER=openrouter
+    export OPENROUTER_API_KEY=...
+    export TRADINGAGENTS_DEEP_THINK_LLM=deepseek/deepseek-v4-pro-0813
+    export TRADINGAGENTS_QUICK_THINK_LLM=deepseek/deepseek-v4-flash-0731
+
+    # OpenCode Zen (alternative)
     export TRADINGAGENTS_LLM_PROVIDER=openai_compatible
     export TRADINGAGENTS_LLM_BACKEND_URL=https://opencode.ai/zen/v1
     export OPENAI_COMPATIBLE_API_KEY=...

@@ -16,7 +16,9 @@ Examples::
     # Load full strategy block from binance.yaml
     python scripts/test_agent_screener_funnel.py --strategy agent_crypto --pick-n 5
 
-Requires ``OPENAI_COMPATIBLE_API_KEY`` (Zen) or ``OPENAI_API_KEY`` for ranker LLM.
+Requires the key for the active backend: ``OPENROUTER_API_KEY`` when
+``TRADINGAGENTS_LLM_PROVIDER=openrouter``, or ``OPENAI_COMPATIBLE_API_KEY``
+for OpenCode Zen (``openai_compatible``).
 Web search uses keyless DuckDuckGo helpers inside the NOOA CodeAct agent.
 """
 
@@ -25,7 +27,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import os
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -132,6 +133,7 @@ async def _run_rank_with_trace(
 
 
 async def _async_main(args: argparse.Namespace) -> int:
+    from src.agent_pipeline.llm_backend import resolve_ranker_llm
     from src.agent_pipeline.screener import build_quant_shortlist
     from src.infra.exchange.binance_client import BinanceClient, BinanceClientConfig
     from src.strategies.agent_strategy import AgentStrategyConfig
@@ -167,9 +169,7 @@ async def _async_main(args: argparse.Namespace) -> int:
     print(f"max_abs_change_pct: {config.max_abs_change_pct}")
     print(f"pick_n (rank):      {pick_n}")
     print(f"screen_mode:        {config.screen_mode}")
-    key_set = bool(
-        os.environ.get("OPENAI_COMPATIBLE_API_KEY") or os.environ.get("OPENAI_API_KEY")
-    )
+    key_set = resolve_ranker_llm(rank_model=config.rank_model).api_key_set
     print(f"LLM key set:        {key_set}")
     print("--- stage 1: quant shortlist ---")
 

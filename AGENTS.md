@@ -155,7 +155,7 @@ active work see `docs/TRACKER.md`; for session continuity see `docs/HANDOFF.md`.
 ## Skills that auto-load
 - `methodology` — process SSOT (DoD, handoff, PR checklist, branching, coverage) + templates
 - `spec-first-development` — keep implementation anchored to scope/design/TRACKER
-- `dev-guidelines` — pre-implementation: classify work, branch correctly, green test baseline
+- `dev-guidelines` — shared Python coding standards: logging, package layout, models, component roles, composition root, utilities, config
 - `git-workflow` — git mechanics: branches, worktrees, subagent fan-out, commits, rebase/merge, force-push safety, branch cleanup, tags. **Always confirm with the user before committing, pushing, or merging.**
 
 Cite the methodology section by number (e.g. "methodology §6"); do not paraphrase the gates.
