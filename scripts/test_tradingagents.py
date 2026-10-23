@@ -9,8 +9,8 @@ Examples::
     # OpenRouter (active default). Leave BACKEND_URL unset.
     export TRADINGAGENTS_LLM_PROVIDER=openrouter
     export OPENROUTER_API_KEY=...
-    export TRADINGAGENTS_DEEP_THINK_LLM=deepseek/deepseek-v4-pro-0813
-    export TRADINGAGENTS_QUICK_THINK_LLM=deepseek/deepseek-v4-flash-0731
+    export TRADINGAGENTS_DEEP_THINK_LLM=openai/gpt-6.1-sol
+    export TRADINGAGENTS_QUICK_THINK_LLM=openai/gpt-6-luna
 
     # OpenCode Zen (alternative)
     export TRADINGAGENTS_LLM_PROVIDER=openai_compatible

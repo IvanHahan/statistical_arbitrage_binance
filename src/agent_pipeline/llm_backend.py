@@ -5,7 +5,7 @@ this module is its view of the same contract. Both backends stay supported:
 
 - ``openrouter`` — ``OPENROUTER_API_KEY``. Base URL defaults to
   ``https://openrouter.ai/api/v1`` when ``TRADINGAGENTS_LLM_BACKEND_URL``
-  is unset. Model ids are OpenRouter slugs (``deepseek/deepseek-v4-pro-0813``).
+  is unset. Model ids are OpenRouter slugs (``openai/gpt-6.1-sol``).
 - ``openai_compatible`` — ``OPENAI_COMPATIBLE_API_KEY`` plus an explicit
   ``TRADINGAGENTS_LLM_BACKEND_URL`` (OpenCode Zen: ``https://opencode.ai/zen/v1``).
   Model ids are the endpoint's own names (``deepseek-v4-pro``).
@@ -19,7 +19,7 @@ from dataclasses import dataclass
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 OPENCODE_ZEN_BASE_URL = "https://opencode.ai/zen/v1"
 
-_OPENROUTER_DEFAULT_MODEL = "deepseek/deepseek-v4-flash-0731"
+_OPENROUTER_DEFAULT_MODEL = "openai/gpt-6-luna"
 _OPENCODE_DEFAULT_MODEL = "deepseek-v4-flash"
 
 

@@ -83,6 +83,19 @@ def test_opencode_uses_compatible_key_not_openrouter(
 
 
 @pytest.mark.unit
+def test_openrouter_defaults_to_gpt6_luna(
+    clear_llm_env, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("TRADINGAGENTS_LLM_PROVIDER", "openrouter")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
+
+    target = resolve_ranker_llm()
+
+    assert target.model == "openai/gpt-6-luna"
+    assert target.litellm_model == "openrouter/openai/gpt-6-luna"
+
+
+@pytest.mark.unit
 def test_unset_provider_with_backend_url_stays_opencode(
     clear_llm_env, monkeypatch: pytest.MonkeyPatch
 ):
