@@ -111,9 +111,13 @@ def main() -> int:
         )
     )
     print(f"api key set:  {key_set}")
-    print("--- running propagate (may take several minutes) ---")
+
+    from src.agent_pipeline.llm_backend import cap_trading_agents_llms
 
     graph = TradingAgentsGraph(debug=args.debug, config=config)
+    output_cap = cap_trading_agents_llms(graph)
+    print(f"max_tokens:   {output_cap if output_cap is not None else 'unset'}")
+    print("--- running propagate (may take several minutes) ---")
     try:
         final_state, decision = graph.propagate(
             args.ticker, args.date, asset_type=args.asset_type

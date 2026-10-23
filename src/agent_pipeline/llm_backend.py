@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from typing import Any
 
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 OPENCODE_ZEN_BASE_URL = "https://opencode.ai/zen/v1"
@@ -103,6 +104,52 @@ def _model(provider: str, rank_model: str) -> str:
     return _OPENCODE_DEFAULT_MODEL
 
 
+# OpenRouter prices the reserved completion, and an unset cap becomes the
+# model maximum (65,536 for GPT-6). 2,048 fits a research note inside a
+# small credit balance. ``TRADINGAGENTS_MAX_TOKENS=none`` leaves it unset.
+_DEFAULT_MAX_TOKENS = 2048
+
+
+def tradingagents_max_tokens() -> int | None:
+    """Output-token cap for TradingAgents chat calls, or None if uncapped."""
+    raw = (os.environ.get("TRADINGAGENTS_MAX_TOKENS") or "").strip()
+    if raw.lower() in {"none", "unlimited"}:
+        return None
+    if raw == "":
+        return _DEFAULT_MAX_TOKENS
+    try:
+        cap = int(raw)
+    except ValueError as exc:
+        raise ValueError(
+            "TRADINGAGENTS_MAX_TOKENS must be a positive integer or "
+            f"'none', got {raw!r}"
+        ) from exc
+    if cap < 1:
+        raise ValueError(
+            f"TRADINGAGENTS_MAX_TOKENS must be a positive integer or 'none', got {cap}"
+        )
+    return cap
+
+
+def apply_output_token_cap(llm: Any) -> int | None:
+    """Set ``max_tokens`` on one chat client. Returns the cap applied."""
+    cap = tradingagents_max_tokens()
+    if cap is None or llm is None or not hasattr(llm, "max_tokens"):
+        return None
+    llm.max_tokens = cap
+    return cap
+
+
+def cap_trading_agents_llms(graph: Any) -> int | None:
+    """Cap the deep and quick TradingAgents clients. Returns the cap applied."""
+    cap: int | None = None
+    for name in ("deep_thinking_llm", "quick_thinking_llm"):
+        applied = apply_output_token_cap(getattr(graph, name, None))
+        if applied is not None:
+            cap = applied
+    return cap
+
+
 def _litellm_model(provider: str, model: str) -> str:
     if provider == "openrouter":
         if model.startswith("openrouter/"):
@@ -117,5 +164,8 @@ __all__ = [
     "OPENCODE_ZEN_BASE_URL",
     "OPENROUTER_BASE_URL",
     "RankerLlmTarget",
+    "apply_output_token_cap",
+    "cap_trading_agents_llms",
     "resolve_ranker_llm",
+    "tradingagents_max_tokens",
 ]

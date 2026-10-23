@@ -124,10 +124,14 @@ class TradingAgentsPipeline:
             config=DEFAULT_CONFIG.copy(),
             selected_analysts=selected_analysts,
         )
+        from src.agent_pipeline.llm_backend import cap_trading_agents_llms
+
+        output_cap = cap_trading_agents_llms(graph)
         self._graph_by_analysts[selected_analysts] = graph
         logger.info(
-            "TradingAgentsGraph initialized (analysts={})",
+            "TradingAgentsGraph initialized (analysts={} max_tokens={})",
             ",".join(selected_analysts),
+            output_cap if output_cap is not None else "unset",
         )
         return graph
 

@@ -7,7 +7,10 @@ import pytest
 from src.agent_pipeline.llm_backend import (
     OPENCODE_ZEN_BASE_URL,
     OPENROUTER_BASE_URL,
+    apply_output_token_cap,
+    cap_trading_agents_llms,
     resolve_ranker_llm,
+    tradingagents_max_tokens,
 )
 
 _LLM_ENV = (
@@ -15,6 +18,7 @@ _LLM_ENV = (
     "TRADINGAGENTS_LLM_BACKEND_URL",
     "TRADINGAGENTS_QUICK_THINK_LLM",
     "TRADINGAGENTS_DEEP_THINK_LLM",
+    "TRADINGAGENTS_MAX_TOKENS",
     "OPENROUTER_API_KEY",
     "OPENAI_COMPATIBLE_API_KEY",
     "OPENAI_API_KEY",
@@ -80,6 +84,42 @@ def test_opencode_uses_compatible_key_not_openrouter(
     assert target.api_key == "zen-key"
     assert target.model == "deepseek-v4-flash"
     assert target.litellm_model == "openai/deepseek-v4-flash"
+
+
+class _FakeLLM:
+    def __init__(self) -> None:
+        self.max_tokens = None
+
+
+@pytest.mark.unit
+def test_output_token_cap_defaults_to_2048(clear_llm_env):
+    assert tradingagents_max_tokens() == 2048
+
+
+@pytest.mark.unit
+def test_output_token_cap_can_be_disabled(clear_llm_env, monkeypatch):
+    monkeypatch.setenv("TRADINGAGENTS_MAX_TOKENS", "none")
+    llm = _FakeLLM()
+
+    assert tradingagents_max_tokens() is None
+    assert apply_output_token_cap(llm) is None
+    assert llm.max_tokens is None
+
+
+@pytest.mark.unit
+def test_output_token_cap_is_applied_to_both_clients(
+    clear_llm_env, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("TRADINGAGENTS_MAX_TOKENS", "1024")
+
+    class _Graph:
+        deep_thinking_llm = _FakeLLM()
+        quick_thinking_llm = _FakeLLM()
+
+    graph = _Graph()
+    assert cap_trading_agents_llms(graph) == 1024
+    assert graph.deep_thinking_llm.max_tokens == 1024
+    assert graph.quick_thinking_llm.max_tokens == 1024
 
 
 @pytest.mark.unit
