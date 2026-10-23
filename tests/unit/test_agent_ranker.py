@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from src.agent_pipeline.ranker import rank_candidates_llm
-from src.agent_pipeline.ranker_agent import RankerAgentTrace
+from src.agent_pipeline.ranker_agent import RankerAgentTrace, build_nooa_llm
 from src.agent_pipeline.schemas import AgentCandidate
 from src.strategies.agent_strategy import AgentStrategyConfig
 
@@ -64,3 +64,48 @@ async def test_rank_candidates_llm_fallback_on_error(monkeypatch):
     cfg = AgentStrategyConfig()
     out = await rank_candidates_llm(cands, 1, cfg)
     assert [c.yahoo_ticker for c in out] == ["AAPL"]
+
+
+@pytest.mark.unit
+def test_ranker_llm_uses_output_token_cap(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("TRADINGAGENTS_MAX_TOKENS", "1024")
+    monkeypatch.setenv("TRADINGAGENTS_LLM_PROVIDER", "openrouter")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
+    captured: dict[str, object] = {}
+
+    def _fake_get_llm_client(model: str, **kwargs: object) -> MagicMock:
+        captured["model"] = model
+        captured["kwargs"] = kwargs
+        return MagicMock()
+
+    monkeypatch.setattr(
+        "src.agent_pipeline.ranker_agent.get_llm_client",
+        _fake_get_llm_client,
+    )
+
+    build_nooa_llm(AgentStrategyConfig())
+
+    assert captured["kwargs"]["max_tokens"] == 1024  # type: ignore[index]
+
+
+@pytest.mark.unit
+def test_ranker_llm_leaves_max_tokens_unset_when_cap_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setenv("TRADINGAGENTS_MAX_TOKENS", "none")
+    monkeypatch.setenv("TRADINGAGENTS_LLM_PROVIDER", "openrouter")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
+    captured: dict[str, object] = {}
+
+    def _fake_get_llm_client(model: str, **kwargs: object) -> MagicMock:
+        captured["kwargs"] = kwargs
+        return MagicMock()
+
+    monkeypatch.setattr(
+        "src.agent_pipeline.ranker_agent.get_llm_client",
+        _fake_get_llm_client,
+    )
+
+    build_nooa_llm(AgentStrategyConfig())
+
+    assert "max_tokens" not in captured["kwargs"]  # type: ignore[operator]

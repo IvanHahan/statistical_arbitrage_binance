@@ -5,13 +5,17 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, List
 
+from loguru import logger
 from nooa import Agent  # type: ignore[attr-defined]
 from nooa.config.strategy_config import CodeActConfig  # type: ignore[import-untyped]
 from nooa.decorators import strategy  # type: ignore[import-untyped]
 from nooa.strategies import CodeActStrategy  # type: ignore[import-untyped]
 from nooa.unifiedllm.registry import get_llm_client
 
-from src.agent_pipeline.llm_backend import resolve_ranker_llm
+from src.agent_pipeline.llm_backend import (
+    resolve_ranker_llm,
+    tradingagents_max_tokens,
+)
 from src.agent_pipeline.ranker_web import fetch_page_excerpt, search_web_summary
 from src.agent_pipeline.schemas import AgentCandidate
 
@@ -44,7 +48,11 @@ def build_nooa_llm(config: "AgentStrategyConfig") -> Any:
     }
     if target.base_url:
         kwargs["api_base"] = target.base_url
+    cap = tradingagents_max_tokens()
+    if cap is not None:
+        kwargs["max_tokens"] = cap
     llm = get_llm_client(target.litellm_model, **kwargs)
+    logger.info("NOOA ranker LLM max_tokens={}", cap if cap is not None else "unset")
     # OpenCode Zen and OpenRouter reject Anthropic cache_control markers
     # that NOOA injects by default.
     llm.cache_control_injection_points = []

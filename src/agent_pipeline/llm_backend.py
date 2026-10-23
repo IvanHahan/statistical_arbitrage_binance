@@ -111,7 +111,7 @@ _DEFAULT_MAX_TOKENS = 2048
 
 
 def tradingagents_max_tokens() -> int | None:
-    """Output-token cap for TradingAgents chat calls, or None if uncapped."""
+    """Output-token cap for TradingAgents and the NOOA ranker, or None if uncapped."""
     raw = (os.environ.get("TRADINGAGENTS_MAX_TOKENS") or "").strip()
     if raw.lower() in {"none", "unlimited"}:
         return None
