@@ -164,17 +164,13 @@ services:
       start_period: 10s
 
   # ============================================================================
-  # TimescaleDB — TESTNET stack (host port 5432).
-  # See ADR-006 § D1 (two-stack topology; preserved unchanged by ADR-012):
-  # `POSTGRES_DB` is the same on both stacks (`trading_db`); the host
-  # port is the operator-facing identity. No `_testnet` / `_live` suffix
-  # on the DB name — the topology IS the identity.
+  # TimescaleDB — TESTNET stack. Same `POSTGRES_DB` on every stack
+  # (ADR-006 § D1); the container is the identity. No host port: Postgres
+  # stays on the Docker network only.
   # ============================================================================
   timescaledb-binance-testnet:
     image: timescale/timescaledb:2.11.2-pg15
     container_name: trading_timescaledb_binance_testnet
-    ports:
-      - "5432:5432"
     environment:
       POSTGRES_DB: trading_db
       POSTGRES_USER: postgres
@@ -193,13 +189,11 @@ services:
       start_period: 0s
 
   # ============================================================================
-  # TimescaleDB — LIVE stack (host port 5433).
+  # TimescaleDB — LIVE stack. Docker network only; no host port.
   # ============================================================================
   timescaledb-binance-live:
     image: timescale/timescaledb:2.11.2-pg15
     container_name: trading_timescaledb_binance_live
-    ports:
-      - "5433:5432"
     environment:
       POSTGRES_DB: trading_db
       POSTGRES_USER: postgres
@@ -225,8 +219,6 @@ services:
   redis:
     image: redis:7.2-alpine
     container_name: trading_redis
-    ports:
-      - "6379:6379"
     volumes:
       - redis_data:/data
     networks:
@@ -441,8 +433,6 @@ services:
   timescaledb-ibkr-testnet:
     image: timescale/timescaledb:2.11.2-pg15
     container_name: trading_timescaledb_ibkr_testnet
-    ports:
-      - "5434:5432"
     environment:
       POSTGRES_DB: trading_db
       POSTGRES_USER: postgres
@@ -463,8 +453,6 @@ services:
   timescaledb-ibkr-live:
     image: timescale/timescaledb:2.11.2-pg15
     container_name: trading_timescaledb_ibkr_live
-    ports:
-      - "5435:5432"
     environment:
       POSTGRES_DB: trading_db
       POSTGRES_USER: postgres

@@ -15,7 +15,7 @@ version: '3.9'
 
 services:
   # ============================================================================
-  # TimescaleDB - TESTNET stack (host port 5432; per ADR-006 § D1).
+  # TimescaleDB - TESTNET stack (ADR-006 § D1). Docker network only.
   # ============================================================================
   timescaledb-binance-testnet:
     image: timescale/timescaledb:latest-pg15
@@ -28,8 +28,6 @@ services:
     volumes:
       - trading_db_testnet_data:/var/lib/postgresql/data
       - ./scripts/init_db.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
-    ports:
-      - "5432:5432"
     networks:
       - trading-net
     healthcheck:
@@ -46,7 +44,7 @@ services:
         max-file: "3"
 
   # ============================================================================
-  # TimescaleDB - LIVE stack (host port 5433; per ADR-006 § D1).
+  # TimescaleDB - LIVE stack (ADR-006 § D1). Docker network only.
   # ============================================================================
   timescaledb-binance-live:
     image: timescale/timescaledb:latest-pg15
@@ -59,8 +57,6 @@ services:
     volumes:
       - trading_db_live_data:/var/lib/postgresql/data
       - ./scripts/init_db.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
-    ports:
-      - "5433:5432"
     networks:
       - trading-net
     healthcheck:
@@ -85,8 +81,6 @@ services:
     command: redis-server --appendonly yes --appendfsync everysec
     volumes:
       - trading_redis_data:/data
-    ports:
-      - "6379:6379"
     networks:
       - trading-net
     healthcheck:
@@ -454,8 +448,6 @@ services:
     volumes:
       - trading_db_ibkr_testnet_data:/var/lib/postgresql/data
       - ./scripts/init_db.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
-    ports:
-      - "5434:5432"
     networks:
       - trading-net
     healthcheck:
@@ -482,8 +474,6 @@ services:
     volumes:
       - trading_db_ibkr_live_data:/var/lib/postgresql/data
       - ./scripts/init_db.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
-    ports:
-      - "5435:5432"
     networks:
       - trading-net
     healthcheck:
