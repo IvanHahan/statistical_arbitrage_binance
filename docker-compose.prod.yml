@@ -260,7 +260,8 @@ services:
       READ_ONLY_API: "no"
       BYPASS_WARNING: "yes"
       TWOFA_TIMEOUT_ACTION: restart
-      RELOGIN_AFTER_TWOFA_TIMEOUT: "yes"
+      # A missed 2FA must not start another IBKR login.
+      RELOGIN_AFTER_TWOFA_TIMEOUT: "no"
       TWOFA_EXIT_INTERVAL: "180"
     entrypoint: ["/bin/sh", "-c"]
     command:
@@ -291,7 +292,8 @@ services:
       READ_ONLY_API: "no"
       BYPASS_WARNING: "yes"
       TWOFA_TIMEOUT_ACTION: restart
-      RELOGIN_AFTER_TWOFA_TIMEOUT: "yes"
+      # A missed 2FA must not start another IBKR login.
+      RELOGIN_AFTER_TWOFA_TIMEOUT: "no"
       TWOFA_EXIT_INTERVAL: "180"
     entrypoint: ["/bin/sh", "-c"]
     command:
