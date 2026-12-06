@@ -11,21 +11,21 @@ This module implements a trend-following strategy that:
 import asyncio
 import time
 import warnings
-from typing import Any, Dict, List, Optional, Set, cast
+from typing import Any, Dict, List, Optional, Set
 from uuid import uuid4
 
 import numpy as np
 from pydantic import BaseModel
 
-from src.domain import Candlestick, Position, Signal, TickData, TradeLeg
 from src.data_operations.positions import PositionCRUD
-from src.strategies.continuous_strategy import ContinuousStrategy, TickListener
-from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig, TrendAnalysis
+from src.domain import Candlestick, Position, Signal, TickData, TradeLeg
 from src.services.event_bus import EventType, get_bus
 from src.services.event_bus.in_memory import Listener
 from src.services.event_bus.market_symbols import publish_market_symbols_updated
 from src.services.event_bus.payloads import parse_tick_data
 from src.services.event_bus.service import RedisEventBusService
+from src.strategies.continuous_strategy import ContinuousStrategy, TickListener
+from src.strategies.price_tracker import PriceTracker, PriceTrackerConfig, TrendAnalysis
 from src.utils.logging import logger
 
 warnings.filterwarnings("ignore", category=np.exceptions.RankWarning)
@@ -748,9 +748,7 @@ class TrendStrategy(ContinuousStrategy, TickListener):
             EventType.TRADE_SIGNAL,
             {"data": signal.model_dump_json()},
         )
-        logger.debug(
-            f"Published signal {signal.id} for strategy {self.strategy_name}"
-        )
+        logger.debug(f"Published signal {signal.id} for strategy {self.strategy_name}")
 
     # ========================================================================
     # Utilities

@@ -15,14 +15,14 @@ from unittest.mock import AsyncMock
 import numpy as np
 import pytest
 
-from tests.unit.conftest import published_trade_signals
-from src.domain import Candlestick, Position, PositionLeg
 from src.data_operations.positions import PositionCRUD
+from src.domain import Candlestick, Position, PositionLeg
 from src.strategies.price_tracker import PriceTrackerConfig, TrendAnalysis
 from src.strategies.trend_strategy import (
     TrendStrategy,
     TrendStrategyConfig,
 )
+from tests.unit.conftest import published_trade_signals
 
 # ============================================================================
 # Fixtures

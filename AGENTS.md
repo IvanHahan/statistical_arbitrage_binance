@@ -12,7 +12,7 @@ stores positions, and Telegram provides operator controls.
 | Run the API | `make run` (port 8000) |
 | Start or stop the local stack | `make docker-up` (testnet default), `make docker-down` |
 | Build the shared image | `make build` |
-| Format touched Python files | Black (88 columns) and isort. `make format` formats all of `src` and `tests`. |
+| Format touched Python files | `ruff check --fix <paths>` then `ruff format <paths>`. `make format` runs both across `src` and `tests`. |
 | Validate code changes | `make lint && make type-check && make test-unit` |
 | Run broader checks | `make test`, `make test-integration`, `make test-cov` |
 

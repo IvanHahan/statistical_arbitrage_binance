@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import re
 import time
 from typing import Dict, Literal, Optional
@@ -17,9 +16,9 @@ from src.domain import ExecutionResult, Position, PositionLeg, Signal, TradeLeg
 from src.execution import BaseExecutionEngine
 from src.services.event_bus import EventType
 from src.services.event_bus.in_memory import Listener
+from src.services.event_bus.payloads import parse_signal
 from src.services.event_bus.service import RedisEventBusService
 from src.services.service import Service
-from src.services.event_bus.payloads import parse_signal
 from src.utils.alerts import publish_alert
 
 SERVICE_ID = "trading"
@@ -334,9 +333,9 @@ class TradingService(Service):
                     o.client_order_id: o.avg_price for o in execution_result.orders
                 }
                 expected_exit_prices = {
-                    o.client_order_id: l.price
-                    for o, l in zip(execution_result.orders, signal.legs)
-                    if l.price is not None
+                    order.client_order_id: leg.price
+                    for order, leg in zip(execution_result.orders, signal.legs)
+                    if leg.price is not None
                 }
 
                 close_metadata = dict(signal.metadata or {})
@@ -441,9 +440,7 @@ class TradingService(Service):
                 commission_rate=self.config.commission_rate,
             )
 
-        position.total_unrealized_pnl = sum(
-            leg.unrealized_pnl for leg in position.legs
-        )
+        position.total_unrealized_pnl = sum(leg.unrealized_pnl for leg in position.legs)
         position.total_expected_pnl = sum(leg.expected_pnl for leg in position.legs)
 
         position = await self.position_crud.create(
@@ -491,12 +488,8 @@ class TradingService(Service):
             position.total_unrealized_pnl = sum(
                 leg.unrealized_pnl for leg in position.legs
             )
-            position.total_realized_pnl = sum(
-                leg.realized_pnl for leg in position.legs
-            )
-            position.total_expected_pnl = sum(
-                leg.expected_pnl for leg in position.legs
-            )
+            position.total_realized_pnl = sum(leg.realized_pnl for leg in position.legs)
+            position.total_expected_pnl = sum(leg.expected_pnl for leg in position.legs)
 
         leg_updates = [
             (

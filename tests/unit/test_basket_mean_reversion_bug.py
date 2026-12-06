@@ -15,7 +15,6 @@ This file tests the bug + the mean-reversion PnL math so you can see
 what PnL a correct exit *would* produce.
 """
 
-from tests.unit.conftest import published_trade_signals
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
 
@@ -23,14 +22,15 @@ import numpy as np
 import pytest
 
 from src.basket_discovery.models import DiscoveredBasket
-from src.domain import Position, PositionLeg, Signal, TradeLeg
 from src.data_operations.positions import PositionCRUD
+from src.domain import Position, PositionLeg, Signal, TradeLeg
 from src.services.basket_strategy_service import (
     BasketStrategyConfig,
     BasketStrategyService,
 )
-from tests.unit.trading_service_helpers import make_mock_event_bus_service
 from src.services.trading_service import TradeManagerConfig, TradingService
+from tests.unit.conftest import published_trade_signals
+from tests.unit.trading_service_helpers import make_mock_event_bus_service
 
 
 def _make_strategy(
@@ -47,6 +47,7 @@ def _make_strategy(
         event_bus_service=make_mock_event_bus_service(),
         db_pool=None,
     )
+
 
 # ============================================================================
 # Helpers
@@ -256,7 +257,6 @@ async def test_trademanager_executes_close_signal(strategy, basket):
     mock_pm = AsyncMock(spec=PositionCRUD)
     mock_pm.get_all_active_positions = AsyncMock(return_value=[position])
     mock_pm.close_position = AsyncMock(return_value=position)
-    mock_consumer = MagicMock()
     mock_pub = MagicMock()
     mock_pub.publish = AsyncMock()
 
@@ -352,7 +352,6 @@ async def test_close_signal_with_correct_id(strategy, basket):
     mock_pm = AsyncMock(spec=PositionCRUD)
     mock_pm.get_all_active_positions = AsyncMock(return_value=[position])
     mock_pm.close_position = AsyncMock(return_value=position)
-    mock_consumer = MagicMock()
     mock_pub = MagicMock()
     mock_pub.publish = AsyncMock()
 

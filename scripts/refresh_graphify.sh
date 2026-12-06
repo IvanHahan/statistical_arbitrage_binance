@@ -20,6 +20,13 @@ if [ ! -x .venv/bin/graphify ]; then
     exit 1
 fi
 
-PYTHONHASHSEED=0 GRAPHIFY_OUT="$PWD/graphify-out" .venv/bin/graphify update src
-.venv/bin/graphify god-nodes --graph "$graph_path" --top 1 >/dev/null
+# A fresh output directory forces a full AST build and keeps the previous
+# graph intact if extraction or validation fails.
+mkdir -p graphify-out
+build_dir=$(mktemp -d "$PWD/graphify-out/.refresh.XXXXXX")
+trap 'rm -rf "$build_dir"' EXIT
+export GRAPHIFY_NO_AUTO_REFRESH=1
+PYTHONHASHSEED=0 GRAPHIFY_OUT="$build_dir" .venv/bin/graphify update src
+.venv/bin/graphify god-nodes --graph "$build_dir/graph.json" --top 1 >/dev/null
+mv "$build_dir/graph.json" "$graph_path"
 git add -- "$graph_path"

@@ -1,4 +1,4 @@
-from typing import Iterator, Optional, Type, Tuple, Any
+from typing import Any, Iterator, Optional, Tuple, Type
 
 from .agent_strategy import (
     AgentStrategy,

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import pytest
 from unittest.mock import AsyncMock, MagicMock
+
+import pytest
 
 from src.domain import AccountInfo, Position, PositionLeg
 from src.services.portfolio import configure_portfolio, get_portfolio_statistics

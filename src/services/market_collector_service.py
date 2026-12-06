@@ -11,11 +11,11 @@ from pydantic import BaseModel
 
 from src.domain import TickData
 from src.infra.exchange.base import BaseExchangeClient
-from src.services.market_data_feed import MarketDataFeed
 from src.services.event_bus import EventType
 from src.services.event_bus.in_memory import Listener
 from src.services.event_bus.market_symbols import MarketSymbolsUpdatedEvent
 from src.services.event_bus.service import RedisEventBusService
+from src.services.market_data_feed import MarketDataFeed
 from src.services.service import Service, make_service_state
 from src.utils.logging import logger
 
@@ -145,8 +145,7 @@ class MarketCollectorService(Service):
 
         if new_symbols != current_symbols:
             logger.info(
-                f"Symbol restart: {current_symbols or 'none'} → "
-                f"{new_symbols or 'none'}"
+                f"Symbol restart: {current_symbols or 'none'} → {new_symbols or 'none'}"
             )
             await self.update_symbols(new_symbols)
         else:
@@ -204,9 +203,7 @@ class MarketCollectorService(Service):
                     "Pre-fetch timed out after 5s; starting WS with empty cache"
                 )
             except Exception as exc:  # noqa: BLE001
-                logger.warning(
-                    f"Pre-fetch failed: {exc}; starting WS with empty cache"
-                )
+                logger.warning(f"Pre-fetch failed: {exc}; starting WS with empty cache")
 
         await self._publish_initial_ticks(self.symbols)
 
@@ -311,9 +308,7 @@ class MarketCollectorService(Service):
                 await self._publish_tick(tick)
                 published += 1
             except Exception as exc:  # noqa: BLE001
-                logger.warning(
-                    f"Failed to publish initial tick for {symbol}: {exc}"
-                )
+                logger.warning(f"Failed to publish initial tick for {symbol}: {exc}")
         if published:
             logger.info(
                 f"Published initial tick(s) for {published}/{len(symbols)} symbol(s)"
@@ -399,9 +394,7 @@ class MarketCollectorService(Service):
             ask_qty = float(entry.get("ask_qty", 0))
             timestamp_ms = int(entry.get("time", 0))
         except (TypeError, ValueError) as exc:
-            logger.warning(
-                f"prefetch_last_tickers: bad payload for {symbol}: {exc}"
-            )
+            logger.warning(f"prefetch_last_tickers: bad payload for {symbol}: {exc}")
             return False
 
         if bid <= 0 and ask <= 0:

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Set
 
-from src.agent_pipeline.screener_ibkr_quant import build_quant_shortlist_ibkr_anomaly
 from src.agent_pipeline.schemas import AgentCandidate
+from src.agent_pipeline.screener_ibkr_quant import build_quant_shortlist_ibkr_anomaly
 from src.infra.exchange.base import BaseExchangeClient
 
 if TYPE_CHECKING:

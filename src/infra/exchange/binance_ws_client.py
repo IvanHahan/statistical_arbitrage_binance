@@ -7,13 +7,13 @@ Consumes Binance combined streams (e.g., wss://fstream.binance.com/stream?stream
 import asyncio
 import json
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Union
 
 import websockets
 from websockets.exceptions import ConnectionClosed
 
 from src.domain import TickData
-from src.services.market_data_feed import MarketDataFeed, TickCallback
+from src.services.market_data_feed import TickCallback
 from src.utils.logging import logger
 
 from .binance_client import BinanceClientConfig

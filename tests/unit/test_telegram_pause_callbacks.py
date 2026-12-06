@@ -20,7 +20,11 @@ from src.telegram_bot.handlers import (
 )
 from src.telegram_bot.keyboards import (
     RUNNING_MODE_EXIT_ONLY as KB_EXIT_ONLY,
+)
+from src.telegram_bot.keyboards import (
     RUNNING_MODE_FULL as KB_FULL,
+)
+from src.telegram_bot.keyboards import (
     StrategyState,
 )
 
@@ -113,9 +117,7 @@ class TestStrategyStates:
         mock_iter.return_value = {"pairs_strategy": strategy}
         result = _strategy_states()
         assert result == {
-            "pairs_strategy": StrategyState(
-                is_listening=True, running_mode=KB_FULL
-            )
+            "pairs_strategy": StrategyState(is_listening=True, running_mode=KB_FULL)
         }
 
     @patch("src.telegram_bot.handlers._iter_registry_strategies")
@@ -254,9 +256,7 @@ class TestHandleStartLevelCallback:
             patch("src.telegram_bot.handlers._set_running_mode") as set_mode,
             patch("src.telegram_bot.handlers._strategy_states", return_value={}),
         ):
-            await _handle_start_level_callback(
-                callback_query, "start_level:pairs:full"
-            )
+            await _handle_start_level_callback(callback_query, "start_level:pairs:full")
 
         start.assert_awaited_once_with("pairs")
         set_mode.assert_not_called()

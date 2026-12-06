@@ -8,8 +8,8 @@ from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Set, Tuple
 
 from src.agent_pipeline.sampling_adapter import sample_agent_candidates
 from src.agent_pipeline.schemas import AgentCandidate
-from src.agent_pipeline.symbol_map import binance_to_yahoo
 from src.agent_pipeline.screener_ibkr_futures import build_quant_shortlist_ibkr_futures
+from src.agent_pipeline.symbol_map import binance_to_yahoo
 from src.domain import ExchangeSymbol, Position, Ticker24h
 from src.infra.exchange import BinanceClient
 from src.infra.exchange.base import BaseExchangeClient
@@ -47,11 +47,7 @@ def _trading_symbol_index(
     symbols: List[ExchangeSymbol],
 ) -> Dict[str, ExchangeSymbol]:
     """Map TRADING symbol → ExchangeSymbol."""
-    return {
-        s.symbol.upper(): s
-        for s in symbols
-        if s.status == "TRADING" and s.symbol
-    }
+    return {s.symbol.upper(): s for s in symbols if s.status == "TRADING" and s.symbol}
 
 
 def _passes_volume_filters(
@@ -209,8 +205,7 @@ async def build_quant_shortlist_crypto(
                 binance_symbol=t.symbol,
                 score=score,
                 reason=(
-                    f"volume={t.quote_volume:.0f} "
-                    f"chg={t.price_change_percent:.2f}%"
+                    f"volume={t.quote_volume:.0f} chg={t.price_change_percent:.2f}%"
                 ),
                 extras={
                     "quote_volume": t.quote_volume,
@@ -243,8 +238,7 @@ def _equity_candidates_volume_sort(
                 binance_symbol=t.symbol,
                 score=score,
                 reason=(
-                    f"volume={t.quote_volume:.0f} "
-                    f"chg={t.price_change_percent:.2f}%"
+                    f"volume={t.quote_volume:.0f} chg={t.price_change_percent:.2f}%"
                 ),
                 extras={
                     "quote_volume": t.quote_volume,
@@ -271,9 +265,7 @@ async def _equity_candidates_hybrid_sort(
     liq_scores = [_crypto_composite_score(t) for t, _ in filtered]
     liq_pcts = _percentile_ranks(liq_scores, higher_is_better=True)
 
-    tickers = [
-        (meta.base_asset or "").strip().upper() for _, meta in filtered
-    ]
+    tickers = [(meta.base_asset or "").strip().upper() for _, meta in filtered]
 
     async def _one(yahoo: str) -> Tuple[Optional[float], Optional[float]]:
         if not yahoo:
@@ -425,9 +417,7 @@ async def build_quant_shortlist(
 ) -> List[AgentCandidate]:
     """Profile-specific stage-1 quant shortlist."""
     if exchange_client is None:
-        logger.error(
-            f"Quant screener {config.profile} requires exchange_client"
-        )
+        logger.error(f"Quant screener {config.profile} requires exchange_client")
         return []
     if config.profile == "futures_ibkr":
         return await build_quant_shortlist_ibkr_futures(

@@ -6,11 +6,11 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from src.services.event_bus import EventType
 from src.services.basket_strategy_service import (
     BasketStrategyConfig,
     BasketStrategyService,
 )
+from src.services.event_bus import EventType
 from src.strategies.continuous_strategy import StrategyState
 from tests.unit.trading_service_helpers import make_mock_event_bus_service
 
@@ -143,9 +143,7 @@ async def test_arm_and_start_resumes_bound_discovery_job() -> None:
 
     await service.arm_and_start()
 
-    scheduler.resume_job.assert_called_once_with(
-        "basket_discovery:basket_strategy_3"
-    )
+    scheduler.resume_job.assert_called_once_with("basket_discovery:basket_strategy_3")
 
 
 @pytest.mark.asyncio
@@ -159,9 +157,7 @@ async def test_disarm_and_stop_pauses_bound_discovery_job() -> None:
     scheduler.reset_mock()
     await service.disarm_and_stop()
 
-    scheduler.pause_job.assert_called_once_with(
-        "basket_discovery:basket_strategy_3"
-    )
+    scheduler.pause_job.assert_called_once_with("basket_discovery:basket_strategy_3")
 
 
 @pytest.mark.asyncio

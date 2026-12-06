@@ -9,6 +9,7 @@ from typing import Iterable, List, Optional, Sequence
 
 import aiohttp
 import pandas as pd  # type: ignore[import-untyped]
+
 from src.utils.logging import logger
 
 _FAPI_BASE = "https://fapi.binance.com"

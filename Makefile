@@ -12,8 +12,8 @@ help:
 	@echo "  test-unit           - Run unit tests only (excludes integration)"
 	@echo "  test-integration    - Run integration tests only"
 	@echo "  test-cov            - Run tests with coverage report"
-	@echo "  lint                - Run flake8 linting"
-	@echo "  format              - Format code with black and isort"
+	@echo "  lint                - Run Ruff lint checks"
+	@echo "  format              - Apply safe Ruff fixes and format Python"
 	@echo "  type-check          - Run mypy type checking"
 	@echo "  check               - Run lint + type-check + test"
 	@echo "  clean               - Clean build artifacts and cache"
@@ -78,11 +78,11 @@ test-integration:
 
 # Code quality
 lint:
-	flake8 src tests
+	ruff check src tests
 
 format:
-	black src tests
-	isort src tests
+	ruff check --fix src tests
+	ruff format src tests
 
 type-check:
 	mypy src

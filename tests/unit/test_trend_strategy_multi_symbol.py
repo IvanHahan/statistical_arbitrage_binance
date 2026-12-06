@@ -13,14 +13,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from tests.unit.conftest import published_trade_signals
-from src.domain import Candlestick, Position, PositionLeg, TickData
 from src.data_operations.positions import PositionCRUD
+from src.domain import Candlestick, Position, PositionLeg, TickData
 from src.strategies.price_tracker import PriceTrackerConfig, TrendAnalysis
 from src.strategies.trend_strategy import (
     TrendStrategy,
     TrendStrategyConfig,
 )
+from tests.unit.conftest import published_trade_signals
 
 
 @pytest.fixture

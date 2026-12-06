@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from src.utils.config import Settings, validate_exchange_config, load_settings
+from src.utils.config import Settings, load_settings, validate_exchange_config
 
 
 class TestValidateExchangeConfig:

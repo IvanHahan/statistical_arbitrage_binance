@@ -6,12 +6,15 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from tests.unit.conftest import published_trade_signals, published_trading_locks
 from src.domain import Position, PositionCloseReason, PositionLeg, TickData
-from src.services.position_monitor_service import PositionMonitorConfig, PositionMonitorService
 from src.services.event_bus import EventType
-from tests.unit.trading_service_helpers import make_mock_event_bus_service
+from src.services.position_monitor_service import (
+    PositionMonitorConfig,
+    PositionMonitorService,
+)
 from src.strategies.price_tracker import PriceTracker
+from tests.unit.conftest import published_trade_signals, published_trading_locks
+from tests.unit.trading_service_helpers import make_mock_event_bus_service
 
 
 @pytest.fixture
@@ -193,9 +196,7 @@ class TestServiceLifecycle:
         assert position_monitor._event_bus_service.add_listener.call_count == 2
 
     @pytest.mark.asyncio
-    async def test_stop_removes_listeners(
-        self, position_monitor, mock_position_crud
-    ):
+    async def test_stop_removes_listeners(self, position_monitor, mock_position_crud):
         mock_position_crud.has_active_positions = AsyncMock(return_value=False)
         await position_monitor.start()
         await position_monitor.stop()
@@ -248,7 +249,9 @@ class TestTickDataProcessing:
         assert position_monitor._current_prices["BTCUSDT"] == 50100.0
 
     @pytest.mark.asyncio
-    async def test_on_tick_updates_positions(self, position_monitor, mock_position_crud):
+    async def test_on_tick_updates_positions(
+        self, position_monitor, mock_position_crud
+    ):
         """Test on_tick updates position PnL."""
         position_monitor._mark_running_monitoring()
 
@@ -291,7 +294,9 @@ class TestTickDataProcessing:
 class TestPnLCalculation:
     """Test PnL calculation methods."""
 
-    def test_calculate_combined_pnl_long_profit(self, position_monitor, sample_position):
+    def test_calculate_combined_pnl_long_profit(
+        self, position_monitor, sample_position
+    ):
         """Test combined PnL calculation for long profit."""
         # Set unrealized PnL for legs
         sample_position.legs[0].unrealized_pnl = 500.0  # BTC profit
@@ -460,7 +465,9 @@ class TestTrailingStopConditions:
 
         assert result is False
 
-    def test_trailing_stop_not_hit_profit_increase(self, position_monitor, sample_position):
+    def test_trailing_stop_not_hit_profit_increase(
+        self, position_monitor, sample_position
+    ):
         """Test trailing stop not triggered when profit increases."""
         position_monitor._initialize_position_risk_state(sample_position)
         risk_state = position_monitor._position_risk_state[sample_position.id]
@@ -473,7 +480,9 @@ class TestTrailingStopConditions:
 
         assert result is False
 
-    def test_trailing_stop_hit_drawdown_exceeded(self, position_monitor, sample_position):
+    def test_trailing_stop_hit_drawdown_exceeded(
+        self, position_monitor, sample_position
+    ):
         """Test trailing stop triggered when drawdown exceeds threshold."""
         position_monitor._initialize_position_risk_state(sample_position)
         risk_state = position_monitor._position_risk_state[sample_position.id]
@@ -571,7 +580,9 @@ class TestForceCloseSignal:
     """Test force close signal generation."""
 
     @pytest.mark.asyncio
-    async def test_trigger_close_creates_signal(self, position_monitor, sample_position):
+    async def test_trigger_close_creates_signal(
+        self, position_monitor, sample_position
+    ):
         """Test _trigger_close creates and publishes proper signal."""
         position_monitor._current_prices = {"BTCUSDT": 50100.0, "ETHUSDT": 3010.0}
 
@@ -640,7 +651,9 @@ class TestForceCloseSignal:
         assert not published_trading_locks()
 
     @pytest.mark.asyncio
-    async def test_trigger_close_opposite_sides(self, position_monitor, sample_position):
+    async def test_trigger_close_opposite_sides(
+        self, position_monitor, sample_position
+    ):
         """Test closing legs have opposite sides."""
         position_monitor._current_prices = {"BTCUSDT": 50100.0, "ETHUSDT": 3010.0}
 

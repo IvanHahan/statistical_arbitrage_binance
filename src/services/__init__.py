@@ -8,7 +8,12 @@ from src.services.registry import (
     init_service_registry,
     reset_service_registry,
 )
-from src.services.service import Service, ServiceSnapshot, ServiceState, make_service_state
+from src.services.service import (
+    Service,
+    ServiceSnapshot,
+    ServiceState,
+    make_service_state,
+)
 
 __all__ = [
     "PostgresService",
