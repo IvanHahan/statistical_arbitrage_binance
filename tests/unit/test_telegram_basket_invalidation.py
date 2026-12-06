@@ -1,7 +1,7 @@
 """Unit tests for Telegram basket invalidation (Status → Baskets submenu)."""
 
 from datetime import datetime, timedelta, timezone
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -11,18 +11,16 @@ from src.services.basket_strategy_service import (
     BasketStrategyService,
 )
 from src.services.event_bus import EventType
-from tests.unit.trading_service_helpers import make_mock_event_bus_service
 from src.services.registry import (
     ServiceRegistry,
     get_service_registry,
     init_service_registry,
 )
+from src.services.service import ServiceSnapshot
 from src.strategies.registry import (
     StrategyRegistry,
     init_strategy_registry,
-    reset_strategy_registry,
 )
-from src.services.service import ServiceSnapshot
 from src.telegram_bot.handlers import (
     _collect_active_baskets_by_strategy,
     _format_baskets_status_text,
@@ -39,6 +37,7 @@ from src.telegram_bot.keyboards import (
     get_invalidate_all_baskets_confirm_keyboard,
     get_status_keyboard,
 )
+from tests.unit.trading_service_helpers import make_mock_event_bus_service
 
 
 def _button_texts(markup):
@@ -69,7 +68,9 @@ def _discovered_basket(assets: tuple[str, ...]) -> DiscoveredBasket:
     )
 
 
-def _basket_strategy(name: str, assets_groups: list[tuple[str, ...]]) -> BasketStrategyService:
+def _basket_strategy(
+    name: str, assets_groups: list[tuple[str, ...]]
+) -> BasketStrategyService:
     position_crud = AsyncMock()
     position_crud.get_active_positions = AsyncMock(return_value=[])
     strategy = BasketStrategyService(
@@ -81,9 +82,7 @@ def _basket_strategy(name: str, assets_groups: list[tuple[str, ...]]) -> BasketS
     )
     for assets in assets_groups:
         basket = _discovered_basket(assets)
-        strategy.add_basket(
-            assets, discovered=basket, expires_at=basket.expires_at
-        )
+        strategy.add_basket(assets, discovered=basket, expires_at=basket.expires_at)
     return strategy
 
 
@@ -233,9 +232,7 @@ async def test_invalidate_all_baskets_confirm_publishes_per_strategy():
 
     event_bus = get_service_registry().get("event_bus")
     assert event_bus.publish.await_count == 2
-    event_types = [
-        call.args[0] for call in event_bus.publish.await_args_list
-    ]
+    event_types = [call.args[0] for call in event_bus.publish.await_args_list]
     assert event_types == [
         EventType.BASKETS_INVALIDATE,
         EventType.BASKETS_INVALIDATE,

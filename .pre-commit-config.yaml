@@ -5,29 +5,20 @@ repos:
     hooks:
       - id: trailing-whitespace
       - id: end-of-file-fixer
+        exclude: ^graphify-out/graph\.json$
       - id: check-yaml
       - id: check-added-large-files
+        exclude: ^graphify-out/graph\.json$
       - id: check-merge-conflict
       - id: debug-statements
       - id: check-docstring-first
 
-  - repo: https://github.com/psf/black
-    rev: 23.9.1
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.12.12
     hooks:
-      - id: black
-        language_version: python3.11
-
-  - repo: https://github.com/pycqa/isort
-    rev: 5.12.0
-    hooks:
-      - id: isort
-        args: ["--profile", "black"]
-
-  - repo: https://github.com/pycqa/flake8
-    rev: 6.1.0
-    hooks:
-      - id: flake8
-        additional_dependencies: [flake8-docstrings]
+      - id: ruff-check
+        args: [--fix]
+      - id: ruff-format
 
   - repo: https://github.com/pre-commit/mirrors-mypy
     rev: v1.6.1
@@ -39,7 +30,13 @@ repos:
     hooks:
       - id: check-secrets
         name: Check for secrets
-        entry: bash -c 'if grep -r -i -E "(api_key|secret_key|password|token)\s*=\s*[\"'\''][^\"'\'']+[\"'\'']" --include="*.py" --include="*.yaml" --include="*.yml" --include="*.env" . --exclude-dir=.git; then echo "Possible secrets detected!"; exit 1; fi'
+        entry: bash -c 'if grep -r -i -E "(api_key|secret_key|password|token)\s*=\s*[\"'\''][^\"'\'']+[\"'\'']" --include="*.py" --include="*.yaml" --include="*.yml" --include="*.env" . --exclude-dir=.git --exclude-dir=.venv; then echo "Possible secrets detected!"; exit 1; fi'
         language: system
         files: \.(py|yaml|yml|env)$
-        stages: [commit]
+        stages: [pre-commit]
+      - id: refresh-graphify
+        name: Refresh the Graphify code graph
+        entry: sh scripts/refresh_graphify.sh
+        language: system
+        pass_filenames: false
+        always_run: true

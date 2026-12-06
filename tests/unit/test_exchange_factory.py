@@ -39,8 +39,8 @@ def test_build_exchange_resources_ibkr():
         ),
     )
     resources = build_exchange_resources(settings)
-    from src.infra.exchange.ibkr_client import IBKRClient
     from src.execution.ibkr import IBKRExecutionEngine
+    from src.infra.exchange.ibkr_client import IBKRClient
 
     assert isinstance(resources.client, IBKRClient)
     assert isinstance(resources.execution_engine, IBKRExecutionEngine)

@@ -10,7 +10,6 @@ import pytest
 from src.services.registry import ServiceRegistry
 from src.services.service import Service, ServiceState, make_service_state
 
-
 # ---------------------------------------------------------------------------
 # Test doubles
 # ---------------------------------------------------------------------------

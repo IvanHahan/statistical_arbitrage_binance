@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from src.domain import Position, PositionLeg
 from src.telegram_bot.handlers import (
     _handle_close_all_positions_callback,
     _handle_close_all_positions_cancel_callback,
@@ -29,7 +30,6 @@ from src.telegram_bot.handlers import (
     _parse_close_callback_strategy,
     handle_callback,
 )
-from tests.unit.conftest import register_test_service
 from src.telegram_bot.keyboards import (
     get_close_all_confirm_keyboard,
     get_close_position_confirm_keyboard,
@@ -37,9 +37,7 @@ from src.telegram_bot.keyboards import (
     get_positions_keyboard,
     get_positions_strategy_keyboard,
 )
-
-
-from src.domain import Position, PositionLeg
+from tests.unit.conftest import register_test_service
 
 
 def _position(id: str, strategy_type: str, unrealized_pnl: float) -> Position:
@@ -167,9 +165,14 @@ def test_close_position_confirm_keyboard_callbacks():
 
 
 def test_parse_close_callback_strategy_valid():
-    assert _parse_close_callback_strategy("close_all_positions:all", "close_all_positions") == "all"
     assert (
-        _parse_close_callback_strategy("close_all_positions:basket", "close_all_positions")
+        _parse_close_callback_strategy("close_all_positions:all", "close_all_positions")
+        == "all"
+    )
+    assert (
+        _parse_close_callback_strategy(
+            "close_all_positions:basket", "close_all_positions"
+        )
         == "basket"
     )
 
@@ -177,11 +180,16 @@ def test_parse_close_callback_strategy_valid():
 def test_parse_close_callback_strategy_legacy_no_strategy_defaults_to_all():
     """Callbacks emitted before T-046 (without the ``:<strategy>`` suffix)
     are treated as the ``all`` view."""
-    assert _parse_close_callback_strategy("close_all_positions", "close_all_positions") == "all"
+    assert (
+        _parse_close_callback_strategy("close_all_positions", "close_all_positions")
+        == "all"
+    )
 
 
 def test_parse_close_callback_strategy_malformed_defaults_to_all():
-    assert _parse_close_callback_strategy("other:action", "close_all_positions") == "all"
+    assert (
+        _parse_close_callback_strategy("other:action", "close_all_positions") == "all"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -206,7 +214,10 @@ async def test_close_position_first_tap_renders_confirm_keyboard():
 
     callback_query.answer.assert_awaited_once()
     callback_query.edit_message_text.assert_awaited_once()
-    text, kwargs = callback_query.edit_message_text.call_args.args[0], callback_query.edit_message_text.call_args.kwargs
+    text, kwargs = (
+        callback_query.edit_message_text.call_args.args[0],
+        callback_query.edit_message_text.call_args.kwargs,
+    )
     assert "Are you sure" in text
     markup = kwargs["reply_markup"]
     assert "close_pos_confirm:pos-1" in _callback_data(markup)
@@ -241,9 +252,17 @@ async def test_close_position_confirm_executes_close():
     callback_query = MagicMock()
     callback_query.answer = AsyncMock()
 
-    with patch("src.telegram_bot.handlers._get_position_crud", return_value=position_crud), \
-         patch("src.telegram_bot.handlers._render_positions_strategy_list", new=AsyncMock()) as render:
-        await _handle_close_position_confirm_callback(callback_query, "close_pos_confirm:pos-1")
+    with (
+        patch(
+            "src.telegram_bot.handlers._get_position_crud", return_value=position_crud
+        ),
+        patch(
+            "src.telegram_bot.handlers._render_positions_strategy_list", new=AsyncMock()
+        ) as render,
+    ):
+        await _handle_close_position_confirm_callback(
+            callback_query, "close_pos_confirm:pos-1"
+        )
 
     trading_service.close_position.assert_awaited_once_with("pos-1")
     render.assert_awaited_once()
@@ -257,9 +276,17 @@ async def test_close_position_cancel_returns_to_strategy_list():
     callback_query = MagicMock()
     callback_query.answer = AsyncMock()
 
-    with patch("src.telegram_bot.handlers._get_position_crud", return_value=position_crud), \
-         patch("src.telegram_bot.handlers._render_positions_strategy_list", new=AsyncMock()) as render:
-        await _handle_close_position_cancel_callback(callback_query, "close_pos_cancel:pos-1")
+    with (
+        patch(
+            "src.telegram_bot.handlers._get_position_crud", return_value=position_crud
+        ),
+        patch(
+            "src.telegram_bot.handlers._render_positions_strategy_list", new=AsyncMock()
+        ) as render,
+    ):
+        await _handle_close_position_cancel_callback(
+            callback_query, "close_pos_cancel:pos-1"
+        )
 
     callback_query.answer.assert_awaited_once_with("Cancelled position close.")
     render.assert_awaited_once()
@@ -273,17 +300,26 @@ async def test_close_position_cancel_returns_to_strategy_list():
 @pytest.mark.asyncio
 async def test_close_all_first_tap_renders_confirm_keyboard():
     position_crud = MagicMock()
-    position_crud.get_all_active_positions = AsyncMock(return_value=[_position("p1", "pairs", 1.0)])
+    position_crud.get_all_active_positions = AsyncMock(
+        return_value=[_position("p1", "pairs", 1.0)]
+    )
 
     callback_query = MagicMock()
     callback_query.answer = AsyncMock()
     callback_query.edit_message_text = AsyncMock()
 
-    with patch("src.telegram_bot.handlers._get_position_crud", return_value=position_crud):
-        await _handle_close_all_positions_callback(callback_query, "close_all_positions:all")
+    with patch(
+        "src.telegram_bot.handlers._get_position_crud", return_value=position_crud
+    ):
+        await _handle_close_all_positions_callback(
+            callback_query, "close_all_positions:all"
+        )
 
     callback_query.answer.assert_awaited_once()
-    text, kwargs = callback_query.edit_message_text.call_args.args[0], callback_query.edit_message_text.call_args.kwargs
+    text, kwargs = (
+        callback_query.edit_message_text.call_args.args[0],
+        callback_query.edit_message_text.call_args.kwargs,
+    )
     assert "close ALL 1 position(s)" in text
     markup = kwargs["reply_markup"]
     assert "close_all_positions_confirm:all" in _callback_data(markup)
@@ -301,7 +337,9 @@ async def test_close_all_first_tap_no_positions():
     with patch(
         "src.telegram_bot.handlers._get_position_crud", return_value=position_crud
     ):
-        await _handle_close_all_positions_callback(callback_query, "close_all_positions:all")
+        await _handle_close_all_positions_callback(
+            callback_query, "close_all_positions:all"
+        )
 
     callback_query.answer.assert_awaited_once_with("No positions to close.")
     callback_query.edit_message_text.assert_not_awaited()
@@ -318,7 +356,9 @@ async def test_close_all_confirm_executes_close():
     callback_query.edit_message_text = AsyncMock()
 
     with patch("src.telegram_bot.handlers._strategy_states", return_value={}):
-        await _handle_close_all_positions_confirm_callback(callback_query, "close_all_positions_confirm:all")
+        await _handle_close_all_positions_confirm_callback(
+            callback_query, "close_all_positions_confirm:all"
+        )
 
     trading_service.close_all_positions.assert_awaited_once()
     callback_query.edit_message_text.assert_awaited_once()
@@ -327,15 +367,21 @@ async def test_close_all_confirm_executes_close():
 @pytest.mark.asyncio
 async def test_close_all_cancel_restores_all_positions_view():
     position_crud = MagicMock()
-    position_crud.get_all_active_positions = AsyncMock(return_value=[_position("p1", "pairs", 1.0)])
+    position_crud.get_all_active_positions = AsyncMock(
+        return_value=[_position("p1", "pairs", 1.0)]
+    )
 
     client = MagicMock()
     callback_query = MagicMock()
     callback_query.answer = AsyncMock()
     callback_query.edit_message_text = AsyncMock()
 
-    with patch("src.telegram_bot.handlers._get_position_crud", return_value=position_crud):
-        await _handle_close_all_positions_cancel_callback(client, callback_query, "close_all_positions_cancel:all")
+    with patch(
+        "src.telegram_bot.handlers._get_position_crud", return_value=position_crud
+    ):
+        await _handle_close_all_positions_cancel_callback(
+            client, callback_query, "close_all_positions_cancel:all"
+        )
 
     callback_query.answer.assert_awaited_once_with("Cancelled close all.")
     callback_query.edit_message_text.assert_awaited_once()
@@ -353,12 +399,19 @@ async def test_close_all_cancel_restores_strategy_view():
     callback_query.answer = AsyncMock()
     callback_query.edit_message_text = AsyncMock()
 
-    with patch("src.telegram_bot.handlers._get_position_crud", return_value=position_crud):
-        await _handle_close_all_positions_cancel_callback(client, callback_query, "close_all_positions_cancel:basket")
+    with patch(
+        "src.telegram_bot.handlers._get_position_crud", return_value=position_crud
+    ):
+        await _handle_close_all_positions_cancel_callback(
+            client, callback_query, "close_all_positions_cancel:basket"
+        )
 
     callback_query.answer.assert_awaited_once_with("Cancelled close all.")
     callback_query.edit_message_text.assert_awaited_once()
-    text, kwargs = callback_query.edit_message_text.call_args.args[0], callback_query.edit_message_text.call_args.kwargs
+    text, kwargs = (
+        callback_query.edit_message_text.call_args.args[0],
+        callback_query.edit_message_text.call_args.kwargs,
+    )
     assert "📊 basket" in text
     markup = kwargs["reply_markup"]
     assert "close_all_positions:basket" in _callback_data(markup)
@@ -380,11 +433,18 @@ async def test_close_profitable_first_tap_renders_confirm_keyboard():
     callback_query.answer = AsyncMock()
     callback_query.edit_message_text = AsyncMock()
 
-    with patch("src.telegram_bot.handlers._get_position_crud", return_value=position_crud):
-        await _handle_close_profitable_positions_callback(callback_query, "close_profitable_positions:all")
+    with patch(
+        "src.telegram_bot.handlers._get_position_crud", return_value=position_crud
+    ):
+        await _handle_close_profitable_positions_callback(
+            callback_query, "close_profitable_positions:all"
+        )
 
     callback_query.answer.assert_awaited_once()
-    text, kwargs = callback_query.edit_message_text.call_args.args[0], callback_query.edit_message_text.call_args.kwargs
+    text, kwargs = (
+        callback_query.edit_message_text.call_args.args[0],
+        callback_query.edit_message_text.call_args.kwargs,
+    )
     assert "close 1 profitable position(s)" in text
     assert "Total unrealized PnL: 10.0000" in text
     markup = kwargs["reply_markup"]
@@ -394,13 +454,19 @@ async def test_close_profitable_first_tap_renders_confirm_keyboard():
 @pytest.mark.asyncio
 async def test_close_profitable_first_tap_no_profitable():
     position_crud = MagicMock()
-    position_crud.get_all_active_positions = AsyncMock(return_value=[_position("p1", "pairs", -1.0)])
+    position_crud.get_all_active_positions = AsyncMock(
+        return_value=[_position("p1", "pairs", -1.0)]
+    )
 
     callback_query = MagicMock()
     callback_query.answer = AsyncMock()
 
-    with patch("src.telegram_bot.handlers._get_position_crud", return_value=position_crud):
-        await _handle_close_profitable_positions_callback(callback_query, "close_profitable_positions:all")
+    with patch(
+        "src.telegram_bot.handlers._get_position_crud", return_value=position_crud
+    ):
+        await _handle_close_profitable_positions_callback(
+            callback_query, "close_profitable_positions:all"
+        )
 
     callback_query.answer.assert_awaited_once_with("No profitable positions to close.")
 
@@ -416,9 +482,17 @@ async def test_close_profitable_confirm_executes_close():
     callback_query = MagicMock()
     callback_query.answer = AsyncMock()
 
-    with patch("src.telegram_bot.handlers._get_position_crud", return_value=position_crud), \
-         patch("src.telegram_bot.handlers._render_positions_strategy_list", new=AsyncMock()) as render:
-        await _handle_close_profitable_positions_confirm_callback(callback_query, "close_profitable_positions_confirm:all")
+    with (
+        patch(
+            "src.telegram_bot.handlers._get_position_crud", return_value=position_crud
+        ),
+        patch(
+            "src.telegram_bot.handlers._render_positions_strategy_list", new=AsyncMock()
+        ) as render,
+    ):
+        await _handle_close_profitable_positions_confirm_callback(
+            callback_query, "close_profitable_positions_confirm:all"
+        )
 
     trading_service.close_profitable_positions.assert_awaited_once()
     render.assert_awaited_once()
@@ -436,8 +510,12 @@ async def test_close_profitable_cancel_restores_strategy_view():
     callback_query.answer = AsyncMock()
     callback_query.edit_message_text = AsyncMock()
 
-    with patch("src.telegram_bot.handlers._get_position_crud", return_value=position_crud):
-        await _handle_close_profitable_positions_cancel_callback(client, callback_query, "close_profitable_positions_cancel:basket")
+    with patch(
+        "src.telegram_bot.handlers._get_position_crud", return_value=position_crud
+    ):
+        await _handle_close_profitable_positions_cancel_callback(
+            client, callback_query, "close_profitable_positions_cancel:basket"
+        )
 
     callback_query.answer.assert_awaited_once_with("Cancelled close profitable.")
     callback_query.edit_message_text.assert_awaited_once()
@@ -462,8 +540,14 @@ async def test_handle_callback_routes_close_position_confirm():
     position_crud = MagicMock()
     position_crud.get_all_active_positions = AsyncMock(return_value=[])
 
-    with patch("src.telegram_bot.handlers._get_position_crud", return_value=position_crud), \
-         patch("src.telegram_bot.handlers._render_positions_strategy_list", new=AsyncMock()):
+    with (
+        patch(
+            "src.telegram_bot.handlers._get_position_crud", return_value=position_crud
+        ),
+        patch(
+            "src.telegram_bot.handlers._render_positions_strategy_list", new=AsyncMock()
+        ),
+    ):
         await handle_callback(MagicMock(), callback_query)
 
     trading_service.close_position.assert_awaited_once_with("pos-1")
@@ -478,8 +562,14 @@ async def test_handle_callback_routes_close_position_cancel():
     position_crud = MagicMock()
     position_crud.get_all_active_positions = AsyncMock(return_value=[])
 
-    with patch("src.telegram_bot.handlers._get_position_crud", return_value=position_crud), \
-         patch("src.telegram_bot.handlers._render_positions_strategy_list", new=AsyncMock()) as render:
+    with (
+        patch(
+            "src.telegram_bot.handlers._get_position_crud", return_value=position_crud
+        ),
+        patch(
+            "src.telegram_bot.handlers._render_positions_strategy_list", new=AsyncMock()
+        ) as render,
+    ):
         await handle_callback(MagicMock(), callback_query)
 
     render.assert_awaited_once()
@@ -493,9 +583,13 @@ async def test_handle_callback_routes_close_all_positions():
     callback_query.edit_message_text = AsyncMock()
 
     position_crud = MagicMock()
-    position_crud.get_all_active_positions = AsyncMock(return_value=[_position("p1", "pairs", 1.0)])
+    position_crud.get_all_active_positions = AsyncMock(
+        return_value=[_position("p1", "pairs", 1.0)]
+    )
 
-    with patch("src.telegram_bot.handlers._get_position_crud", return_value=position_crud):
+    with patch(
+        "src.telegram_bot.handlers._get_position_crud", return_value=position_crud
+    ):
         await handle_callback(MagicMock(), callback_query)
 
     callback_query.edit_message_text.assert_awaited_once()

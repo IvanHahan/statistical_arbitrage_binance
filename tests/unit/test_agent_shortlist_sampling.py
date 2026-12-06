@@ -2,8 +2,8 @@
 
 import pytest
 
-from src.agent_pipeline.schemas import AgentCandidate
 from src.agent_pipeline.sampling_adapter import sample_agent_candidates
+from src.agent_pipeline.schemas import AgentCandidate
 from src.strategies.agent_strategy import AgentStrategyConfig
 
 

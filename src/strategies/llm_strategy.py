@@ -4,9 +4,9 @@ from typing import Any, List, Optional, cast
 from loguru import logger
 from pydantic import BaseModel
 
+from src.data_operations.positions import PositionCRUD
 from src.llm.openai_client import OpenAIClient
 from src.llm.parsers import parse_json, parse_output_with_thinking
-from src.data_operations.positions import PositionCRUD
 from src.services.event_bus.service import RedisEventBusService
 from src.strategies.trend_strategy import (
     TrendAnalysis,

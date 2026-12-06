@@ -12,21 +12,21 @@ import yaml
 from pydantic import BaseModel, Field, model_validator
 from pydantic_settings import BaseSettings as PydanticBaseSettings
 
+from src.agent_pipeline.pipeline import TradingAgentsPipelineConfig
 from src.basket_discovery.models import BasketDiscoveryConfig
 from src.execution import ExecutionConfig
 from src.infra.db import DatabaseConfig
 from src.infra.exchange.binance_client import BinanceClientConfig
 from src.infra.exchange.ibkr_config import IBKRClientConfig
 from src.infra.redis_client import RedisConfig
-from src.services.market_collector_service import MarketCollectorConfig
 from src.jobs.position_reconciler import PositionReconcilerConfig
-from src.services.position_monitor_service import PositionMonitorConfig
 from src.services.basket_strategy_service import BasketStrategyConfig
+from src.services.market_collector_service import MarketCollectorConfig
+from src.services.position_monitor_service import PositionMonitorConfig
+from src.services.trading_service import TradeManagerConfig
+from src.strategies.agent_strategy import AgentStrategyConfig, is_agent_strategy
 from src.strategies.llm_strategy import LLMStrategyConfig
 from src.strategies.trend_strategy import TrendStrategyConfig
-from src.strategies.agent_strategy import AgentStrategyConfig, is_agent_strategy
-from src.services.trading_service import TradeManagerConfig
-from src.agent_pipeline.pipeline import TradingAgentsPipelineConfig
 from src.utils.logging import logger
 from src.utils.market_hours import TradingSessionConfig
 

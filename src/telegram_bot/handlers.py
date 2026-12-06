@@ -8,11 +8,11 @@ from loguru import logger
 from pyrogram import Client
 from pyrogram.types import CallbackQuery, Message
 
-from src.domain import Position
 from src.data_operations.positions import PositionCRUD
-from src.services.portfolio import get_portfolio_statistics
+from src.domain import Position
 from src.services.basket_strategy_service import BasketStrategyService
 from src.services.market_collector_service import collector_state_label
+from src.services.portfolio import get_portfolio_statistics
 from src.services.position_monitor_service import PositionMonitorService
 from src.services.postgres_service import PostgresService
 from src.services.redis_service import RedisService
@@ -23,13 +23,14 @@ from src.strategies.job_strategy import JobStrategy
 from src.strategies.registry import get_strategy_registry, reset_strategy_registry
 from src.strategies.strategy import Strategy
 from src.telegram_bot.utils import TELEGRAM_MAX_MESSAGE_LENGTH, split_message
-from src.utils.visualization import draw_bar_chart, draw_pie_chart
 from src.utils.market_hours import is_session_open, next_session_open
+from src.utils.visualization import draw_bar_chart, draw_pie_chart
 
 from .keyboards import (
     RUNNING_MODE_EXIT_ONLY,
     RUNNING_MODE_FULL,
     StrategyState,
+    _service_is_running,
     get_baskets_status_keyboard,
     get_close_all_confirm_keyboard,
     get_close_position_confirm_keyboard,
@@ -41,16 +42,15 @@ from .keyboards import (
     get_positions_strategy_keyboard,
     get_services_detail_back_keyboard,
     get_services_status_keyboard,
-    get_statistics_keyboard,
-    job_state_emoji,
     get_shutdown_confirm_keyboard,
+    get_statistics_keyboard,
     get_status_keyboard,
     get_strategy_pause_submenu,
     get_strategy_start_submenu,
     get_strategy_status_back_keyboard,
     get_strategy_status_keyboard,
+    job_state_emoji,
     running_mode_label,
-    _service_is_running,
 )
 
 
@@ -615,9 +615,7 @@ async def _render_services_status(
     )
 
 
-async def _render_jobs_status(
-    client: Client, callback_query: CallbackQuery
-) -> None:
+async def _render_jobs_status(client: Client, callback_query: CallbackQuery) -> None:
     scheduler = _scheduler()
     if scheduler is None:
         await callback_query.answer("Scheduler not available.", show_alert=True)
@@ -773,13 +771,10 @@ def _format_strategy_status(name: str, strategy: Any) -> str:
                             if remaining.total_seconds() > 0:
                                 hours = remaining.total_seconds() / 3600
                                 lines.append(
-                                    f"    • {label} — active "
-                                    f"(expires in {hours:.1f}h)"
+                                    f"    • {label} — active (expires in {hours:.1f}h)"
                                 )
                             else:
-                                lines.append(
-                                    f"    • {label} — expired (exit only)"
-                                )
+                                lines.append(f"    • {label} — expired (exit only)")
                         except Exception:
                             lines.append(f"    • {label} — active")
                     else:
@@ -818,9 +813,7 @@ def _collect_active_baskets_by_strategy() -> dict[str, list[tuple[str, ...]]]:
     """Return active baskets grouped by basket-strategy name."""
     grouped: dict[str, list[tuple[str, ...]]] = {}
     for name, strategy in _iter_basket_strategies():
-        assets_list = [
-            basket.assets for basket in strategy.active_baskets
-        ]
+        assets_list = [basket.assets for basket in strategy.active_baskets]
         if assets_list:
             grouped[name] = assets_list
     return grouped
@@ -1049,8 +1042,7 @@ async def handle_running_mode(client: Client, message: Message) -> None:
         return
 
     await message.reply_text(
-        f"⚠️ Unknown running mode: {raw_mode}\n"
-        f"Valid modes: full | exit_only | shut"
+        f"⚠️ Unknown running mode: {raw_mode}\nValid modes: full | exit_only | shut"
     )
 
 
@@ -1231,7 +1223,9 @@ def _format_collector_status_text() -> str | None:
     conn_emoji = (
         "🟢"
         if connection == "connected"
-        else "🟡" if connection == "connecting" else "🔴"
+        else "🟡"
+        if connection == "connecting"
+        else "🔴"
     )
 
     state_label = collector_state_label(state_name)
@@ -1616,9 +1610,7 @@ def _stats_reply_adapters_from_message(message: Message):
     return reply_photo, reply_text
 
 
-def _stats_reply_adapters_from_callback(
-    client: Client, callback_query: CallbackQuery
-):
+def _stats_reply_adapters_from_callback(client: Client, callback_query: CallbackQuery):
     chat_id = callback_query.message.chat.id
 
     async def reply_photo(photo: Any, caption: str) -> None:
@@ -1822,9 +1814,7 @@ async def _handle_close_position_confirm_callback(
         await _render_positions_strategy_list(callback_query, positions)
     except Exception as e:
         logger.error(f"Failed to close position '{position_id}': {e}")
-        await callback_query.answer(
-            f"⚠️ Failed to close position: {e}", show_alert=True
-        )
+        await callback_query.answer(f"⚠️ Failed to close position: {e}", show_alert=True)
 
 
 async def _handle_close_position_cancel_callback(
@@ -2141,9 +2131,7 @@ async def _handle_positions_back_callback(callback_query: CallbackQuery) -> None
     await _render_positions_strategy_list(callback_query, positions)
 
 
-async def _handle_start_menu_callback(
-    callback_query: CallbackQuery, data: str
-) -> None:
+async def _handle_start_menu_callback(callback_query: CallbackQuery, data: str) -> None:
     """Open the per-strategy start-mode submenu.
 
     Callback format: ``start_menu:<strategy>``. Replaces the message
@@ -2188,9 +2176,7 @@ async def _handle_start_level_callback(
         return
 
     mode_label = (
-        "entries + exits"
-        if normalized_mode == RUNNING_MODE_FULL
-        else "exit only"
+        "entries + exits" if normalized_mode == RUNNING_MODE_FULL else "exit only"
     )
     await callback_query.answer(f"Starting {strategy_name} ({mode_label})...")
 
@@ -2363,9 +2349,7 @@ async def _edit_message_with_strategies_keyboard(
         logger.debug(f"edit_message_text noop: {e}")
 
 
-async def _handle_pause_menu_callback(
-    callback_query: CallbackQuery, data: str
-) -> None:
+async def _handle_pause_menu_callback(callback_query: CallbackQuery, data: str) -> None:
     """Open the per-strategy pause submenu (ADR-014 D4).
 
     Callback format: ``pause_menu:<strategy>``. Replaces the
@@ -2406,9 +2390,7 @@ async def _handle_running_mode_callback(
         await callback_query.answer(f"Unknown running mode: {mode}")
         return
 
-    await callback_query.answer(
-        f"Setting {strategy_name} → {running_mode_label(mode)}"
-    )
+    await callback_query.answer(f"Setting {strategy_name} → {running_mode_label(mode)}")
     try:
         if not _set_running_mode(strategy_name, mode):
             await _edit_message_with_strategies_keyboard(
@@ -2428,9 +2410,7 @@ async def _handle_running_mode_callback(
         )
 
 
-async def _handle_resume_callback(
-    callback_query: CallbackQuery, data: str
-) -> None:
+async def _handle_resume_callback(callback_query: CallbackQuery, data: str) -> None:
     """Back to full operation."""
     strategy_name = _parse_strategy_from_callback(data, "resume")
     if strategy_name is None:
@@ -2766,9 +2746,7 @@ async def _handle_stats_strategy_callback(
     reply_photo, reply_text = _stats_reply_adapters_from_callback(
         client, callback_query
     )
-    await _deliver_per_strategy_stats(
-        reply_photo=reply_photo, reply_text=reply_text
-    )
+    await _deliver_per_strategy_stats(reply_photo=reply_photo, reply_text=reply_text)
 
 
 async def _handle_stats_symbol_callback(

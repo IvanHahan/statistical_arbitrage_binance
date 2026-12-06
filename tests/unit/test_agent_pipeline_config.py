@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import pytest
 
-from src.agent_pipeline.pipeline import TradingAgentsPipeline, TradingAgentsPipelineConfig
+from src.agent_pipeline.pipeline import (
+    TradingAgentsPipeline,
+    TradingAgentsPipelineConfig,
+)
 from src.strategies.agent_strategy import AgentStrategyConfig
 from src.utils.config import Settings
 

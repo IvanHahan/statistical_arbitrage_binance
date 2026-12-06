@@ -4,7 +4,8 @@ from src.execution.base import BaseExecutionEngine, ConfigurationError, Executio
 from src.execution.exchange import ExchangeExecutionEngine
 from src.execution.ibkr import IBKRExecutionEngine
 from src.execution.paper import PaperExecutionEngine
-from src.infra.exchange.base import BaseExchangeClient, FuturesExchangeClient
+from src.infra.exchange.base import BaseExchangeClient
+from src.infra.exchange.base import FuturesExchangeClient as FuturesExchangeClient
 
 
 def create_execution_engine(

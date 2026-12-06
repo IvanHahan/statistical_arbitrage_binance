@@ -7,12 +7,12 @@ from typing import Any, Dict, List, Optional, Sequence
 
 import pandas as pd  # type: ignore[import-untyped]
 
+from src.basket_backtest.control import run_random_control
 from src.basket_backtest.data import (
     ensure_utc,
     slice_forward_window,
     top_symbols_by_lookback_volume,
 )
-from src.basket_backtest.control import run_random_control
 from src.basket_backtest.discover_at import discover_baskets_at
 from src.basket_backtest.metrics import aggregate_metrics
 from src.basket_backtest.models import FoldResult, SimTrade, WalkForwardResult
@@ -127,9 +127,7 @@ def run_walkforward(
             n_candidates += len(reports)
             for report in reports:
                 if not report.passed:
-                    gate_rejects[report.reason] = (
-                        gate_rejects.get(report.reason, 0) + 1
-                    )
+                    gate_rejects[report.reason] = gate_rejects.get(report.reason, 0) + 1
         else:
             snapshots, discovery_end = discover_baskets_at(
                 closes,

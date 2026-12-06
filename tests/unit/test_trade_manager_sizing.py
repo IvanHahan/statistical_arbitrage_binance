@@ -13,11 +13,11 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from src.data_operations.positions import PositionCRUD
 from src.domain import Signal, TradeLeg
 from src.execution.base import BaseExecutionEngine
-from src.data_operations.positions import PositionCRUD
-from tests.unit.trading_service_helpers import make_mock_event_bus_service
 from src.services.trading_service import TradeManagerConfig, TradingService
+from tests.unit.trading_service_helpers import make_mock_event_bus_service
 
 
 def _make_trade_manager(

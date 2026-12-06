@@ -10,7 +10,6 @@ from src.services.application_builder import build_service_registry
 from src.services.registry import ServiceRegistry
 from src.utils.config import Settings
 
-
 FOUR_INSTANCE_YAML = """
 strategies:
   basket_strategy_3:
@@ -128,9 +127,7 @@ def test_build_binds_discovery_and_boots_paused(patched_infra):
     assert strategy._discovery_job_id == "basket_discovery:basket_strategy_3"
     assert strategy._scheduler is scheduler
     discovery = next(
-        j
-        for j in scheduler.jobs
-        if j.job_id == "basket_discovery:basket_strategy_3"
+        j for j in scheduler.jobs if j.job_id == "basket_discovery:basket_strategy_3"
     )
     assert discovery.is_paused is True
 

@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from typing import Any, Literal, Optional
 
-from src.agent_pipeline.pipeline import TradingAgentsPipeline, AssetType
+from src.agent_pipeline.pipeline import AssetType, TradingAgentsPipeline
 from src.agent_pipeline.schemas import AgentCandidate, AgentDecisionPayload
 
 _default_pipeline: TradingAgentsPipeline | None = None

@@ -21,17 +21,16 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 import numpy as np
 import pandas as pd  # type: ignore[import-untyped]
 from statsmodels.tsa.vector_ar.vecm import (
-    coint_johansen  # type: ignore[import-untyped]
+    coint_johansen,  # type: ignore[import-untyped]
 )
 
 from src.basket_discovery.universe.grouper import (
     correlation_clusters,
     filter_pairs_by_cluster,
 )
+from src.infra.exchange.base import BaseExchangeClient
 from src.sampling.policy import SamplePolicy
 from src.sampling.rng import rng_for_run
-from src.basket_discovery.universe.binance_volume import get_top_symbols_by_volume
-from src.infra.exchange.base import BaseExchangeClient
 from src.utils.logging import logger
 
 from .models import BasketDiscoveryConfig, DiscoveredBasket

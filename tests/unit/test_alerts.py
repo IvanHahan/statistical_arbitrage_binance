@@ -6,12 +6,11 @@ body, level pass-through, text pass-through, default level).
 
 import json
 from typing import Any
-from unittest.mock import AsyncMock
 
 import pytest
 
 from src.domain import TelegramNotification
-from src.services.event_bus import EventBus, EventType, get_bus, reset_bus, set_bus
+from src.services.event_bus import EventBus, EventType, reset_bus, set_bus
 
 
 @pytest.fixture(autouse=True)

@@ -13,11 +13,11 @@ from src.agent_pipeline.pipeline import TradingAgentsPipeline
 from src.basket_discovery.models import BasketDiscoveryConfig
 from src.data_operations.positions import PositionCRUD
 from src.infra.db import init_db
-from src.services.exchange_factory import build_exchange_resources
 from src.infra.redis_client import init_redis
 from src.jobs import BasketDiscoveryJob, PositionReconcilerJob
 from src.services.basket_strategy_service import BasketStrategyService
 from src.services.event_bus.service import RedisEventBusService
+from src.services.exchange_factory import build_exchange_resources
 from src.services.market_collector_service import MarketCollectorService
 from src.services.portfolio import configure_portfolio
 from src.services.position_monitor_service import PositionMonitorService

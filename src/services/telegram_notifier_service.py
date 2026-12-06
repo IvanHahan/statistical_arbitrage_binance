@@ -7,10 +7,10 @@ import json
 from src.domain import Position
 from src.services.event_bus import EventType
 from src.services.event_bus.in_memory import Listener
+from src.services.event_bus.payloads import parse_telegram_notification
 from src.services.event_bus.service import RedisEventBusService
 from src.services.service import Service
 from src.services.telegram_bot_service import TelegramBotService
-from src.services.event_bus.payloads import parse_telegram_notification
 
 SERVICE_ID = "telegram_notifier"
 

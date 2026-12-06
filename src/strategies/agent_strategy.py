@@ -13,7 +13,11 @@ from uuid import uuid4
 
 from pydantic import BaseModel, Field, field_validator
 
-from src.agent_pipeline.analyzer import AssetType, analyze_candidate
+from src.agent_pipeline.analyzer import (
+    AssetType,
+    analyze_candidate,
+    resolve_futures_trade_action,
+)
 from src.agent_pipeline.pipeline import (
     TradingAgentsPipeline,
     TradingAgentsPipelineConfig,
@@ -28,7 +32,6 @@ from src.agent_pipeline.symbol_map import resolve_binance_symbol
 from src.data_operations.positions import PositionCRUD
 from src.domain import Signal, TradeLeg
 from src.infra.exchange.base import BaseExchangeClient
-from src.agent_pipeline.analyzer import resolve_futures_trade_action
 from src.jobs.base import JobState
 from src.services.event_bus import EventType, get_bus
 from src.strategies.job_strategy import JobStrategy
@@ -104,8 +107,7 @@ class AgentStrategyConfig(BaseModel):
     scanner_instrument: str = Field(
         default="FUT.US",
         description=(
-            "IBKR scanner instrument filter "
-            "(FUT.US for futures; STK for equity_ibkr)."
+            "IBKR scanner instrument filter (FUT.US for futures; STK for equity_ibkr)."
         ),
     )
     scanner_location_code: str = Field(
@@ -240,8 +242,7 @@ class AgentStrategy(JobStrategy):
             return blocked
         if not is_session_open(cfg=self._trading_session):
             logger.info(
-                f"AgentStrategy '{self.strategy_name}': "
-                f"market session closed — skip"
+                f"AgentStrategy '{self.strategy_name}': market session closed — skip"
             )
             return JobState.BLOCKED_MARKET_HOURS
         try:
@@ -294,22 +295,16 @@ class AgentStrategy(JobStrategy):
 
     async def run(self) -> None:
         if self._lock.locked():
-            logger.info(
-                f"AgentStrategy '{self.strategy_name}' already running; skip"
-            )
+            logger.info(f"AgentStrategy '{self.strategy_name}' already running; skip")
             return
         async with self._lock:
             open_budget = await self._available_entry_slots()
             if open_budget <= 0:
-                logger.info(
-                    f"AgentStrategy '{self.strategy_name}': no entry slots"
-                )
+                logger.info(f"AgentStrategy '{self.strategy_name}': no entry slots")
                 return
             candidates = await self._select_candidates()
             if not candidates:
-                logger.info(
-                    f"AgentStrategy '{self.strategy_name}': no candidates"
-                )
+                logger.info(f"AgentStrategy '{self.strategy_name}': no candidates")
                 return
             asset_type = self._asset_type()
             trade_actions = {
@@ -421,9 +416,7 @@ class AgentStrategy(JobStrategy):
             )
             return
 
-        if any(
-            any(leg.symbol == trade_symbol for leg in pos.legs) for pos in active
-        ):
+        if any(any(leg.symbol == trade_symbol for leg in pos.legs) for pos in active):
             await publish_alert(
                 f"Agent {self.strategy_name}: already in {trade_symbol} — skip",
                 level="info",
@@ -484,9 +477,7 @@ class AgentStrategy(JobStrategy):
             f"{decision.summary[:400]}",
             level="info",
         )
-        logger.info(
-            f"{self.strategy_name} emitted OPEN {side} {trade_symbol}"
-        )
+        logger.info(f"{self.strategy_name} emitted OPEN {side} {trade_symbol}")
 
 
 __all__ = [

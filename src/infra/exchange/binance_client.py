@@ -42,6 +42,7 @@ from src.domain import (
 )
 from src.utils.logging import logger
 
+from .base import ExchangeClientError
 from .utils import (
     CircuitBreaker,
     CircuitBreakerConfig,
@@ -49,7 +50,6 @@ from .utils import (
     RateLimiter,
     RetryConfig,
 )
-from .base import ExchangeClientError, FuturesExchangeClient
 
 
 class BinanceClientError(ExchangeClientError):

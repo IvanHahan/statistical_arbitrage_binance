@@ -8,23 +8,24 @@ import time
 from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence
 
-from ib_async import IB, Future, LimitOrder, MarketOrder, Order as IBOrder, Trade
+from ib_async import IB, Future, LimitOrder, MarketOrder, Trade
+from ib_async import Order as IBOrder
 from ib_async.ib import StartupFetchNONE
 
 from src.domain import (
     AccountInfo,
     Candlestick,
     ExchangeInfo,
+    LotSizeFilter,
     Order,
     PositionInfo,
+    PriceFilter,
     SymbolInfo,
     Ticker24h,
-    LotSizeFilter,
-    PriceFilter,
 )
 from src.infra.exchange.base import BaseExchangeClient, ExchangeClientError
-from src.infra.exchange.ibkr_contract_resolve import pick_front_month_contract
 from src.infra.exchange.ibkr_config import IBKRClientConfig
+from src.infra.exchange.ibkr_contract_resolve import pick_front_month_contract
 from src.infra.exchange.ibkr_contracts import (
     ContractPurpose,
     bootstrap_ibkr_root_map,
@@ -233,9 +234,10 @@ class IBKRClient(BaseExchangeClient):
             except Exception as exc:
                 last_error = exc
                 hint = ""
-                if isinstance(exc, TimeoutError) or "TimeoutError" in type(
-                    exc
-                ).__name__:
+                if (
+                    isinstance(exc, TimeoutError)
+                    or "TimeoutError" in type(exc).__name__
+                ):
                     if tcp_up:
                         hint = (
                             " Socat port is open but IB API login is not complete — "

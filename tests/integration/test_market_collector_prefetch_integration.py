@@ -26,7 +26,6 @@ Skip integration tests with:
 """
 
 import asyncio
-
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -82,9 +81,9 @@ class TestFetchBookTickers:
         required_keys = {"symbol", "bid_price", "ask_price", "bid_qty", "ask_qty"}
         for entry in entries[:25]:  # spot-check the first 25
             missing = required_keys - set(entry.keys())
-            assert (
-                not missing
-            ), f"bookTicker entry missing required keys {missing}: {entry}"
+            assert not missing, (
+                f"bookTicker entry missing required keys {missing}: {entry}"
+            )
 
     @pytest.mark.asyncio
     async def test_includes_active_symbols_with_positive_prices(
@@ -124,9 +123,9 @@ class TestPrefetchLastTickers:
         count = await collector.prefetch_last_tickers()
 
         # Every active symbol must be present in the testnet response.
-        assert count == len(
-            ACTIVE_SYMBOLS
-        ), f"Expected to cache {len(ACTIVE_SYMBOLS)} symbols, got {count}"
+        assert count == len(ACTIVE_SYMBOLS), (
+            f"Expected to cache {len(ACTIVE_SYMBOLS)} symbols, got {count}"
+        )
 
         cache = collector.get_all_last_known_ticks()
         for symbol in ACTIVE_SYMBOLS:
@@ -145,9 +144,9 @@ class TestPrefetchLastTickers:
             import time
 
             now_ms = int(time.time() * 1000)
-            assert (
-                abs(now_ms - tick.timestamp) < 5 * 60 * 1000
-            ), f"{symbol} timestamp {tick.timestamp} is not recent"
+            assert abs(now_ms - tick.timestamp) < 5 * 60 * 1000, (
+                f"{symbol} timestamp {tick.timestamp} is not recent"
+            )
 
     @pytest.mark.asyncio
     async def test_returns_zero_when_symbols_empty(

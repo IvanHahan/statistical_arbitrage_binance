@@ -9,6 +9,7 @@ from uuid import uuid4
 import pytest
 import pytest_asyncio
 
+from src.data_operations.positions import PositionCRUD
 from src.domain import (
     ExecutionResult,
     Order,
@@ -19,7 +20,6 @@ from src.domain import (
     TradeLeg,
 )
 from src.execution import BaseExecutionEngine
-from src.data_operations.positions import PositionCRUD
 from src.services.event_bus import EventBus, EventType, reset_bus, set_bus
 from src.services.trading_service import (
     TELEGRAM_MAX_MESSAGE_LENGTH,
@@ -234,9 +234,7 @@ async def test_full_open_signal_flow(
     mock_execution_engine.execute.assert_called_once()
     # Verify position was created
     mock_position_crud.create.assert_called_once()
-    executed = [
-        p for p in event_bus.published if p[0] == EventType.EXECUTED_TRADE
-    ]
+    executed = [p for p in event_bus.published if p[0] == EventType.EXECUTED_TRADE]
     assert len(executed) >= 1
 
 
@@ -603,7 +601,7 @@ async def test_position_metadata_set_on_success(
     assert created_position.metadata.get("custom_key") == "custom_value"
 
     # Verify published message contains the metadata
-    
+
     executed = [p for p in event_bus.published if p[0] == EventType.EXECUTED_TRADE]
     assert len(executed) >= 1
 
@@ -635,7 +633,9 @@ async def telegram_bot_mock():
     return None, None
 
 
-async def _drain_alert(event_bus: CapturingEventBus, timeout: float = 1.0) -> TelegramNotification:
+async def _drain_alert(
+    event_bus: CapturingEventBus, timeout: float = 1.0
+) -> TelegramNotification:
     """Return the next telegram notification published on the event bus."""
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout

@@ -2,15 +2,18 @@
 
 **Version:** 1.60
 **Last updated:** 2026-09-12
-**Status:** Active task tracking — single source of truth for work items
+**Status:** Historical archive. Active work is tracked in [GitHub Issues](https://github.com/IvanHahan/statistical_arbitrage_binance/issues).
 
 ---
 
 ## Purpose
 
-Tracks tasks, acceptance criteria, status, owners, and evidence for the trading bot.
-Done tasks are kept compact here (one line + evidence); full design lives in the ADR
-files (`docs/adrs/`) and git history.
+This snapshot preserves legacy task IDs, acceptance criteria, and evidence.
+Use GitHub Issues for current status and new work.
+
+- T-010 continues in [#104](https://github.com/IvanHahan/statistical_arbitrage_binance/issues/104).
+- T-047 and T-049 have landed on `main`. The IBKR integration merge also resolves T-052.
+- ADR-029 supersedes the production tuning and blind basket search proposed in T-050 and T-051.
 
 ---
 

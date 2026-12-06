@@ -34,10 +34,10 @@ from src.telegram_bot.keyboards import (
     get_shutdown_confirm_keyboard,
     get_statistics_keyboard,
     get_status_keyboard,
-    get_strategy_status_keyboard,
     get_strategies_keyboard,
     get_strategy_pause_submenu,
     get_strategy_start_submenu,
+    get_strategy_status_keyboard,
     pause_level_label,
     running_mode_label,
 )
@@ -226,9 +226,7 @@ def test_strategy_status_keyboard_running_full_offers_stop_and_status():
 
 
 def test_strategy_status_keyboard_running_exit_only_offers_stop_and_status():
-    markup = get_strategy_status_keyboard(
-        {"pairs": _active(RUNNING_MODE_EXIT_ONLY)}
-    )
+    markup = get_strategy_status_keyboard({"pairs": _active(RUNNING_MODE_EXIT_ONLY)})
     data = _callback_data(markup)
     texts = _button_texts(markup)
 
@@ -236,6 +234,7 @@ def test_strategy_status_keyboard_running_exit_only_offers_stop_and_status():
     assert "stat_status:pairs" in data
     assert "🟡 pairs" in texts
     assert "running_mode:pairs:full" not in data
+
 
 # ---------------------------------------------------------------------------
 # Start submenu
@@ -342,9 +341,9 @@ def test_function_does_not_import_runner():
 
     runner_names = {"get_runner", "Runner", "runner"}
     public = {n for n in dir(keyboards) if not n.startswith("_")}
-    assert not (
-        runner_names & public
-    ), f"keyboards module re-exports runner symbols: {runner_names & public}"
+    assert not (runner_names & public), (
+        f"keyboards module re-exports runner symbols: {runner_names & public}"
+    )
 
 
 def test_keyboards_module_does_not_import_pair_strategy():
