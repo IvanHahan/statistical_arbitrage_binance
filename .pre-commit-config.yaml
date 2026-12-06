@@ -5,8 +5,10 @@ repos:
     hooks:
       - id: trailing-whitespace
       - id: end-of-file-fixer
+        exclude: ^graphify-out/graph\.json$
       - id: check-yaml
       - id: check-added-large-files
+        exclude: ^graphify-out/graph\.json$
       - id: check-merge-conflict
       - id: debug-statements
       - id: check-docstring-first
@@ -39,7 +41,13 @@ repos:
     hooks:
       - id: check-secrets
         name: Check for secrets
-        entry: bash -c 'if grep -r -i -E "(api_key|secret_key|password|token)\s*=\s*[\"'\''][^\"'\'']+[\"'\'']" --include="*.py" --include="*.yaml" --include="*.yml" --include="*.env" . --exclude-dir=.git; then echo "Possible secrets detected!"; exit 1; fi'
+        entry: bash -c 'if grep -r -i -E "(api_key|secret_key|password|token)\s*=\s*[\"'\''][^\"'\'']+[\"'\'']" --include="*.py" --include="*.yaml" --include="*.yml" --include="*.env" . --exclude-dir=.git --exclude-dir=.venv; then echo "Possible secrets detected!"; exit 1; fi'
         language: system
         files: \.(py|yaml|yml|env)$
-        stages: [commit]
+        stages: [pre-commit]
+      - id: refresh-graphify
+        name: Refresh the Graphify code graph
+        entry: sh scripts/refresh_graphify.sh
+        language: system
+        pass_filenames: false
+        always_run: true

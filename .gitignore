@@ -173,3 +173,7 @@ docker-compose.override.yml
 
 # Offline backtest / local artifacts
 artifacts/
+
+# Graphify keeps only the shareable graph under version control.
+/graphify-out/*
+!/graphify-out/graph.json
